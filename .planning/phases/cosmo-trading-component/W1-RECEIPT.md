@@ -20,8 +20,9 @@
   detection, cross-source price disagreement (default tolerance 500 bps over a
   300s window).
 - **Archive + replay**: canonical-order JSONL + manifest (event count +
-  SHA-256); rebuild from the recorded envelopes reproduces the archive
-  byte-for-byte (below).
+  SHA-256 + per-source completeness attestation and a `verified`
+  verdict — the F-6 form, see the fix pass below); rebuild from the
+  recorded envelopes reproduces the archive byte-for-byte (below).
 - **Wiring**: `trading_core` is a path dependency of `cosmo_native` (built by
   the host gates), has its own `cargo test` step + clippy in `host-ci.yml`,
   and `qua_gates_run` now also runs its test suite (`cargo_test_trading`).
@@ -62,6 +63,25 @@ not fire on the live sample.
 - Build #2 SHA-256: `cf4a6a3562e62f9a0aa557c08cc156928e69311c52d9d473603edf5a92d5040d`
 - Byte-identical (`cmp` clean); `build_sample verify` OK.
 
+**Manifest completeness (added by the PR #246 F-6 fix; archive rebuilt
+from the same recorded envelope after the fix — archive bytes and hash
+are unchanged, the manifest gained the attestation below):** the
+manifest now records a per-source completeness entry (expected vs
+received, chunk attempts, gaps) and a `verified` verdict that is true
+only when every source is complete and no block gap exists.
+
+| Source | Expected | Received | Complete |
+| --- | --- | --- | --- |
+| SQD Portal | 1,000 blocks | 1,000 blocks (chunks 10/10, 30 attempts) | yes |
+| DIA | 1 | 1 (HTTP 200) | yes |
+| Pyth Hermes | 4 feeds | 0 (HTTP 401, payload unparseable) | **no** |
+| CoinMarketCap | 1 | 1 (HTTP 200) | yes |
+
+- Manifest `verified`: **false** — honestly so: the Pyth fetch was
+  incomplete (the 401 above), so this sample archive is **not**
+  verified, and the manifest now says so itself instead of letting a
+  self-consistent hash imply trust the fetch never earned.
+
 ## Data-quality gate demonstration (corrupted-feed fixture)
 
 In-crate tests build one stream carrying all three corruptions — a DIA tick
@@ -78,11 +98,49 @@ guarding against false positives.
 
 ## Test results (Texas)
 
-- `cargo test` (trading_core): **exit 0 — 16 passed, 0 failed**; clippy
-  `--all-targets -- -D warnings` clean.
+- `cargo test` (trading_core): **exit 0 — 27 passed, 0 failed** (16 at
+  W1 landing + 11 regression tests from the PR #246 fix pass below);
+  clippy `--all-targets -- -D warnings` clean.
 - `cargo test` (cosmo_native, now depending on trading_core): exit 0.
 - `mix test` (full host suite, estate toolchain Elixir 1.20.5 / OTP 29):
   **exit 0 — 607 passed** (604 baseline + 3 new trading mirror tests).
+
+## PR #246 review fixes (driver 2/5 — all six findings fixed at root)
+
+- **F-1 (major)** `archive::canonical_order` was not a total order:
+  price ticks sharing (event_ts, source, instrument, event_id) — the id
+  is derived from exactly those fields — could order by input
+  permutation. The full canonical JSON is now the final tie-breaker.
+  Regression: `f1_canonical_order_total_for_ticks_sharing_event_id`.
+- **F-2** `scaled_decimal` trusted a caller-supplied exponent; a huge
+  positive expo was a memory DoS (`'0'.repeat(expo)`). It now returns
+  `Result` and rejects |expo| > 100. Regression:
+  `f2_scaled_decimal_rejects_absurd_exponent`.
+- **F-3** `rfc3339_to_unix` range-validates month/day (leap-year aware),
+  hour/minute/second and the UTC offset; invalid fields return `None`.
+  Regression: `f3_rfc3339_rejects_out_of_range_fields`.
+- **F-4** SQD adapter silently defaulted block hash, tx hash and log
+  transactionHash/address/logIndex to empty/0. All identity fields now
+  error when missing or empty, like number/timestamp always did.
+  Regression: `f4_sqd_missing_identity_fields_error`.
+- **F-5** Pyth adapter defaulted missing/unparseable/negative `conf`
+  to 0, scoring the tick a perfect 10,000 bps. All three are now hard
+  errors — the behaviour consistent with the adapter's treatment of
+  `price`/`expo`/`publish_time` and the schema's provenance rule (a
+  number without lineage does not trade). Regression:
+  `f5_pyth_missing_or_invalid_conf_errors`.
+- **F-6** The manifest now carries a per-source completeness
+  attestation (expected vs received, chunk counts/attempts, HTTP
+  outcomes, failure details) and a `verified` verdict that requires an
+  all-complete attestation plus zero block gaps; `verify_archive`
+  polices any `verified: true` claim against that backing. The live
+  sample above is `verified: false` (Pyth incomplete). Regressions:
+  `f6_unattested_archive_is_not_verified`,
+  `f6_complete_attestation_marks_verified`,
+  `f6_incomplete_source_blocks_verified`,
+  `f6_block_gap_blocks_verified`,
+  `f6_verify_rejects_verified_claim_without_backing`,
+  `f6_legacy_manifest_deserialises_unverified`.
 
 ## Leverage pass (via `custom.cosmo` helper, production host)
 

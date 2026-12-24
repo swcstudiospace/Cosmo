@@ -36,6 +36,18 @@ fn get_u64(v: &Value, key: &str) -> Option<u64> {
     v.get(key).and_then(Value::as_u64)
 }
 
+/// Identity fields are provenance, not decoration (PR #246 finding
+/// F-4): a missing or empty identity value is an error naming the field,
+/// never a silently-defaulted empty string that lets an unidentified
+/// event pass as identified. Consistent with how `header.number` and
+/// `header.timestamp` have always been handled in the SQD adapter.
+fn get_required_str<'a>(v: &'a Value, key: &str, ctx: &str) -> Result<&'a str, String> {
+    match get_str(v, key) {
+        Some(s) if !s.is_empty() => Ok(s),
+        _ => Err(format!("{ctx}: {key} missing or empty")),
+    }
+}
+
 /// Confidence assigned to archive chain data: SQD serves finalised archive
 /// blocks, so chain events are treated as certain.
 pub const SQD_CONFIDENCE_BPS: u32 = 10_000;
@@ -83,6 +95,7 @@ impl SourceAdapter for SqdPortalAdapter {
                 .and_then(Value::as_array)
                 .cloned()
                 .unwrap_or_default();
+            let ctx = format!("sqd batch line {}", lineno + 1);
             events.push(MarketEvent::chain_block(
                 self.name(),
                 "plume-mainnet",
@@ -91,14 +104,14 @@ impl SourceAdapter for SqdPortalAdapter {
                 SQD_CONFIDENCE_BPS,
                 BlockData {
                     number,
-                    hash: get_str(header, "hash").unwrap_or_default().to_string(),
+                    hash: get_required_str(header, "hash", &ctx)?.to_string(),
                     parent_hash: get_str(header, "parentHash").map(str::to_string),
                     tx_count: txs.len() as u64,
                 },
                 ts,
             ));
             for tx in &txs {
-                let hash = get_str(tx, "hash").unwrap_or_default().to_string();
+                let hash = get_required_str(tx, "hash", &ctx)?.to_string();
                 events.push(MarketEvent::chain_tx(
                     self.name(),
                     "plume-mainnet",
@@ -134,11 +147,12 @@ impl SourceAdapter for SqdPortalAdapter {
                         SQD_CONFIDENCE_BPS,
                         LogData {
                             block_number: number,
-                            tx_hash: get_str(log, "transactionHash")
-                                .unwrap_or_default()
+                            tx_hash: get_required_str(log, "transactionHash", &ctx)?
                                 .to_string(),
-                            log_index: get_u64(log, "logIndex").unwrap_or(0),
-                            address: get_str(log, "address").unwrap_or_default().to_string(),
+                            log_index: get_u64(log, "logIndex").ok_or_else(|| {
+                                format!("{ctx}: logIndex missing")
+                            })?,
+                            address: get_required_str(log, "address", &ctx)?.to_string(),
                             topic0,
                         },
                         ts,
@@ -265,9 +279,19 @@ impl SourceAdapter for PythHermesAdapter {
                 .get("publish_time")
                 .and_then(Value::as_i64)
                 .ok_or("pyth payload: price.publish_time missing")?;
-            let conf_raw: i128 = get_str(price, "conf")
-                .and_then(|c| c.parse().ok())
-                .unwrap_or(0);
+            // Confidence is derived from `conf`, so a missing, unparseable
+            // or negative `conf` is a hard error (PR #246 finding F-5) —
+            // consistent with how `price`, `expo` and `publish_time` are
+            // treated above. Defaulting it to 0 (the old behaviour) scored
+            // an unmeasured tick as a perfect 10_000 bps, the exact
+            // inverse of what the provenance rules require.
+            let conf_str = get_str(price, "conf").ok_or("pyth payload: price.conf missing")?;
+            let conf_raw: i128 = conf_str
+                .parse()
+                .map_err(|_| "pyth payload: price.conf not an integer")?;
+            if conf_raw < 0 {
+                return Err("pyth payload: price.conf negative".to_string());
+            }
             let price_raw: i128 = raw_price.parse().map_err(|_| "pyth payload: price not an integer")?;
             let confidence_bps = if price_raw > 0 {
                 let penalty = (conf_raw.saturating_mul(10_000) / price_raw).clamp(0, 10_000);
@@ -282,7 +306,8 @@ impl SourceAdapter for PythHermesAdapter {
                 ingest_ts,
                 confidence_bps,
                 PriceData {
-                    price: scaled_decimal(raw_price, expo),
+                    price: scaled_decimal(raw_price, expo)
+                        .map_err(|e| format!("pyth payload: {e}"))?,
                     quote: "USD".to_string(),
                     expo: Some(expo),
                     volume_24h: None,
@@ -423,6 +448,84 @@ mod tests {
         }
         let plume = events.iter().find(|e| e.instrument == "PLUME").unwrap();
         assert_eq!(plume.price.as_ref().unwrap().price, "0.00884675");
+    }
+
+    /// Regression (F-4): SQD identity fields — block hash, tx hash, log
+    /// transactionHash/address/logIndex — must error when missing or
+    /// empty, exactly like header.number/timestamp. Before the fix they
+    /// defaulted to empty strings / 0 and the events passed as if
+    /// identified.
+    #[test]
+    fn f4_sqd_missing_identity_fields_error() {
+        let header = r#"{"number":7,"hash":"0xabc","timestamp":1798111000}"#;
+        let cases: Vec<String> = vec![
+            // header.hash missing
+            r#"{"header":{"number":7,"timestamp":1798111000},"transactions":[]}"#.into(),
+            // header.hash empty
+            r#"{"header":{"number":7,"hash":"","timestamp":1798111000},"transactions":[]}"#.into(),
+            // tx hash missing
+            format!(
+                r#"{{"header":{header},"transactions":[{{"from":"0x1"}}]}}"#
+            ),
+            // log transactionHash missing
+            format!(
+                r#"{{"header":{header},"transactions":[],"logs":[{{"address":"0x1","logIndex":0}}]}}"#
+            ),
+            // log address missing
+            format!(
+                r#"{{"header":{header},"transactions":[],"logs":[{{"transactionHash":"0x1","logIndex":0}}]}}"#
+            ),
+            // log logIndex missing
+            format!(
+                r#"{{"header":{header},"transactions":[],"logs":[{{"transactionHash":"0x1","address":"0x1"}}]}}"#
+            ),
+        ];
+        for raw in &cases {
+            let err = SqdPortalAdapter.parse(raw, INGEST).unwrap_err();
+            assert!(
+                err.contains("missing") || err.contains("empty"),
+                "case {raw} gave: {err}"
+            );
+        }
+        // The well-formed form still parses.
+        let ok = format!(
+            r#"{{"header":{header},"transactions":[{{"hash":"0xtx"}}],"logs":[{{"transactionHash":"0xtx","address":"0x1","logIndex":0}}]}}"#
+        );
+        assert_eq!(SqdPortalAdapter.parse(&ok, INGEST).unwrap().len(), 3);
+    }
+
+    fn pyth_payload(conf_json: &str) -> String {
+        // BTC feed id from PYTH_FEEDS; `conf_json` is the raw JSON for
+        // the conf field, or empty to omit the field entirely.
+        let conf_field = if conf_json.is_empty() {
+            String::new()
+        } else {
+            format!(r#","conf":{conf_json}"#)
+        };
+        format!(
+            r#"{{"parsed":[{{"id":"e62df6c8b4a85fe1a67db44dc12de5db330f7ac66b72dc658afedf0f4a415b43","price":{{"price":"9712345000000","expo":-8,"publish_time":1798111799{conf_field}}}}}]}}"#
+        )
+    }
+
+    /// Regression (F-5): a missing, unparseable or negative Pyth `conf`
+    /// must error. Before the fix all three yielded conf_raw = 0 and
+    /// therefore a perfect 10_000 bps confidence score.
+    #[test]
+    fn f5_pyth_missing_or_invalid_conf_errors() {
+        for (label, payload) in [
+            ("missing", pyth_payload("")),
+            ("unparseable", pyth_payload(r#""abc""#)),
+            ("negative", pyth_payload(r#""-5""#)),
+        ] {
+            let err = PythHermesAdapter.parse(&payload, INGEST).unwrap_err();
+            assert!(err.contains("conf"), "{label} conf gave: {err}");
+        }
+        // A genuine zero-width interval is the only perfect score, and a
+        // real interval still lowers confidence as before.
+        let perfect = PythHermesAdapter.parse(&pyth_payload(r#""0""#), INGEST).unwrap();
+        assert_eq!(perfect[0].confidence_bps, 10_000);
+        let wide = PythHermesAdapter.parse(&pyth_payload(r#""450000000000""#), INGEST).unwrap();
+        assert!(wide[0].confidence_bps < 10_000);
     }
 
     #[test]

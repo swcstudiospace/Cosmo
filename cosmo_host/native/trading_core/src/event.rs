@@ -264,17 +264,31 @@ impl MarketEvent {
     }
 }
 
+/// Largest power-of-ten exponent magnitude [`scaled_decimal`] will render.
+/// Real price feeds use small exponents (Pyth crypto feeds sit between
+/// roughly -18 and 0); anything beyond ±100 is a malformed payload, and
+/// honouring it would allocate a string proportional to the exponent — a
+/// memory DoS from a single hostile field (PR #246 finding F-2).
+pub const MAX_EXPO_MAGNITUDE: i32 = 100;
+
 /// Render an integer price scaled by a power-of-ten exponent as a plain
 /// decimal string (Pyth reports `price * 10^expo`). Pure string work — no
-/// floats — so the result is exact and stable.
-pub fn scaled_decimal(raw: &str, expo: i32) -> String {
+/// floats — so the result is exact and stable. Errors when `expo` falls
+/// outside ±[`MAX_EXPO_MAGNITUDE`]: the exponent is caller-supplied and
+/// must never size an allocation unboundedly.
+pub fn scaled_decimal(raw: &str, expo: i32) -> Result<String, String> {
+    if !(-MAX_EXPO_MAGNITUDE..=MAX_EXPO_MAGNITUDE).contains(&expo) {
+        return Err(format!(
+            "scaled_decimal: exponent {expo} outside sane range ±{MAX_EXPO_MAGNITUDE}"
+        ));
+    }
     let neg = raw.starts_with('-');
     let digits: String = raw.chars().filter(|c| c.is_ascii_digit()).collect();
     let digits = digits.trim_start_matches('0');
     let digits = if digits.is_empty() { "0" } else { digits };
     let sign = if neg && digits != "0" { "-" } else { "" };
     if expo >= 0 {
-        return format!("{sign}{digits}{}", "0".repeat(expo as usize));
+        return Ok(format!("{sign}{digits}{}", "0".repeat(expo as usize)));
     }
     let places = (-expo) as usize;
     let len = digits.len();
@@ -282,17 +296,17 @@ pub fn scaled_decimal(raw: &str, expo: i32) -> String {
         let (int, frac) = digits.split_at(len - places);
         let frac = frac.trim_end_matches('0');
         if frac.is_empty() {
-            format!("{sign}{int}")
+            Ok(format!("{sign}{int}"))
         } else {
-            format!("{sign}{int}.{frac}")
+            Ok(format!("{sign}{int}.{frac}"))
         }
     } else {
         let frac = format!("{}{}", "0".repeat(places - len), digits);
         let frac = frac.trim_end_matches('0');
         if frac.is_empty() {
-            format!("{sign}0")
+            Ok(format!("{sign}0"))
         } else {
-            format!("{sign}0.{frac}")
+            Ok(format!("{sign}0.{frac}"))
         }
     }
 }
@@ -300,6 +314,13 @@ pub fn scaled_decimal(raw: &str, expo: i32) -> String {
 /// Parse an RFC 3339 timestamp (`2026-12-24T11:29:59Z`, fractional seconds
 /// and numeric offsets tolerated) to unix seconds. No date crate: the
 /// civil-date conversion is the standard days-from-civil algorithm.
+///
+/// Every field is range-validated before conversion (PR #246 finding
+/// F-3): month 1–12, day within the month (leap years honoured), hour
+/// 0–23, minute/second 0–59 (leap seconds are rejected — no source here
+/// emits them, and silently rolling one into the next minute would be a
+/// wrong time, not a tolerated one), UTC offset within 23:59. An invalid
+/// field yields `None`, never a silently-wrong unix time.
 pub fn rfc3339_to_unix(s: &str) -> Option<i64> {
     let s = s.trim();
     let (date, rest) = s.split_once('T').or_else(|| s.split_once(' '))?;
@@ -319,6 +340,9 @@ pub fn rfc3339_to_unix(s: &str) -> Option<i64> {
         let mut oparts = off[1..].split(':');
         let oh: i64 = oparts.next()?.parse().ok()?;
         let om: i64 = oparts.next().unwrap_or("0").parse().ok()?;
+        if !(0..=23).contains(&oh) || !(0..=59).contains(&om) {
+            return None;
+        }
         (t, sign * (oh * 3600 + om * 60))
     } else {
         (rest, 0)
@@ -328,6 +352,31 @@ pub fn rfc3339_to_unix(s: &str) -> Option<i64> {
     let hour: i64 = tparts.next()?.parse().ok()?;
     let min: i64 = tparts.next()?.parse().ok()?;
     let sec: i64 = tparts.next().unwrap_or("0").parse().ok()?;
+
+    // Range validation (F-3): days-from-civil happily converts nonsense
+    // like month 13 or Feb 30 into a plausible-looking unix time, so the
+    // fields are checked against the calendar first.
+    if !(1..=12).contains(&month) {
+        return None;
+    }
+    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    let days_in_month = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        _ => {
+            if leap {
+                29
+            } else {
+                28
+            }
+        }
+    };
+    if day < 1 || day > days_in_month {
+        return None;
+    }
+    if !(0..=23).contains(&hour) || !(0..=59).contains(&min) || !(0..=59).contains(&sec) {
+        return None;
+    }
 
     // Days from civil (Howard Hinnant's algorithm).
     let y = if month <= 2 { year - 1 } else { year };
@@ -379,12 +428,30 @@ mod tests {
 
     #[test]
     fn scaled_decimal_handles_pyth_exponents() {
-        assert_eq!(scaled_decimal("8846748264270335", -18), "0.008846748264270335");
-        assert_eq!(scaled_decimal("9712345", -8), "0.09712345");
-        assert_eq!(scaled_decimal("100000000", -8), "1");
-        assert_eq!(scaled_decimal("42", 3), "42000");
-        assert_eq!(scaled_decimal("0", -8), "0");
-        assert_eq!(scaled_decimal("-150", -2), "-1.5");
+        assert_eq!(
+            scaled_decimal("8846748264270335", -18).unwrap(),
+            "0.008846748264270335"
+        );
+        assert_eq!(scaled_decimal("9712345", -8).unwrap(), "0.09712345");
+        assert_eq!(scaled_decimal("100000000", -8).unwrap(), "1");
+        assert_eq!(scaled_decimal("42", 3).unwrap(), "42000");
+        assert_eq!(scaled_decimal("0", -8).unwrap(), "0");
+        assert_eq!(scaled_decimal("-150", -2).unwrap(), "-1.5");
+    }
+
+    /// Regression (F-2): a hostile exponent must error, not allocate a
+    /// string of `expo` zeroes. Before the fix this returned a
+    /// 1-billion-character string (or panicked on repeat overflow).
+    #[test]
+    fn f2_scaled_decimal_rejects_absurd_exponent() {
+        assert!(scaled_decimal("1", 1_000_000_000).is_err());
+        assert!(scaled_decimal("1", -1_000_000_000).is_err());
+        assert!(scaled_decimal("42", MAX_EXPO_MAGNITUDE + 1).is_err());
+        assert!(scaled_decimal("42", -MAX_EXPO_MAGNITUDE - 1).is_err());
+        // The boundary itself still renders, exactly.
+        let at_bound = scaled_decimal("42", MAX_EXPO_MAGNITUDE).unwrap();
+        assert_eq!(at_bound.len(), 2 + MAX_EXPO_MAGNITUDE as usize);
+        assert!(at_bound.starts_with("42"));
     }
 
     #[test]
@@ -396,5 +463,40 @@ mod tests {
             Some(1_798_111_799)
         );
         assert_eq!(rfc3339_to_unix("not a date"), None);
+    }
+
+    /// Regression (F-3): out-of-range calendar/clock fields must be
+    /// rejected, not silently converted into a wrong unix time. Before
+    /// the fix every one of these produced `Some(..)`.
+    #[test]
+    fn f3_rfc3339_rejects_out_of_range_fields() {
+        for bad in [
+            "2026-13-01T00:00:00Z",      // month 13
+            "2026-00-01T00:00:00Z",      // month 0
+            "2026-02-30T00:00:00Z",      // Feb 30
+            "2026-02-29T00:00:00Z",      // Feb 29 in a non-leap year
+            "2026-04-31T00:00:00Z",      // Apr 31
+            "2026-01-00T00:00:00Z",      // day 0
+            "2026-01-32T00:00:00Z",      // day 32
+            "2026-01-01T24:00:00Z",      // hour 24
+            "2026-01-01T99:00:00Z",      // hour 99
+            "2026-01-01T00:60:00Z",      // minute 60
+            "2026-01-01T00:00:60Z",      // second 60 (leap second: rejected)
+            "2026-01-01T00:00:99Z",      // second 99
+            "2026-01-01T00:00:00+24:00", // offset hour 24
+            "2026-01-01T00:00:00+01:60", // offset minute 60
+            "2026-01-01T00:00:00-05:99", // offset minute 99
+        ] {
+            assert_eq!(rfc3339_to_unix(bad), None, "must reject {bad}");
+        }
+        // Leap day in a leap year, and the largest legal offset, still parse.
+        assert_eq!(
+            rfc3339_to_unix("2028-02-29T00:00:00Z"),
+            Some(1_835_395_200)
+        );
+        assert_eq!(
+            rfc3339_to_unix("2026-12-24T11:29:59+23:59"),
+            rfc3339_to_unix("2026-12-23T11:30:59Z")
+        );
     }
 }

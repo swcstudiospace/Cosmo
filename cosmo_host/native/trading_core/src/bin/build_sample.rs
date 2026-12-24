@@ -20,7 +20,10 @@ use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
-use trading_core::archive::{build_archive, verify_archive, Manifest};
+use trading_core::archive::{
+    build_archive_with_completeness, verify_archive, Manifest, SourceCompleteness,
+};
+use trading_core::event::EventKind;
 use trading_core::source::{CmcAdapter, DiaAdapter, PythHermesAdapter, SourceAdapter, SqdPortalAdapter, PYTH_FEEDS};
 
 const SQD_BASE: &str = "https://portal.sqd.dev/datasets/plume-mainnet";
@@ -133,9 +136,20 @@ fn fetch(dir: &Path) -> Result<(), String> {
         std::thread::sleep(std::time::Duration::from_millis(500));
     }
     std::fs::write(&sqd_path, &sqd_file).map_err(|e| format!("write sqd: {e}"))?;
+    // Completeness record (F-6): the build step attests from these
+    // numbers, so fetch records the full outcome — chunks expected vs
+    // landed and every failed attempt, not just the successes.
+    let chunks_total = (to_block - from_block) / 100 + 1;
     meta.insert(
         "sqd".to_string(),
-        json!({"from_block": from_block, "to_block": to_block, "chunks_ok": chunks_ok, "attempts": attempts}),
+        json!({
+            "from_block": from_block,
+            "to_block": to_block,
+            "chunks_ok": chunks_ok,
+            "chunks_total": chunks_total,
+            "attempts": attempts,
+            "failed_attempts": attempts - chunks_ok,
+        }),
     );
 
     // --- DIA PLUME quotation.
@@ -190,48 +204,213 @@ fn build(dir: &Path, out: &Path) -> Result<(), String> {
     let mut events = Vec::new();
     let mut notes: Vec<String> = Vec::new();
     let mut counts: Vec<(String, usize)> = Vec::new();
+    // Per-source completeness attestation (F-6), built alongside the
+    // events: every source gets an entry — including sources whose
+    // payload is missing or unparseable — and any incompleteness keeps
+    // the archive unverified in the manifest.
+    let mut completeness: Vec<SourceCompleteness> = Vec::new();
 
-    if let Some(raw) = read_opt(&dir.join("sqd_stream.jsonl")) {
-        match SqdPortalAdapter.parse(&raw, ingest_ts) {
+    // --- SQD: completeness is measured in blocks and chunks. Expected
+    // blocks come from the fetch record in meta.json; a chunk that
+    // never landed (sqd_incomplete_at), a chunk shortfall, or a block
+    // shortfall each make the source incomplete.
+    let sqd_meta = meta.get("sqd");
+    let sqd_expected_blocks = match (
+        sqd_meta.and_then(|m| m.get("from_block")).and_then(Value::as_u64),
+        sqd_meta.and_then(|m| m.get("to_block")).and_then(Value::as_u64),
+    ) {
+        (Some(from), Some(to)) if to >= from => Some((to - from + 1) as usize),
+        _ => None,
+    };
+    match read_opt(&dir.join("sqd_stream.jsonl")) {
+        Some(raw) => match SqdPortalAdapter.parse(&raw, ingest_ts) {
             Ok(evs) => {
                 counts.push(("sqd_portal".into(), evs.len()));
+                let blocks_received = evs
+                    .iter()
+                    .filter(|e| e.kind == EventKind::ChainBlock)
+                    .count();
+                let chunks_ok = sqd_meta
+                    .and_then(|m| m.get("chunks_ok"))
+                    .and_then(Value::as_u64);
+                let chunks_total = sqd_meta
+                    .and_then(|m| m.get("chunks_total"))
+                    .and_then(Value::as_u64)
+                    .or_else(|| sqd_expected_blocks.map(|n| ((n - 1) / 100 + 1) as u64));
+                let attempts = sqd_meta
+                    .and_then(|m| m.get("attempts"))
+                    .and_then(Value::as_u64);
+                let stopped_early = meta.get("sqd_incomplete_at").is_some();
+                let complete = !stopped_early
+                    && chunks_ok.is_some()
+                    && chunks_ok == chunks_total
+                    && sqd_expected_blocks == Some(blocks_received);
+                completeness.push(SourceCompleteness {
+                    source: "sqd_portal".into(),
+                    expected: sqd_expected_blocks,
+                    received: blocks_received,
+                    complete,
+                    detail: format!(
+                        "blocks {blocks_received}/{}; chunks {}/{}; attempts {}; stopped_early={stopped_early}",
+                        sqd_expected_blocks.map(|n| n.to_string()).unwrap_or_else(|| "?".into()),
+                        chunks_ok.map(|n| n.to_string()).unwrap_or_else(|| "?".into()),
+                        chunks_total.map(|n| n.to_string()).unwrap_or_else(|| "?".into()),
+                        attempts.map(|n| n.to_string()).unwrap_or_else(|| "?".into()),
+                    ),
+                });
                 events.extend(evs);
             }
-            Err(e) => notes.push(format!("sqd_portal: {e}")),
-        }
-    }
-    if let Some(raw) = read_opt(&dir.join("dia_plume.json")) {
-        match DiaAdapter.parse(&raw, ingest_ts) {
-            Ok(evs) => {
-                counts.push(("dia".into(), evs.len()));
-                events.extend(evs);
+            Err(e) => {
+                notes.push(format!("sqd_portal: {e}"));
+                completeness.push(SourceCompleteness {
+                    source: "sqd_portal".into(),
+                    expected: sqd_expected_blocks,
+                    received: 0,
+                    complete: false,
+                    detail: format!("payload unparseable: {e}"),
+                });
             }
-            Err(e) => notes.push(format!("dia: {e}")),
+        },
+        None => {
+            notes.push("sqd_portal: no payload file".into());
+            completeness.push(SourceCompleteness {
+                source: "sqd_portal".into(),
+                expected: sqd_expected_blocks,
+                received: 0,
+                complete: false,
+                detail: "payload file missing".into(),
+            });
         }
     }
+
+    // --- Single-quotation sources (DIA, CMC): expected exactly 1 event;
+    // complete only on an HTTP 200 fetch record plus a clean parse.
+    let single = |name: &str,
+                  file: &str,
+                  meta_key: &str,
+                  parse: &dyn Fn(&str) -> Result<Vec<trading_core::event::MarketEvent>, String>,
+                  events: &mut Vec<trading_core::event::MarketEvent>,
+                  counts: &mut Vec<(String, usize)>,
+                  notes: &mut Vec<String>,
+                  completeness: &mut Vec<SourceCompleteness>| {
+        let http = meta
+            .get(meta_key)
+            .and_then(|m| m.get("http"))
+            .and_then(Value::as_u64);
+        match read_opt(&dir.join(file)) {
+            Some(raw) => match parse(&raw) {
+                Ok(evs) => {
+                    counts.push((name.into(), evs.len()));
+                    let received = evs.len();
+                    completeness.push(SourceCompleteness {
+                        source: name.into(),
+                        expected: Some(1),
+                        received,
+                        complete: http == Some(200) && received == 1,
+                        detail: format!(
+                            "http {}; events {received}/1",
+                            http.map(|n| n.to_string()).unwrap_or_else(|| "?".into())
+                        ),
+                    });
+                    events.extend(evs);
+                }
+                Err(e) => {
+                    notes.push(format!("{name}: {e}"));
+                    completeness.push(SourceCompleteness {
+                        source: name.into(),
+                        expected: Some(1),
+                        received: 0,
+                        complete: false,
+                        detail: format!("payload unparseable: {e}"),
+                    });
+                }
+            },
+            None => {
+                notes.push(format!("{name}: no payload file"));
+                completeness.push(SourceCompleteness {
+                    source: name.into(),
+                    expected: Some(1),
+                    received: 0,
+                    complete: false,
+                    detail: "payload file missing".into(),
+                });
+            }
+        }
+    };
+    single(
+        "dia",
+        "dia_plume.json",
+        "dia",
+        &|raw| DiaAdapter.parse(raw, ingest_ts),
+        &mut events,
+        &mut counts,
+        &mut notes,
+        &mut completeness,
+    );
+
+    // --- Pyth: expected one tick per feed in the requested universe.
+    let pyth_http = meta
+        .get("pyth")
+        .and_then(|m| m.get("latest_http"))
+        .and_then(Value::as_u64);
     match read_opt(&dir.join("pyth_latest.json")) {
         Some(raw) => match PythHermesAdapter.parse(&raw, ingest_ts) {
             Ok(evs) => {
                 counts.push(("pyth_hermes".into(), evs.len()));
+                let received = evs.len();
+                completeness.push(SourceCompleteness {
+                    source: "pyth_hermes".into(),
+                    expected: Some(PYTH_FEEDS.len()),
+                    received,
+                    complete: pyth_http == Some(200) && received == PYTH_FEEDS.len(),
+                    detail: format!(
+                        "http {}; feeds {received}/{}",
+                        pyth_http.map(|n| n.to_string()).unwrap_or_else(|| "?".into()),
+                        PYTH_FEEDS.len()
+                    ),
+                });
                 events.extend(evs);
             }
-            Err(e) => notes.push(format!(
-                "pyth_hermes: live payload not parseable ({e}); 0 events from this source"
-            )),
+            Err(e) => {
+                notes.push(format!(
+                    "pyth_hermes: live payload not parseable ({e}); 0 events from this source"
+                ));
+                completeness.push(SourceCompleteness {
+                    source: "pyth_hermes".into(),
+                    expected: Some(PYTH_FEEDS.len()),
+                    received: 0,
+                    complete: false,
+                    detail: format!(
+                        "http {}; payload unparseable: {e}",
+                        pyth_http.map(|n| n.to_string()).unwrap_or_else(|| "?".into())
+                    ),
+                });
+            }
         },
-        None => notes.push("pyth_hermes: no payload file".into()),
-    }
-    if let Some(raw) = read_opt(&dir.join("cmc_plume.json")) {
-        match CmcAdapter.parse(&raw, ingest_ts) {
-            Ok(evs) => {
-                counts.push(("coinmarketcap".into(), evs.len()));
-                events.extend(evs);
-            }
-            Err(e) => notes.push(format!("coinmarketcap: {e}")),
+        None => {
+            notes.push("pyth_hermes: no payload file".into());
+            completeness.push(SourceCompleteness {
+                source: "pyth_hermes".into(),
+                expected: Some(PYTH_FEEDS.len()),
+                received: 0,
+                complete: false,
+                detail: "payload file missing".into(),
+            });
         }
     }
 
-    let (bytes, manifest) = build_archive(events);
+    single(
+        "coinmarketcap",
+        "cmc_plume.json",
+        "cmc",
+        &|raw| CmcAdapter.parse(raw, ingest_ts),
+        &mut events,
+        &mut counts,
+        &mut notes,
+        &mut completeness,
+    );
+
+    let (bytes, manifest) = build_archive_with_completeness(events, completeness);
     std::fs::create_dir_all(out).map_err(|e| format!("mkdir out: {e}"))?;
     std::fs::write(out.join("archive.jsonl"), &bytes).map_err(|e| format!("write archive: {e}"))?;
     std::fs::write(
@@ -243,12 +422,22 @@ fn build(dir: &Path, out: &Path) -> Result<(), String> {
     for (name, n) in &counts {
         println!("source {name}: {n} events");
     }
+    for c in &manifest.completeness {
+        println!(
+            "completeness {}: complete={} received={} expected={} ({})",
+            c.source,
+            c.complete,
+            c.received,
+            c.expected.map(|n| n.to_string()).unwrap_or_else(|| "?".into()),
+            c.detail
+        );
+    }
     for note in &notes {
         println!("note: {note}");
     }
     println!(
-        "archive: {} events, sha256 {}",
-        manifest.event_count, manifest.sha256
+        "archive: {} events, sha256 {}, verified {}",
+        manifest.event_count, manifest.sha256, manifest.verified
     );
     Ok(())
 }
@@ -262,9 +451,19 @@ fn verify(out: &Path) -> Result<(), String> {
         serde_json::from_str(&manifest_raw).map_err(|e| format!("manifest: {e}"))?;
     verify_archive(&bytes, &manifest)?;
     println!(
-        "verify OK: {} events, sha256 {}",
-        manifest.event_count, manifest.sha256
+        "verify OK: {} events, sha256 {}, verified {}",
+        manifest.event_count, manifest.sha256, manifest.verified
     );
+    for c in &manifest.completeness {
+        println!(
+            "completeness {}: complete={} received={} expected={} ({})",
+            c.source,
+            c.complete,
+            c.received,
+            c.expected.map(|n| n.to_string()).unwrap_or_else(|| "?".into()),
+            c.detail
+        );
+    }
     Ok(())
 }
 
