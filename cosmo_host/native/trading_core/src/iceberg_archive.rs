@@ -146,8 +146,28 @@ fn secret_variants(secret: &str) -> Vec<String> {
             variants.push(json[1..json.len() - 1].to_string());
         }
     }
+    // Rust `Debug` escaping (e.g. a credential echoed in a Debug dump):
+    // the quoted interior of `format!("{secret:?}")`.
+    let dbg = format!("{secret:?}");
+    if dbg.len() >= 2 {
+        variants.push(dbg[1..dbg.len() - 1].to_string());
+    }
+    // Debug-style `\u{..}` escaping of every non-alphanumeric char, as
+    // in a URL/userinfo Debug dump (`s3cr3t\u{2b}key\u{2f}\u{3d}`).
+    let mut rust_escaped = String::with_capacity(secret.len());
+    for c in secret.chars() {
+        if c.is_ascii_alphanumeric() {
+            rust_escaped.push(c);
+        } else {
+            rust_escaped.push_str(&format!("\\u{{{:x}}}", c as u32));
+        }
+    }
+    variants.push(rust_escaped);
     variants.retain(|v| !v.is_empty());
-    variants.sort();
+    // Longest-first: a short/raw or JSON-escaped variant that is a
+    // substring of a longer percent-/Debug-escaped variant must not
+    // be replaced first, leaving a mangled partial secret behind.
+    variants.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
     variants.dedup();
     variants
 }
@@ -214,6 +234,56 @@ fn validate_endpoint(name: &str, value: &str) -> Result<(), String> {
              or a loopback/tailnet endpoint"
         ))
     }
+}
+
+/// Validate the warehouse location (F-5): only `s3://bucket[/prefix]`
+/// is accepted — the configured S3 endpoint serves it. `file://`,
+/// `http(s)://`, relative, or userinfo/query/fragment/traversal forms
+/// would redirect reads outside the intended bucket/path via a
+/// misconfiguration, so they are rejected here rather than passed
+/// unchecked into the catalog properties.
+fn validate_warehouse(value: &str) -> Result<(), String> {
+    let bad = || {
+        "ICEBERG_WAREHOUSE must be an s3://bucket[/prefix] location".to_string()
+    };
+    if value.is_empty()
+        || value.contains('\\')
+        || value.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return Err(bad());
+    }
+    let url = url::Url::parse(value).map_err(|_| bad())?;
+    if url.scheme() != "s3" {
+        return Err(format!(
+            "ICEBERG_WAREHOUSE must use the s3:// scheme, not {:?} \
+             (a file/http(s) warehouse would redirect reads outside \
+             the configured bucket)",
+            url.scheme()
+        ));
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("ICEBERG_WAREHOUSE must not contain userinfo credentials".to_string());
+    }
+    if url.query().is_some() || url.fragment().is_some() {
+        return Err(bad());
+    }
+    let Some(host) = url.host_str() else {
+        return Err(bad());
+    };
+    if host.is_empty() || host == "." || host == ".." {
+        return Err(bad());
+    }
+    // Check the raw value too: the URL parser may normalise dot
+    // segments away, but the original string is what catalog props carry.
+    if value.split('/').any(|s| s == ".." || s == ".") {
+        return Err("ICEBERG_WAREHOUSE must not contain . or .. path segments".to_string());
+    }
+    if let Some(segments) = url.path_segments() {
+        if segments.clone().any(|s| s == ".." || s == ".") {
+            return Err("ICEBERG_WAREHOUSE must not contain . or .. path segments".to_string());
+        }
+    }
+    Ok(())
 }
 
 fn parse_max_events(raw: &str) -> Result<usize, String> {
@@ -344,6 +414,7 @@ impl IcebergReplayConfig {
         }
         validate_endpoint("ICEBERG_REST_URI", &self.rest_uri)?;
         validate_endpoint("ICEBERG_S3_ENDPOINT", &self.s3_endpoint)?;
+        validate_warehouse(&self.warehouse)?;
         Ok(())
     }
 
@@ -519,7 +590,11 @@ async fn load_events_at_snapshot_async(
                     events_from_batch_inner(&batch, remaining, Some(&cancel))
                 })
                 .await
-                .map_err(|e| err(config, format!("batch decode task failed: {e}")))??;
+                .map_err(|e| err(config, format!("batch decode task failed: {e}")))?
+                // F-3: the inner decode error is warehouse-derived
+                // (e.g. parse_payload serde text echoing payload_json);
+                // redact it like every other load error.
+                .map_err(|m| err(config, m))?;
                 events.extend(batch_events);
                 check_event_cap(events.len(), config.max_events)?;
             }
@@ -628,7 +703,18 @@ fn events_from_batch_inner(
     // Signed Arrow values must be validated before the u32 cast: a
     // negative would silently wrap to a huge u32 and corrupt the bytes.
     fn checked_u32(v: i64, row: usize, name: &str) -> Result<u32, String> {
-        u32::try_from(v).map_err(|_| format!("row {row}: column {name}={v} is negative"))
+        // F-8: distinguish negative from overflow instead of always
+        // reporting "is negative" for values > u32::MAX.
+        if v < 0 {
+            Err(format!("row {row}: column {name}={v} is negative"))
+        } else if v > i64::from(u32::MAX) {
+            Err(format!(
+                "row {row}: column {name}={v} exceeds u32::MAX ({})",
+                u32::MAX
+            ))
+        } else {
+            Ok(v as u32)
+        }
     }
     let mut out = Vec::with_capacity(batch.num_rows());
     for row in 0..batch.num_rows() {
@@ -737,8 +823,15 @@ fn string_values<'a>(batch: &'a RecordBatch, name: &str) -> Result<Vec<Option<&'
                     if d.is_null(i) {
                         out.push(None);
                     } else {
-                        let k = d.keys().value(i) as usize;
-                        out.push(vals.get(k).copied().flatten());
+                        // F-6: mirror the Int64 checked conversion; a
+                        // negative key must not wrap to a huge index.
+                        let k = d.keys().value(i);
+                        if k < 0 {
+                            return Err(format!(
+                                "column {name}: dictionary key {k} is negative"
+                            ));
+                        }
+                        out.push(vals.get(k as usize).copied().flatten());
                     }
                 }
                 Ok(out)
@@ -800,7 +893,15 @@ fn int_values_from_array(arr: &dyn Array, name: &str) -> Result<Vec<Option<i64>>
                     if d.is_null(i) {
                         out.push(None);
                     } else {
-                        out.push(v.get(d.keys().value(i) as usize).copied().flatten());
+                        // F-6: mirror the Int64 checked conversion; a
+                        // negative key must not wrap to a huge index.
+                        let k = d.keys().value(i);
+                        if k < 0 {
+                            return Err(format!(
+                                "column {name}: dictionary key {k} is negative"
+                            ));
+                        }
+                        out.push(v.get(k as usize).copied().flatten());
                     }
                 }
                 Ok(out)
@@ -936,6 +1037,14 @@ fn parse_payload<T: serde::de::DeserializeOwned>(payload: &str, kind: &str) -> R
 /// precision the event schema cannot represent — that is an error, not
 /// a rounding opportunity.
 fn micros_to_seconds(micros: i64, field: &str) -> Result<i64, String> {
+    // F-7: event timestamps are unix seconds >= 0 (as snapshot_id);
+    // a negative whole-second value must not be emitted.
+    if micros < 0 {
+        return Err(format!(
+            "{field}: timestamp {micros}µs is negative; \
+             event timestamps are unix seconds >= 0"
+        ));
+    }
     if micros % 1_000_000 != 0 {
         return Err(format!(
             "{field}: timestamp {micros}µs is not a whole second; \
@@ -1340,5 +1449,66 @@ mod tests {
         // Cooperative decode cancellation (F-6).
         let flag = AtomicBool::new(true);
         assert!(events_from_batch_inner(&sample_batch(), usize::MAX, Some(&flag)).is_err());
+    }
+
+    #[test]
+    fn round1_regressions() {
+        // F-4: Rust-Debug \u{..} escaped secret variants are redacted.
+        let cfg = test_config(300);
+        let scrubbed = redact_secrets(&cfg, r"leaked s3cr3t\u{2b}key\u{2f}\u{3d}".to_string());
+        assert!(!scrubbed.contains("s3cr3t"), "{scrubbed}");
+        // F-5: warehouse must be s3://bucket[/prefix] only.
+        for ok in ["s3://warehouse/", "s3://warehouse", "s3://my-bucket/a/b"] {
+            assert!(validate_warehouse(ok).is_ok(), "expected ok: {ok}");
+        }
+        for bad in [
+            "file:///tmp/x",
+            "http://bucket/",
+            "https://bucket/",
+            "/local/path",
+            "s3://",
+            "s3://bucket/../etc",
+            "s3://user:pass@bucket/",
+            "s3://bucket/path?q=1",
+            "",
+        ] {
+            assert!(validate_warehouse(bad).is_err(), "expected err: {bad}");
+        }
+        assert!(test_config(300).validate().is_ok());
+        // F-6: negative Int32 dictionary keys are an explicit error in
+        // both string and int dictionary columns.
+        let neg_str = one_row(|c| {
+            c[1] = StdArc::new(DictionaryArray::<Int32Type>::new(
+                Int32Array::from(vec![-1]),
+                StdArc::new(StringArray::from(vec!["e1"])),
+            ));
+        });
+        let e = events_from_batch(&neg_str).unwrap_err();
+        assert!(e.contains("dictionary key -1 is negative"), "{e}");
+        let neg_int = one_row(|c| {
+            c[8] = StdArc::new(DictionaryArray::<Int32Type>::new(
+                Int32Array::from(vec![-1]),
+                StdArc::new(Int32Array::from(vec![10_000])),
+            ));
+        });
+        let e = events_from_batch(&neg_int).unwrap_err();
+        assert!(e.contains("dictionary key -1 is negative"), "{e}");
+        // F-7: negative whole-second timestamps are rejected.
+        assert!(micros_to_seconds(-1_000_000, "event_ts").is_err());
+        let neg_ts = one_row(|c| {
+            c[6] = StdArc::new(TimestampMicrosecondArray::from(vec![-2_000_000]));
+        });
+        assert!(events_from_batch(&neg_ts).is_err());
+        let neg_ts2 = one_row(|c| {
+            c[7] = StdArc::new(TimestampSecondArray::from(vec![-2]));
+        });
+        assert!(events_from_batch(&neg_ts2).is_err());
+        // F-8: overflow is distinguished from negative.
+        let over = one_row(|c| {
+            c[0] = StdArc::new(Int64Array::from(vec![i64::from(u32::MAX) + 1]));
+        });
+        let e = events_from_batch(&over).unwrap_err();
+        assert!(e.contains("exceeds u32::MAX"), "{e}");
+        assert!(!e.contains("is negative"), "{e}");
     }
 }
