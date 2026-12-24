@@ -158,6 +158,7 @@ defmodule CosmoHost.SkillsTest do
     assert {:error, msg} = Skills.read("prime")
     assert msg =~ "ambiguous"
     assert {:ok, xml} = Skills.assembled_prompt()
+    assert String.starts_with?(xml, String.trim_trailing(CosmoHost.Soul.text()))
     assert xml =~ "<core_directives" and xml =~ "<agent id="
     refute String.starts_with?(xml, "<content>")
     refute xml |> String.trim_trailing() |> String.ends_with?("</content>")
@@ -437,10 +438,19 @@ defmodule CosmoHost.SkillsTest do
   end
 
   test "quantum-rainforest skills serve read-only and are not recorded as invocations" do
-    # Bot-gated: read/1 and read/2 (no bot id) refuse; the seat bot succeeds.
+    # Bot-gated on the host-configured seat principal only: a
+    # caller-claimed "bot-00-prime" argument never admits, and a
+    # nil correlation never crashes (F-1/F-2).
+    Application.delete_env(:cosmo_host, :seat_bot_id)
     assert {:error, gated} = Skills.read("quantum-rainforest/qr-foundations")
     assert gated =~ "gated"
     assert {:error, _} = Skills.read("quantum-rainforest/qr-foundations", "corr")
+    assert {:error, _} = Skills.read("quantum-rainforest/qr-foundations", "", "bot-00-prime")
+    assert {:error, _} = Skills.read("quantum-rainforest/qr-foundations", nil, "bot-00-prime")
+    assert {:ok, _} = Skills.read("core/rust", nil, "bot-00-prime")
+
+    Application.put_env(:cosmo_host, :seat_bot_id, "bot-00-prime")
+    on_exit(fn -> Application.delete_env(:cosmo_host, :seat_bot_id) end)
 
     for id <- [
           "quantum-rainforest/qr-level-01-seeds-quantum-genesis",

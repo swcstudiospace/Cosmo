@@ -23,6 +23,11 @@ end
 config :cosmo_host, CosmoHostWeb.Endpoint,
   http: [port: String.to_integer(System.get_env("PORT", "4000"))]
 
+# Host-side seat principal for bot-gated skill packs: set only by the
+# operator at boot (never from request/tool arguments). Unset(nil)
+# fail-closes every gated pack in CosmoHost.Skills.read/3.
+config :cosmo_host, :seat_bot_id, System.get_env("COSMO_SEAT_BOT_ID")
+
 if config_env() == :dev do
   # Reload browser tabs when matching files change.
   config :cosmo_host, CosmoHostWeb.Endpoint,

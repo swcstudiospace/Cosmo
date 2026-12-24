@@ -399,7 +399,11 @@ defmodule CosmoHost.KeptTools do
     id = args["id"]
 
     if is_binary(id) and String.trim(id) != "" do
-      case CosmoHost.Skills.read(id, args["correlation"] || "") do
+      # Never forward a caller-supplied "bot" argument: gated-pack
+      # identity is the host-configured seat principal only.
+      correlation = if is_binary(args["correlation"]), do: args["correlation"], else: ""
+
+      case CosmoHost.Skills.read(id, correlation) do
         {:ok, %{"entry" => entry, "content" => content}} ->
           {:ok,
            %{

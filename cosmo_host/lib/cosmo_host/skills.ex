@@ -64,8 +64,12 @@ defmodule CosmoHost.Skills do
   # quantum-rainforest is deliberately NOT invocable (counting
   # speculative modules as skill invocations would pollute efficacy
   # telemetry), and it is bot-gated: read/3 refuses it unless the
-  # caller presents the seat bot id, so the speculative ETD figures
-  # are not served to any authenticated caller via read/1 or read/2.
+  # host's configured seat principal (`:seat_bot_id` app env, set
+  # host-side at boot from `COSMO_SEAT_BOT_ID` in config/runtime.exs)
+  # is allowed. The per-call bot argument is never trusted — any
+  # caller could claim "bot-00-prime" — so it is accepted only for
+  # arity compatibility and ignored; gate identity comes solely from
+  # host configuration, never from tool/request arguments.
   @invocable_packs ["core", "redteam", "prime-agent", "commands"]
   @bot_gated_packs %{"quantum-rainforest" => ["bot-00-prime"]}
 
@@ -117,9 +121,12 @@ defmodule CosmoHost.Skills do
   (§2) has real load data instead of a function nobody called.
   The recording is telemetry — it never fails the load.
   """
-  def read(name, correlation \\ "", bot \\ nil)
+  def read(name, correlation \\ "", _bot \\ nil)
 
-  def read(name, correlation, bot) when is_binary(correlation) or is_nil(bot) do
+  def read(name, correlation, _bot) do
+    # Telemetry-only argument: a non-binary/nil correlation (accepted
+    # by the pre-gate read/2) must neither crash nor fail the load.
+    correlation = if is_binary(correlation), do: correlation, else: ""
     case list() do
       {:ok, entries} ->
         case find_entry(entries, name) do
@@ -148,9 +155,9 @@ defmodule CosmoHost.Skills do
           entry ->
             path = Path.join(root(), entry["path"])
 
-            if gated?(entry, bot) do
+            if gated?(entry) do
               {:error,
-               "carried skill #{inspect(name)} is gated to bot(s) #{inspect(@bot_gated_packs[entry["pack"]])}; present the bot id via read/3"}
+               "carried skill #{inspect(name)} is gated to the host-configured seat principal #{inspect(@bot_gated_packs[entry["pack"]])}"}
             else
 
             if String.starts_with?(path, root()) and File.regular?(path) do
@@ -173,10 +180,12 @@ defmodule CosmoHost.Skills do
     end
   end
 
-  defp gated?(%{"pack" => pack}, bot) do
+  # Gate identity is the host-configured seat principal (app env set
+  # host-side at boot), never a caller-supplied argument.
+  defp gated?(%{"pack" => pack}) do
     case @bot_gated_packs[pack] do
       nil -> false
-      allowed -> bot not in allowed
+      allowed -> Application.get_env(:cosmo_host, :seat_bot_id) not in allowed
     end
   end
 
@@ -392,15 +401,18 @@ defmodule CosmoHost.Skills do
   end
 
   @doc """
-  The assembled seat prompt: core directives prepended to the
-  bot-00-prime seat prompt, extracted from their SKILL.json
-  wrappers. Supersedes the retired prompts-assembled/OMEGA_PRIME.xml
-  file assembly; no .xml prompt source is read.
+  The assembled system prompt served by the host: `SOUL.md` text
+  (`CosmoHost.Soul.text/0`, the compiled-in live system prompt)
+  followed by core directives prepended to the bot-00-prime seat
+  prompt, extracted from their SKILL.json wrappers. Supersedes the
+  retired prompts-assembled/OMEGA_PRIME.xml file assembly; no .xml
+  prompt source is read.
   """
   def assembled_prompt do
     with {:ok, directives} <- prompt_xml("prompts/core-directives"),
          {:ok, seat} <- prompt_xml("prompts/bot-00-prime") do
-      {:ok, String.trim_trailing(directives) <> "\n" <> String.trim_leading(seat)}
+      soul = CosmoHost.Soul.text() |> String.trim_trailing()
+      {:ok, soul <> "\n" <> String.trim_trailing(directives) <> "\n" <> String.trim_leading(seat)}
     end
   end
 
