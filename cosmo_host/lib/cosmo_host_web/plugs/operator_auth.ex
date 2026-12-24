@@ -13,7 +13,7 @@ defmodule CosmoHostWeb.Plugs.OperatorAuth do
       password (any username); success records the token's fingerprint in
       the session, and the LiveView `on_mount` hook (`:require_operator`)
       admits only a session whose fingerprint matches the current token, so
-      rotating the token ends console sessions.
+      rotating the token (or `secret_key_base`) ends console sessions.
   """
 
   import Plug.Conn
