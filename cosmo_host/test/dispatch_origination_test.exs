@@ -151,10 +151,26 @@ defmodule CosmoHost.DispatchOriginationTest do
     assert Agent.get(rows, & &1) == ["dup"]
   end
 
+  # Literal expectations (not a re-implementation of lock_nodes/1), plus a
+  # source check that originate_with_lock/2 actually feeds Node.list()
+  # through it on every attempt — the multi-node span cannot be exercised
+  # with a real distributed peer in this single-node suite.
   test "the origination lock spans every connected node, not only this one" do
+    assert Dispatch.lock_nodes([]) == [node()]
     assert Dispatch.lock_nodes([:peer@host]) == [node(), :peer@host]
     assert Dispatch.lock_nodes([node(), :peer@host]) == [node(), :peer@host]
-    assert Dispatch.lock_nodes(Node.list()) == Enum.uniq([node() | Node.list()])
+    assert Dispatch.lock_nodes([:peer@host, :peer@host]) == [node(), :peer@host]
+
+    source = File.read!(Path.expand("../lib/cosmo_host/dispatch.ex", __DIR__))
+    assert source =~ "lock_nodes(Node.list())"
+  end
+
+  test "a nested origination in the same process is refused, not deadlocked" do
+    Process.put({Dispatch, :originating}, true)
+    on_exit(fn -> Process.delete({Dispatch, :originating}) end)
+
+    assert {:error, "dispatch: nested origination" <> _} =
+             Dispatch.originate("haiku", "nested", "nested-key")
   end
 
   # Hold the global lock longer than OTP's default 5s acquisition timeout:
