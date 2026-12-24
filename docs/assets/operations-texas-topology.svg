@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1060" viewBox="0 0 1600 1060" role="img">
+<defs>
+<linearGradient id="edge" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2dd4bf"/><stop offset="1" stop-color="#8b5cf6"/></linearGradient>
+<radialGradient id="ground" cx="0.28" cy="0.4" r="1.0"><stop offset="0" stop-color="#161d27"/><stop offset="1" stop-color="#0b0e13"/></radialGradient>
+<pattern id="dots" width="36" height="36" patternUnits="userSpaceOnUse"><circle cx="3" cy="3" r="2.2" fill="#ffffff" opacity="0.05"/></pattern>
+<marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#9aa4b2"/></marker>
+<marker id="arrT" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#2dd4bf"/></marker>
+<marker id="arrV" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#8b5cf6"/></marker>
+</defs>
+<rect width="1600" height="1060" rx="28" fill="url(#ground)"/>
+<rect width="1600" height="1060" rx="28" fill="url(#dots)"/>
+<rect x="1" y="1" width="1598" height="1058" rx="27" fill="none" stroke="#ffffff" stroke-opacity="0.08" stroke-width="2"/>
+<g transform="translate(46,34) scale(0.34)" fill="none" stroke="url(#edge)" stroke-width="20" stroke-linecap="round" stroke-linejoin="round"><path d="M136 8 L247 72 L247 200 L136 264 L25 200 L25 72 Z"/></g>
+<g transform="translate(46,34) scale(0.34)"><circle cx="136" cy="136" r="26" fill="url(#edge)"/></g>
+<text x="150" y="84" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="40" font-weight="800" fill="#f0f3f6" text-anchor="start">Operations — Texas Production Topology</text>
+<text x="150" y="122" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="21" font-weight="400" fill="#9aa4b2" text-anchor="start">Production serves from the main checkout · no systemd unit — a nohup mix phx.server process · never pull under a live BEAM</text>
+<rect x="150" y="140" width="150" height="6" rx="3" fill="url(#edge)"/>
+<rect x="60" y="185" width="1020" height="640" rx="18" fill="none" stroke="#ffffff" stroke-opacity="0.16" stroke-width="2" stroke-dasharray="7 6"/>
+<text x="78" y="215" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" font-weight="700" fill="#9aa4b2" text-anchor="start">TEXAS DEDICATED SERVER — the estate home (VPS = legacy / rollback only)</text>
+<rect x="90" y="240" width="440" height="120" rx="14" fill="#161d27" stroke="#2dd4bf" stroke-width="2.5"/>
+<text x="310.0" y="278" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="21" font-weight="700" fill="#f0f3f6" text-anchor="middle">Main checkout</text>
+<text x="310.0" y="304" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15" font-weight="400" fill="#9aa4b2" text-anchor="middle">/home/administrator/src/repos/Cosmo</text>
+<text x="310.0" y="330" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15" font-weight="400" fill="#9aa4b2" text-anchor="middle">one folder, named Cosmo</text>
+<rect x="90" y="395" width="440" height="132" rx="14" fill="#161d27" stroke="#8b5cf6" stroke-width="2.5"/>
+<text x="310.0" y="433" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="21" font-weight="700" fill="#f0f3f6" text-anchor="middle">Worktrees — .wt/&lt;name&gt;</text>
+<text x="310.0" y="459" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15" font-weight="400" fill="#9aa4b2" text-anchor="middle">all programme work happens here,</text>
+<text x="310.0" y="485" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15" font-weight="400" fill="#9aa4b2" text-anchor="middle">landed by PR to main</text>
+<text x="310.0" y="511" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15" font-weight="400" fill="#9aa4b2" text-anchor="middle">NEVER work in the main checkout</text>
+<rect x="600" y="240" width="440" height="130" rx="14" fill="#161d27" stroke="#2dd4bf" stroke-width="2.5"/>
+<text x="820.0" y="278" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="21" font-weight="700" fill="#f0f3f6" text-anchor="middle">cosmo_host/ — production</text>
+<text x="820.0" y="304" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15" font-weight="400" fill="#9aa4b2" text-anchor="middle">nohup mix phx.server (no supervision)</text>
+<text x="820.0" y="330" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15" font-weight="400" fill="#9aa4b2" text-anchor="middle">log: /tmp/cosmo-prod.log</text>
+<rect x="600" y="405" width="440" height="110" rx="14" fill="#161d27" stroke="url(#edge)" stroke-width="2.5"/>
+<text x="820.0" y="443" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="21" font-weight="700" fill="#f0f3f6" text-anchor="middle">Loopback :4000</text>
+<text x="820.0" y="469" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15" font-weight="400" fill="#9aa4b2" text-anchor="middle">GET /health → status ok · app cosmo_host</text>
+<text x="820.0" y="495" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15" font-weight="400" fill="#9aa4b2" text-anchor="middle">version 0.1.0 · native loaded</text>
+<rect x="90" y="560" width="440" height="110" rx="14" fill="#161d27" stroke="#9aa4b2" stroke-width="2.5"/>
+<text x="310.0" y="598" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" font-weight="700" fill="#f0f3f6" text-anchor="middle">Toolchain — /data/dev/env.sh</text>
+<text x="310.0" y="624" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15" font-weight="400" fill="#9aa4b2" text-anchor="middle">OTP 29 / Elixir 1.20.5</text>
+<text x="310.0" y="650" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15" font-weight="400" fill="#9aa4b2" text-anchor="middle">system OTP 27 fails at boot on xmerl</text>
+<rect x="600" y="560" width="440" height="110" rx="14" fill="#161d27" stroke="#2dd4bf" stroke-width="2.5"/>
+<text x="820.0" y="598" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" font-weight="700" fill="#f0f3f6" text-anchor="middle">Data plane (Texas)</text>
+<text x="820.0" y="624" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15" font-weight="400" fill="#9aa4b2" text-anchor="middle">Databend — ledger · JetStream — flow</text>
+<text x="820.0" y="650" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15" font-weight="400" fill="#9aa4b2" text-anchor="middle">secrets read from files, never logged</text>
+<line x1="530" y1="300" x2="592" y2="300" stroke="#2dd4bf" stroke-width="2.5" marker-end="url(#arrT)"/>
+<path d="M320 515 L320 545" fill="none" stroke="#9aa4b2" stroke-width="2.5" marker-end="url(#arr)"/>
+<line x1="820" y1="370" x2="820" y2="397" stroke="#9aa4b2" stroke-width="2.5" marker-end="url(#arr)"/>
+<rect x="1130" y="185" width="410" height="640" rx="18" fill="none" stroke="#ffffff" stroke-opacity="0.16" stroke-width="2" stroke-dasharray="7 6"/>
+<text x="1148" y="215" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" font-weight="700" fill="#9aa4b2" text-anchor="start">MUSE — this VM</text>
+<rect x="1155" y="240" width="360" height="120" rx="14" fill="#161d27" stroke="#8b5cf6" stroke-width="2.5"/>
+<text x="1335.0" y="278" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" font-weight="700" fill="#f0f3f6" text-anchor="middle">Cosmo connector helper</text>
+<text x="1335.0" y="304" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15" font-weight="400" fill="#9aa4b2" text-anchor="middle">cosmo-mcp-host.py over the</text>
+<text x="1335.0" y="330" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15" font-weight="400" fill="#9aa4b2" text-anchor="middle">estate SSH switch</text>
+<rect x="1155" y="395" width="360" height="150" rx="14" fill="#161d27" stroke="#2dd4bf" stroke-width="2.5"/>
+<text x="1335.0" y="433" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" font-weight="700" fill="#f0f3f6" text-anchor="middle">Connector token</text>
+<text x="1335.0" y="459" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="14.5" font-weight="400" fill="#9aa4b2" text-anchor="middle">~/.omega-host/connector-token</text>
+<text x="1335.0" y="485" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="14.5" font-weight="400" fill="#9aa4b2" text-anchor="middle">the name is intentionally kept —</text>
+<text x="1335.0" y="511" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="14.5" font-weight="400" fill="#9aa4b2" text-anchor="middle">an external file contract; the</text>
+<text x="1335.0" y="537" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="14.5" font-weight="400" fill="#9aa4b2" text-anchor="middle">value never leaves the server</text>
+<text x="1335" y="578" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15.5" font-weight="600" fill="#8b5cf6" text-anchor="middle">The host binds loopback only.</text>
+<text x="1335" y="616" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15.5" font-weight="400" fill="#9aa4b2" text-anchor="middle">Realm pre-flight before coding,</text>
+<text x="1335" y="644" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15.5" font-weight="400" fill="#9aa4b2" text-anchor="middle">every resumption: muse-ssh probe</text>
+<text x="1335" y="672" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15.5" font-weight="400" fill="#9aa4b2" text-anchor="middle">PASS + filed receipt — a PASS</text>
+<text x="1335" y="700" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15.5" font-weight="400" fill="#9aa4b2" text-anchor="middle">does not carry forward</text>
+<line x1="1122" y1="300" x2="1048" y2="300" stroke="#8b5cf6" stroke-width="2.5" marker-end="url(#arrV)"/>
+<rect x="60" y="855" width="1480" height="130" rx="18" fill="none" stroke="#ffffff" stroke-opacity="0.16" stroke-width="2" stroke-dasharray="7 6"/>
+<text x="78" y="885" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" font-weight="700" fill="#9aa4b2" text-anchor="start">UPDATE SEQUENCE — stop → update → relaunch → verify (never pull under a live BEAM)</text>
+<text x="85" y="905" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16.5" font-weight="400" fill="#f0f3f6" text-anchor="start">Stop: prove the production BEAM by cmdline + cwd (/home/administrator/src/repos/Cosmo/cosmo_host) before any signal · TERM first, KILL only on exact identity re-proof</text>
+<text x="85" y="940" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16.5" font-weight="400" fill="#f0f3f6" text-anchor="start">Update: git pull --ff-only (or the recorded rollback) · Relaunch: source /data/dev/env.sh, nohup mix phx.server · Verify: /health ok + native loaded + clean boot log</text>
+<text x="800.0" y="1032" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" fill="#9aa4b2" text-anchor="middle">Source: docs/operations.md · production arrangement in force at the 2026-12-24 rename</text>
+</svg>

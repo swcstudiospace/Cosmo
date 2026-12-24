@@ -13,9 +13,13 @@
 > written (2026-12-24). This page documents the specification and
 > the landing path — it does not describe a live feature.
 
-> Visual documentation planned: 21-level rainforest layer render;
-> nested XML-tagged JSON anatomy. Rendered assets are added by a
-> later wave, after the landing they depict.
+![Quantum Rainforest 21-level layer render — SPECIFICATION RENDER, not a live feature: 21 stacked levels from Level 01 (Seeds · Quantum Genesis) at the roots to Level 21 (Applied Scientific Programming) at the canopy, beside the specified bundle facts and the landing path](assets/quantum-rainforest-levels.png)
+
+*21-level rainforest layer render — a specification render of the design described above; it depicts the specification only and does not claim the bundle is live. SVG source: [assets/quantum-rainforest-levels.svg](assets/quantum-rainforest-levels.svg).*
+
+![Nested XML-tagged JSON anatomy: an exploded SKILL.json (schema_version, id, name, pack, description, body with XML-tagged sections, provenance) with the manifest, the serving path through skill_read, and the build discipline](assets/quantum-rainforest-skill-anatomy.png)
+
+*Nested XML-tagged JSON anatomy. SVG source: [assets/quantum-rainforest-skill-anatomy.svg](assets/quantum-rainforest-skill-anatomy.svg).*
 
 ## What Quantum Rainforest is
 

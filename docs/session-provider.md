@@ -7,8 +7,9 @@ session and streams the result back. It lives in this repo at
 by design — transparency is the reason it is here, readable next to
 the host it serves.
 
-> Visual documentation planned: seat/bridge sequence render.
-> Rendered assets are added by a later wave.
+![Session Provider seat/bridge sequence: the host originates a work order and receives its receipt immediately; the order waits in the queue (store-and-forward); a Muse seat claims it through the Session Provider component; events stream back with an optional HITL relay; the dispatch completes with a completion receipt](assets/session-provider-sequence.png)
+
+*Seat/bridge sequence render. SVG source: [assets/session-provider-sequence.svg](assets/session-provider-sequence.svg).*
 
 ## Read the component's own docs — this page summarises and links
 

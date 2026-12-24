@@ -8,9 +8,9 @@ a set of nodes whose phase state advances through a fixed kernel
 vocabulary, with every transition written to a ledger and a flow
 before it is considered to have happened.
 
-> Visual documentation planned: phase-graph render; video of
-> continuum state movement (state moves through phases, continuum
-> static). Rendered assets are added by a later wave.
+![Graph Phase Continuum phase graph: five states (proposed, active, gated, held, landed) and the nine events on their transitions — ACTIVATE, GATE, GATE_APPROVE, GATE_REJECT, HOLD, BLOCK, RESUME, REPROPOSE and the evidence-guarded LAND; landed is the only terminal state](assets/graph-phase-continuum-phase-graph.png)
+
+*Phase-graph render. SVG source: [assets/graph-phase-continuum-phase-graph.svg](assets/graph-phase-continuum-phase-graph.svg). The continuum-state-movement video remains planned for a later wave.*
 
 ## Provenance and versions
 

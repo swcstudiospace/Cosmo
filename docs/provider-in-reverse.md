@@ -4,8 +4,9 @@ Provider-in-Reverse is the architecture by which Cosmo gets a
 model: **the host holds no model-provider credentials and runs no
 model itself. Its model is the session provided to it.**
 
-> Visual documentation planned: provider/seam diagram. Rendered
-> assets are added by a later wave.
+![Provider-in-Reverse provider/seam diagram: the credential-free Cosmo host (CosmoHost.SessionProvider, CosmoHost.Dispatch, with its enforced bounds) on the left, the KanbanOS bridge and the Databend/JetStream plane in the middle, and the Muse session — the model itself — reached through the session-provider component on the right; numbered steps match the dispatch flow below](assets/provider-in-reverse-seam.png)
+
+*Provider/seam diagram. SVG source: [assets/provider-in-reverse-seam.svg](assets/provider-in-reverse-seam.svg).*
 
 ## The rule
 

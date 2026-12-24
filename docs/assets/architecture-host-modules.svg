@@ -1,0 +1,97 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1120" viewBox="0 0 1600 1120" role="img">
+<defs>
+<linearGradient id="edge" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2dd4bf"/><stop offset="1" stop-color="#8b5cf6"/></linearGradient>
+<radialGradient id="ground" cx="0.28" cy="0.4" r="1.0"><stop offset="0" stop-color="#161d27"/><stop offset="1" stop-color="#0b0e13"/></radialGradient>
+<pattern id="dots" width="36" height="36" patternUnits="userSpaceOnUse"><circle cx="3" cy="3" r="2.2" fill="#ffffff" opacity="0.05"/></pattern>
+<marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#9aa4b2"/></marker>
+<marker id="arrT" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#2dd4bf"/></marker>
+<marker id="arrV" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#8b5cf6"/></marker>
+</defs>
+<rect width="1600" height="1120" rx="28" fill="url(#ground)"/>
+<rect width="1600" height="1120" rx="28" fill="url(#dots)"/>
+<rect x="1" y="1" width="1598" height="1118" rx="27" fill="none" stroke="#ffffff" stroke-opacity="0.08" stroke-width="2"/>
+<g transform="translate(46,34) scale(0.34)" fill="none" stroke="url(#edge)" stroke-width="20" stroke-linecap="round" stroke-linejoin="round"><path d="M136 8 L247 72 L247 200 L136 264 L25 200 L25 72 Z"/></g>
+<g transform="translate(46,34) scale(0.34)"><circle cx="136" cy="136" r="26" fill="url(#edge)"/></g>
+<text x="150" y="84" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="40" font-weight="800" fill="#f0f3f6" text-anchor="start">Cosmo Host — Internal Module Map</text>
+<text x="150" y="122" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="21" font-weight="400" fill="#9aa4b2" text-anchor="start">Supervision order: telemetry → DNS → PubSub → LoadWorker → continuum → connections → DispatchWait → learning → Endpoint</text>
+<rect x="150" y="140" width="150" height="6" rx="3" fill="url(#edge)"/>
+<rect x="60" y="190" width="730" height="300" rx="18" fill="none" stroke="#ffffff" stroke-opacity="0.16" stroke-width="2" stroke-dasharray="7 6"/>
+<text x="78" y="220" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" font-weight="700" fill="#9aa4b2" text-anchor="start">CONTINUUM — cosmo_host/lib/cosmo_host/continuum/</text>
+<rect x="85" y="242" width="330" height="68" rx="14" fill="#161d27" stroke="#2dd4bf" stroke-width="2.5"/>
+<text x="250.0" y="280" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="23" font-weight="700" fill="#f0f3f6" text-anchor="middle"></text>
+<text x="101" y="270" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" font-weight="700" fill="#f0f3f6" text-anchor="start">Machine</text>
+<text x="101" y="294" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" font-weight="400" fill="#9aa4b2" text-anchor="start">pure phase machine: 5 states, 9 events</text>
+<rect x="435" y="242" width="330" height="68" rx="14" fill="#161d27" stroke="#2dd4bf" stroke-width="2.5"/>
+<text x="600.0" y="280" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="23" font-weight="700" fill="#f0f3f6" text-anchor="middle"></text>
+<text x="451" y="270" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" font-weight="700" fill="#f0f3f6" text-anchor="start">Node</text>
+<text x="451" y="294" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" font-weight="400" fill="#9aa4b2" text-anchor="start">one OTP process per node</text>
+<rect x="85" y="322" width="330" height="68" rx="14" fill="#161d27" stroke="#2dd4bf" stroke-width="2.5"/>
+<text x="250.0" y="360" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="23" font-weight="700" fill="#f0f3f6" text-anchor="middle"></text>
+<text x="101" y="350" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" font-weight="700" fill="#f0f3f6" text-anchor="start">Driver</text>
+<text x="101" y="374" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" font-weight="400" fill="#9aa4b2" text-anchor="start">SPEC §6: ledger → flow → snapshot</text>
+<rect x="435" y="322" width="330" height="68" rx="14" fill="#161d27" stroke="#2dd4bf" stroke-width="2.5"/>
+<text x="600.0" y="360" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="23" font-weight="700" fill="#f0f3f6" text-anchor="middle"></text>
+<text x="451" y="350" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" font-weight="700" fill="#f0f3f6" text-anchor="start">Ledger</text>
+<text x="451" y="374" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" font-weight="400" fill="#9aa4b2" text-anchor="start">Databend binding</text>
+<rect x="85" y="402" width="330" height="68" rx="14" fill="#161d27" stroke="#2dd4bf" stroke-width="2.5"/>
+<text x="250.0" y="440" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="23" font-weight="700" fill="#f0f3f6" text-anchor="middle"></text>
+<text x="101" y="430" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" font-weight="700" fill="#f0f3f6" text-anchor="start">Flow</text>
+<text x="101" y="454" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" font-weight="400" fill="#9aa4b2" text-anchor="start">JetStream binding</text>
+<rect x="435" y="402" width="330" height="68" rx="14" fill="#161d27" stroke="#2dd4bf" stroke-width="2.5"/>
+<text x="600.0" y="440" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="23" font-weight="700" fill="#f0f3f6" text-anchor="middle"></text>
+<text x="451" y="430" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" font-weight="700" fill="#f0f3f6" text-anchor="start">Reconciler</text>
+<text x="451" y="454" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" font-weight="400" fill="#9aa4b2" text-anchor="start">ledger = flow = history, or held</text>
+<rect x="820" y="190" width="730" height="300" rx="18" fill="none" stroke="#ffffff" stroke-opacity="0.16" stroke-width="2" stroke-dasharray="7 6"/>
+<text x="838" y="220" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" font-weight="700" fill="#9aa4b2" text-anchor="start">CONNECTIONS</text>
+<rect x="845" y="242" width="330" height="68" rx="14" fill="#161d27" stroke="#8b5cf6" stroke-width="2.5"/>
+<text x="1010.0" y="280" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="23" font-weight="700" fill="#f0f3f6" text-anchor="middle"></text>
+<text x="861" y="270" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" font-weight="700" fill="#f0f3f6" text-anchor="start">Connections.Client</text>
+<text x="861" y="294" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" font-weight="400" fill="#9aa4b2" text-anchor="start">one process per connection</text>
+<rect x="1195" y="242" width="330" height="68" rx="14" fill="#161d27" stroke="#8b5cf6" stroke-width="2.5"/>
+<text x="1360.0" y="280" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="23" font-weight="700" fill="#f0f3f6" text-anchor="middle"></text>
+<text x="1211" y="270" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" font-weight="700" fill="#f0f3f6" text-anchor="start">Connections.Supervisor</text>
+<text x="1211" y="294" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" font-weight="400" fill="#9aa4b2" text-anchor="start">OTP-supervised clients</text>
+<rect x="845" y="322" width="330" height="68" rx="14" fill="#161d27" stroke="#8b5cf6" stroke-width="2.5"/>
+<text x="1010.0" y="360" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="23" font-weight="700" fill="#f0f3f6" text-anchor="middle"></text>
+<text x="861" y="350" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" font-weight="700" fill="#f0f3f6" text-anchor="start">Connections.Continuum</text>
+<text x="861" y="374" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" font-weight="400" fill="#9aa4b2" text-anchor="start">one graph, one node per connection</text>
+<rect x="1195" y="322" width="330" height="68" rx="14" fill="#161d27" stroke="#8b5cf6" stroke-width="2.5"/>
+<text x="1360.0" y="360" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="23" font-weight="700" fill="#f0f3f6" text-anchor="middle"></text>
+<text x="1211" y="350" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" font-weight="700" fill="#f0f3f6" text-anchor="start">SessionProvider</text>
+<text x="1211" y="374" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" font-weight="400" fill="#9aa4b2" text-anchor="start">no model provider held</text>
+<rect x="845" y="402" width="330" height="68" rx="14" fill="#161d27" stroke="#8b5cf6" stroke-width="2.5"/>
+<text x="1010.0" y="440" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="23" font-weight="700" fill="#f0f3f6" text-anchor="middle"></text>
+<text x="861" y="430" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" font-weight="700" fill="#f0f3f6" text-anchor="start">Dispatch</text>
+<text x="861" y="454" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" font-weight="400" fill="#9aa4b2" text-anchor="start">work-order origination, bounded</text>
+<rect x="1195" y="402" width="330" height="68" rx="14" fill="#161d27" stroke="#8b5cf6" stroke-width="2.5"/>
+<text x="1360.0" y="440" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="23" font-weight="700" fill="#f0f3f6" text-anchor="middle"></text>
+<text x="1211" y="430" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" font-weight="700" fill="#f0f3f6" text-anchor="start">KeptTools</text>
+<text x="1211" y="454" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" font-weight="400" fill="#9aa4b2" text-anchor="start">17 served; the rest refuse cleanly</text>
+<rect x="60" y="530" width="730" height="170" rx="18" fill="none" stroke="#ffffff" stroke-opacity="0.16" stroke-width="2" stroke-dasharray="7 6"/>
+<text x="78" y="560" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" font-weight="700" fill="#9aa4b2" text-anchor="start">LEARNING — CosmoHost.Learning</text>
+<text x="85" y="596" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="18" font-weight="400" fill="#f0f3f6" text-anchor="start">·  Episodes · Outcome · Efficacy · Store</text>
+<text x="85" y="630" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="18" font-weight="400" fill="#f0f3f6" text-anchor="start">·  Lessons · Moments · Suggest · LandGuard</text>
+<text x="85" y="664" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="18" font-weight="400" fill="#f0f3f6" text-anchor="start">·  unresolvable evidence = unverifiable; Thompson in shadow only</text>
+<rect x="820" y="530" width="730" height="170" rx="18" fill="none" stroke="#ffffff" stroke-opacity="0.16" stroke-width="2" stroke-dasharray="7 6"/>
+<text x="838" y="560" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" font-weight="700" fill="#9aa4b2" text-anchor="start">FORGE — CosmoHost.Forge</text>
+<text x="845" y="596" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="18" font-weight="400" fill="#f0f3f6" text-anchor="start">·  one continuum graph per artefact</text>
+<text x="845" y="630" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="18" font-weight="400" fill="#f0f3f6" text-anchor="start">·  propose → write → verify → register (shadow)</text>
+<text x="845" y="664" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="18" font-weight="400" fill="#f0f3f6" text-anchor="start">·  promote / retire — nothing auto-promotes</text>
+<rect x="60" y="730" width="730" height="150" rx="18" fill="none" stroke="#ffffff" stroke-opacity="0.16" stroke-width="2" stroke-dasharray="7 6"/>
+<text x="78" y="760" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" font-weight="700" fill="#9aa4b2" text-anchor="start">SKILLS AS DATA — cosmo_host/priv/skills/</text>
+<text x="85" y="794" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="17" font-weight="400" fill="#f0f3f6" text-anchor="start">·  115 SKILL.json at census (2026-12-24), six packs</text>
+<text x="85" y="826" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="17" font-weight="400" fill="#f0f3f6" text-anchor="start">·  manifest.json regenerated by mix skills.build — never hand-edited</text>
+<rect x="820" y="730" width="730" height="150" rx="18" fill="none" stroke="#ffffff" stroke-opacity="0.16" stroke-width="2" stroke-dasharray="7 6"/>
+<text x="838" y="760" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" font-weight="700" fill="#9aa4b2" text-anchor="start">COGNITIVEOS — CosmoHost.CognitiveOS</text>
+<text x="845" y="794" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="17" font-weight="400" fill="#f0f3f6" text-anchor="start">·  Elixir implementation: canonical · kernel · runtime · store · tables</text>
+<text x="845" y="826" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="17" font-weight="400" fill="#f0f3f6" text-anchor="start">·  code — not the Quantum Rainforest spec-as-data</text>
+<rect x="60" y="920" width="730" height="110" rx="14" fill="#161d27" stroke="#2dd4bf" stroke-width="2.5"/>
+<text x="425.0" y="958" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="21" font-weight="700" fill="#f0f3f6" text-anchor="middle">Native core — CosmoHost.Native</text>
+<text x="425.0" y="984" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15" font-weight="400" fill="#9aa4b2" text-anchor="middle">Rust crate cosmo_native via Rustler · pure-Elixir reference CosmoHost.NativeRef</text>
+<text x="425.0" y="1010" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15" font-weight="400" fill="#9aa4b2" text-anchor="middle">panics contained at the boundary · equivalence test corpus</text>
+<rect x="810" y="920" width="730" height="110" rx="14" fill="#161d27" stroke="#8b5cf6" stroke-width="2.5"/>
+<text x="1175.0" y="958" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="21" font-weight="700" fill="#f0f3f6" text-anchor="middle">Console + Harness</text>
+<text x="1175.0" y="984" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15" font-weight="400" fill="#9aa4b2" text-anchor="middle">CosmoHost.Console read models · CosmoHostWeb.Live views</text>
+<text x="1175.0" y="1010" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15" font-weight="400" fill="#9aa4b2" text-anchor="middle">steering = CosmoHost.Harness operations, principal discipline</text>
+<text x="800.0" y="1092" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" fill="#9aa4b2" text-anchor="middle">Source: docs/architecture.md · module roles as documented · console/ at repo root is a separate surface (the Cosmo Space app)</text>
+</svg>

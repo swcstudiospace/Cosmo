@@ -158,3 +158,51 @@ five-states/nine-events vocabulary (asserted in
 `ConnectorAuth` default, the absence of a dedicated
 output-structurer module in `cosmo_host/lib` (asserted in
 `docs/structured-output.md`), and the W3 `qua_gates_run` result above.
+
+## W4 — Branded visual documentation (2026-12-24)
+
+The nine rendered assets named by the W3 docs' "Visual documentation
+planned" notes, produced as designed images in the `assets/banner.svg`
+brand language (dark ground, teal-to-violet gradient, Inter) — no
+mermaid anywhere (verified by grep over the changed docs: zero hits).
+Each asset is committed as hand-authored SVG source plus a PNG render
+(1600 px wide) under `docs/assets/`:
+
+- `architecture.md` — `architecture-system-context` (system context
+  render) + `architecture-host-modules` (host internal module map).
+  The data-flow video remains planned for a later wave (W5 scope).
+- `graph-phase-continuum.md` — `graph-phase-continuum-phase-graph`:
+  five states, nine events, exactly as documented (LAND
+  evidence-guarded; no held-to-landed edge exists and none is drawn).
+  The state-movement video remains planned for a later wave.
+- `provider-in-reverse.md` — `provider-in-reverse-seam`.
+- `session-provider.md` — `session-provider-sequence`.
+- `quantum-rainforest.md` — `quantum-rainforest-levels` (captioned in
+  the image itself as a SPECIFICATION RENDER — specified, not yet
+  served; level names shown only where documented: 01 and 21) +
+  `quantum-rainforest-skill-anatomy` (SKILL.json exploded view, facts
+  from `skills-system.md`). The doc's not-yet-served status header is
+  unchanged.
+- `operations.md` — `operations-texas-topology`.
+- `gates-and-receipts.md` — `gates-and-receipts-pipeline`.
+
+Render pipeline: SVGs hand-authored by a generator script; PNGs
+rasterised on Texas with headless Chrome screenshots at the SVG's
+native size (ImageMagick's SVG delegate, rsvg-convert, is not
+installed on Texas; `magick` was attempted first and failed on the
+missing delegate). Every PNG verified with `file` (PNG image data,
+1600 px wide, 560-655 KB) and visually inspected. Link check: all 18
+embedded image/SVG references in the changed docs resolve to
+committed files (18 ok, 0 missing). `structured-output.md` has no W4
+asset and is untouched; the docs' factual text and gating markers are
+unchanged — only the placeholder notes were replaced.
+
+Leverage pass at W4: qua_gates_run ok:true (mix_test exit 0, 339
+passed; cargo_test exit 0, 1 passed), receipt Muse-side at
+`~/workspace/programmes/cosmo-true-form/w4/qua_gates_run.json` — that
+receipt lives outside this repo and is **not included in this PR**,
+so it does not verify anything from the PR alone (PD-1).
+
+Remainders: the two videos (architecture data-flow, continuum state
+movement) are W5 scope and remain planned; the docs say so where the
+placeholder notes stood.
