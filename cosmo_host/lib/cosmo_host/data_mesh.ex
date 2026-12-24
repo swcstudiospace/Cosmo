@@ -422,11 +422,33 @@ defmodule CosmoHost.DataMesh do
         {:refused, "transition authorization required: a land/registrar credential is required for every data-mesh event"}
 
       type == "BLOCK" ->
+        # F-3: BLOCK forwards only the reason (block/3 builds a fresh
+        # event) — its "at"/extra fields are dropped, consistently
+        # with the sanitized non-BLOCK path below.
         block(node_id, event["reason"] || event[:reason], opts)
 
       true ->
-        Driver.transition(node_id, event)
+        Driver.transition(node_id, sanitized_event(event, type))
     end
+  end
+
+  # F-3: never forward the caller event verbatim on the live plane:
+  # "at" is replaced with now (a forged past/future time shifts
+  # history/expiry — the certifier's F-29/F-66 discipline; a caller
+  # "at" survives only behind the disabled-plane test seam) and only
+  # the payload fields the kernel machine reads are kept.
+  defp sanitized_event(event, type) do
+    at =
+      if test_seams_allowed?() and is_binary(event["at"] || event[:at]),
+        do: event["at"] || event[:at],
+        else: Continuum.iso_now()
+
+    base = %{"type" => type, "at" => at}
+
+    Enum.reduce(~w(question note reason evidenceRef), base, fn key, acc ->
+      value = event[key] || event[String.to_atom(key)]
+      if is_binary(value), do: Map.put(acc, key, value), else: acc
+    end)
   end
 
   defp event_type(event) when is_map(event) do

@@ -325,7 +325,13 @@ defmodule CosmoHost.DataMesh.Registry do
     case insert_authorized?(row, opts, :contract) do
       :ok ->
         case rebuild_contract(row) do
-          {:ok, rebuilt} -> do_insert_contract(rebuilt)
+          # F-2: create the registry tables before the fetch/insert
+          # path on the live plane (as default_register_product/2
+          # does), so the first contract insert in a fresh database
+          # succeeds instead of failing against a missing table.
+          {:ok, rebuilt} ->
+            with :ok <- (if Ledger.enabled?(), do: ensure_tables(), else: :ok),
+                 do: do_insert_contract(rebuilt)
           {:error, _} = error -> error
         end
 
@@ -377,6 +383,10 @@ defmodule CosmoHost.DataMesh.Registry do
     if Ledger.enabled?() do
       case fetch_product(product_id) do
         {:ok, _row} -> :ok
+        # F-2: only a definitive :none is "not registered"; a fetch
+        # error (e.g. unreachable plane) propagates as itself.
+        :none -> {:error, "product #{inspect(product_id)} is not registered"}
+        {:error, _} = error -> error
         _ -> {:error, "product #{inspect(product_id)} is not registered"}
       end
     else

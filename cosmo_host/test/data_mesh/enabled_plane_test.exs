@@ -59,8 +59,26 @@ defmodule CosmoHost.DataMesh.EnabledPlaneTest do
         "contract_path" => "contracts/c.json", "contract_sha256" => String.duplicate("a", 64)
       })
 
-    assert {:error, why} = Registry.insert_contract(contract, registrar_token: "enabled-test-registrar")
-    assert why =~ "not registered"
+    # F-2: ensure_tables/0 now runs before the fetch path, so on an
+    # unreachable plane the error is the table-creation failure, not
+    # a misreported "not registered".
+    assert {:error, _} = Registry.insert_contract(contract, registrar_token: "enabled-test-registrar")
+  end
+
+  test "seed_evidence/3 with non-JSON-encodable detail values fails closed instead of raising (F-1)" do
+    forged = %{
+      "tool" => "data-mesh.certify", "outcome" => "pass", "verdict" => "pass", "failing" => [],
+      "checks" => [%{"name" => "contract-registered", "result" => "pass", "measured" => {:not, :json}}],
+      "at" => CosmoHost.Continuum.iso_now(),
+      "detail" => %{
+        "contract_verified" => true, "contract_id" => "c-1", "contract_version" => 1,
+        "contract_sha256" => {:not, :a, :hash}, "contract_ref" => {:not, :a, :ref},
+        "schema" => {:not, :json}, "node_id" => @node, "product_id" => "orders", "dataset" => "events",
+        "checks" => [%{"name" => "x", "metric" => {:m}, "op" => {:o}, "threshold" => {:t}, "measured" => {:v}}]
+      }
+    }
+
+    assert {:error, _} = Certifier.seed_evidence("mesh-cert-tuple", forged, @node)
   end
 
   test "seed_evidence/3 on the enabled plane recomputes, downgrades and fails closed" do

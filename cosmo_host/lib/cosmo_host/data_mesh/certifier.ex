@@ -84,13 +84,29 @@ defmodule CosmoHost.DataMesh.Certifier do
 
     %{
       "name" => name,
-      "metric" => check["metric"],
-      "op" => check["op"],
-      "threshold" => threshold,
-      "measured" => measured,
+      "metric" => json_safe(check["metric"]),
+      "op" => json_safe(check["op"]),
+      "threshold" => json_safe(threshold),
+      "measured" => json_safe(measured),
       "result" => result
     }
   end
+
+  # F-1: caller/measurer values embedded in the receipt detail must
+  # be JSON-safe before Jason.encode!/1 in seed_evidence/3 — any
+  # non-JSON value (tuple, pid, struct, ...) drops to nil (fail-closed:
+  # a nil measured/threshold/schema never passes a check).
+  defp json_safe(v) when is_binary(v) or is_number(v) or is_boolean(v) or is_nil(v), do: v
+  defp json_safe(%_{}), do: nil
+  defp json_safe(v) when is_list(v), do: Enum.map(v, &json_safe/1)
+
+  defp json_safe(%{} = v),
+    do: Map.new(v, fn {k, val} -> {json_safe_key(k), json_safe(val)} end)
+
+  defp json_safe(_), do: nil
+  defp json_safe_key(k) when is_binary(k), do: k
+  defp json_safe_key(k) when is_atom(k), do: Atom.to_string(k)
+  defp json_safe_key(_), do: "invalid"
 
   # Non-map check entries (e.g. decoded `[123]` / `["x"]`) fail closed
   # instead of raising BadMapError on `check["metric"]` (F-2).
@@ -275,10 +291,12 @@ defmodule CosmoHost.DataMesh.Certifier do
     verdict = if failing == [], do: "pass", else: "fail"
 
     detail = %{
-      "schema" => input["schema_path"],
+      # F-1: caller-controlled values are sanitised to JSON-safe forms
+      # so seed_evidence/3's Jason.encode!/1 can never raise on them.
+      "schema" => json_safe(input["schema_path"]),
       "schema_sha256" => schema_check["measured"],
-      "contract_id" => contract_id,
-      "contract_version" => contract_version,
+      "contract_id" => json_safe(contract_id),
+      "contract_version" => json_safe(contract_version),
       "contract_sha256" => contract_sha256,
       "contract_ref" => contract_ref(contract_path, contract_sha256),
       "contract_verified" => registered,
@@ -1036,7 +1054,12 @@ defmodule CosmoHost.DataMesh.Certifier do
 
       # F-2: carry the certify proof into the stored receipt detail
       # so ledger readers can re-validate provenance offline.
-      receipt_detail = Map.put(cert["detail"] || %{}, "_proof", cert["_proof"])
+      # F-1: sanitise every detail value so Jason.encode!/1 below can
+      # never raise Protocol.UndefinedError on caller-embedded values.
+      receipt_detail =
+        (cert["detail"] || %{})
+        |> Map.put("_proof", cert["_proof"])
+        |> Map.new(fn {k, v} -> {json_safe_key(k), json_safe(v)} end)
 
       with {:ok, validated} <- Outcome.validate(outcome_attrs(cert, receipt_id, node_id)),
            :ok <- Store.ensure_tables(),
@@ -1054,6 +1077,11 @@ defmodule CosmoHost.DataMesh.Certifier do
       :ok
     end
     end
+  rescue
+    # F-1: like revoke_*/3, any failure on the live-plane
+    # recompute/encode path returns {:error, _} fail-closed instead
+    # of crashing the caller process.
+    _ -> {:error, :seed_failed}
   end
 
   defp downgrade_unregistered(cert) do
@@ -1076,13 +1104,21 @@ defmodule CosmoHost.DataMesh.Certifier do
     detail = cert["detail"] || %{}
     {product, dataset} = node_product_dataset(node_id)
 
+    # F-1: never to_string/1 caller-controlled values (a tuple raises
+    # Protocol.UndefinedError) — non-string scalars simply fail closed.
     expected_hex =
-      detail["contract_sha256"] |> to_string() |> String.replace_prefix("sha256:", "") |> String.downcase()
+      case detail["contract_sha256"] do
+        v when is_binary(v) -> v |> String.replace_prefix("sha256:", "") |> String.downcase()
+        v when is_integer(v) -> Integer.to_string(v)
+        _ -> ""
+      end
+
+    contract_ref_str = if is_binary(detail["contract_ref"]), do: detail["contract_ref"], else: ""
 
     verified =
       with true <- is_binary(product) and is_binary(dataset) and is_binary(detail["contract_id"]),
            true <- is_binary(detail["contract_version"]) or is_integer(detail["contract_version"]),
-           {:ok, path, hex} <- parse_contract_ref(to_string(detail["contract_ref"] || "")),
+           {:ok, path, hex} <- parse_contract_ref(contract_ref_str),
            true <- hex == expected_hex and Regex.match?(~r/\A[0-9a-f]{64}\z/, expected_hex),
            true <-
              verify_registered_contract(
