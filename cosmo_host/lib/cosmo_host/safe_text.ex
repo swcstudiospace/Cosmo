@@ -345,9 +345,32 @@ defmodule CosmoHost.SafeText do
     end
   end
 
-  defp truncate_value(value, _depth, budget)
-       when is_atom(value) or is_float(value),
-       do: {value, budget}
+  defp truncate_value(value, _depth, budget) when is_atom(value) do
+    if budget <= 0 do
+      {"...", 0}
+    else
+      name = Atom.to_string(value)
+
+      if byte_size(name) > budget do
+        {binary_part(name, 0, budget), 0}
+      else
+        {value, budget - byte_size(name) - 1}
+      end
+    end
+  end
+
+  defp truncate_value(value, _depth, budget) when is_float(value) do
+    if budget <= 0 do
+      {"...", 0}
+    else
+      cost = byte_size(inspect(value))
+      if cost > budget, do: {"...", 0}, else: {value, budget - cost}
+    end
+  end
+
+  # Budget exhausted: stop descending (shared/DAG terms must not
+  # multiply traversal by re-expanding every shared subterm).
+  defp truncate_value(_value, _depth, budget) when budget <= 0, do: {"...", 0}
 
   defp truncate_value(_value, depth, budget) when depth > @max_depth, do: {"...", budget}
 

@@ -442,9 +442,34 @@ defmodule CosmoHost.StructuredOutputTest do
 
   # F-2: whitespace-split prolog declarations are refused; CDATA text is not.
   test "prolog declarations split by whitespace are refused, CDATA lookalikes pass" do
-    assert {:error, _} = CosmoHost.Dispatch.canonicalize_result("<!\nDOCTYPE x><root/>")
-    assert {:error, _} = CosmoHost.Dispatch.canonicalize_result("<root/><!DOCTYPE x>")
+    assert {:error, _} = CosmoHost.Dispatch.canonicalize_result("<!\nDOCTYPE x SYSTEM \"file:///etc/passwd\"><root/>")
+    assert {:error, _} = CosmoHost.Dispatch.canonicalize_result("<root/><!DOCTYPE x SYSTEM \"file:///etc/passwd\">")
     assert {:ok, _} = CosmoHost.Dispatch.canonicalize_result("<root><![CDATA[<!ENTITY x>]]></root>")
+    # Plain DOCTYPE (no subset/external DTD) is the pre-W4 contract.
+    assert {:ok, _} = CosmoHost.Dispatch.canonicalize_result("<!DOCTYPE prompt><prompt/>")
+    assert is_binary(CosmoHost.Dispatch.canonicalize("<!DOCTYPE prompt><prompt/>"))
+  end
+
+  test "bounded_inspect bounds atom leaves and shared DAG terms (F-2)" do
+    atoms = List.duplicate(String.to_atom(String.duplicate("a", 250)), 100)
+    assert String.length(CosmoHost.SafeText.bounded_inspect(atoms)) <= 500
+    dag = Enum.reduce(1..5, atoms, fn _, acc -> List.duplicate(acc, 20) end)
+    assert String.length(CosmoHost.SafeText.bounded_inspect(dag)) <= 500
+  end
+
+  test "run/2 with non-binary tool keeps binary envelope tool (F-1)" do
+    for tool <- [self(), {:a, :b}, %{"k" => 1}] do
+      assert {:error, why} = KeptTools.run(tool, %{})
+      assert is_binary(why)
+    end
+  end
+
+  test "xml_event_envelope strips atom :xml key (F-5)" do
+    assert {:ok, xml} =
+             CosmoHost.Dispatch.xml_event_envelope("d1", "c", "a", 1, "2026-01-01T00:00:00+11:00", %{:xml => "spurious", "note" => "n"})
+
+    refute xml =~ "spurious"
+    assert xml =~ ~s(name="note")
   end
 
   # F-3: {:ok, _} tuples render with their tag only when all-safe; unsafe leaves fail closed.

@@ -108,7 +108,7 @@ defmodule CosmoHost.KeptTools do
     correlation = safe_correlation(args)
 
     if Ledger.enabled?() do
-      Telemetry.record(tool, outcome, "elapsed_ms=#{elapsed}", correlation)
+      Telemetry.record(safe_tool_text(tool), outcome, "elapsed_ms=#{elapsed}", correlation)
     end
 
     envelope(tool, result)
@@ -132,7 +132,7 @@ defmodule CosmoHost.KeptTools do
           outcome = outcome_name(result)
 
           Telemetry.record(
-            tool,
+            safe_tool_text(tool),
             outcome,
             "forged tool (promoted), elapsed_ms=#{elapsed}",
             correlation
@@ -146,7 +146,7 @@ defmodule CosmoHost.KeptTools do
 
         if Ledger.enabled?() do
           Telemetry.record(
-            tool,
+            safe_tool_text(tool),
             "refused",
             "forged tool in shadow — trial path only (design §5.1)",
             correlation
@@ -164,7 +164,7 @@ defmodule CosmoHost.KeptTools do
 
         if Ledger.enabled?() do
           Telemetry.record(
-            tool,
+            safe_tool_text(tool),
             "refused",
             "unknown or archived tool — the kept surface is closed",
             correlation
@@ -208,6 +208,7 @@ defmodule CosmoHost.KeptTools do
   # promoted tool) may return, so an unexpected shape becomes an
   # enveloped error instead of a FunctionClauseError crash.
   defp envelope(tool, {:ok, result}) do
+    tool = safe_tool_text(tool)
     result = safe_jsonable(result)
     # Envelope contract is exactly %{"tool","ok","result","xml"}:
     # result fields are never merged to the top level (they would
@@ -231,6 +232,7 @@ defmodule CosmoHost.KeptTools do
   end
 
   defp error_envelope(tool, reason) do
+    tool = safe_tool_text(tool)
     reason = SafeText.reason(reason)
     payload = %{"tool" => tool, "ok" => false, "error" => reason}
     {:error, Map.put(payload, "xml", tool_xml(tool, payload))}

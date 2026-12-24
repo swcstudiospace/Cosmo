@@ -865,24 +865,48 @@ defmodule CosmoHost.Dispatch do
   # anything. Internally generated envelopes carry no DOCTYPE.
   defp check_no_external_entities(doc, _allow_internal) do
     declarations = prolog_declarations(doc)
-    prolog = Enum.join(declarations, " ")
 
-    # Strict for every caller: any collected "<!…>" declaration in
-    # the prolog is refused, not only spellings the keyword regexes
-    # match — a declaration whose keyword is split by whitespace/
-    # newlines ("<!\nENTITY …>") is still collected whole by
-    # prolog_declarations/1 and must not slip past on a \b miss.
-    # DOCTYPE/ENTITY after the root element is invalid XML and
-    # :xmerl_scan rejects it; the regexes stay as belt-and-braces.
+    # Refuse only dangerous declarations: any ENTITY, a DOCTYPE
+    # naming an external DTD (SYSTEM/PUBLIC), or a DOCTYPE with an
+    # internal subset (which can define entities). A plain
+    # "<!DOCTYPE prompt>" with no subset/external DTD is the
+    # harmless pre-W4 canonicalize/1 contract and passes — xmerl
+    # canonicalised it before W4. Whitespace-split keywords
+    # ("<!\nENTITY …>") are collected whole and matched with \s*.
     forbidden =
-      declarations != [] or
-        Regex.match?(~r/<!\s*(?:DOCTYPE|ENTITY)\b/i, prolog) or
-        Regex.match?(~r/<!ENTITY[^>]*\b(?:SYSTEM|PUBLIC)\b/is, prolog) or
-        Regex.match?(~r/<!DOCTYPE[^>\[]*\b(?:SYSTEM|PUBLIC)\b/i, prolog) or
-        epilog_declaration?(doc)
+      Enum.any?(declarations, &dangerous_declaration?/1) or epilog_declaration?(doc)
 
     if forbidden, do: {:error, "xmerl scan failed: external entity forbidden"}, else: :ok
   end
+
+  defp dangerous_declaration?(decl) do
+    Regex.match?(~r/<!\s*ENTITY\b/is, decl) or
+      Regex.match?(~r/<!\s*DOCTYPE\b[^>\[]*\b(?:SYSTEM|PUBLIC)\b/is, decl) or
+      Regex.match?(~r/<!\s*DOCTYPE\b[^>]*\[/is, decl)
+  end
+
+  # True if text contains a dangerous <!...> declaration (see
+  # dangerous_declaration?/1); harmless plain DOCTYPEs pass.
+  defp dangerous_in?(text), do: dangerous_in?(text, 0)
+
+  defp dangerous_in?(text, offset) when offset < byte_size(text) do
+    case :binary.match(text, "<!", offset) do
+      :nomatch ->
+        false
+
+      {idx, _len} ->
+        tail = binary_part(text, idx, byte_size(text) - idx)
+
+        case declaration_end(tail) do
+          nil -> true
+          len ->
+            decl = binary_part(tail, 0, len)
+            dangerous_declaration?(decl) or dangerous_in?(text, idx + len)
+        end
+    end
+  end
+
+  defp dangerous_in?(_text, _offset), do: false
 
   # The prolog walk stops at the root element, but :xmerl_scan
   # tolerates trailing markup after the root (it returns the root
@@ -915,12 +939,12 @@ defmodule CosmoHost.Dispatch do
 
     case nearest do
       nil ->
-        Regex.match?(~r/<!\s*(?:DOCTYPE|ENTITY)\b/i, rest)
+        dangerous_in?(rest)
 
       {idx, _open, close} ->
         before = binary_part(rest, 0, idx)
 
-        if Regex.match?(~r/<!\s*(?:DOCTYPE|ENTITY)\b/i, before) do
+        if dangerous_in?(before) do
           true
         else
           tail = binary_part(rest, idx, byte_size(rest) - idx)
@@ -1143,7 +1167,7 @@ defmodule CosmoHost.Dispatch do
   arrays as items. Parse-verified before return.
   """
   def xml_event_envelope(dispatch_id, class, author, seq, ts, payload) when is_map(payload) do
-    body = Map.delete(payload, "xml")
+    body = payload |> Map.delete("xml") |> Map.delete(:xml)
 
     with {:ok, dispatch_id} <- envelope_text(dispatch_id, "event dispatch_id"),
          {:ok, class} <- envelope_text(class, "event class"),
