@@ -1,0 +1,173 @@
+defmodule CosmoHost.Agent.Provider.Muse do
+  @moduledoc """
+  The Muse model backend: one provider request is one bridge dispatch,
+  submitted through `CosmoHost.SessionProvider` and watched by a
+  supervised task that wakes on a timer until the dispatch ends or the
+  window closes.
+
+  At most three requests are in flight. Each waiter holds one of three
+  registered names, so a waiter that dies frees its slot by itself.
+  The bridge token stays inside `SessionProvider`; error reasons carry
+  no response body and no exception message.
+
+  Application env (`:cosmo_host`): `:agent_muse_session` (module with
+  `submit/2`, `fetch/1`, `fetch_events/1`), `:agent_muse_window_ms`
+  (default 30 minutes), `:agent_muse_poll_ms` (default 5 seconds).
+  """
+
+  @behaviour CosmoHost.Agent.Provider
+
+  alias CosmoHost.Agent.Provider.Prompt
+  alias CosmoHost.{DispatchWait, SessionProvider}
+
+  @slots [:cosmo_agent_muse_slot_1, :cosmo_agent_muse_slot_2, :cosmo_agent_muse_slot_3]
+  @window_ms 30 * 60 * 1_000
+  @poll_ms 5_000
+
+  @impl true
+  def request(request, reply_to, ref) do
+    job = %{
+      prompt: Prompt.render(request),
+      turn: request.turn,
+      title: "cosmo agent #{request.session_id} turn #{request.turn}",
+      reply_to: reply_to,
+      ref: ref,
+      session: Application.get_env(:cosmo_host, :agent_muse_session, SessionProvider),
+      window_ms: Application.get_env(:cosmo_host, :agent_muse_window_ms, @window_ms),
+      poll_ms: Application.get_env(:cosmo_host, :agent_muse_poll_ms, @poll_ms)
+    }
+
+    caller = self()
+    handshake = make_ref()
+
+    case Task.Supervisor.start_child(CosmoHost.Agent.TaskSupervisor, fn ->
+           run(job, caller, handshake)
+         end) do
+      {:ok, pid} -> await_slot(pid, handshake)
+      {:error, reason} -> {:error, {:provider_start_failed, reason}}
+    end
+  end
+
+  defp await_slot(pid, handshake) do
+    monitor = Process.monitor(pid)
+
+    receive do
+      {^handshake, :reserved} ->
+        Process.demonitor(monitor, [:flush])
+        :ok
+
+      {^handshake, :full} ->
+        Process.demonitor(monitor, [:flush])
+        {:error, {:capacity, "#{length(@slots)} Muse requests are already in flight"}}
+
+      {:DOWN, ^monitor, :process, ^pid, _reason} ->
+        {:error, :provider_start_failed}
+    end
+  end
+
+  defp run(job, caller, handshake) do
+    case Enum.find(@slots, &register/1) do
+      nil ->
+        send(caller, {handshake, :full})
+
+      slot ->
+        send(caller, {handshake, :reserved})
+        owner = Process.monitor(job.reply_to)
+
+        case attempt(job, owner) do
+          :owner_down ->
+            :ok
+
+          result ->
+            # Free the slot before the owner can ask for the next turn.
+            Process.unregister(slot)
+            send(job.reply_to, {:agent_model, job.ref, result})
+        end
+    end
+  end
+
+  defp register(name) do
+    Process.register(self(), name)
+  rescue
+    ArgumentError -> false
+  end
+
+  defp attempt(job, owner) do
+    case job.session.submit(job.prompt, reason: "Cosmo agent turn", title: job.title) do
+      {:ok, id} -> wait(job, id, now() + job.window_ms, owner)
+      {:error, reason} -> {:error, submit_error(reason)}
+    end
+  catch
+    kind, _reason -> {:error, {:provider_crash, kind}}
+  end
+
+  defp wait(job, id, deadline, owner) do
+    case deadline - now() do
+      remaining when remaining <= 0 ->
+        {:error, :timeout}
+
+      remaining ->
+        tick = make_ref()
+        Process.send_after(self(), tick, min(job.poll_ms, remaining))
+
+        receive do
+          ^tick ->
+            case check(job, id) do
+              :pending -> wait(job, id, deadline, owner)
+              result -> result
+            end
+
+          {:DOWN, ^owner, :process, _pid, _reason} ->
+            :owner_down
+        end
+    end
+  end
+
+  # A bridge read that fails is retried on the next tick; the window bounds it.
+  defp check(job, id) do
+    case job.session.fetch(id) do
+      {:ok, meta} when is_map(meta) ->
+        case DispatchWait.classify(meta) do
+          :completed -> completed(job, id, meta)
+          :failed -> {:error, {:dispatch_failed, id, meta["status"]}}
+          _ -> :pending
+        end
+
+      _ ->
+        :pending
+    end
+  catch
+    _kind, _reason -> :pending
+  end
+
+  defp completed(job, id, meta) do
+    case SessionProvider.extract_reply(meta, job.session.fetch_events(id)) do
+      text when is_binary(text) -> Prompt.parse(text, job.turn)
+      _ -> {:error, :no_reply_text}
+    end
+  end
+
+  defp submit_error({:create_failed, status, _body}) when status in [409, 429],
+    do: capacity(status)
+
+  defp submit_error({:create_failed, status, body}) do
+    if bound_text?(inspect(body)), do: capacity(status), else: {:submit_failed, status}
+  end
+
+  defp submit_error({:create_transport, _reason}), do: {:submit_failed, :transport}
+
+  defp submit_error(reason) when is_binary(reason) do
+    if bound_text?(reason),
+      do: {:capacity, "bridge refused the dispatch: bound reached"},
+      else: {:submit_failed, :refused}
+  end
+
+  defp submit_error(_other), do: {:submit_failed, :unexpected_response}
+
+  defp capacity(status), do: {:capacity, "bridge refused the dispatch (HTTP #{status})"}
+
+  defp bound_text?(text),
+    do: Regex.match?(~r/(in[ _-]?flight|hourly|rate)[ _-](dispatch[ _-])?(bound|limit)/i, text)
+
+  defp now, do: System.monotonic_time(:millisecond)
+end

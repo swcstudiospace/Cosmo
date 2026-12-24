@@ -1,0 +1,327 @@
+defmodule CosmoHostWeb.AgentLive do
+  @moduledoc """
+  The Agents page of the console face: the agent engine's sessions,
+  the open session's transcript (inputs, replies, tool calls and
+  results), input submission, approval answers and cancel.
+
+  Everything goes through `CosmoHost.Agent`; the page holds no agent
+  state of its own. The open session's `{:agent_event, ...}` messages
+  refresh it at once; a slow timer keeps the other sessions' states
+  current. The console sits behind operator authentication, so it
+  always acts as the `operator` principal. All content is rendered
+  escaped.
+  """
+
+  use CosmoHostWeb, :live_view
+
+  import CosmoHostWeb.ConsoleComponents
+
+  alias CosmoHost.Agent
+
+  @refresh_ms 15_000
+  @principal "operator"
+  @lanes ~w(follow_up steering aside continuation)
+
+  @impl true
+  def mount(_params, _session, socket) do
+    if connected?(socket), do: Process.send_after(self(), :refresh, @refresh_ms)
+
+    {:ok,
+     socket
+     |> assign(:active, :agents)
+     |> assign(:page_title, "Agents · Cosmo Console")
+     |> assign(:lanes, @lanes)
+     |> assign(:selected, nil)
+     # Bumped on each accepted input so the form is replaced by an empty one.
+     |> assign(:sent, 0)}
+  end
+
+  @impl true
+  def handle_params(params, _uri, socket) do
+    {:noreply, socket |> select(params["session"]) |> load()}
+  end
+
+  @impl true
+  def handle_info(:refresh, socket) do
+    Process.send_after(self(), :refresh, @refresh_ms)
+    {:noreply, load(socket)}
+  end
+
+  def handle_info({:agent_event, id, _entry}, %{assigns: %{selected: id}} = socket) do
+    {:noreply, load(socket)}
+  end
+
+  def handle_info(_other, socket), do: {:noreply, socket}
+
+  @impl true
+  def handle_event("open_session", params, socket) do
+    title =
+      case String.trim(params["title"] || "") do
+        "" -> []
+        title -> [title: title]
+      end
+
+    case Agent.open_session([owner: @principal] ++ title) do
+      {:ok, id} -> {:noreply, push_patch(socket, to: session_path(id))}
+      {:error, reason} -> {:noreply, failed(socket, "open session", reason)}
+    end
+  end
+
+  def handle_event("send", %{"content" => content, "lane" => lane}, socket)
+      when lane in @lanes do
+    id = socket.assigns.selected
+
+    cond do
+      String.trim(content) == "" ->
+        {:noreply, put_flash(socket, :error, "input is blank")}
+
+      true ->
+        case Agent.submit(id, content, lane: lane, source: "operator") do
+          {:ok, _input_id} ->
+            {:noreply, socket |> clear_flash() |> update(:sent, &(&1 + 1)) |> load()}
+
+          {:error, reason} ->
+            {:noreply, failed(socket, "send", reason)}
+        end
+    end
+  end
+
+  def handle_event("answer", %{"call_id" => call_id, "decision" => decision}, socket)
+      when decision in ["approve", "deny"] do
+    id = socket.assigns.selected
+    opts = [principal: @principal]
+
+    case Agent.answer_approval(id, call_id, decision == "approve", opts) do
+      :ok -> {:noreply, socket |> clear_flash() |> load()}
+      {:error, reason} -> {:noreply, socket |> failed(decision, reason) |> load()}
+    end
+  end
+
+  def handle_event("cancel", _params, socket) do
+    case Agent.cancel(socket.assigns.selected) do
+      :ok -> {:noreply, socket |> clear_flash() |> load()}
+      {:error, reason} -> {:noreply, failed(socket, "cancel", reason)}
+    end
+  end
+
+  # ------------------------------------------------------------------
+
+  defp select(socket, id) do
+    id = if is_binary(id), do: id
+    previous = socket.assigns.selected
+
+    if connected?(socket) and id != previous do
+      if previous, do: Phoenix.PubSub.unsubscribe(CosmoHost.PubSub, "agent:" <> previous)
+      if id, do: Agent.subscribe(id)
+    end
+
+    assign(socket, :selected, id)
+  end
+
+  defp load(socket) do
+    {status, transcript} =
+      case socket.assigns.selected do
+        nil ->
+          {nil, {:ok, []}}
+
+        id ->
+          case Agent.status(id) do
+            {:ok, status} -> {status, Agent.transcript(id)}
+            {:error, reason} -> {nil, {:error, reason}}
+          end
+      end
+
+    {entries, error} =
+      case transcript do
+        {:ok, entries} -> {entries, nil}
+        {:error, reason} -> {[], reason}
+      end
+
+    socket
+    |> assign(:sessions, Agent.list())
+    |> assign(:status, status)
+    |> assign(:entries, entries)
+    |> assign(:error, error)
+  end
+
+  defp failed(socket, what, reason) do
+    put_flash(socket, :error, "#{what} failed: #{describe(reason)}")
+  end
+
+  defp describe(reason) when is_binary(reason), do: reason
+  defp describe(reason), do: inspect(reason)
+
+  defp session_path(id), do: "/console/agents?session=" <> URI.encode_www_form(id)
+
+  # The session states borrow the kernel badge colours.
+  defp state_class("running"), do: "cx-badge-active"
+  defp state_class("awaiting_approval"), do: "cx-badge-gated"
+  defp state_class("held"), do: "cx-badge-held"
+  defp state_class(_idle), do: "cx-badge-proposed"
+
+  defp encode_args(args) do
+    case Jason.encode(args) do
+      {:ok, json} -> json
+      {:error, _reason} -> inspect(args)
+    end
+  end
+
+  @impl true
+  def render(assigns) do
+    ~H"""
+    <section class="cx-page">
+      <h1>Agents</h1>
+      <p class="cx-sub">Agent engine sessions: transcript, input, approvals and cancel.</p>
+
+      <form phx-submit="open_session" class="cx-propose" id="agent-open-form">
+        <input
+          type="text"
+          name="title"
+          placeholder="title (optional)"
+          aria-label="Session title"
+          maxlength="200"
+        />
+        <button type="submit" class="cx-btn cx-btn-primary">New session</button>
+      </form>
+
+      <h2>Sessions</h2>
+      <p :if={@sessions == []} class="cx-empty">No sessions yet.</p>
+      <nav class="cx-graphs" aria-label="Sessions">
+        <.link
+          :for={session <- @sessions}
+          patch={session_path(session["id"])}
+          class={["cx-graph-chip", session["id"] == @selected && "cx-graph-chip-active"]}
+        >
+          {session["title"] || session["id"]} · {session["state"]}
+        </.link>
+      </nav>
+
+      <.error_panel :if={@error} title="Session unavailable" reason={@error} />
+
+      <div :if={@status} id="agent-session">
+        <h2>{@status["title"] || @status["id"]}</h2>
+        <p class="cx-sub">
+          <code>{@status["id"]}</code>
+          <span class={["cx-badge", state_class(@status["state"])]}>{@status["state"]}</span>
+          turn {@status["turn"]}
+          <span :if={@status["last_reason"]}>· last: {@status["last_reason"]}</span>
+        </p>
+        <button type="button" phx-click="cancel" class="cx-btn cx-btn-danger">Cancel</button>
+
+        <div :if={@status["pending_approvals"] != []} class="cx-gates">
+          <h3>Pending approvals</h3>
+          <div :for={call <- @status["pending_approvals"]} class="cx-gate">
+            <div class="cx-gate-node">{call["name"]}</div>
+            <.text_block text={encode_args(call["args"])} />
+            <div class="cx-gate-form">
+              <button
+                type="button"
+                phx-click="answer"
+                phx-value-call_id={call["id"]}
+                phx-value-decision="approve"
+                class="cx-btn cx-btn-primary"
+              >
+                Approve
+              </button>
+              <button
+                type="button"
+                phx-click="answer"
+                phx-value-call_id={call["id"]}
+                phx-value-decision="deny"
+                class="cx-btn cx-btn-danger"
+              >
+                Deny
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <h3>Transcript</h3>
+        <p :if={@entries == []} class="cx-empty">Nothing yet.</p>
+        <div class="cx-attention" id="agent-transcript">
+          <.entry :for={entry <- @entries} entry={entry} />
+        </div>
+
+        <h3>Input</h3>
+        <form phx-submit="send" class="cx-gate-form" id={"agent-input-#{@selected}-#{@sent}"}>
+          <input
+            type="text"
+            name="content"
+            placeholder="message the agent"
+            aria-label="Message"
+            maxlength="100000"
+            autocomplete="off"
+            required
+          />
+          <select name="lane" aria-label="Lane">
+            <option :for={lane <- @lanes} value={lane}>{lane}</option>
+          </select>
+          <button type="submit" class="cx-btn cx-btn-primary">Send</button>
+        </form>
+      </div>
+    </section>
+    """
+  end
+
+  attr :entry, :map, required: true
+
+  defp entry(assigns) do
+    ~H"""
+    <article class="cx-gate" id={"agent-entry-#{@entry["seq"]}"}>
+      <div class="cx-node-meta">
+        #{@entry["seq"]} · turn {@entry["turn"]} · {@entry["kind"]}
+      </div>
+      <.entry_body entry={@entry} />
+    </article>
+    """
+  end
+
+  attr :entry, :map, required: true
+
+  defp entry_body(%{entry: %{"kind" => "input"}} = assigns) do
+    ~H"""
+    <div class="cx-node-meta">{@entry["source"]} · {@entry["lane"]}</div>
+    <.text_block text={@entry["content"]} />
+    """
+  end
+
+  defp entry_body(%{entry: %{"kind" => "assistant"}} = assigns) do
+    ~H"""
+    <.text_block :if={@entry["text"]} text={@entry["text"]} />
+    <div :for={call <- @entry["calls"] || []}>
+      <div class="cx-gate-node">call {call["name"]}</div>
+      <.text_block text={encode_args(call["args"])} />
+    </div>
+    """
+  end
+
+  defp entry_body(%{entry: %{"kind" => "tool_result"}} = assigns) do
+    ~H"""
+    <div class="cx-gate-node">result {@entry["name"]} · {@entry["status"]}</div>
+    <.text_block text={@entry["content"]} />
+    """
+  end
+
+  defp entry_body(%{entry: %{"kind" => "turn_end"}} = assigns) do
+    ~H"""
+    <div class="cx-node-detail">
+      {@entry["reason"]} · completed: {to_string(@entry["completed"])}
+    </div>
+    """
+  end
+
+  # Notes and events: their fields are open-ended, so show them all.
+  defp entry_body(assigns) do
+    ~H"""
+    <.text_block text={encode_args(Map.drop(@entry, ["seq", "at", "turn", "kind"]))} />
+    """
+  end
+
+  attr :text, :string, default: nil
+
+  defp text_block(assigns) do
+    ~H"""
+    <pre class="cx-mono" style="white-space: pre-wrap; word-break: break-word">{@text}</pre>
+    """
+  end
+end

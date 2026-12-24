@@ -1,0 +1,140 @@
+defmodule CosmoHostWeb.AgentController do
+  @moduledoc """
+  The operator JSON surface of the agent engine (`CosmoHost.Agent`):
+  open, list and read sessions, submit input, answer approvals and
+  cancel. Mounted behind the operator bearer pipeline; the acting
+  principal comes from `conn.assigns`, never from params.
+
+  Refusals are JSON `{"ok": false, "error": ...}`: 400 for a bad
+  parameter, 404 for an unknown session, 422 for an engine refusal.
+  """
+
+  use CosmoHostWeb, :controller
+
+  alias CosmoHost.Agent
+
+  @lanes ~w(steering aside follow_up continuation)
+  @session_id ~r/\Aagt-[0-9a-f]{16}\z/
+  @max_title 200
+  @max_content 100_000
+
+  plug :require_session when action not in [:create, :index]
+
+  def create(conn, _params) do
+    case Map.fetch(conn.body_params, "title") do
+      :error ->
+        open(conn, [])
+
+      {:ok, title} ->
+        if text?(title, @max_title) do
+          open(conn, title: title)
+        else
+          bad_request(
+            conn,
+            "title must be a non-blank string of at most #{@max_title} characters"
+          )
+        end
+    end
+  end
+
+  def index(conn, _params) do
+    json(conn, %{ok: true, sessions: Agent.list()})
+  end
+
+  def show(conn, _params) do
+    json(conn, %{ok: true, session: conn.assigns.session})
+  end
+
+  def transcript(conn, %{"id" => id}) do
+    case Agent.transcript(id) do
+      {:ok, entries} -> json(conn, %{ok: true, entries: entries})
+      {:error, reason} -> refuse(conn, reason)
+    end
+  end
+
+  def input(conn, %{"id" => id}) do
+    content = conn.body_params["content"]
+    lane = Map.get(conn.body_params, "lane", "follow_up")
+
+    cond do
+      not text?(content, @max_content) ->
+        bad_request(
+          conn,
+          "content must be a non-blank string of at most #{@max_content} characters"
+        )
+
+      lane not in @lanes ->
+        bad_request(conn, "lane must be one of: #{Enum.join(@lanes, ", ")}")
+
+      true ->
+        case Agent.submit(id, content, lane: lane, source: "operator") do
+          {:ok, input_id} ->
+            conn |> put_status(202) |> json(%{ok: true, input_id: input_id})
+
+          {:error, reason} ->
+            refuse(conn, reason)
+        end
+    end
+  end
+
+  def approval(conn, %{"id" => id, "call_id" => call_id}) do
+    case conn.body_params do
+      %{"approved" => approved} when is_boolean(approved) ->
+        opts = [principal: conn.assigns.principal]
+
+        case Agent.answer_approval(id, call_id, approved, opts) do
+          :ok -> json(conn, %{ok: true})
+          {:error, reason} -> refuse(conn, reason)
+        end
+
+      _ ->
+        bad_request(conn, "approved must be a boolean")
+    end
+  end
+
+  def cancel(conn, %{"id" => id}) do
+    case Agent.cancel(id) do
+      :ok -> json(conn, %{ok: true})
+      {:error, reason} -> refuse(conn, reason)
+    end
+  end
+
+  # ------------------------------------------------------------------
+
+  defp open(conn, opts) do
+    case Agent.open_session([owner: conn.assigns.principal] ++ opts) do
+      {:ok, id} -> conn |> put_status(201) |> json(%{ok: true, session_id: id})
+      {:error, reason} -> refuse(conn, reason)
+    end
+  end
+
+  # A malformed id never reaches the engine; an unknown one is 404
+  # for every per-session route.
+  defp require_session(conn, _opts) do
+    with id when is_binary(id) <- conn.path_params["id"],
+         true <- Regex.match?(@session_id, id),
+         {:ok, status} <- Agent.status(id) do
+      assign(conn, :session, status)
+    else
+      _ -> conn |> error(404, "no such session") |> halt()
+    end
+  end
+
+  defp text?(value, max) do
+    is_binary(value) and String.valid?(value) and String.length(value) <= max and
+      String.trim(value) != ""
+  end
+
+  defp bad_request(conn, message), do: error(conn, 400, message)
+
+  defp refuse(conn, :not_found), do: error(conn, 404, "not found")
+
+  defp refuse(conn, reason) do
+    message = if is_binary(reason), do: reason, else: inspect(reason)
+    error(conn, 422, message)
+  end
+
+  defp error(conn, status, message) do
+    conn |> put_status(status) |> json(%{ok: false, error: message})
+  end
+end

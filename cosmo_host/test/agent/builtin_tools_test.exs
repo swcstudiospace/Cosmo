@@ -1,0 +1,43 @@
+defmodule CosmoHost.Agent.BuiltinToolsTest do
+  use ExUnit.Case, async: true
+
+  alias CosmoHost.Agent.Tools.Builtin
+
+  @ctx %{session_id: "agt-0000000000000000", turn: 1, principal: "operator"}
+
+  test "every tool has the contract shape and only reads run unasked" do
+    tools = Builtin.tools()
+    assert "skill_read" in Enum.map(tools, & &1.name)
+
+    for tool <- tools do
+      assert %{
+               name: name,
+               class: class,
+               decision: decision,
+               interruptible: interruptible,
+               ends_turn: ends_turn,
+               required: required,
+               description: description,
+               schema: %{},
+               timeout_ms: timeout_ms,
+               run: run
+             } = tool
+
+      assert is_binary(name) and is_binary(description)
+      assert class in ["read", "write", "execute", "external"]
+      assert decision == if(class == "read", do: "allow", else: "ask")
+      assert is_boolean(interruptible) and is_boolean(ends_turn)
+      assert Enum.all?(required, &is_binary/1)
+      assert is_integer(timeout_ms) and timeout_ms > 0
+      assert is_function(run, 2)
+    end
+  end
+
+  test "skill_read returns the carried skill as a string" do
+    skill_read = Enum.find(Builtin.tools(), &(&1.name == "skill_read"))
+
+    assert {:ok, out} = skill_read.run.(%{"id" => "commands/audit"}, @ctx)
+    assert %{"id" => "commands/audit", "sha256_verified" => true} = Jason.decode!(out)
+    assert {:error, _} = skill_read.run.(%{}, @ctx)
+  end
+end

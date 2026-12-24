@@ -1,0 +1,123 @@
+defmodule CosmoHost.Agent.Reviver do
+  @moduledoc """
+  Sessions are temporary, so one that crashes takes nothing with it. This
+  process brings it back from its journal after a backoff, and at boot resumes
+  the sessions that still have work: a turn without an end, or an input no turn
+  has admitted. After five crashes in a row a session is left stopped; any call
+  on it revives it again.
+  """
+
+  use GenServer
+
+  require Logger
+
+  alias CosmoHost.Agent
+  alias CosmoHost.Agent.Journal
+
+  @attempts 5
+  @stable_ms 60_000
+
+  @spec start_link(keyword()) :: GenServer.on_start()
+  def start_link(opts), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
+
+  @doc "Watch the calling session process, keeping the options that revive it."
+  @spec watch(String.t(), keyword()) :: :ok
+  def watch(session_id, opts),
+    do: GenServer.cast(__MODULE__, {:watch, session_id, self(), opts})
+
+  @doc "Whether a journal leaves work behind."
+  @spec unfinished?([map()]) :: boolean()
+  def unfinished?(records) do
+    started = for %{"kind" => "turn_start", "turn" => n} <- records, into: MapSet.new(), do: n
+    ended = for %{"kind" => "turn_end", "turn" => n} <- records, into: MapSet.new(), do: n
+    admitted = for %{"kind" => "input", "id" => id} <- records, into: MapSet.new(), do: id
+
+    not MapSet.subset?(started, ended) or
+      Enum.any?(records, fn
+        %{"kind" => "queued", "id" => id} -> not MapSet.member?(admitted, id)
+        _ -> false
+      end)
+  end
+
+  @impl true
+  def init(_opts) do
+    backoff = Application.get_env(:cosmo_host, :agent_revive_ms, {1_000, 60_000})
+    {:ok, %{watched: %{}, crashes: %{}, backoff: backoff}, {:continue, :boot}}
+  end
+
+  @impl true
+  def handle_continue(:boot, state) do
+    case Journal.default().sessions() do
+      {:ok, ids} -> Enum.each(ids, &send(self(), {:resume, &1}))
+      {:error, reason} -> Logger.warning("agent reviver: journal unavailable: #{inspect(reason)}")
+    end
+
+    {:noreply, state}
+  end
+
+  @impl true
+  def handle_cast({:watch, id, pid, opts}, state) do
+    ref = Process.monitor(pid)
+    Process.send_after(self(), {:stable, id, pid}, @stable_ms)
+    {:noreply, put_in(state.watched[ref], {id, opts})}
+  end
+
+  @impl true
+  def handle_info({:DOWN, ref, :process, _pid, reason}, state) do
+    {session, watched} = Map.pop(state.watched, ref)
+    state = %{state | watched: watched}
+
+    case session do
+      {id, opts} ->
+        if clean?(reason),
+          do: {:noreply, state},
+          else: {:noreply, schedule(state, id, opts, Map.get(state.crashes, id, 0))}
+
+      nil ->
+        {:noreply, state}
+    end
+  end
+
+  def handle_info({:resume, id}, state) do
+    with {:ok, records} <- Journal.default().load(id),
+         true <- unfinished?(records) do
+      revive(id, [])
+    end
+
+    {:noreply, state}
+  end
+
+  def handle_info({:revive, id, opts}, state) do
+    revive(id, opts)
+    {:noreply, state}
+  end
+
+  def handle_info({:stable, id, pid}, state) do
+    if Process.alive?(pid),
+      do: {:noreply, %{state | crashes: Map.delete(state.crashes, id)}},
+      else: {:noreply, state}
+  end
+
+  defp schedule(state, id, _opts, crashes) when crashes >= @attempts do
+    Logger.error("agent #{id}: crashed #{crashes + 1} times in a row, left stopped")
+    state
+  end
+
+  defp schedule(%{backoff: {first, longest}} = state, id, opts, crashes) do
+    delay = min(first * Integer.pow(2, crashes), longest)
+    Process.send_after(self(), {:revive, id, opts}, delay)
+    put_in(state.crashes[id], crashes + 1)
+  end
+
+  defp revive(id, opts) do
+    case Agent.revive(id, opts) do
+      {:ok, _pid} -> :ok
+      {:error, reason} -> Logger.warning("agent #{id}: not revived: #{inspect(reason)}")
+    end
+  end
+
+  defp clean?(:normal), do: true
+  defp clean?(:shutdown), do: true
+  defp clean?({:shutdown, _}), do: true
+  defp clean?(_), do: false
+end
