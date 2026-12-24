@@ -94,29 +94,63 @@ impl RiskLimits {
     pub fn from_json(text: &str) -> Result<Self, String> {
         let value: serde_json::Value =
             serde_json::from_str(text).map_err(|e| format!("risk_limits.json parse: {e}"))?;
-        let get_u32 = |path: &[&str]| -> Result<u32, String> {
+        // Signed getters with per-field sign validation (F-6): the
+        // config states the halt thresholds as negative percents
+        // (-2, -10 — stored here as positive magnitudes) and the
+        // position cap as a positive percent. Any other sign, zero,
+        // or a percent above 100 is a config error, never silently
+        // coerced by `unsigned_abs`.
+        let get_signed = |path: &[&str]| -> Result<i64, String> {
             let mut cur = &value;
             for key in path {
                 cur = cur
                     .get(key)
                     .ok_or_else(|| format!("risk_limits.json missing {}", path.join(".")))?;
             }
-            let n = cur
-                .as_i64()
-                .ok_or_else(|| format!("risk_limits.json {} is not an integer", path.join(".")))?;
-            u32::try_from(n.unsigned_abs())
-                .map_err(|_| format!("risk_limits.json {} out of range", path.join(".")))
+            cur.as_i64()
+                .ok_or_else(|| format!("risk_limits.json {} is not an integer", path.join(".")))
+        };
+        let get_positive_pct = |path: &[&str]| -> Result<u32, String> {
+            let n = get_signed(path)?;
+            if n <= 0 || n > 100 {
+                return Err(format!(
+                    "risk_limits.json {} must be a percent in 1..=100, got {n}",
+                    path.join(".")
+                ));
+            }
+            Ok(n as u32)
+        };
+        let get_negative_pct_magnitude = |path: &[&str]| -> Result<u32, String> {
+            let n = get_signed(path)?;
+            if n >= 0 || n < -100 {
+                return Err(format!(
+                    "risk_limits.json {} must be a negative percent in -100..=-1, got {n}",
+                    path.join(".")
+                ));
+            }
+            Ok(n.unsigned_abs() as u32)
         };
         let book = value
             .get("paper_book")
             .and_then(|b| b.get("amount"))
             .and_then(|a| a.as_i64())
             .ok_or_else(|| "risk_limits.json missing paper_book.amount".to_string())?;
+        if book <= 0 {
+            return Err(format!(
+                "risk_limits.json paper_book.amount must be positive, got {book}"
+            ));
+        }
         Ok(RiskLimits {
             paper_book: Decimal::from_i64(book),
-            max_position_pct_of_book: get_u32(&["max_position_pct_of_book"])?,
-            daily_loss_threshold_pct: get_u32(&["daily_loss_halt", "threshold_pct_of_book"])?,
-            max_drawdown_threshold_pct: get_u32(&["max_drawdown_halt", "threshold_pct_from_peak"])?,
+            max_position_pct_of_book: get_positive_pct(&["max_position_pct_of_book"])?,
+            daily_loss_threshold_pct: get_negative_pct_magnitude(&[
+                "daily_loss_halt",
+                "threshold_pct_of_book",
+            ])?,
+            max_drawdown_threshold_pct: get_negative_pct_magnitude(&[
+                "max_drawdown_halt",
+                "threshold_pct_from_peak",
+            ])?,
             disagreement_tolerance_bps: quality::DEFAULT_PRICE_TOLERANCE_BPS,
             disagreement_window_secs: quality::DEFAULT_PRICE_WINDOW_SECS,
         })
@@ -129,12 +163,29 @@ impl RiskLimits {
 
     /// The per-position cap in paper USD: book × pct%.
     pub fn position_cap(&self) -> Result<Decimal, String> {
-        self.paper_book.mul_bps(self.max_position_pct_of_book * 100)
+        let bps = self
+            .max_position_pct_of_book
+            .checked_mul(100)
+            .ok_or_else(|| "max_position_pct_of_book overflows bps conversion".to_string())?;
+        self.paper_book.mul_bps(bps)
     }
 
     /// The daily-loss threshold in paper USD: book × pct%.
     pub fn daily_loss_threshold(&self) -> Result<Decimal, String> {
-        self.paper_book.mul_bps(self.daily_loss_threshold_pct * 100)
+        let bps = self
+            .daily_loss_threshold_pct
+            .checked_mul(100)
+            .ok_or_else(|| "daily_loss_threshold_pct overflows bps conversion".to_string())?;
+        self.paper_book.mul_bps(bps)
+    }
+
+    /// The max-drawdown threshold for a peak: peak × pct% (checked).
+    pub fn drawdown_threshold_for(&self, peak: Decimal) -> Result<Decimal, String> {
+        let bps = self
+            .max_drawdown_threshold_pct
+            .checked_mul(100)
+            .ok_or_else(|| "max_drawdown_threshold_pct overflows bps conversion".to_string())?;
+        peak.mul_bps(bps)
     }
 }
 
@@ -144,6 +195,9 @@ impl RiskLimits {
 pub enum HaltKind {
     DailyLoss,
     MaxDrawdown,
+    /// An explicit owner reset of a latched drawdown halt — distinct
+    /// from the halt firing so receipts consumers need not parse detail.
+    DrawdownReset,
     StaleData,
     SourceDisagreement,
     KillSwitchGlobal,
@@ -347,7 +401,7 @@ impl Governor {
         // Max-drawdown halt: down threshold% from peak. Latches.
         if !self.drawdown_latched {
             if let Some(peak) = self.peak_equity {
-                if let Ok(threshold) = peak.mul_bps(self.limits.max_drawdown_threshold_pct * 100) {
+                if let Ok(threshold) = self.limits.drawdown_threshold_for(peak) {
                     if let Ok(drawdown) = peak.checked_sub(equity) {
                         if drawdown.is_positive() && drawdown >= threshold {
                             self.drawdown_latched = true;
@@ -395,7 +449,7 @@ impl Governor {
             values.insert("equity_at_reset".to_string(), equity.to_string());
         }
         Some(self.record(
-            HaltKind::MaxDrawdown,
+            HaltKind::DrawdownReset,
             None,
             None,
             "owner reset: latched max-drawdown halt cleared by explicit owner decision; peak and day re-based at current equity".to_string(),
@@ -411,10 +465,14 @@ impl Governor {
     pub fn check_stale(&mut self, events: &[MarketEvent], now_ts: i64) -> Vec<HaltReceipt> {
         let mut fired = Vec::new();
         for flag in quality::check_staleness(events, now_ts) {
-            // The flag names one event; find its instrument.
+            // The flag names one event; find its instrument. A flag
+            // with no event ids names nothing — skip it, never panic.
+            let Some(first_id) = flag.event_ids.first() else {
+                continue;
+            };
             let instrument = events
                 .iter()
-                .find(|e| e.event_id == flag.event_ids[0])
+                .find(|e| e.event_id == *first_id)
                 .map(|e| e.instrument.clone());
             if let Some(instrument) = instrument {
                 if self.halted_instruments.insert(instrument.clone()) {
@@ -448,17 +506,15 @@ impl Governor {
             self.limits.disagreement_window_secs,
         );
         for flag in flags {
-            let instrument = events
-                .iter()
-                .find(|e| e.event_id == flag.event_ids[0])
-                .map(|e| e.instrument.clone());
+            // A flag with no event ids names nothing — skip, never panic.
+            let Some(first_id) = flag.event_ids.first() else {
+                continue;
+            };
+            let first_event = events.iter().find(|e| e.event_id == *first_id);
+            let instrument = first_event.map(|e| e.instrument.clone());
             if let Some(instrument) = instrument {
                 if self.halted_instruments.insert(instrument.clone()) {
-                    let ts = events
-                        .iter()
-                        .find(|e| e.event_id == flag.event_ids[0])
-                        .map(|e| e.event_ts)
-                        .unwrap_or(0);
+                    let ts = first_event.map(|e| e.event_ts).unwrap_or(0);
                     let lesson = LessonCandidate {
                         instrument: instrument.clone(),
                         detail: flag.detail.clone(),
@@ -553,7 +609,7 @@ impl Governor {
     /// `current_position` is the broker's held quantity for the
     /// intent's instrument; `slippage_tolerance_bps` is the strategy's
     /// stated tolerance for the liquidity floor.
-    pub fn pre_trade(
+    pub(crate) fn pre_trade(
         &self,
         intent: &OrderIntent,
         execution: &MarketEvent,
@@ -614,53 +670,61 @@ impl Governor {
                 ),
             ));
         }
+        // Execution-tick shape + price validity, for buys and sells
+        // alike (F-2): the governor fails closed here instead of
+        // minting a permit and deferring to the broker.
+        if execution.kind != EventKind::PriceTick || execution.instrument != intent.instrument {
+            return Err(reject(
+                "execution_tick_mismatch",
+                format!(
+                    "execution event {} is not a price tick for {}",
+                    execution.event_id, intent.instrument
+                ),
+            ));
+        }
+        let price_data = execution.price.as_ref().ok_or_else(|| {
+            reject(
+                "execution_tick_mismatch",
+                "execution tick carries no price payload".to_string(),
+            )
+        })?;
+        let raw_price =
+            Decimal::parse(&price_data.price).map_err(|e| reject("invalid_price", e))?;
+        if !raw_price.is_positive() {
+            return Err(reject(
+                "invalid_price",
+                format!("execution price must be positive, got {raw_price}"),
+            ));
+        }
         // Position cap (buys only grow a position; a sell can only
         // shrink it toward the cap).
         if intent.side == Side::Buy {
-            if execution.kind != EventKind::PriceTick || execution.instrument != intent.instrument {
-                // The broker owns tick-shape validation; the cap
-                // cannot be priced without a tick for the instrument,
-                // so defer to the broker's own rejection by minting
-                // no permit and naming the mismatch here.
+            let projected_qty = current_position
+                .checked_add(intent.quantity)
+                .map_err(|e| reject("arithmetic", e))?;
+            let projected_value = raw_price
+                .checked_mul(projected_qty)
+                .map_err(|e| reject("arithmetic", e))?;
+            let cap = self
+                .limits
+                .position_cap()
+                .map_err(|e| reject("arithmetic", e))?;
+            if projected_value > cap {
                 return Err(reject(
-                    "execution_tick_mismatch",
+                    "governor_position_cap",
                     format!(
-                        "execution event {} is not a price tick for {}",
-                        execution.event_id, intent.instrument
+                        "projected position value {projected_value} exceeds the {} cap ({}% of the {} paper book)",
+                        cap, self.limits.max_position_pct_of_book, self.limits.paper_book
                     ),
                 ));
             }
-            let price_data = execution.price.as_ref().ok_or_else(|| {
-                reject(
-                    "execution_tick_mismatch",
-                    "execution tick carries no price payload".to_string(),
-                )
-            })?;
-            let raw_price =
-                Decimal::parse(&price_data.price).map_err(|e| reject("invalid_price", e))?;
-            if raw_price.is_positive() {
-                let projected_qty = current_position
-                    .checked_add(intent.quantity)
-                    .map_err(|e| reject("arithmetic", e))?;
-                let projected_value = raw_price
-                    .checked_mul(projected_qty)
-                    .map_err(|e| reject("arithmetic", e))?;
-                let cap = self
-                    .limits
-                    .position_cap()
-                    .map_err(|e| reject("arithmetic", e))?;
-                if projected_value > cap {
-                    return Err(reject(
-                        "governor_position_cap",
-                        format!(
-                            "projected position value {projected_value} exceeds the {} cap ({}% of the {} paper book)",
-                            cap, self.limits.max_position_pct_of_book, self.limits.paper_book
-                        ),
-                    ));
-                }
-            }
         }
-        Ok(ExecutionPermit::from_governor_token(GovernorToken::mint()))
+        // Bound to this exact intent + execution tick (F-1).
+        Ok(ExecutionPermit::from_governor_token(
+            GovernorToken::mint(),
+            intent,
+            execution,
+        ))
     }
 
     /// Governed execution: pre-trade gate, then the broker. This is
@@ -836,7 +900,7 @@ mod tests {
         // The explicit owner reset is the only resume path — and it
         // receipts itself (3 receipts total: daily-loss + drawdown + reset).
         let reset = gov.owner_reset_drawdown(NOW + DAY + 80).unwrap();
-        assert_eq!(reset.kind, HaltKind::MaxDrawdown);
+        assert_eq!(reset.kind, HaltKind::DrawdownReset);
         assert!(!gov.is_drawdown_latched());
         assert_eq!(gov.receipts().len(), 3);
         gov.pre_trade(&intent("s1", Side::Buy, "10"), &exec, Decimal::ZERO, 100)
@@ -946,5 +1010,30 @@ mod tests {
         let fill = gov.execute(&mut broker, &order, &exec, 5).unwrap();
         assert_eq!(fill.position_after.to_string(), "100");
         assert_eq!(broker.ledger().trial_balance().unwrap(), Decimal::ZERO);
+    }
+
+    #[test]
+    fn f2_non_positive_price_is_rejected_by_governor() {
+        let gov = governor(5);
+        for price in ["0", "-1"] {
+            let exec = tick("dia", "PLUME", price, NOW + 10);
+            let err = expect_reject(gov.pre_trade(
+                &intent("s1", Side::Buy, "10"),
+                &exec,
+                Decimal::ZERO,
+                100,
+            ));
+            assert_eq!(err.code, "invalid_price");
+        }
+    }
+
+    #[test]
+    fn f6_negative_or_huge_limits_are_rejected() {
+        let bad = RISK_LIMITS_JSON.replace("\"max_position_pct_of_book\":2", "\"max_position_pct_of_book\":-2");
+        assert!(RiskLimits::from_json(&bad).is_err());
+        let bad = RISK_LIMITS_JSON.replace("\"threshold_pct_of_book\":-2", "\"threshold_pct_of_book\":2");
+        assert!(RiskLimits::from_json(&bad).is_err());
+        let bad = RISK_LIMITS_JSON.replace("\"max_position_pct_of_book\":2", "\"max_position_pct_of_book\":50000000");
+        assert!(RiskLimits::from_json(&bad).is_err());
     }
 }

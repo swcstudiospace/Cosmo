@@ -45,7 +45,13 @@ pub struct BacktestSpec {
     pub order_quantity: Decimal,
     pub initial_cash: Decimal,
     pub fee_bps: u32,
+    /// Broker-modelled slippage (also the governor's modelled slippage).
     pub slippage_bps: u32,
+    /// The strategy's stated slippage tolerance for the governor's
+    /// liquidity floor — independent of `slippage_bps` (F-8), so the
+    /// floor can reject when modelled slippage exceeds it.
+    #[serde(default)]
+    pub slippage_tolerance_bps: u32,
     /// Ticks between signal and execution. Must be ≥ 1 (no lookahead).
     pub latency_events: usize,
 }
@@ -82,6 +88,9 @@ impl BacktestSpec {
                 "latency_events must be at least 1: execution is next-tick at the earliest"
                     .to_string(),
             );
+        }
+        if self.slippage_tolerance_bps > 10_000 {
+            return Err("slippage_tolerance_bps cannot exceed 10000".to_string());
         }
         BrokerConfig {
             fee_bps: self.fee_bps,
@@ -132,6 +141,9 @@ pub struct BacktestResult {
     pub fills: Vec<Fill>,
     pub final_report: PortfolioReport,
     pub equity_curve: Vec<EquityPoint>,
+    /// Every governor halt receipt fired during the session (F-4):
+    /// halt-as-report propagates to backtest callers and the run hash.
+    pub halt_receipts: Vec<crate::governor::HaltReceipt>,
     /// SHA-256 over the canonical serialisation of spec + input hash +
     /// outcomes + fills + final report + equity curve.
     pub run_hash: String,
@@ -219,22 +231,26 @@ pub fn run_backtest(events: &[MarketEvent], spec: &BacktestSpec) -> Result<Backt
     let mut order_seq = 0u64;
 
     for (index, tick) in ticks.iter().enumerate() {
+        // 0. On-tick risk evaluation on EVERY tick (F-5), marked at
+        // this tick's price, before any execution priced from it —
+        // so day rollover / daily-loss / drawdown halts fire on the
+        // tick they first trip, not only on execution ticks.
+        let tick_price =
+            Decimal::parse(&tick.price.as_ref().expect("validated above").price)?;
+        latest_prices.insert(spec.instrument.clone(), tick_price);
+        let marked = broker.report(&latest_prices)?;
+        governor.on_tick(tick.event_ts, marked.equity);
+
         // 1. Execute everything scheduled for this tick, priced from it.
         let mut still_pending = Vec::new();
         for item in pending.drain(..) {
             if item.execute_at == index {
-                // On-tick risk evaluation at this tick's marked
-                // equity, before any execution priced from it.
-                let mut mark = latest_prices.clone();
-                if let Some(pd) = &tick.price {
-                    if let Ok(p) = Decimal::parse(&pd.price) {
-                        mark.insert(spec.instrument.clone(), p);
-                    }
-                }
-                if let Ok(rep) = broker.report(&mark) {
-                    governor.on_tick(tick.event_ts, rep.equity);
-                }
-                match governor.execute(&mut broker, &item.intent, tick, spec.slippage_bps) {
+                match governor.execute(
+                    &mut broker,
+                    &item.intent,
+                    tick,
+                    spec.slippage_tolerance_bps,
+                ) {
                     Ok(fill) => {
                         fills.push(fill.clone());
                         outcomes[item.outcome_index] = Some(OrderOutcome {
@@ -339,6 +355,7 @@ pub fn run_backtest(events: &[MarketEvent], spec: &BacktestSpec) -> Result<Backt
 
     let final_report = broker.report(&latest_prices)?;
 
+    let halt_receipts = governor.receipts().to_vec();
     let canonical = serde_json::json!({
         "spec": spec,
         "input_archive_sha256": input_archive_sha256,
@@ -347,6 +364,7 @@ pub fn run_backtest(events: &[MarketEvent], spec: &BacktestSpec) -> Result<Backt
         "fills": fills,
         "final_report": final_report,
         "equity_curve": equity_curve,
+        "halt_receipts": halt_receipts,
     });
     let run_hash =
         sha256_hex(&serde_json::to_string(&canonical).expect("result serialisation is infallible"));
@@ -360,6 +378,7 @@ pub fn run_backtest(events: &[MarketEvent], spec: &BacktestSpec) -> Result<Backt
         fills,
         final_report,
         equity_curve,
+        halt_receipts,
         run_hash,
     })
 }
@@ -396,6 +415,7 @@ mod tests {
             initial_cash: Decimal::parse("100000").unwrap(),
             fee_bps: 10,
             slippage_bps: 0,
+            slippage_tolerance_bps: 0,
             latency_events: 1,
         }
     }
@@ -548,5 +568,20 @@ mod tests {
             .iter()
             .all(|o| o.status == OrderStatus::Expired));
         assert!(result.fills.is_empty());
+    }
+
+    #[test]
+    fn f8_slippage_floor_can_reject_in_backtest() {
+        let mut s = spec();
+        s.slippage_bps = 50;
+        s.slippage_tolerance_bps = 10;
+        let result = run_backtest(&worked_example_events(), &s).unwrap();
+        assert!(result.fills.is_empty());
+        assert!(result
+            .outcomes
+            .iter()
+            .all(|o| o.rejection.as_ref().map(|r| r.code.as_str())
+                == Some("governor_slippage_floor")));
+        assert!(result.halt_receipts.is_empty());
     }
 }

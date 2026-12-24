@@ -166,22 +166,51 @@ pub struct PaperBroker {
 /// disposition in W3).
 pub struct ExecutionPermit {
     _token: crate::governor::GovernorToken,
+    /// The intent + execution tick this permit was issued for
+    /// (`None` only for the test-only minter below). A permit minted
+    /// for one intent cannot be redeemed for a different intent.
+    bound_order_id: Option<String>,
+    bound_strategy_id: Option<String>,
+    bound_instrument: Option<String>,
+    bound_side: Option<Side>,
+    bound_quantity: Option<Decimal>,
+    bound_execution_event_id: Option<String>,
 }
 
 impl ExecutionPermit {
-    /// Wrap the governor module's unforgeable token. The token can
-    /// only be minted inside `crate::governor`, so no other in-crate
-    /// module can mint a permit — unlike a `pub(crate)` constructor,
-    /// which any crate module could call.
-    pub(crate) fn from_governor_token(token: crate::governor::GovernorToken) -> Self {
-        Self { _token: token }
+    /// Wrap the governor module's unforgeable token, bound to the
+    /// exact intent and execution tick the governor approved. The
+    /// token can only be minted inside `crate::governor`, so no other
+    /// in-crate module can mint a permit.
+    pub(crate) fn from_governor_token(
+        token: crate::governor::GovernorToken,
+        intent: &OrderIntent,
+        execution: &MarketEvent,
+    ) -> Self {
+        Self {
+            _token: token,
+            bound_order_id: Some(intent.order_id.clone()),
+            bound_strategy_id: Some(intent.strategy_id.clone()),
+            bound_instrument: Some(intent.instrument.clone()),
+            bound_side: Some(intent.side),
+            bound_quantity: Some(intent.quantity),
+            bound_execution_event_id: Some(execution.event_id.clone()),
+        }
     }
 
     /// Test-only minter for this module's own tests; absent in
     /// production builds, where only the governor token mints.
     #[cfg(test)]
     pub(crate) fn for_backtest() -> Self {
-        Self::from_governor_token(crate::governor::GovernorToken::mint_for_tests())
+        Self {
+            _token: crate::governor::GovernorToken::mint_for_tests(),
+            bound_order_id: None,
+            bound_strategy_id: None,
+            bound_instrument: None,
+            bound_side: None,
+            bound_quantity: None,
+            bound_execution_event_id: None,
+        }
     }
 }
 
@@ -226,9 +255,9 @@ impl PaperBroker {
     /// sessions that pass its §6 checks — the containment the
     /// charter states, enforced by the type system rather than by
     /// prose.
-    pub fn execute(
+    pub(crate) fn execute(
         &mut self,
-        _permit: &ExecutionPermit,
+        permit: &ExecutionPermit,
         intent: &OrderIntent,
         execution: &MarketEvent,
     ) -> Result<Fill, OrderRejection> {
@@ -236,6 +265,23 @@ impl PaperBroker {
             code: code.to_string(),
             message,
         };
+        // A bound permit only redeems for the exact intent + execution
+        // tick it was issued for (F-1): no reuse for a different,
+        // oversized or killed intent.
+        if permit.bound_order_id.is_some()
+            && (permit.bound_order_id.as_deref() != Some(intent.order_id.as_str())
+                || permit.bound_strategy_id.as_deref() != Some(intent.strategy_id.as_str())
+                || permit.bound_instrument.as_deref() != Some(intent.instrument.as_str())
+                || permit.bound_side != Some(intent.side)
+                || permit.bound_quantity != Some(intent.quantity)
+                || permit.bound_execution_event_id.as_deref()
+                    != Some(execution.event_id.as_str()))
+        {
+            return Err(reject(
+                "permit_mismatch",
+                "execution permit was issued for a different intent or execution tick".to_string(),
+            ));
+        }
         if execution.kind != EventKind::PriceTick || execution.instrument != intent.instrument {
             return Err(reject(
                 "execution_tick_mismatch",
