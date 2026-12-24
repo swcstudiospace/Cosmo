@@ -76,7 +76,15 @@ defmodule CosmoHost.Board.Ledger do
 
   @doc "Whether rows are durable (the plane) rather than in memory."
   @spec enabled?() :: boolean()
-  def enabled?, do: Plane.enabled?()
+  def enabled?, do: plane().enabled?()
+
+  # The plane binding; tests substitute a fake recording SQL
+  # (config `:plane`), so the plane branches run without Databend.
+  defp plane do
+    :cosmo_host
+    |> Application.get_env(__MODULE__, [])
+    |> Keyword.get(:plane, Plane)
+  end
 
   @doc "Create the board tables when the ledger is enabled."
   @spec ensure_tables() :: :ok | {:error, term()}
@@ -89,7 +97,7 @@ defmodule CosmoHost.Board.Ledger do
       |> String.split(";")
       |> Enum.map(&String.trim/1)
       |> Enum.reject(&(&1 == ""))
-      |> each_ok(&Plane.exec/1)
+      |> each_ok(fn statement -> plane().exec(statement) end)
     else
       :ok
     end
@@ -144,7 +152,7 @@ defmodule CosmoHost.Board.Ledger do
       |> Enum.chunk_every(@page)
       |> each_ok(fn chunk ->
         list = Enum.map_join(chunk, ",", fn id when is_integer(id) -> Integer.to_string(id) end)
-        Plane.exec("DELETE FROM #{table} WHERE id IN (#{list})")
+        plane().exec("DELETE FROM #{table} WHERE id IN (#{list})")
       end)
     else
       Agent.update(memory(), fn state ->
@@ -198,7 +206,7 @@ defmodule CosmoHost.Board.Ledger do
       "SELECT #{column_list(columns)} FROM #{table} WHERE id > #{after_id}" <>
         clause <> " ORDER BY id LIMIT #{@page}"
 
-    case Plane.query(sql) do
+    case plane().query(sql) do
       {:ok, []} ->
         {:ok, pages |> Enum.reverse() |> Enum.concat()}
 
@@ -221,7 +229,7 @@ defmodule CosmoHost.Board.Ledger do
 
     case values(columns, rows) do
       {:ok, values} ->
-        Plane.exec("REPLACE INTO #{table} (#{column_list(columns)}) ON (id) VALUES #{values}")
+        plane().exec("REPLACE INTO #{table} (#{column_list(columns)}) ON (id) VALUES #{values}")
 
       {:error, _} = error ->
         error
@@ -246,7 +254,7 @@ defmodule CosmoHost.Board.Ledger do
   # valid inside an escaped literal, as in the continuum ledger.
   defp lit(value) when is_binary(value) do
     case :binary.match(value, <<0>>) do
-      :nomatch -> ["'", Plane.esc(value), "'"]
+      :nomatch -> ["'", plane().esc(value), "'"]
       _ -> throw(:invalid_input)
     end
   end

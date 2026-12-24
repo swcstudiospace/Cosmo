@@ -133,6 +133,9 @@ defmodule CosmoHost.Board do
       {:ok, []} ->
         {:error, :not_found}
 
+      {:ok, _rows} ->
+        {:error, :duplicate_rows}
+
       {:error, _} = error ->
         error
     end

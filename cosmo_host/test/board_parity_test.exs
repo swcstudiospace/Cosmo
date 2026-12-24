@@ -242,6 +242,19 @@ defmodule CosmoHost.BoardParityTest do
     assert Enum.join(messages, "\n") =~ "body exceeds maximum length"
   end
 
+  test "control bytes in agent output survive the import" do
+    body = "\e[31mred\e[0m" <> <<0x0C, 0x08, 0x7F>>
+
+    [first | _] = payload()["entries"]
+
+    export =
+      update_in(payload(), ["entries"], fn [e | rest] -> [%{e | "body" => body} | rest] end)
+
+    assert {:ok, _} = Board.import_payload(export)
+    {:ok, task} = Board.get_task(first["taskId"])
+    assert Enum.any?(task.entries, &(&1.body == body))
+  end
+
   test "tampering fails verification" do
     tamper = fn id, field, value ->
       update_in(payload(), ["entries"], fn entries ->
