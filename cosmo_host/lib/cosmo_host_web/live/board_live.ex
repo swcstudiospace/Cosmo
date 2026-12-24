@@ -1,0 +1,105 @@
+defmodule CosmoHostWeb.BoardLive do
+  @moduledoc """
+  The read-only board (console migration T1): the mirrored task list at
+  `/console/board`, and one task's waves, thread and chain verdict at
+  `/console/board/:id`. It handles no events and writes nothing. All
+  imported text is rendered through HEEx interpolation, which escapes it.
+  """
+
+  use CosmoHostWeb, :live_view
+
+  import CosmoHostWeb.ConsoleComponents, only: [error_panel: 1]
+
+  alias CosmoHost.Board
+
+  @impl true
+  def mount(_params, _session, socket) do
+    {:ok,
+     socket
+     |> assign(:active, :board)
+     |> assign(:page_title, "Board · Cosmo Console")}
+  end
+
+  @impl true
+  def handle_params(params, _uri, socket) do
+    {:noreply,
+     socket
+     |> assign(:tasks, [])
+     |> assign(:detail, nil)
+     |> assign(:error, nil)
+     |> load(params["id"])}
+  end
+
+  defp load(socket, nil) do
+    case Board.list_tasks() do
+      {:ok, tasks} -> assign(socket, :tasks, tasks)
+      {:error, reason} -> assign(socket, :error, reason)
+    end
+  end
+
+  defp load(socket, param) do
+    with {id, ""} <- Integer.parse(param),
+         {:ok, detail} <- Board.get_task(id) do
+      assign(socket, :detail, detail)
+    else
+      {:error, reason} when reason != :not_found -> assign(socket, :error, reason)
+      _ -> assign(socket, :error, "no such task")
+    end
+  end
+
+  @impl true
+  def render(assigns) do
+    ~H"""
+    <h1>Board</h1>
+    <p>Read-only mirror. The Agent Tasks Space remains the record.</p>
+    <.error_panel :if={@error} title="Board unavailable" reason={@error} />
+    <p :if={@detail || @error}><.link patch="/console/board">← all tasks</.link></p>
+
+    <section :if={!@detail && !@error}>
+      <p :if={@tasks == []}>No tasks imported.</p>
+      <div :for={task <- @tasks} class="cx-node">
+        <div class="cx-node-head">
+          <.link patch={"/console/board/#{task.id}"}>#{task.id} {task.title}</.link>
+          <span class="cx-badge">{task.status.status}</span>
+        </div>
+        <div class="cx-node-detail">{task.status.status_line}</div>
+      </div>
+    </section>
+
+    <section :if={@detail}>
+      <h2>#{@detail.task.id} {@detail.task.title}</h2>
+      <p>
+        <span class="cx-badge">{@detail.task.status.status}</span>
+        {@detail.task.status.status_line}
+      </p>
+      <p id="chain-verdict">{chain_line(@detail.chain)}</p>
+
+      <h3>Waves</h3>
+      <div :for={wave <- @detail.waves} class="cx-node">
+        <div class="cx-node-head">
+          <span>Wave {wave.position} — {wave.title}</span>
+          <span class="cx-badge">{wave.status}</span>
+        </div>
+        <div class="cx-node-detail">{wave.detail}</div>
+      </div>
+
+      <h3>Thread</h3>
+      <div :for={entry <- @detail.entries} class="cx-node">
+        <div class="cx-node-head">
+          <span>#{entry.id} {entry.kind} · {entry.author}</span>
+          <span :if={entry.tool_name}>{entry.tool_name} {entry.tool_status}</span>
+        </div>
+        <div :if={entry.call_summary} class="cx-node-detail">{entry.call_summary}</div>
+        <pre style="white-space: pre-wrap; overflow-wrap: anywhere">{entry.body}</pre>
+        <div class="cx-node-meta">{entry.created_at}</div>
+      </div>
+    </section>
+    """
+  end
+
+  defp chain_line(%{ok: true, entries_checked: n}), do: "Chain verified (#{n} entries)"
+  defp chain_line(%{reason: "no-chain"}), do: "No audit chain on this task"
+
+  defp chain_line(%{reason: reason, first_mismatch_entry_id: id}),
+    do: "Chain FAILED: #{reason} at entry ##{id}"
+end

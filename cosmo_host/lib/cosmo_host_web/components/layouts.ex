@@ -95,6 +95,7 @@ defmodule CosmoHostWeb.Layouts do
             Connections
           </.cx_nav_link>
           <.cx_nav_link href="/console/harness" active={@active == :harness}>Harness</.cx_nav_link>
+          <.cx_nav_link href="/console/board" active={@active == :board}>Board</.cx_nav_link>
           <.cx_nav_link href="/console/telemetry" active={@active == :telemetry}>
             Telemetry
           </.cx_nav_link>
