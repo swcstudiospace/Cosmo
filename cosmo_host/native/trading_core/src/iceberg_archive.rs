@@ -35,12 +35,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use arrow_array::types::{Int32Type, Int64Type};
 use arrow_array::{
     Array, DictionaryArray, Int32Array, Int64Array, LargeStringArray, RecordBatch, StringArray,
     TimestampMicrosecondArray, TimestampMillisecondArray, TimestampNanosecondArray,
     TimestampSecondArray,
 };
-use arrow_array::types::{Int32Type, Int64Type};
 use arrow_schema::DataType;
 use futures::TryStreamExt;
 use iceberg::{Catalog, CatalogBuilder, TableIdent};
@@ -171,7 +171,9 @@ fn check_string_len(s: &str, row: usize, name: &str, max: usize) -> Result<(), S
 }
 
 fn endpoint_host(value: &str) -> Option<String> {
-    url::Url::parse(value).ok().and_then(|u| u.host_str().map(str::to_string))
+    url::Url::parse(value)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_string))
 }
 
 /// Reject non-http(s) endpoints and plaintext `http` to any host that
@@ -185,8 +187,7 @@ fn endpoint_host(value: &str) -> Option<String> {
 /// allowlisting is by parsed IP/host — never string prefixes, so
 /// `127.evil.com` does not pass as loopback.
 fn validate_endpoint(name: &str, value: &str) -> Result<(), String> {
-    let url = url::Url::parse(value)
-        .map_err(|_| format!("{name} must be an http(s) URL"))?;
+    let url = url::Url::parse(value).map_err(|_| format!("{name} must be an http(s) URL"))?;
     let scheme = url.scheme();
     if scheme != "http" && scheme != "https" {
         return Err(format!("{name} must use http or https, not {scheme:?}"));
@@ -200,8 +201,7 @@ fn validate_endpoint(name: &str, value: &str) -> Result<(), String> {
     let allowed = match host {
         url::Host::Domain(d) => d.eq_ignore_ascii_case("localhost"),
         url::Host::Ipv4(ip) => {
-            ip.is_loopback()
-                || (ip.octets()[0] == 100 && (64..=127).contains(&ip.octets()[1]))
+            ip.is_loopback() || (ip.octets()[0] == 100 && (64..=127).contains(&ip.octets()[1]))
         }
         url::Host::Ipv6(ip) => ip.is_loopback(),
     };
@@ -385,7 +385,9 @@ pub fn load_events_at_snapshot(
 ) -> Result<Vec<MarketEvent>, String> {
     config.validate()?;
     if snapshot_id < 0 {
-        return Err(format!("snapshot_id must be non-negative, got {snapshot_id}"));
+        return Err(format!(
+            "snapshot_id must be non-negative, got {snapshot_id}"
+        ));
     }
     let deadline = Duration::from_secs(config.deadline_secs);
     // Multi-thread runtime + the load on a spawned task (F-5): the
@@ -633,7 +635,10 @@ fn events_from_batch_inner(
         // Cooperative cancellation (F-6): checked once per row so a
         // deadline-expired decode stops promptly instead of running
         // to the end of an already-materialised batch detached.
-        if decode_cancel.map(|c| c.load(Ordering::SeqCst)).unwrap_or(false) {
+        if decode_cancel
+            .map(|c| c.load(Ordering::SeqCst))
+            .unwrap_or(false)
+        {
             return Err("batch decode cancelled: total deadline exceeded".to_string());
         }
         let sv = req(schema_version[row], row, "schema_version")?;
@@ -768,7 +773,13 @@ fn int_values_from_array(arr: &dyn Array, name: &str) -> Result<Vec<Option<i64>>
                 .downcast_ref::<Int32Array>()
                 .ok_or_else(|| format!("column {name} has an unexpected Arrow type"))?;
             Ok((0..a.len())
-                .map(|i| if a.is_null(i) { None } else { Some(a.value(i) as i64) })
+                .map(|i| {
+                    if a.is_null(i) {
+                        None
+                    } else {
+                        Some(a.value(i) as i64)
+                    }
+                })
                 .collect())
         }
         DataType::Int64 => {
@@ -820,10 +831,7 @@ fn int_values(batch: &RecordBatch, name: &str) -> Result<Vec<Option<i64>>, Strin
     int_values_from_array(col_array(batch, name)?, name)
 }
 
-fn timestamp_micros_values(
-    batch: &RecordBatch,
-    name: &str,
-) -> Result<Vec<Option<i64>>, String> {
+fn timestamp_micros_values(batch: &RecordBatch, name: &str) -> Result<Vec<Option<i64>>, String> {
     let arr = col_array(batch, name)?;
     let unit = match arr.data_type() {
         DataType::Timestamp(unit, _) => unit,
@@ -833,47 +841,75 @@ fn timestamp_micros_values(
     // later by micros_to_seconds for nanosecond inputs.
     match unit {
         arrow_schema::TimeUnit::Second => {
-            let a = arr.as_any().downcast_ref::<TimestampSecondArray>()
+            let a = arr
+                .as_any()
+                .downcast_ref::<TimestampSecondArray>()
                 .ok_or_else(|| format!("column {name} has an unexpected Arrow type"))?;
-            (0..a.len()).map(|i| {
-                if a.is_null(i) { Ok(None) } else {
-                    a.value(i).checked_mul(1_000_000).map(Some)
-                        .ok_or_else(|| format!("column {name}: timestamp overflow"))
-                }
-            }).collect()
+            (0..a.len())
+                .map(|i| {
+                    if a.is_null(i) {
+                        Ok(None)
+                    } else {
+                        a.value(i)
+                            .checked_mul(1_000_000)
+                            .map(Some)
+                            .ok_or_else(|| format!("column {name}: timestamp overflow"))
+                    }
+                })
+                .collect()
         }
         arrow_schema::TimeUnit::Millisecond => {
-            let a = arr.as_any().downcast_ref::<TimestampMillisecondArray>()
+            let a = arr
+                .as_any()
+                .downcast_ref::<TimestampMillisecondArray>()
                 .ok_or_else(|| format!("column {name} has an unexpected Arrow type"))?;
-            (0..a.len()).map(|i| {
-                if a.is_null(i) { Ok(None) } else {
-                    a.value(i).checked_mul(1_000).map(Some)
-                        .ok_or_else(|| format!("column {name}: timestamp overflow"))
-                }
-            }).collect()
+            (0..a.len())
+                .map(|i| {
+                    if a.is_null(i) {
+                        Ok(None)
+                    } else {
+                        a.value(i)
+                            .checked_mul(1_000)
+                            .map(Some)
+                            .ok_or_else(|| format!("column {name}: timestamp overflow"))
+                    }
+                })
+                .collect()
         }
         arrow_schema::TimeUnit::Microsecond => {
-            let a = arr.as_any().downcast_ref::<TimestampMicrosecondArray>()
+            let a = arr
+                .as_any()
+                .downcast_ref::<TimestampMicrosecondArray>()
                 .ok_or_else(|| format!("column {name} has an unexpected Arrow type"))?;
-            Ok((0..a.len()).map(|i| if a.is_null(i) { None } else { Some(a.value(i)) }).collect())
+            Ok((0..a.len())
+                .map(|i| if a.is_null(i) { None } else { Some(a.value(i)) })
+                .collect())
         }
         arrow_schema::TimeUnit::Nanosecond => {
-            let a = arr.as_any().downcast_ref::<TimestampNanosecondArray>()
+            let a = arr
+                .as_any()
+                .downcast_ref::<TimestampNanosecondArray>()
                 .ok_or_else(|| format!("column {name} has an unexpected Arrow type"))?;
             // Reject any sub-second remainder BEFORE scaling: dividing
             // by 1_000 first would truncate e.g. 2_000_000_500ns to
             // exactly 2_000_000µs and let it pass as a whole second.
-            (0..a.len()).map(|i| {
-                if a.is_null(i) { Ok(None) } else {
-                    let v = a.value(i);
-                    if v % 1_000_000_000 != 0 {
-                        Err(format!(
-                            "column {name}: timestamp {v}ns is not a whole second; \
+            (0..a.len())
+                .map(|i| {
+                    if a.is_null(i) {
+                        Ok(None)
+                    } else {
+                        let v = a.value(i);
+                        if v % 1_000_000_000 != 0 {
+                            Err(format!(
+                                "column {name}: timestamp {v}ns is not a whole second; \
                              the event schema is second-precision"
-                        ))
-                    } else { Ok(Some(v / 1_000)) }
-                }
-            }).collect()
+                            ))
+                        } else {
+                            Ok(Some(v / 1_000))
+                        }
+                    }
+                })
+                .collect()
         }
     }
 }
@@ -1088,7 +1124,10 @@ mod tests {
             "127.0.0.1:19000",
             "http://",
         ] {
-            assert!(validate_endpoint("TEST", bad).is_err(), "expected err: {bad}");
+            assert!(
+                validate_endpoint("TEST", bad).is_err(),
+                "expected err: {bad}"
+            );
         }
     }
 
@@ -1100,7 +1139,10 @@ mod tests {
         assert!(parse_deadline_secs("86401").is_err());
         assert!(parse_deadline_secs(&u64::MAX.to_string()).is_err());
         assert!(parse_deadline_secs("abc").is_err());
-        assert_eq!(parse_operation_timeout_secs("120"), Ok(Duration::from_secs(120)));
+        assert_eq!(
+            parse_operation_timeout_secs("120"),
+            Ok(Duration::from_secs(120))
+        );
         assert!(parse_operation_timeout_secs("0").is_err());
         assert!(parse_operation_timeout_secs("86401").is_err());
         assert!(parse_operation_timeout_secs(&u64::MAX.to_string()).is_err());
@@ -1122,7 +1164,8 @@ mod tests {
         assert!(dbg.contains("<redacted>"));
         let scrubbed = redact_secrets(
             &cfg,
-            "leaked s3cr3t+key/= and s3cr3t%2Bkey%2F%3D and s3cr3t%2bkey%2f%3d AKIDEXAMPLE".to_string(),
+            "leaked s3cr3t+key/= and s3cr3t%2Bkey%2F%3D and s3cr3t%2bkey%2f%3d AKIDEXAMPLE"
+                .to_string(),
         );
         assert!(!scrubbed.contains("s3cr3t"), "{scrubbed}");
         assert!(!scrubbed.contains("AKIDEXAMPLE"), "{scrubbed}");
@@ -1130,15 +1173,23 @@ mod tests {
 
     fn batch_from_cols(cols: Vec<ArrayRef>) -> RecordBatch {
         let names = [
-            "schema_version", "event_id", "kind", "source", "instrument", "chain",
-            "event_ts", "ingest_ts", "confidence_bps", "payload_json",
+            "schema_version",
+            "event_id",
+            "kind",
+            "source",
+            "instrument",
+            "chain",
+            "event_ts",
+            "ingest_ts",
+            "confidence_bps",
+            "payload_json",
         ];
         let schema = ArrowSchema::new(
             names
                 .iter()
                 .zip(&cols)
                 .map(|(n, c)| Field::new(*n, c.data_type().clone(), true))
-                .collect(),
+                .collect::<Vec<_>>(),
         );
         RecordBatch::try_new(StdArc::new(schema), cols).expect("batch")
     }
@@ -1154,7 +1205,9 @@ mod tests {
             StdArc::new(TimestampMicrosecondArray::from(vec![2_000_000])),
             StdArc::new(TimestampMicrosecondArray::from(vec![2_000_000])),
             StdArc::new(Int32Array::from(vec![10_000])),
-            StdArc::new(StringArray::from(vec![r#"{"price":"0.0088","quote":"USD"}"#])),
+            StdArc::new(StringArray::from(vec![
+                r#"{"price":"0.0088","quote":"USD"}"#,
+            ])),
         ]
     }
 
@@ -1166,7 +1219,7 @@ mod tests {
 
     fn dict_array(values: ArrayRef) -> ArrayRef {
         StdArc::new(DictionaryArray::<Int32Type>::new(
-            StdArc::new(Int32Array::from(vec![0])),
+            Int32Array::from(vec![0]),
             values,
         ))
     }
@@ -1176,7 +1229,12 @@ mod tests {
         // LargeUtf8 strings.
         let b = one_row(|c| {
             for i in [1usize, 2, 3, 4, 5, 9] {
-                let s = c[i].as_any().downcast_ref::<StringArray>().unwrap().value(0).to_string();
+                let s = c[i]
+                    .as_any()
+                    .downcast_ref::<StringArray>()
+                    .unwrap()
+                    .value(0)
+                    .to_string();
                 c[i] = StdArc::new(LargeStringArray::from(vec![s]));
             }
         });
@@ -1198,7 +1256,10 @@ mod tests {
             c[0] = StdArc::new(Int64Array::from(vec![1]));
             c[8] = StdArc::new(Int64Array::from(vec![9_000]));
         });
-        assert_eq!(events_from_batch(&b).expect("int64")[0].confidence_bps, 9_000);
+        assert_eq!(
+            events_from_batch(&b).expect("int64")[0].confidence_bps,
+            9_000
+        );
         // Second/milli/micro/nanosecond whole-second timestamps.
         for (sec, ms, us, ns) in [(
             StdArc::new(TimestampSecondArray::from(vec![2])),
@@ -1209,14 +1270,32 @@ mod tests {
             let _ = (sec, ms, us, ns);
         }
         let ts_variants: Vec<(ArrayRef, ArrayRef)> = vec![
-            (StdArc::new(TimestampSecondArray::from(vec![2])), StdArc::new(TimestampSecondArray::from(vec![2]))),
-            (StdArc::new(TimestampMillisecondArray::from(vec![2_000])), StdArc::new(TimestampMillisecondArray::from(vec![2_000]))),
-            (StdArc::new(TimestampMicrosecondArray::from(vec![2_000_000])), StdArc::new(TimestampMicrosecondArray::from(vec![2_000_000]))),
-            (StdArc::new(TimestampNanosecondArray::from(vec![2_000_000_000])), StdArc::new(TimestampNanosecondArray::from(vec![2_000_000_000]))),
+            (
+                StdArc::new(TimestampSecondArray::from(vec![2])),
+                StdArc::new(TimestampSecondArray::from(vec![2])),
+            ),
+            (
+                StdArc::new(TimestampMillisecondArray::from(vec![2_000])),
+                StdArc::new(TimestampMillisecondArray::from(vec![2_000])),
+            ),
+            (
+                StdArc::new(TimestampMicrosecondArray::from(vec![2_000_000])),
+                StdArc::new(TimestampMicrosecondArray::from(vec![2_000_000])),
+            ),
+            (
+                StdArc::new(TimestampNanosecondArray::from(vec![2_000_000_000])),
+                StdArc::new(TimestampNanosecondArray::from(vec![2_000_000_000])),
+            ),
         ];
         for (e, g) in ts_variants {
-            let b = one_row(|c| { c[6] = e; c[7] = g; });
-            assert_eq!(events_from_batch(&b).expect("timestamp unit")[0].event_ts, 2);
+            let b = one_row(|c| {
+                c[6] = e;
+                c[7] = g;
+            });
+            assert_eq!(
+                events_from_batch(&b).expect("timestamp unit")[0].event_ts,
+                2
+            );
         }
         // Rejections: nanosecond remainders (F-4 regression), sub-second
         // milli/micro, nulls, negatives, over-range confidence, oversized.
@@ -1238,27 +1317,34 @@ mod tests {
         assert!(events_from_batch(&bad_us).is_err());
         assert!(events_from_batch(&one_row(|c| {
             c[1] = StdArc::new(StringArray::from(vec![None::<&str>]));
-        })).is_err());
+        }))
+        .is_err());
         assert!(events_from_batch(&one_row(|c| {
             c[8] = StdArc::new(Int32Array::from(vec![None::<i32>]));
-        })).is_err());
+        }))
+        .is_err());
         assert!(events_from_batch(&one_row(|c| {
             c[8] = StdArc::new(Int32Array::from(vec![-1]));
-        })).is_err());
+        }))
+        .is_err());
         assert!(events_from_batch(&one_row(|c| {
             c[0] = StdArc::new(Int32Array::from(vec![-1]));
-        })).is_err());
+        }))
+        .is_err());
         assert!(events_from_batch(&one_row(|c| {
             c[8] = StdArc::new(Int32Array::from(vec![10_001]));
-        })).is_err());
+        }))
+        .is_err());
         assert!(events_from_batch(&one_row(|c| {
             let p = "x".repeat(MAX_PAYLOAD_JSON_BYTES + 1);
             c[9] = StdArc::new(StringArray::from(vec![p.as_str()]));
-        })).is_err());
+        }))
+        .is_err());
         assert!(events_from_batch(&one_row(|c| {
             let p = "x".repeat(MAX_ID_STRING_BYTES + 1);
             c[1] = StdArc::new(StringArray::from(vec![p.as_str()]));
-        })).is_err());
+        }))
+        .is_err());
         // Cooperative decode cancellation (F-6).
         let flag = AtomicBool::new(true);
         assert!(events_from_batch_inner(&sample_batch(), usize::MAX, Some(&flag)).is_err());
