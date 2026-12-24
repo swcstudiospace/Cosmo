@@ -32,7 +32,7 @@ src/muse_session_provider/
 contracts/         provider-manifest.json, SEAT-CONTRACT.md, CONFORMANCE.md,
                    assembled-logic/ (Q-1 pinned vendored COSMO.xml)
 schemas/           prompt-1.0.xsd, event-1.0.xsd (package data)
-tools/             generate_seat.py, seat.py, host_exec.py, host.py, bridge_client.py
+tools/             launcher.py, generate_seat.py, seat.py, host_exec.py, host.py, bridge_client.py
 tests/             the carried-over bridge suites (11 files + 2 report JSONs)
 deploy/            unit template, install-and-start.sh, bridge.env.example
                    (key names only), RESTORE.md

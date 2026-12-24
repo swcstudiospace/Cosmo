@@ -61,6 +61,10 @@ FLOW = None             # flow status provider (I-9) — bound by bind_host()
 replay_events = None    # host callable — bound by bind_host()
 check_write_ceiling = None  # host callable — bound by bind_host()
 
+# Principals holding the client verbs: dispatch, steer, HITL answer,
+# cancel, replay.
+CLIENTS = ("kanbanos", "omp", "operator")
+
 _WRITE_COUNTS = {}
 _WRITE_LOCK = threading.Lock()
 
@@ -320,18 +324,22 @@ class ProviderService:
             refusals = int(rows[0][0])
         except Exception:  # noqa: BLE001
             pass
+        client = {
+            "routes": ["POST /dispatch", "POST /dispatch/<id>/steer",
+                       "POST /dispatch/<id>/hitl/<hid>/answer",
+                       "POST /dispatch/<id>/cancel",
+                       "POST /dispatch/<id>/replay",
+                       "GET /sync", "GET /dispatch/<id>",
+                       "GET /dispatch/<id>/events", "GET /health",
+                       "GET /metrics", "GET /provider",
+                       "GET /link"],
+            "denied": ["POST /sync/conflict (operator only)",
+                       "POST /flow/* (operator only)",
+                       "POST /dispatch/*/claim (seat only)"]}
         self._send_json(200, {
             "principals": {
-                "kanbanos": {
-                    "routes": ["POST /dispatch", "POST /dispatch/<id>/steer",
-                               "POST /dispatch/<id>/hitl/<hid>/answer",
-                               "GET /sync", "GET /dispatch/<id>",
-                               "GET /dispatch/<id>/events", "GET /health",
-                               "GET /metrics", "GET /provider",
-                               "GET /link"],
-                    "denied": ["POST /sync/conflict (operator only)",
-                               "POST /flow/* (operator only)",
-                               "POST /dispatch/*/claim (seat only)"]},
+                "kanbanos": client,
+                "omp": client,
                 "operator": {
                     "routes": ["every route, incl. POST /sync/conflict, "
                                "POST /flow/pause, POST /flow/resume, "
@@ -446,7 +454,7 @@ class ProviderService:
             raise Refusal("UPSTREAM_ERROR",
                           "bridge is draining for shutdown (feature 50)",
                           503)
-        if principal not in ("kanbanos", "operator"):
+        if principal not in CLIENTS:
             raise Refusal("GATE_REFUSAL",
                           f"principal {principal} may not dispatch")
         cv = str(body.get("contract_version", ""))
@@ -796,7 +804,7 @@ class ProviderService:
 
 
     def _steer(self, dispatch_id, principal, body):
-        if principal not in ("kanbanos", "operator"):
+        if principal not in CLIENTS:
             raise Refusal("GATE_REFUSAL",
                           "steering arrives from the host face or the operator")
         text = str(body.get("text", "")).strip()
@@ -910,7 +918,7 @@ class ProviderService:
 
 
     def _hitl_answer(self, dispatch_id, hitl_id, principal, body):
-        if principal not in ("kanbanos", "operator"):
+        if principal not in CLIENTS:
             raise Refusal("GATE_REFUSAL",
                           "HITL answers arrive from the host face or the operator")
         answer = str(body.get("answer", "")).strip()
@@ -1142,7 +1150,7 @@ class ProviderService:
 
 
     def _cancel(self, dispatch_id, principal, body):
-        if principal not in ("kanbanos", "operator"):
+        if principal not in CLIENTS:
             raise Refusal("GATE_REFUSAL", "only the host face or operator cancels")
         with STORE_LOCK:
             d = self._dispatch_or_404(dispatch_id)
@@ -1251,7 +1259,7 @@ class ProviderService:
             return self._release(m.group(1), principal, body)
         m = re.match(r"^/dispatch/([A-Za-z0-9_-]+)/replay$", path)
         if m:
-            if principal not in ("kanbanos", "operator"):
+            if principal not in CLIENTS:
                 raise Refusal("GATE_REFUSAL",
                               "replay is a host-face/operator action")
             if replay_events is None:  # F-5: refuse cleanly, never crash

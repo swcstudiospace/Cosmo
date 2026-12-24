@@ -115,6 +115,12 @@ def intent_for(dispatch_id):
     return None
 
 
+def kanbanos_fulfilment(intent):
+    """True when SEAT-CONTRACT §8 gives this dispatch no Muse seat."""
+    return intent.get("fulfilment") == "kanbanos-session" \
+        or intent.get("tool_surface") == "kanbanos"
+
+
 def main(argv):
     dispatch_id = None
     if len(argv) == 3 and argv[1] == "--dispatch":
@@ -137,8 +143,7 @@ def main(argv):
     intent = intent_for(dispatch_id)
     if intent is None:
         return fail(f"no dispatch.intent event for {dispatch_id}")
-    if intent.get("fulfilment") == "kanbanos-session" \
-            or intent.get("tool_surface") == "kanbanos":
+    if kanbanos_fulfilment(intent):
         return fail("dispatch fulfilment=kanbanos-session: "
                     "no Muse seat is generated (SEAT-CONTRACT §8)")
 

@@ -45,7 +45,7 @@ doctor() {
   else
     echo "GAP: run/bridge.env missing"; gaps=$((gaps+1))
   fi
-  for name in bridge-token seat-token operator-token host-exec-token; do
+  for name in bridge-token omp-token seat-token operator-token host-exec-token; do
     if [ -s "$BASE/run/$name" ]; then
       [ "$(stat -c %a "$BASE/run/$name")" = "600" ] \
         && echo "ok: run/$name present (600)" \
@@ -142,7 +142,7 @@ esac
 # only; seat.py never reads it). All tokens are mode 600 — they must
 # additionally be owned so the seat user cannot read operator-token
 # or host-exec-token; same-user deployment weakens this separation.
-for name in bridge-token seat-token operator-token host-exec-token; do
+for name in bridge-token omp-token seat-token operator-token host-exec-token; do
   if [ ! -s "$BASE/run/$name" ]; then
     python3 -c "import secrets; print(secrets.token_urlsafe(32))" > "$BASE/run/$name"
     echo "generated run/$name"

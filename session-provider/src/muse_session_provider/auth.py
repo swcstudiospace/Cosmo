@@ -28,6 +28,7 @@ from .runtime import log
 
 TOKEN_FILES = {
     "kanbanos": RUN / "bridge-token",
+    "omp": RUN / "omp-token",
     "claude-seat": RUN / "seat-token",
     "operator": RUN / "operator-token",
 }
