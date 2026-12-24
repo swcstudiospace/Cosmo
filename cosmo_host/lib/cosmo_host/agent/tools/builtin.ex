@@ -250,9 +250,15 @@ defmodule CosmoHost.Agent.Tools.Builtin do
         result
 
       genuine_envelope?(envelope) ->
-        case KeptTools.jsonable(envelope) do
-          %{"ok" => true, "result" => walked} when is_map(walked) -> walked
-          _ -> envelope
+        case KeptTools.jsonable_with_flag(envelope) do
+          {%{"ok" => true, "result" => walked}, true} when is_map(walked) ->
+            Map.put(walked, "truncated", true)
+
+          {%{"ok" => true, "result" => walked}, false} when is_map(walked) ->
+            walked
+
+          _ ->
+            envelope
         end
 
       true ->

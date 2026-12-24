@@ -1277,4 +1277,27 @@ defmodule CosmoHost.StructuredOutputTest do
     assert {:ok, xml2} = CosmoHost.Dispatch.xml_tool_envelope("t", %{:a => 1, "a" => 2})
     assert xml2 =~ ~s(name="a#2")
   end
+
+  # F-10: nil/empty dispatch_id renders empty and must still verify.
+  test "tool_envelope_xml?/3 accepts genuine envelope with empty dispatch_id (F-10)" do
+    payload = %{"tool" => "x", "ok" => true, "result" => %{"v" => 1}}
+
+    assert {:ok, xml} =
+             CosmoHost.Dispatch.xml_event_envelope(nil, "x", "a", 1, "t", payload)
+
+    assert xml =~ ~s(dispatch_id="")
+    assert CosmoHost.Dispatch.tool_envelope_xml?(xml, "x", payload)
+  end
+
+  # F-8: escapable-heavy value is charged at escaped size and refused.
+  test "envelope budget charges escaped size for escapable-heavy text (F-8)" do
+    assert {:error, why} =
+             CosmoHost.Dispatch.xml_tool_envelope("x", %{
+               "tool" => "x",
+               "ok" => true,
+               "result" => %{"v" => String.duplicate("&", 4_000_000)}
+             })
+
+    assert why =~ "byte budget"
+  end
 end

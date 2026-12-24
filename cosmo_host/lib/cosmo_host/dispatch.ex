@@ -766,7 +766,7 @@ defmodule CosmoHost.Dispatch do
     # fallback_note_inner?/2 still reject forged markup: a header
     # alone proves nothing, the whole body must match the render.
     re =
-      ~r/\A<event class="#{Regex.escape(xattr(SafeText.xml_safe_text(tool)))}" dispatch_id="[^"]+" seq="-?[0-9]+" author="[^"]*" ts="[^"]*">/
+      ~r/\A<event class="#{Regex.escape(xattr(SafeText.xml_safe_text(tool)))}" dispatch_id="[^"]*" seq="-?[0-9]+" author="[^"]*" ts="[^"]*">/
 
     suffix = "</event>"
 
@@ -2044,13 +2044,26 @@ defmodule CosmoHost.Dispatch do
   # unexpanded character is charged. Escapable chars are ASCII,
   # so byte-wise matching is UTF-8 safe.
   defp escaped_byte_size(text) when is_binary(text) do
-    byte_size(text) + 4 * length(:binary.matches(text, "&")) +
-      3 * length(:binary.matches(text, "<")) + 3 * length(:binary.matches(text, ">"))
+    byte_size(text) + escapable_extra(text, false, 0)
   end
 
   defp attr_escaped_byte_size(text) when is_binary(text) do
-    escaped_byte_size(text) + 5 * length(:binary.matches(text, "\""))
+    byte_size(text) + escapable_extra(text, true, 0)
   end
+
+  # Single-pass O(1)-space scan (F-8): :binary.matches/2 materialises
+  # one tuple per escapable byte, amplifying a ~16MB all-& value to
+  # hundreds of MB before the budget refusal this pre-pass exists for.
+  defp escapable_extra(<<>>, _attr?, acc), do: acc
+  defp escapable_extra(<<?&, rest::binary>>, attr?, acc), do: escapable_extra(rest, attr?, acc + 4)
+  defp escapable_extra(<<<?<, rest::binary>>, attr?, acc), do: escapable_extra(rest, attr?, acc + 3)
+  defp escapable_extra(<<<?>, rest::binary>>, attr?, acc), do: escapable_extra(rest, attr?, acc + 3)
+
+  defp escapable_extra(<<\"", rest::binary>>, true, acc),
+    do: escapable_extra(rest, true, acc + 5)
+
+  defp escapable_extra(<<_byte, rest::binary>>, attr?, acc),
+    do: escapable_extra(rest, attr?, acc)
 
   # The tool name ships twice in the served pair — raw as the
   # JSON "tool" field and attribute-escaped as the XML class —
