@@ -25,9 +25,10 @@ The bridge depends on the local plane being up first: NATS JetStream
 answers `/health` as DEGRADED — it never claims READY on a dead plane.
 
 The seats' `tools/host_exec.py` needs `bubblewrap` (`bwrap`) installed;
-without it every command is refused. Run it from a workspace directory
-(not the home directory or above): only that directory, the system
-directories and `/tmp` are visible to the command.
+without it every command is refused, as it is while any file under `run/`
+has a second hard link. Run it from a workspace directory
+(not the home directory or above): only that directory and the system
+directories are visible to the command (`/tmp` is private and empty).
 
 ## Tokens
 

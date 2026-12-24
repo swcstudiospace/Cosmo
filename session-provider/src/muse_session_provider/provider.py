@@ -39,7 +39,7 @@ from . import events as _events_mod, health as _health_mod
 from . import hitl as _hitl_mod, receipts as _receipts_mod, store as _store_mod
 from .auth import load_host_exec_secret
 from .health import PLANE_STATE
-from .events import emit_event
+from .events import emit_event, publish_after_commit
 from .hitl import hitl_summary, render_hitl_template
 from .ledger import sql_escape
 from .receipts import write_audit
@@ -126,10 +126,11 @@ def _issue_claim(d, seat_id):
     token_hash = hashlib.sha256(token.encode()).hexdigest()
     # Event first: the transition's dispatch row is the commit point,
     # so a ledger failure never leaves CLAIMED with no token returned.
-    emit_event(d["dispatch_id"], "seat.claimed", seat_id,
-               {"seat_id": seat_id, "claim_token_hash": token_hash})
-    transition(d, status="CLAIMED", stage="claimed", claimed_by=seat_id,
-               claim_token_hash=token_hash)
+    with publish_after_commit():
+        emit_event(d["dispatch_id"], "seat.claimed", seat_id,
+                   {"seat_id": seat_id, "claim_token_hash": token_hash})
+        transition(d, status="CLAIMED", stage="claimed", claimed_by=seat_id,
+                   claim_token_hash=token_hash)
     return token
 
 def session_context(dispatch_id):
@@ -239,10 +240,11 @@ def transition(d, status=None, stage=None, **fields):
     new["updated_at"] = now_iso()
     # Event first, dispatch row last: a failed ledger write leaves the
     # record (and the cached one) unchanged and the call retryable.
-    emit_event(new["dispatch_id"], "job.stage", "bridge",
-               {"status": new["status"], "stage": new["stage"],
-                "version": new["version"]})
-    persist_dispatch(new)
+    with publish_after_commit():
+        emit_event(new["dispatch_id"], "job.stage", "bridge",
+                   {"status": new["status"], "stage": new["stage"],
+                    "version": new["version"]})
+        persist_dispatch(new)
     d.update(new)
     return d
 
@@ -549,26 +551,27 @@ class ProviderService:
             # Both ledger events go first and the dispatch row last, so a
             # failed write never leaves a dispatch without its prompt
             # (nor an idempotency key that suppresses the retry).
-            emit_event(d["dispatch_id"], "job.stage", "bridge",
-                       {"status": "QUEUED", "stage": "queued", "version": 1})
-            intent_payload = {
-                "prompt": prompt, "prompt_xml": prompt_xml,
-                "prompt_sha256": canonical_prompt_hash(prompt_xml),
-                "structure_hash": canonical_prompt_hash(prompt_xml),
-                "tier": tier, "reason": reason,
-                "title": d["title"], "board_ref": d["board_ref"],
-                "correlation_id": correlation, "priority": priority,
-                "required_capabilities": req_caps}
-            if tool_surface:
-                intent_payload["tool_surface"] = tool_surface
-            if fulfilment:
-                intent_payload["fulfilment"] = fulfilment
-            if quarantine:
-                intent_payload["quarantine"] = {
-                    "flagged": True, "patterns": quarantine}
-            emit_event(d["dispatch_id"], "dispatch.intent", principal,
-                       intent_payload)
-            persist_dispatch(d)
+            with publish_after_commit():
+                emit_event(d["dispatch_id"], "job.stage", "bridge",
+                           {"status": "QUEUED", "stage": "queued", "version": 1})
+                intent_payload = {
+                    "prompt": prompt, "prompt_xml": prompt_xml,
+                    "prompt_sha256": canonical_prompt_hash(prompt_xml),
+                    "structure_hash": canonical_prompt_hash(prompt_xml),
+                    "tier": tier, "reason": reason,
+                    "title": d["title"], "board_ref": d["board_ref"],
+                    "correlation_id": correlation, "priority": priority,
+                    "required_capabilities": req_caps}
+                if tool_surface:
+                    intent_payload["tool_surface"] = tool_surface
+                if fulfilment:
+                    intent_payload["fulfilment"] = fulfilment
+                if quarantine:
+                    intent_payload["quarantine"] = {
+                        "flagged": True, "patterns": quarantine}
+                emit_event(d["dispatch_id"], "dispatch.intent", principal,
+                           intent_payload)
+                persist_dispatch(d)
         return 202, {"outcome": "ok", "dispatch_id": d["dispatch_id"],
                      "status": "QUEUED", "stage": "queued",
                      "priority": priority,

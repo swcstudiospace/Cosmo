@@ -32,7 +32,8 @@ health_gate() {  # port -> 0 when /health answers READY
 
 doctor() {
   local gaps=0
-  command -v bwrap >/dev/null \
+  # Same lookup path as host_exec's BWRAP_PATH.
+  PATH=/usr/bin:/bin command -v bwrap >/dev/null \
     && echo "ok: bwrap present (host_exec sandbox)" \
     || { echo "GAP: bwrap (bubblewrap) missing — host_exec refuses every command"; gaps=$((gaps+1)); }
   echo "doctor: BASE=$BASE"
@@ -100,10 +101,12 @@ canary() {
   echo "canary: backup at $bak"
   canary_log="$BASE/logs/canary-$ts.log"
   (
-    set -a
-    # shellcheck disable=SC1091
-    . "$BASE/run/bridge.env"
-    set +a
+    # Read as data, like systemd's EnvironmentFile: never executed.
+    while IFS='=' read -r k v || [ -n "$k" ]; do
+      [[ "$k" =~ ^KBRIDGE_[A-Z0-9_]+$ ]] || continue
+      case "$v" in \"*\"|\'*\') v="${v:1:${#v}-2}" ;; esac
+      export "$k=$v"
+    done < "$BASE/run/bridge.env"
     PYTHONPATH="$BASE/src${PYTHONPATH:+:$PYTHONPATH}" \
     KBRIDGE_LAUNCHER="${KBRIDGE_LAUNCHER:-$BASE/bridge.py}" \
     KBRIDGE_PORT="$port" KBRIDGE_LINK_ENABLED=0 \
@@ -219,14 +222,16 @@ NEW_ENV="$(mktemp "$BASE/run/bridge.env.XXXXXX")"
     printf '%s' "$PLANE_ENV_LINES"
   fi
 } > "$NEW_ENV"
-# Every other key already in bridge.env (launcher, seat capabilities,
-# ceilings, timeouts, ...) is carried over. The tailnet IP is excluded:
+# Every other KBRIDGE_ key already in bridge.env (launcher, seat
+# capabilities, ceilings, timeouts, ...) is carried over and named below;
+# anything else (PYTHONPATH, ...) is dropped. The tailnet IP is excluded:
 # it is only ever what was detected above.
 if [ -f "$PREV_ENV" ]; then
   KEPT="$(awk -F= 'FNR == NR { seen[$1] = 1; next }
-    $1 != "KBRIDGE_TAILNET_IP" && !($1 in seen)' "$NEW_ENV" "$PREV_ENV")"
+    $1 ~ /^KBRIDGE_[A-Z0-9_]+$/ && $1 != "KBRIDGE_TAILNET_IP" && !($1 in seen)' "$NEW_ENV" "$PREV_ENV")"
   if [ -n "$KEPT" ]; then
     printf '%s\n' "$KEPT" >> "$NEW_ENV"
+    echo "carried over from bridge.env: $(printf '%s\n' "$KEPT" | cut -d= -f1 | tr '\n' ' ')"
   fi
 fi
 chmod 600 "$NEW_ENV"

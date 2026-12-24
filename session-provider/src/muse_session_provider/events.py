@@ -4,6 +4,7 @@ retryable on-disk outbox — plus the shared dead_letter writer.
 PLANE/NATS are the bound adapters."""
 import base64
 import collections
+import contextlib
 import hashlib
 import json
 import os
@@ -39,6 +40,13 @@ NATS = None   # Flow adapter — bound by bind_host()
 _PENDING = {}
 _PUBLISH_LOCK = threading.Lock()
 _outbox_loaded = False
+# A larger message can never publish (NATS default max_payload is 1 MiB)
+# and would block everything queued behind it.
+MAX_PUBLISH_BYTES = 1_000_000
+# Oldest entries are dropped past this; the ledger still holds them for
+# POST /dispatch/<id>/replay.
+MAX_PENDING = 10_000
+_batch = threading.local()
 
 
 def _outbox_dir():
@@ -46,18 +54,43 @@ def _outbox_dir():
 
 
 def _outbox_put(subject, message):
+    """Queue a message, on disk before it is visible to a flush. Returns
+    its name, or None when it is too large to ever publish."""
+    data = json.dumps([subject, message])
+    if len(data) > MAX_PUBLISH_BYTES:
+        log_event("publish_dropped", dispatch_id=message["dispatch_id"],
+                  seq=message["seq"], reason="oversize")
+        return None
     name = f"{time.time_ns():020d}-{message['dispatch_id']}-{message['seq']}.json"
-    _PENDING[name] = (subject, message)
     try:
         _outbox_dir().mkdir(parents=True, exist_ok=True, mode=0o700)
         fd = os.open(_outbox_dir() / (name + ".tmp"),
                      os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w") as f:
-            json.dump([subject, message], f)
+            f.write(data)
         os.replace(_outbox_dir() / (name + ".tmp"), _outbox_dir() / name)
     except OSError as e:
         log(f"publish outbox write failed (held in memory only): {e}")
+    _PENDING[name] = (subject, message)
     return name
+
+
+@contextlib.contextmanager
+def publish_after_commit():
+    """Hold the flow copies of events emitted in this block until it
+    ends, and drop them if it raises, so consumers never hear of a
+    state the dispatch row did not commit."""
+    if getattr(_batch, "held", None) is not None:
+        yield  # the outer block publishes
+        return
+    held = _batch.held = []
+    try:
+        yield
+    finally:
+        _batch.held = None
+    for subject, message in held:
+        _outbox_put(subject, message)
+    flush_outbox()
 
 
 def _load_outbox():
@@ -72,6 +105,14 @@ def _load_outbox():
     _outbox_loaded = True
 
 
+def _discard(name):
+    del _PENDING[name]
+    try:
+        (_outbox_dir() / name).unlink(missing_ok=True)
+    except OSError as e:
+        log(f"publish outbox cleanup failed: {e}")
+
+
 def flush_outbox():
     """Publish pending messages oldest first, stopping at the first
     failure so per-dispatch order holds. Returns name -> ack for what
@@ -81,18 +122,21 @@ def flush_outbox():
     acks = {}
     with _PUBLISH_LOCK:
         _load_outbox()
-        for name in sorted(_PENDING):
+        names = sorted(_PENDING)
+        excess = max(0, len(names) - MAX_PENDING)
+        for name in names[:excess]:
+            message = _PENDING[name][1]
+            log_event("publish_dropped", dispatch_id=message["dispatch_id"],
+                      seq=message["seq"], reason="outbox-full")
+            _discard(name)
+        for name in names[excess:]:
             subject, message = _PENDING[name]
             try:
                 acks[name] = NATS.js_publish(subject, message)
             except Exception as e:  # noqa: BLE001
                 log(f"publish deferred ({len(_PENDING)} pending): {e}")
                 break
-            del _PENDING[name]
-            try:
-                (_outbox_dir() / name).unlink(missing_ok=True)
-            except OSError as e:
-                log(f"publish outbox cleanup failed: {e}")
+            _discard(name)
     return acks
 
 
@@ -122,17 +166,21 @@ def emit_event(dispatch_id, cls, author, payload):
             "INSERT INTO events VALUES ("
             f"'{sql_escape(dispatch_id)}',{seq},'{sql_escape(cls)}','{sql_escape(author)}',"
             f"'{sql_escape(json.dumps(payload))}','{ts}')", database=DB_NAME)
-        name = _outbox_put(f"kb.event.{dispatch_id}",
-                           {"dispatch_id": dispatch_id, "seq": seq,
-                            "class": cls, "author": author,
-                            "payload": flow_payload, "ts": ts})
+        subject = f"kb.event.{dispatch_id}"
+        message = {"dispatch_id": dispatch_id, "seq": seq, "class": cls,
+                   "author": author, "payload": flow_payload, "ts": ts}
+        held = getattr(_batch, "held", None)
+        if held is None:
+            name = _outbox_put(subject, message)
+        else:
+            held.append((subject, message))
     # Reverse-dial delivery rides THIS publish: the link consumes
     # kb.event.> through its JetStream pull subscription and forwards
     # each message to the peer, acking after the socket write (owner
     # correction, 2026-12-22 19:56 — JetStream is the flow; the event
     # stream no longer rides Databend outbox writes). Dedupe key for
     # the peer stays (dispatch_id, seq), §8.2.
-    ack = flush_outbox().get(name)
+    ack = flush_outbox().get(name) if held is None else None
     return {"seq": seq, "stream_seq": ack.get("seq") if ack else None,
             "ts": ts}
 

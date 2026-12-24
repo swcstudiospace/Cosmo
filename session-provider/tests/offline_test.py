@@ -186,6 +186,39 @@ class PublishOutbox(ProviderCase):
         self.assertEqual(status, 200)
 
 
+    def test_uncommitted_state_is_never_published(self):
+        self.ledger.fail_on = "INSERT INTO dispatches"
+        with self.assertRaises(RuntimeError):
+            self.dispatch()
+        self.ledger.fail_on = None
+        _, created = self.dispatch()
+        sent = len(self.flow.published)
+        self.ledger.fail_on = "INSERT INTO dispatches"
+        with self.assertRaises(RuntimeError):
+            self.claim(created["dispatch_id"])
+        events.flush_outbox()
+        self.assertEqual(sent, 2)
+        self.assertEqual(len(self.flow.published), sent)
+
+    def test_unpublishable_message_does_not_block_later_ones(self):
+        with mock.patch.object(events, "MAX_PUBLISH_BYTES", 2000):
+            events.emit_event("dsp-a", "session.event", "seat-a",
+                              {"text": "x" * 4000})
+            events.emit_event("dsp-b", "session.event", "seat-a", {})
+        self.assertEqual([m["dispatch_id"] for _, m in self.flow.published],
+                         ["dsp-b"])
+
+    def test_full_outbox_drops_the_oldest(self):
+        self.flow.down = True
+        with mock.patch.object(events, "MAX_PENDING", 2):
+            for did in ("dsp-a", "dsp-b", "dsp-c"):
+                events.emit_event(did, "session.event", "seat-a", {})
+            self.flow.down = False
+            events.flush_outbox()
+        self.assertEqual([m["dispatch_id"] for _, m in self.flow.published],
+                         ["dsp-b", "dsp-c"])
+
+
 class ClaimGates(ProviderCase):
     def test_ledger_error_refuses_the_claim_and_is_not_cached(self):
         _, created = self.dispatch(required_capabilities=["gpu"])
@@ -325,18 +358,28 @@ class HostExec(unittest.TestCase):
         with mock.patch.dict(os.environ, {"HOME": str(self.work)}):
             self.assertIsNone(host_exec.sandbox_argv("bwrap", self.work))
 
-    def test_tokens_are_invisible_inside_the_sandbox(self):
+    def test_hard_linked_token_stops_every_command(self):
+        os.link(RUN / "host-exec-token", self.work / "notes")
+        self.addCleanup((self.work / "notes").unlink)
+        self.assert_refused("grep", ".", "notes")
+
+    def test_tokens_and_foreign_temp_files_are_invisible(self):
         if not bwrap_works():
             if os.environ.get("REQUIRE_BWRAP"):
                 self.fail("bwrap unusable on this runner")
             self.skipTest("bwrap unusable on this host")
-        (self.work / "visible").write_text("needle")
-        (self.work / "link").symlink_to(RUN / "host-exec-token")
-        rc, out, _ = self.run_exec("grep", "-r", ".", str(HOME), ".",
-                                   str(self.work / "link"))
+        # cwd contains run/, so only the mask hides the tokens.
+        os.chdir(HOME)
+        for name in ("visible", "link"):
+            self.addCleanup((HOME / name).unlink, missing_ok=True)
+        (HOME / "visible").write_text("needle")
+        (HOME / "link").symlink_to(RUN / "host-exec-token")
+        (self.work / "other").write_text("fake-temp-7f3a")
+        rc, out, _ = self.run_exec("grep", "-r", ".", ".", "/tmp", "link")
         self.assertIn("needle", out)
         self.assertNotIn(SECRET, out)
         self.assertNotIn("fake-operator-7f3a", out)
+        self.assertNotIn("fake-temp-7f3a", out)
 
 
 class Deploy(unittest.TestCase):
@@ -352,6 +395,7 @@ class Deploy(unittest.TestCase):
         env_file = base / "run" / "bridge.env"
         env_file.write_text("KBRIDGE_LAUNCHER=/opt/bridge.py\n"
                             "KBRIDGE_SEAT_CAPABILITIES=gpu,net\n"
+                            "PYTHONPATH=/tmp/planted\n"
                             "KBRIDGE_LINK_HOST=stale\n")
         env = {"PATH": f"{stubs}:/usr/bin:/bin", "HOME": str(base),
                "KBRIDGE_BASE": str(base), "KBRIDGE_LINK_HOST": "fresh"}
@@ -362,6 +406,7 @@ class Deploy(unittest.TestCase):
         lines = env_file.read_text().splitlines()
         self.assertIn("KBRIDGE_LAUNCHER=/opt/bridge.py", lines)
         self.assertIn("KBRIDGE_SEAT_CAPABILITIES=gpu,net", lines)
+        self.assertNotIn("PYTHONPATH=/tmp/planted", lines)
         self.assertEqual(
             [x for x in lines if x.startswith("KBRIDGE_LINK_HOST=")],
             ["KBRIDGE_LINK_HOST=fresh"])

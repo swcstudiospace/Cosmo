@@ -6,9 +6,9 @@ provenance-bearing, sandboxed one: every tool_call pair is HMAC-signed
 with the wrapper-held secret (run/host-exec-token, never read by
 seat.py), the child runs on a fixed allowlist inside a bubblewrap
 sandbox (system directories and the caller's working directory
-read-only, /tmp writable, no run/ directory, no network) with a
-scrubbed environment, no stdin, and a timeout. Without bwrap nothing
-runs.
+read-only, a private empty /tmp, no run/ directory, no network) with a
+scrubbed environment, no stdin, and a timeout. Without bwrap, or while
+a file under run/ has a second hard link, nothing runs.
 Emission is by construction: if the started event cannot be posted —
 or signed, or the command is refused — the command does not run.
 
@@ -25,6 +25,7 @@ import json
 import os
 import pwd
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -66,6 +67,31 @@ def emit(dispatch_id, seat_id, payload, signature, claim_token):
     return status
 
 
+def masked_dirs():
+    """The run/ directories holding tokens, hidden inside the sandbox."""
+    account_home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    return sorted(p for p in {
+        host_exec_secret_path().resolve().parent,
+        (BASE / "run").resolve(),
+        (account_home / "workspace" / "harness" / "kanbanos-bridge"
+         / "run").resolve(),
+    } if p.is_dir())
+
+
+def hard_linked_secret():
+    """A file under run/ with a second hard link, or None. The sandbox
+    masks paths, so another name for the same inode would expose it."""
+    for d in masked_dirs():
+        for p in (*d.glob("*"), *d.glob("seat-claims/*")):
+            try:
+                st = p.lstat()
+            except OSError:
+                continue  # removed while scanning
+            if stat.S_ISREG(st.st_mode) and st.st_nlink > 1:
+                return p
+    return None
+
+
 def sandbox_argv(bwrap, cwd):
     """The bwrap prefix for a command run from cwd, or None when cwd
     would expose a home directory (cwd is that home or above it)."""
@@ -78,20 +104,14 @@ def sandbox_argv(bwrap, cwd):
            "--cap-drop", "ALL"]
     for p in SYSTEM_PATHS:
         out += ["--ro-bind-try", p, p]
-    out += ["--proc", "/proc", "--dev", "/dev", "--bind", "/tmp", "/tmp"]
-    if not cwd.is_relative_to("/tmp"):
+    out += ["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]
+    # Binding /tmp itself would expose every other process's temp files.
+    if cwd != Path("/tmp"):
         out += ["--ro-bind", str(cwd), str(cwd)]
-    # Mounted last so they hide the token directories even when cwd or
-    # /tmp contains them (symlinks resolve inside the sandbox).
-    masked = {
-        host_exec_secret_path().resolve().parent,
-        (BASE / "run").resolve(),
-        (account_home / "workspace" / "harness" / "kanbanos-bridge"
-         / "run").resolve(),
-    }
-    for p in sorted(masked):
-        if p.is_dir():
-            out += ["--tmpfs", str(p)]
+    # Mounted last so they hide the token directories even when cwd
+    # contains them (symlinks resolve inside the sandbox).
+    for p in masked_dirs():
+        out += ["--tmpfs", str(p)]
     return out + ["--chdir", str(cwd), "--"]
 
 
@@ -135,6 +155,10 @@ def main(argv):
     if not resolved:
         print(f"host_exec: tool not resolvable on PATH: {tool}",
               file=sys.stderr)
+        return 70
+    if hard_linked_secret():
+        print("host_exec: a file under run/ has extra hard links; command "
+              "NOT run (fail-closed)", file=sys.stderr)
         return 70
     bwrap = shutil.which("bwrap", path=BWRAP_PATH)
     if not bwrap:
