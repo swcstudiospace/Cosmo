@@ -248,15 +248,44 @@ pub struct Manifest {
 /// only in volume), and without a final total tie-breaker their
 /// relative order (and thus the archive bytes and hash) would depend
 /// on the input permutation.
+pub(crate) fn canonical_cmp(a: &MarketEvent, b: &MarketEvent) -> std::cmp::Ordering {
+    a.event_ts
+        .cmp(&b.event_ts)
+        .then_with(|| a.source.cmp(&b.source))
+        .then_with(|| a.instrument.cmp(&b.instrument))
+        .then_with(|| a.event_id.cmp(&b.event_id))
+        .then_with(|| a.to_canonical_json().cmp(&b.to_canonical_json()))
+}
+
 pub fn canonical_order(events: &mut [MarketEvent]) {
-    events.sort_by(|a, b| {
-        a.event_ts
-            .cmp(&b.event_ts)
-            .then_with(|| a.source.cmp(&b.source))
-            .then_with(|| a.instrument.cmp(&b.instrument))
-            .then_with(|| a.event_id.cmp(&b.event_id))
-            .then_with(|| a.to_canonical_json().cmp(&b.to_canonical_json()))
-    });
+    events.sort_by(canonical_cmp);
+}
+
+/// SHA-256 of the canonical archive bytes, hashed incrementally per
+/// event — never materialises the whole serialisation (F-6).
+pub fn archive_sha256(ordered_events: &[MarketEvent]) -> String {
+    let mut hasher = Sha256::new();
+    for ev in ordered_events {
+        hasher.update(ev.to_canonical_json().as_bytes());
+        hasher.update(b"\n");
+    }
+    format!("{:x}", hasher.finalize())
+}
+
+/// Total canonical-archive length if it is at most `cap`; `None` as
+/// soon as it exceeds `cap`. Sums per-event lengths without building
+/// the full serialisation, so the check itself stays bounded (F-6).
+pub fn canonical_archive_len_capped(events: &[MarketEvent], cap: usize) -> Option<usize> {
+    let mut total: usize = 0;
+    for ev in events {
+        total = total
+            .checked_add(ev.to_canonical_json().len())?
+            .checked_add(1)?;
+        if total > cap {
+            return None;
+        }
+    }
+    Some(total)
 }
 
 /// The canonical archive bytes for an already-ordered event slice:
@@ -843,6 +872,16 @@ mod tests {
         // The attestation (received = deduplicated count) is
         // consistent with the archive, so plain verification passes.
         assert!(verify_archive(&bytes, &manifest).is_ok());
+    }
+
+    #[test]
+    fn f6_streaming_hash_and_capped_len_match_full_archive() {
+        let mut evs = events();
+        canonical_order(&mut evs);
+        assert_eq!(archive_sha256(&evs), sha256_hex(&archive_bytes(&evs)));
+        let full = archive_bytes(&evs).len();
+        assert_eq!(canonical_archive_len_capped(&evs, full), Some(full));
+        assert_eq!(canonical_archive_len_capped(&evs, full - 1), None);
     }
 
     #[test]

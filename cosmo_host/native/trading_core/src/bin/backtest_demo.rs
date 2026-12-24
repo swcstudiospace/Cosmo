@@ -19,7 +19,7 @@
 use std::env;
 use std::io::Read;
 use std::process::ExitCode;
-use trading_core::archive::{archive_bytes, read_archive_bounded};
+use trading_core::archive::{canonical_archive_len_capped, read_archive_bounded};
 use trading_core::backtest::{run_backtest, BacktestSpec};
 use trading_core::money::Decimal;
 
@@ -81,10 +81,13 @@ fn main() -> ExitCode {
     // itself — its canonical serialisation plus a fixed per-event
     // allowance for the in-memory structs — before any replay.
     const MAX_WORKING_SET_BYTES: usize = 256 * 1024 * 1024;
-    let decoded_bytes = archive_bytes(&events).len() + events.len() * 128;
-    if decoded_bytes > MAX_WORKING_SET_BYTES {
+    // Bounded check (F-6): sum per-event lengths with early exit,
+    // never materialising the full canonical serialisation.
+    let allowance = events.len().checked_mul(128).unwrap_or(usize::MAX);
+    let cap = MAX_WORKING_SET_BYTES.saturating_sub(allowance);
+    if canonical_archive_len_capped(&events, cap).is_none() {
         eprintln!(
-            "archive {path} decodes to roughly {decoded_bytes} bytes, over the {MAX_WORKING_SET_BYTES}-byte working-set bound"
+            "archive {path} decodes to over the {MAX_WORKING_SET_BYTES}-byte working-set bound"
         );
         return ExitCode::from(2);
     }

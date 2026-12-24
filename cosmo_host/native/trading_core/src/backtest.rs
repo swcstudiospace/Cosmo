@@ -16,14 +16,30 @@
 //! Risk governance is not applied here — W3's governor will sit between
 //! intent and broker; W2 proves the engine and the broker first.
 
-use crate::archive::{archive_bytes, sha256_hex};
+use crate::archive::sha256_hex;
 use crate::broker::{
     BrokerConfig, Fill, OrderIntent, OrderRejection, PaperBroker, PortfolioReport, Side,
 };
 use crate::event::{EventKind, MarketEvent};
 use crate::money::Decimal;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
+
+/// Unforgeable capability minted only in this module (F-7): its
+/// constructor is private, so only `crate::backtest` can create one
+/// and thus mint an `ExecutionPermit`.
+pub(crate) struct BacktestToken(());
+impl BacktestToken {
+    // Private: only this module (crate::backtest) can call it.
+    fn mint() -> Self {
+        Self(())
+    }
+    #[cfg(test)]
+    pub(crate) fn mint_for_tests() -> Self {
+        Self(())
+    }
+}
 
 /// A moving-average crossover strategy specification.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -139,16 +155,23 @@ fn average(prices: &[Decimal]) -> Result<Decimal, String> {
 pub fn run_backtest(events: &[MarketEvent], spec: &BacktestSpec) -> Result<BacktestResult, String> {
     spec.validate()?;
 
-    // Input provenance: hash the whole input set in W1 canonical
-    // form. One ordered copy serves both the hash and the tick
-    // extraction — the event set is never cloned twice.
-    let mut ordered = events.to_vec();
-    crate::archive::canonical_order(&mut ordered);
-    let input_archive_sha256 = sha256_hex(&archive_bytes(&ordered));
+    // Input provenance: order indices (no event clone, no second
+    // full archive string — F-6). Hash incrementally in canonical order.
+    let mut indices: Vec<usize> = (0..events.len()).collect();
+    indices.sort_by(|&a, &b| crate::archive::canonical_cmp(&events[a], &events[b]));
+    let input_archive_sha256 = {
+        let mut hasher = Sha256::new();
+        for &i in &indices {
+            hasher.update(events[i].to_canonical_json().as_bytes());
+            hasher.update(b"\n");
+        }
+        format!("{:x}", hasher.finalize())
+    };
 
     // Extract this instrument's price ticks in canonical event order.
-    let mut ticks: Vec<MarketEvent> = Vec::new();
-    for event in ordered {
+    let mut ticks: Vec<&MarketEvent> = Vec::new();
+    for &i in &indices {
+        let event = &events[i];
         if event.kind != EventKind::PriceTick || event.instrument != spec.instrument {
             continue;
         }
@@ -172,7 +195,7 @@ pub fn run_backtest(events: &[MarketEvent], spec: &BacktestSpec) -> Result<Backt
         ticks.push(event);
     }
 
-    let permit = crate::broker::ExecutionPermit::for_backtest();
+    let permit = crate::broker::ExecutionPermit::from_backtest_token(BacktestToken::mint());
     let mut broker = PaperBroker::new(
         BrokerConfig {
             fee_bps: spec.fee_bps,

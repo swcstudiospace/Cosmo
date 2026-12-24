@@ -20,6 +20,9 @@ pub struct Decimal(i128);
 impl Decimal {
     pub const ZERO: Decimal = Decimal(0);
 
+    /// One scaled unit (10^-18): the smallest representable increment.
+    pub const ONE_UNIT: Decimal = Decimal(1);
+
     pub fn from_i64(value: i64) -> Decimal {
         Decimal((value as i128) * SCALE)
     }
@@ -52,24 +55,39 @@ impl Decimal {
                 "decimal has more than {SCALE_DIGITS} fractional digits: {text:?}"
             ));
         }
-        let int_value: i128 = if int_part.is_empty() {
+        // Accumulate the magnitude unsigned: the scaled value i128::MIN
+        // (magnitude 2^127), which Display can emit, overflows a positive
+        // i128 before negation, so signed accumulation rejects it.
+        let int_value: u128 = if int_part.is_empty() {
             0
         } else {
             int_part
                 .parse()
                 .map_err(|_| format!("decimal integer part out of range: {text:?}"))?
         };
-        let mut frac_value: i128 = 0;
+        let mut frac_value: u128 = 0;
         for ch in frac_part.chars() {
-            frac_value = frac_value * 10 + (ch as i128 - '0' as i128);
+            frac_value = frac_value * 10 + (ch as u128 - '0' as u128);
         }
         for _ in frac_part.len()..SCALE_DIGITS as usize {
             frac_value *= 10;
         }
-        let scaled = int_value
-            .checked_mul(SCALE)
+        let magnitude = (int_value)
+            .checked_mul(SCALE as u128)
             .and_then(|v| v.checked_add(frac_value))
             .ok_or_else(|| format!("decimal out of range: {text:?}"))?;
+        let limit = if negative {
+            1u128 << 127
+        } else {
+            i128::MAX as u128
+        };
+        if magnitude > limit {
+            return Err(format!("decimal out of range: {text:?}"));
+        }
+        if negative && magnitude == (1u128 << 127) {
+            return Ok(Decimal(i128::MIN));
+        }
+        let scaled = magnitude as i128;
         Ok(Decimal(if negative { -scaled } else { scaled }))
     }
 
@@ -392,6 +410,11 @@ mod tests {
         }
         assert_eq!(Decimal::parse("42.5000").unwrap().to_string(), "42.5");
         assert_eq!(Decimal::parse("-0").unwrap().to_string(), "0");
+        // i128::MIN scaled: Display emits magnitude 2^127, which must
+        // re-parse (unsigned accumulation) rather than overflow.
+        let min = Decimal(i128::MIN);
+        assert_eq!(Decimal::parse(&min.to_string()).unwrap(), min);
+        assert!(Decimal::parse(&Decimal(i128::MAX).to_string()).is_ok());
     }
 
     #[test]

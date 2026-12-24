@@ -163,13 +163,23 @@ pub struct PaperBroker {
 /// can execute against the paper book. W3's governor will mint its
 /// own permits when it lands; this seam is where it plugs in.
 pub struct ExecutionPermit {
-    _private: (),
+    _token: crate::backtest::BacktestToken,
 }
 
 impl ExecutionPermit {
-    /// Mint a permit for a backtest run (crate-internal).
+    /// Wrap the backtest module's unforgeable token (F-7). The token
+    /// can only be minted inside `crate::backtest`, so no other
+    /// in-crate module can mint a permit — unlike a `pub(crate)`
+    /// constructor, which any crate module could call.
+    pub(crate) fn from_backtest_token(token: crate::backtest::BacktestToken) -> Self {
+        Self { _token: token }
+    }
+
+    /// Test-only minter for this module's own tests; absent in
+    /// production builds, where only the backtest token mints.
+    #[cfg(test)]
     pub(crate) fn for_backtest() -> Self {
-        Self { _private: () }
+        Self::from_backtest_token(crate::backtest::BacktestToken::mint_for_tests())
     }
 }
 
@@ -402,12 +412,23 @@ impl PaperBroker {
                     if intent.quantity == position.quantity {
                         (position.cost_basis, Decimal::ZERO, Decimal::ZERO)
                     } else {
-                        let removed = Decimal::proportional_ceil(
+                        let mut removed = Decimal::proportional_ceil(
                             position.cost_basis,
                             intent.quantity,
                             position.quantity,
                         )
                         .map_err(|e| reject("arithmetic", e))?;
+                        // F-8: ceiling a tiny basis can remove the whole
+                        // basis on a partial sell, leaving quantity with
+                        // zero cost. Leave at least one scaled unit.
+                        if position.cost_basis.is_positive()
+                            && removed >= position.cost_basis
+                        {
+                            removed = position
+                                .cost_basis
+                                .checked_sub(Decimal::ONE_UNIT)
+                                .map_err(|e| reject("arithmetic", e))?;
+                        }
                         (
                             removed,
                             position
@@ -781,6 +802,40 @@ mod tests {
         assert_eq!(broker.cash(), cash_before);
         assert_eq!(broker.ledger.entries.len(), entries_before);
         assert_eq!(broker.position_quantity("PLUME").to_string(), "1");
+    }
+
+    #[test]
+    fn partial_sell_of_tiny_basis_leaves_one_unit() {
+        // F-8: buy 0.5 at the smallest price -> 1 scaled unit of cost
+        // (price ceilings to 2 units, notional ceilings to 1). Selling
+        // 1 scaled unit of quantity must not remove the whole basis.
+        let mut broker = broker();
+        broker
+            .execute(
+                &ExecutionPermit::for_backtest(),
+                &intent(Side::Buy, "0.5", 1),
+                &tick("PLUME", "0.000000000000000001", 10),
+            )
+            .unwrap();
+        broker
+            .execute(
+                &ExecutionPermit::for_backtest(),
+                &intent(Side::Sell, "0.000000000000000001", 2),
+                &tick("PLUME", "1", 20),
+            )
+            .unwrap();
+        let mut prices = BTreeMap::new();
+        prices.insert("PLUME".to_string(), Decimal::parse("1").unwrap());
+        let report = broker.report(&prices).unwrap();
+        assert_eq!(report.positions.len(), 1);
+        assert_eq!(
+            report.positions[0].quantity.to_string(),
+            "0.499999999999999999"
+        );
+        assert_eq!(
+            report.positions[0].cost_basis.to_string(),
+            "0.000000000000000001"
+        );
     }
 
     #[test]
