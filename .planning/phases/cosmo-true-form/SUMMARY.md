@@ -44,8 +44,16 @@ all answered.
 - PR2 — NIF (R5): `native/omega_native/`→`native/cosmo_native/`,
   crate + `.so` rename, loader updates (incl. KeptTools cargo paths
   and host-ci working directory); native equivalence/dirty tests are
-  the gate.
+  the gate. LANDED: PR #223, merge commit `4290d5bf` (functional CI
+  green; review headline 3/5, driver 3.5/5 — score-skip, no 5/5
+  claimed; both findings dispositioned on evidence).
 - PR3 — OTP app + directory (R1+R2+R11): `:omega_host`→`:cosmo_host`,
-  `omega_host/`→`cosmo_host/`, config/app_dir/CI paths. PREPARED AS A
-  HELD DRAFT ONLY — production relaunch is coordinator-gated.
+  `omega_host/`→`cosmo_host/`, config/app_dir/CI paths, session key
+  and health app string. PREPARED AS A HELD DRAFT ONLY (W2 executor
+  run, 2026-12-24) — production relaunch is coordinator-gated and has
+  NOT been executed; production still serves from `omega_host/` on
+  main. Deliberately unchanged even here: the connector token path
+  `~/.omega-host/connector-token` (external file contract — the
+  relaunch runbook must keep the token at that path) and priv/skills
+  content (skills data).
 - PR4/PR5 (satellites, docs) are later waves, not in this run.

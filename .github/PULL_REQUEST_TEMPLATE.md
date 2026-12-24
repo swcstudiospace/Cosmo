@@ -8,8 +8,8 @@
 
 Commands + exit codes (the host gates, same as host-ci):
 
-- [ ] `cd omega_host && mix test`
-- [ ] `cd omega_host/native/cosmo_native && cargo test`
+- [ ] `cd cosmo_host && mix test`
+- [ ] `cd cosmo_host/native/cosmo_native && cargo test`
 
 ## Contracts touched
 
