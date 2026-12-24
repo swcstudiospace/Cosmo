@@ -379,6 +379,8 @@ defmodule CosmoHost.StructuredOutputTest do
   test "SafeText collapses a secret/path-bearing map diagnostic field (F-2)" do
     assert CosmoHost.SafeText.reason(%{"detail" => "boom"}) == "boom"
     assert CosmoHost.SafeText.reason(%{"detail" => "connect failed password=hunter2"}) == "tool error"
+    assert CosmoHost.SafeText.reason(%{"detail" => "db_password=hunter2"}) == "tool error"
+    assert CosmoHost.SafeText.reason("my_api_key=abc123") == "tool error"
     assert CosmoHost.SafeText.reason(%{"detail" => "open /home/runner/secret.txt failed"}) == "tool error"
     assert CosmoHost.SafeText.reason(%{"error" => "Bearer abcdefgh12345678"}) == "tool error"
     assert CosmoHost.SafeText.reason(%{"detail" => "crash at lib/foo.ex:12"}) == "tool error"

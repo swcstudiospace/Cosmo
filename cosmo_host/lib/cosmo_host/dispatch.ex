@@ -691,7 +691,7 @@ defmodule CosmoHost.Dispatch do
     # refusal ({:error, _} naming the field/character), not an
     # opaque parse_ok failure discovered downstream.
     with {:ok, tool_name} <- tool_name(tool),
-         :ok <- check_representable(tool_name, "tool name"),
+         {:ok, tool_name} <- envelope_text(tool_name, "tool name"),
          {:ok, body} <- tool_payload_body(payload),
          :ok <- check_envelope_budget(body, "tool payload"),
          :ok <- check_value(body, "tool payload") do
@@ -847,7 +847,12 @@ defmodule CosmoHost.Dispatch do
             if Regex.match?(~r/encoding\s*=/i, decl) do
               Regex.replace(~r/(encoding\s*=\s*["'])[^"']*(["'])/i, decl, "\\1UTF-8\\2")
             else
-              decl <> ~s( encoding="UTF-8")
+              # Insert before standalone (version, encoding, standalone
+              # order), mirroring normalize_xml_declaration/1 (F-37).
+              case standalone_insert_index(decl) do
+                nil -> decl <> ~s( encoding="UTF-8")
+                idx -> binary_part(decl, 0, idx) <> ~s( encoding="UTF-8") <> binary_part(decl, idx, byte_size(decl) - idx)
+              end
             end
 
           decl <> "?>" <> rest
@@ -2004,10 +2009,40 @@ defmodule CosmoHost.Dispatch do
   # Temporals render in ISO8601, matching KeptTools.jsonable/1's
   # twin (String.Chars would give the space-separated form, so the
   # JSON and XML twins would disagree on the same value).
-  defp safe_chars_text(%DateTime{} = value), do: DateTime.to_iso8601(value)
-  defp safe_chars_text(%NaiveDateTime{} = value), do: NaiveDateTime.to_iso8601(value)
-  defp safe_chars_text(%Date{} = value), do: Date.to_iso8601(value)
-  defp safe_chars_text(%Time{} = value), do: Time.to_iso8601(value)
+  # Forged temporals (e.g. %Date{year: "x"}) make to_iso8601/1 raise
+  # FunctionClauseError; degrade to nil like the generic clause so
+  # callers refuse with {:error, _} instead of raising (F-36).
+  defp safe_chars_text(%DateTime{} = value) do
+    DateTime.to_iso8601(value)
+  rescue
+    _ -> nil
+  catch
+    _, _ -> nil
+  end
+
+  defp safe_chars_text(%NaiveDateTime{} = value) do
+    NaiveDateTime.to_iso8601(value)
+  rescue
+    _ -> nil
+  catch
+    _, _ -> nil
+  end
+
+  defp safe_chars_text(%Date{} = value) do
+    Date.to_iso8601(value)
+  rescue
+    _ -> nil
+  catch
+    _, _ -> nil
+  end
+
+  defp safe_chars_text(%Time{} = value) do
+    Time.to_iso8601(value)
+  rescue
+    _ -> nil
+  catch
+    _, _ -> nil
+  end
 
   defp safe_chars_text(value) do
     case String.Chars.impl_for(value) do

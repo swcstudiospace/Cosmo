@@ -160,6 +160,13 @@ defmodule CosmoHost.DispatchTest do
     # encoding="..." in the body is not a declaration.
     body = ~s(<?xml version="1.0"?><prompt encoding="UTF-16"><raw>x</raw></prompt>)
     assert is_binary(Dispatch.canonicalize(body))
+
+    # Transcoded declaration with standalone but no encoding: the
+    # rewritten encoding must precede standalone (F-37).
+    utf16_standalone =
+      :unicode.characters_to_binary(~s(<?xml version="1.0" standalone="yes"?><prompt/>), :utf8, :utf16)
+
+    assert {:ok, _} = Dispatch.canonicalize_result(utf16_standalone)
   end
 
   test "canonicalize retains qualified {uri, local} names even for a short URI (F-3)" do
@@ -410,6 +417,14 @@ defmodule CosmoHost.DispatchTest do
     assert {:error, _} = Dispatch.xml_event_envelope("dsp-1", "job.stage", "bridge", 1, "t", ~r/foo/)
     assert {:ok, _} = Dispatch.xml_tool_envelope("cron_jobs_list", ~U[2026-12-24 00:00:00Z])
     assert {:error, _} = Dispatch.xml_tool_envelope("cron_jobs_list", ~r/foo/)
+    # Forged temporals refuse with {:error, _}, never raise (F-36);
+    # oversized attribute-escaped tool names are charged pre-render (F-38).
+    forged = %Date{year: "x", month: 1, day: 1}
+    assert {:error, _} = Dispatch.xml_tool_envelope("cron_jobs_list", %{"x" => forged})
+    assert {:error, _} = Dispatch.xml_event_envelope("dsp-1", "c", "a", 1, "t", %{"x" => forged})
+    assert {:error, why} = Dispatch.xml_tool_envelope(String.duplicate("&", 3_000_000), %{"x" => "y"})
+    assert why =~ "tool name"
+    assert why =~ "byte budget"
   end
 
   test "the event envelope renders non-ASCII payloads" do
