@@ -20,6 +20,18 @@
 //! 4. **Apply exam** — a held-out scenario run with lesson recall OFF
 //!    vs ON, measuring the behavioural delta (here: a governed trade
 //!    admitted vs blocked) attributable to specific lesson ids.
+//! 5. **Keyed ids + gate-side verification (W4 remainder)** — a
+//!    lesson id is an HMAC-SHA256 over the lesson's canonical
+//!    content under a provisioned [`LessonKeyring`]: a caller
+//!    without the key cannot mint a self-consistent lesson. The
+//!    ledger retains each captured run's receipts as evidence, and
+//!    the apply gate verifies any lesson it would block on against
+//!    that retained evidence before blocking; a lesson that cannot
+//!    be verified fails the gate closed ([`GateDecision::Refuse`]),
+//!    never open. Lessons also carry a typed provenance
+//!    ([`EvidenceOrigin`]): which origins may teach a gate is an
+//!    explicit [`GatePolicy`] at the call site, not a silent
+//!    default.
 //!
 //! Persistence is the in-crate, in-memory ledger below — the same
 //! honest limit as W2's ledger and W3's receipts log. Databend
@@ -42,15 +54,44 @@ pub const LESSON_TTL_SECS: i64 = 30 * 86_400;
 /// traded instrument, so a book-level halt can actually block trades.
 pub const BOOK_INSTRUMENT: &str = "BOOK";
 
-/// The evidence a lesson cites. All three parts are mandatory:
-/// `run_id` and `data_hash` identify the run and its exact input,
-/// and `receipt_refs` names the artefacts inside that run —
-/// `halt_receipt:<seq>` for a governor halt receipt, `event:<id>`
-/// for a market event named by a lesson candidate.
+/// Where a lesson's evidence run happened. Provenance is typed,
+/// not inferred from the run id's spelling: a backtest's run hash
+/// and a live paper run's id are both just strings, and the gate
+/// must be able to tell archive-taught lessons from live ones
+/// without guessing (F-21).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EvidenceOrigin {
+    /// A deterministic backtest replay over recorded data.
+    Backtest,
+    /// A live paper-broker session: the governor running against
+    /// streaming events, paper fills only.
+    PaperRun,
+    /// A replay of the cold archive tier — timestamps and receipts
+    /// are archive-supplied (F-22's residue is identifiable here).
+    ArchiveReplay,
+}
+
+/// The tag a provenance contributes to the lesson id: provenance
+/// is content, so flipping it breaks the id like any other edit.
+fn origin_tag(origin: EvidenceOrigin) -> &'static [u8] {
+    match origin {
+        EvidenceOrigin::Backtest => b"backtest",
+        EvidenceOrigin::PaperRun => b"paper_run",
+        EvidenceOrigin::ArchiveReplay => b"archive_replay",
+    }
+}
+
+/// The evidence a lesson cites. All parts are mandatory: `run_id`
+/// and `data_hash` identify the run and its exact input, `origin`
+/// types where the run happened, and `receipt_refs` names the
+/// artefacts inside that run — `halt_receipt:<seq>` for a governor
+/// halt receipt, `event:<id>` for a market event named by a lesson
+/// candidate.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EvidenceRef {
     pub run_id: String,
     pub data_hash: String,
+    pub origin: EvidenceOrigin,
     pub receipt_refs: Vec<String>,
 }
 
@@ -65,15 +106,120 @@ pub struct LessonScope {
     pub regime: String,
 }
 
+/// A provisioned lesson-signing key. Lesson ids are HMAC-SHA256
+/// over the lesson's canonical content under this key (see
+/// [`Lesson::compute_id`]), so minting a self-consistent lesson id
+/// requires the key: an in-process caller without it can write any
+/// content it likes, but cannot give that content a valid id, and
+/// the ledger refuses ids that do not verify under its key
+/// (F-10/F-13/F-16/F-18/F-20 — the unkeyed v2 content hash let any
+/// caller mint a self-consistent lesson).
+///
+/// Provisioning is the host's act: the W5 integration supplies a
+/// real secret via [`LessonKeyring::from_secret`]. Until then the
+/// crate ships [`LessonKeyring::dev_default`], a publicly known
+/// key for paper runs and tests — lessons minted under it are
+/// forgeable by anyone who has read this source, and this wave's
+/// receipt says so plainly. The key is never serialised, logged or
+/// printed (its `Debug` is redacted).
+#[derive(Clone, Copy)]
+pub struct LessonKeyring {
+    key: [u8; 32],
+}
+
+impl std::fmt::Debug for LessonKeyring {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("LessonKeyring(<redacted>)")
+    }
+}
+
+/// The publicly known secret behind [`LessonKeyring::dev_default`].
+/// A development/test key BY DESIGN: it provides no protection
+/// against a reader of this source. It exists so the paper
+/// pipeline and the test-suite have a stable key to run under
+/// until the host provisions a real one (W5).
+const DEV_LESSON_SECRET: &[u8] = b"cosmo-trading-dev-lesson-key--not-a-production-secret";
+
+impl LessonKeyring {
+    /// Derive a keyring from a provisioned secret. The secret is
+    /// run through SHA-256 under a domain separator, so any secret
+    /// of at least 16 bytes yields a uniform 32-byte HMAC key and
+    /// the raw secret itself is never stored.
+    pub fn from_secret(secret: &[u8]) -> Result<Self, String> {
+        if secret.len() < 16 {
+            return Err("lesson key secret must be at least 16 bytes".to_string());
+        }
+        let mut hasher = Sha256::new();
+        hasher.update(b"cosmo.trading.lesson-key/v1");
+        hasher.update((secret.len() as u64).to_be_bytes());
+        hasher.update(secret);
+        Ok(Self {
+            key: hasher.finalize().into(),
+        })
+    }
+
+    /// The development keyring (see [`DEV_LESSON_SECRET`]).
+    pub fn dev_default() -> Self {
+        Self::from_secret(DEV_LESSON_SECRET)
+            .expect("the built-in dev secret satisfies the length floor")
+    }
+
+    /// True when this is the publicly known development key.
+    pub fn is_dev_default(&self) -> bool {
+        self.key == Self::dev_default().key
+    }
+
+    fn mac(&self) -> HmacSha256 {
+        HmacSha256::new(&self.key)
+    }
+}
+
+/// HMAC-SHA256 (RFC 2104) built on the crate's existing `sha2`
+/// dependency — the keyed-id fix brings no new crate into the
+/// supply chain. Correctness is pinned against the RFC 4231 test
+/// vectors in the test module.
+struct HmacSha256 {
+    inner: Sha256,
+    outer: Sha256,
+}
+
+impl HmacSha256 {
+    fn new(key: &[u8]) -> Self {
+        let mut block = [0u8; 64];
+        if key.len() > 64 {
+            block[..32].copy_from_slice(&Sha256::digest(key));
+        } else {
+            block[..key.len()].copy_from_slice(key);
+        }
+        let mut inner = Sha256::new();
+        let mut outer = Sha256::new();
+        inner.update(block.map(|b| b ^ 0x36));
+        outer.update(block.map(|b| b ^ 0x5c));
+        Self { inner, outer }
+    }
+
+    fn update(&mut self, data: &[u8]) {
+        self.inner.update(data);
+    }
+
+    fn finalize(self) -> [u8; 32] {
+        let inner_digest = self.inner.finalize();
+        let mut outer = self.outer;
+        outer.update(inner_digest);
+        outer.finalize().into()
+    }
+}
+
 /// One lesson, in the §7 schema. The prose fields are separate typed
 /// fields of one structured record — the schema is the structure;
 /// no field is optional and none may be empty (the ledger enforces
 /// this at record time).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Lesson {
-    /// Deterministic id: SHA-256 over the lesson's canonical
-    /// content. Recomputed on verify — a tampered lesson fails its
-    /// own id check.
+    /// Keyed id: HMAC-SHA256 over the lesson's canonical content
+    /// under the ledger's [`LessonKeyring`]. Recomputed on verify —
+    /// a tampered lesson fails its own id check, and so does a
+    /// lesson minted without the key.
     pub lesson_id: String,
     pub observation: String,
     pub hypothesis: String,
@@ -105,66 +251,77 @@ pub struct LessonIdParts<'a> {
 
 impl Lesson {
     /// The content an id is computed over: every `Lesson` field
-    /// except the id itself, grouped so the hash input has one
+    /// except the id itself, grouped so the MAC input has one
     /// obvious definition shared by capture and verification.
-    fn compute_id(parts: &LessonIdParts<'_>) -> String {
-        // Hash every content field (all Lesson fields except the id
+    fn compute_id(parts: &LessonIdParts<'_>, keyring: &LessonKeyring) -> String {
+        // MAC every content field (all Lesson fields except the id
         // itself), length-prefixed so field boundaries cannot blur.
         // Omitting any field would let it be tampered under a still
         // "intact" id.
-        fn put(hasher: &mut Sha256, bytes: &[u8]) {
-            hasher.update((bytes.len() as u64).to_be_bytes());
-            hasher.update(bytes);
+        fn put(mac: &mut HmacSha256, bytes: &[u8]) {
+            mac.update((bytes.len() as u64).to_be_bytes().as_slice());
+            mac.update(bytes);
         }
-        let mut hasher = Sha256::new();
-        // Domain separator + schema version (F-8): a future schema
-        // change bumps the version instead of silently
-        // reinterpreting existing ids.
-        put(&mut hasher, b"cosmo.trading.lesson/v2");
-        put(&mut hasher, parts.scope.instrument.as_bytes());
-        put(&mut hasher, parts.scope.regime.as_bytes());
-        put(&mut hasher, parts.observation.as_bytes());
-        put(&mut hasher, parts.hypothesis.as_bytes());
-        put(&mut hasher, parts.action.as_bytes());
-        put(&mut hasher, parts.outcome.as_bytes());
-        put(&mut hasher, parts.evidence.run_id.as_bytes());
-        put(&mut hasher, parts.evidence.data_hash.as_bytes());
+        let mut mac = keyring.mac();
+        // Domain separator + scheme version: v3 is the KEYED scheme
+        // (v2 was the unkeyed content hash, v1 the original). A
+        // future scheme change bumps the version instead of
+        // silently reinterpreting existing ids (F-8's rule).
+        put(&mut mac, b"cosmo.trading.lesson/v3");
+        put(&mut mac, parts.scope.instrument.as_bytes());
+        put(&mut mac, parts.scope.regime.as_bytes());
+        put(&mut mac, parts.observation.as_bytes());
+        put(&mut mac, parts.hypothesis.as_bytes());
+        put(&mut mac, parts.action.as_bytes());
+        put(&mut mac, parts.outcome.as_bytes());
+        put(&mut mac, parts.evidence.run_id.as_bytes());
+        put(&mut mac, parts.evidence.data_hash.as_bytes());
+        put(&mut mac, origin_tag(parts.evidence.origin));
         put(
-            &mut hasher,
+            &mut mac,
             (parts.evidence.receipt_refs.len() as u64)
                 .to_be_bytes()
                 .as_slice(),
         );
         for r in &parts.evidence.receipt_refs {
-            put(&mut hasher, r.as_bytes());
+            put(&mut mac, r.as_bytes());
         }
-        put(&mut hasher, parts.confidence_bps.to_be_bytes().as_slice());
-        put(&mut hasher, parts.recorded_ts.to_be_bytes().as_slice());
+        put(&mut mac, parts.confidence_bps.to_be_bytes().as_slice());
+        put(&mut mac, parts.recorded_ts.to_be_bytes().as_slice());
         match parts.expires_ts {
             Some(e) => {
-                put(&mut hasher, b"some");
-                put(&mut hasher, e.to_be_bytes().as_slice());
+                put(&mut mac, b"some");
+                put(&mut mac, e.to_be_bytes().as_slice());
             }
-            None => put(&mut hasher, b"none"),
+            None => put(&mut mac, b"none"),
         }
-        format!("{:x}", hasher.finalize())
+        let digest = mac.finalize();
+        let mut out = String::with_capacity(64);
+        for byte in digest {
+            out.push_str(&format!("{byte:02x}"));
+        }
+        out
     }
 
-    /// Recompute the id from the stored content; false means the
-    /// lesson was altered after capture.
-    pub fn id_is_intact(&self) -> bool {
+    /// Recompute the id from the stored content under `keyring`;
+    /// false means the lesson was altered after capture, or was
+    /// minted under a different key (or none — the v2 scheme).
+    pub fn id_is_intact(&self, keyring: &LessonKeyring) -> bool {
         self.lesson_id
-            == Self::compute_id(&LessonIdParts {
-                scope: &self.scope,
-                observation: &self.observation,
-                hypothesis: &self.hypothesis,
-                action: &self.action,
-                outcome: &self.outcome,
-                evidence: &self.evidence,
-                confidence_bps: self.confidence_bps,
-                recorded_ts: self.recorded_ts,
-                expires_ts: self.expires_ts,
-            })
+            == Self::compute_id(
+                &LessonIdParts {
+                    scope: &self.scope,
+                    observation: &self.observation,
+                    hypothesis: &self.hypothesis,
+                    action: &self.action,
+                    outcome: &self.outcome,
+                    evidence: &self.evidence,
+                    confidence_bps: self.confidence_bps,
+                    recorded_ts: self.recorded_ts,
+                    expires_ts: self.expires_ts,
+                },
+                keyring,
+            )
     }
 }
 
@@ -288,6 +445,8 @@ pub fn capture_from_receipts(
     receipts: &[HaltReceipt],
     run_id: &str,
     data_hash: &str,
+    origin: EvidenceOrigin,
+    keyring: &LessonKeyring,
 ) -> Vec<Lesson> {
     // One lesson per halt-firing receipt. Scope instrument: the
     // receipt's own, else its lesson candidate's, else "BOOK" for
@@ -308,6 +467,7 @@ pub fn capture_from_receipts(
             let evidence = EvidenceRef {
                 run_id: run_id.to_string(),
                 data_hash: data_hash.to_string(),
+                origin,
                 receipt_refs,
             };
             let scope = LessonScope {
@@ -319,17 +479,20 @@ pub fn capture_from_receipts(
             } else {
                 5_000
             };
-            let lesson_id = Lesson::compute_id(&LessonIdParts {
-                scope: &scope,
-                observation: &receipt.detail,
-                hypothesis,
-                action,
-                outcome,
-                evidence: &evidence,
-                confidence_bps,
-                recorded_ts: receipt.timestamp,
-                expires_ts: Some(expires_ts),
-            });
+            let lesson_id = Lesson::compute_id(
+                &LessonIdParts {
+                    scope: &scope,
+                    observation: &receipt.detail,
+                    hypothesis,
+                    action,
+                    outcome,
+                    evidence: &evidence,
+                    confidence_bps,
+                    recorded_ts: receipt.timestamp,
+                    expires_ts: Some(expires_ts),
+                },
+                keyring,
+            );
             Some(Lesson {
                 lesson_id,
                 observation: receipt.detail.clone(),
@@ -348,20 +511,28 @@ pub fn capture_from_receipts(
 
 /// Capture lessons from a completed backtest: the run's own hash is
 /// the run id and its input archive hash is the data hash, so every
-/// lesson is traceable to the exact replay that taught it.
-pub fn capture_from_backtest(result: &BacktestResult) -> Vec<Lesson> {
+/// lesson is traceable to the exact replay that taught it. The
+/// provenance is [`EvidenceOrigin::Backtest`] by construction —
+/// a backtest-taught lesson can never pass itself off as live.
+pub fn capture_from_backtest(result: &BacktestResult, keyring: &LessonKeyring) -> Vec<Lesson> {
     capture_from_receipts(
         &result.halt_receipts,
         &result.run_hash,
         &result.input_archive_sha256,
+        EvidenceOrigin::Backtest,
+        keyring,
     )
 }
 
 /// The in-crate lesson ledger. In-memory, insertion-ordered,
-/// deduplicated by lesson id. (Databend persistence is W5's
-/// surface — see the module docs.)
-#[derive(Debug, Clone, Default)]
+/// deduplicated by lesson id. The ledger holds the
+/// [`LessonKeyring`] its lessons are minted and verified under —
+/// the key is the ledger's trust root — and retains each captured
+/// run's receipts as the evidence the apply gate verifies against.
+/// (Databend persistence is W5's surface — see the module docs.)
+#[derive(Debug, Clone)]
 pub struct LessonLedger {
+    keyring: LessonKeyring,
     lessons: Vec<Lesson>,
     /// Lesson ids superseded by a clearing receipt (an owner
     /// drawdown reset, a kill-switch reset, an instrument-halt
@@ -370,6 +541,18 @@ pub struct LessonLedger {
     /// a cleared halt must not keep blocking for the lesson's
     /// full TTL after the governor has re-admitted the scope.
     superseded: std::collections::BTreeSet<String>,
+    /// Run evidence retained at capture: `(run_id, data_hash)` →
+    /// the run's halt receipts. The gate verifies against this —
+    /// a lesson whose run evidence was never retained cannot be
+    /// verified at gate time and fails the gate closed (see
+    /// [`lesson_gate`]).
+    evidence: std::collections::BTreeMap<(String, String), Vec<HaltReceipt>>,
+}
+
+impl Default for LessonLedger {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 /// The closed regime vocabulary: exactly the names `regime_for`
@@ -390,7 +573,7 @@ fn is_canonical_regime(regime: &str) -> bool {
     )
 }
 
-fn validate_lesson(lesson: &Lesson) -> Result<(), String> {
+fn validate_lesson(lesson: &Lesson, keyring: &LessonKeyring) -> Result<(), String> {
     if lesson.observation.is_empty()
         || lesson.hypothesis.is_empty()
         || lesson.action.is_empty()
@@ -460,22 +643,58 @@ fn validate_lesson(lesson: &Lesson) -> Result<(), String> {
             "lesson expires_ts must be recorded_ts + {LESSON_TTL_SECS} seconds"
         ));
     }
-    if !lesson.id_is_intact() {
-        return Err("lesson_id does not match the lesson content".to_string());
+    if !lesson.id_is_intact(keyring) {
+        return Err(
+            "lesson_id does not verify under the ledger key (tampered, or minted without it)"
+                .to_string(),
+        );
     }
     Ok(())
 }
 
 impl LessonLedger {
+    /// A ledger under the development keyring (see
+    /// [`LessonKeyring::dev_default`]), with no retained evidence.
     pub fn new() -> Self {
-        Self::default()
+        Self::with_keyring(LessonKeyring::dev_default())
+    }
+
+    /// A ledger under a provisioned keyring. Lessons minted under
+    /// any other key are refused at record and unverifiable at the
+    /// gate: the key is the ledger's trust root.
+    pub fn with_keyring(keyring: LessonKeyring) -> Self {
+        Self {
+            keyring,
+            lessons: Vec::new(),
+            superseded: std::collections::BTreeSet::new(),
+            evidence: std::collections::BTreeMap::new(),
+        }
+    }
+
+    /// The keyring this ledger mints and verifies under.
+    pub fn keyring(&self) -> &LessonKeyring {
+        &self.keyring
+    }
+
+    /// Retain one run's halt receipts as gate evidence.
+    /// [`LessonLedger::capture_into`] does this automatically for
+    /// every run it captures; flows that record lessons directly
+    /// (`record` / `record_all`) must retain the run's evidence
+    /// themselves, or the gate will refuse their lessons as
+    /// unverifiable — that asymmetry is deliberate: the gate never
+    /// blocks on trust.
+    pub fn retain_evidence(&mut self, run_id: &str, data_hash: &str, receipts: &[HaltReceipt]) {
+        self.evidence
+            .entry((run_id.to_string(), data_hash.to_string()))
+            .or_default()
+            .extend(receipts.iter().cloned());
     }
 
     /// Record one lesson. Refuses — with the reason — any lesson
     /// that is not fully structured and evidence-cited: an
     /// evidence-less "lesson" is logging, not learning (§7.4).
     pub fn record(&mut self, lesson: Lesson) -> Result<(), String> {
-        validate_lesson(&lesson)?;
+        validate_lesson(&lesson, &self.keyring)?;
         if self.lessons.iter().any(|l| l.lesson_id == lesson.lesson_id) {
             return Ok(()); // already ledgered; capture is idempotent
         }
@@ -489,7 +708,7 @@ impl LessonLedger {
     pub fn record_all(&mut self, lessons: impl IntoIterator<Item = Lesson>) -> Result<(), String> {
         let lessons: Vec<Lesson> = lessons.into_iter().collect();
         for lesson in &lessons {
-            validate_lesson(lesson)?;
+            validate_lesson(lesson, &self.keyring)?;
         }
         for lesson in lessons {
             if !self.lessons.iter().any(|l| l.lesson_id == lesson.lesson_id) {
@@ -533,32 +752,42 @@ impl LessonLedger {
     /// Capture one run into this ledger, in receipt order. The
     /// batch is atomic: every lesson it would record is validated
     /// before any ledger effect, so an invalid batch changes
-    /// nothing — no supersessions, no inserts. Effects then apply
-    /// in the order the receipts occurred: a clearing receipt
-    /// supersedes lessons recorded before it (in earlier runs or
-    /// earlier in this batch); a halt recorded after its clearing
-    /// is live, and a halt whose lesson was superseded earlier
-    /// REVIVES — the fault recurred after the clear. This is the
-    /// composition a session driver should use —
-    /// `capture_from_receipts` alone is the pure conversion,
+    /// nothing — no supersessions, no inserts, no retained
+    /// evidence. On success the run's receipts are retained as
+    /// gate evidence (see [`LessonLedger::retain_evidence`]).
+    /// Effects then apply in the order the receipts occurred: a
+    /// clearing receipt supersedes lessons recorded before it (in
+    /// earlier runs or earlier in this batch); a halt recorded
+    /// after its clearing is live, and a halt whose lesson was
+    /// superseded earlier REVIVES — the fault recurred after the
+    /// clear. This is the composition a session driver should
+    /// use — `capture_from_receipts` alone is the pure conversion,
     /// without ledger effects.
     pub fn capture_into(
         &mut self,
         receipts: &[HaltReceipt],
         run_id: &str,
         data_hash: &str,
+        origin: EvidenceOrigin,
     ) -> Result<usize, String> {
-        let lessons = capture_from_receipts(receipts, run_id, data_hash);
+        let lessons = capture_from_receipts(receipts, run_id, data_hash, origin, &self.keyring);
         for lesson in &lessons {
-            validate_lesson(lesson)?;
+            validate_lesson(lesson, &self.keyring)?;
         }
+        self.retain_evidence(run_id, data_hash, receipts);
         let count = lessons.len();
         for receipt in receipts {
             if is_clearing_receipt(receipt.kind) {
                 self.apply_clearing(receipt);
                 continue;
             }
-            for lesson in capture_from_receipts(std::slice::from_ref(receipt), run_id, data_hash) {
+            for lesson in capture_from_receipts(
+                std::slice::from_ref(receipt),
+                run_id,
+                data_hash,
+                origin,
+                &self.keyring,
+            ) {
                 if self.superseded.remove(&lesson.lesson_id) {
                     // Revived: this halt recurred after its clear.
                 } else if !self.lessons.iter().any(|l| l.lesson_id == lesson.lesson_id) {
@@ -605,17 +834,20 @@ impl LessonLedger {
 
 /// The evidence a recall is verified against: the run the lessons
 /// claim to come from, identified by id and input hash, with the
-/// run's halt receipts available for ref resolution.
+/// run's halt receipts available for ref resolution, and the
+/// keyring lesson ids verify under — a source whose key did not
+/// mint the lesson cannot verify it.
 pub struct EvidenceSource<'a> {
     pub run_id: &'a str,
     pub data_hash: &'a str,
     pub receipts: &'a [HaltReceipt],
+    pub keyring: LessonKeyring,
 }
 
 /// Verify one recalled lesson against its cited evidence. Every
 /// check must pass; the first failure is returned as the reason.
 pub fn verify_lesson(lesson: &Lesson, source: &EvidenceSource<'_>) -> Result<(), String> {
-    if !lesson.id_is_intact() {
+    if !lesson.id_is_intact(&source.keyring) {
         return Err(format!(
             "lesson {}: id does not match its content",
             lesson.lesson_id
@@ -750,6 +982,8 @@ pub fn verify_lesson(lesson: &Lesson, source: &EvidenceSource<'_>) -> Result<(),
             std::slice::from_ref(*receipt),
             source.run_id,
             source.data_hash,
+            lesson.evidence.origin,
+            &source.keyring,
         )
         .first()
             == Some(lesson)
@@ -822,46 +1056,136 @@ pub fn recall_exam(
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum GateDecision {
     Allow,
-    Block { lesson_id: String, regime: String },
+    Block {
+        lesson_id: String,
+        regime: String,
+    },
+    /// Fail-closed refusal: a live lesson in scope could not be
+    /// verified against the ledger's retained evidence (or was
+    /// minted under a different key), so the gate refuses to
+    /// proceed. Distinct from `Block`: no verified lesson fired —
+    /// the gate itself will not trade on trust. (F-18/F-20: the
+    /// pre-remainder gate never verified at all, so any
+    /// self-consistent ledger entry blocked — or, read the other
+    /// way, was trusted — unchecked.)
+    Refuse {
+        lesson_id: String,
+        reason: String,
+    },
+}
+
+/// Which evidence origins a gate call trusts to teach it. The
+/// policy is chosen by the caller, in the open: the §7 apply exam
+/// runs under [`GatePolicy::trust_all`] because a backtest-taught
+/// lesson blocking a held-out run IS the examination composition;
+/// a live gate should run under [`GatePolicy::paper_only`] (or
+/// otherwise exclude archive replay) so recorded history cannot
+/// silently teach live trading (F-21). The mechanism lives here;
+/// the live choice is the W5 integration's named decision.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GatePolicy {
+    pub trusted_origins: Vec<EvidenceOrigin>,
+}
+
+impl GatePolicy {
+    /// Trust every provenance — the §7 examination's policy.
+    pub fn trust_all() -> Self {
+        Self {
+            trusted_origins: vec![
+                EvidenceOrigin::Backtest,
+                EvidenceOrigin::PaperRun,
+                EvidenceOrigin::ArchiveReplay,
+            ],
+        }
+    }
+
+    /// Trust only lessons taught by live paper runs.
+    pub fn paper_only() -> Self {
+        Self {
+            trusted_origins: vec![EvidenceOrigin::PaperRun],
+        }
+    }
+
+    fn trusts(&self, origin: EvidenceOrigin) -> bool {
+        self.trusted_origins.contains(&origin)
+    }
 }
 
 /// Consult the ledger before trading `instrument` in `regime`:
-/// a live (unexpired) lesson for exactly that scope blocks the
-/// trade, and the block names the lesson that caused it — that
-/// attribution is what makes the apply exam's delta measurable.
+/// a live (unexpired) lesson for exactly that scope, of an origin
+/// the `policy` trusts, blocks the trade — but only after the
+/// gate verifies it against the ledger's retained evidence for
+/// its run, under the ledger's key. The block names the lesson
+/// that caused it — that attribution is what makes the apply
+/// exam's delta measurable. A candidate that cannot be verified
+/// never blocks and never allows: if no candidate verifies, the
+/// gate refuses (fail closed, [`GateDecision::Refuse`]).
 pub fn lesson_gate(
     ledger: &LessonLedger,
     instrument: &str,
     regime: &str,
     now_ts: i64,
+    policy: &GatePolicy,
 ) -> GateDecision {
-    // Highest confidence wins; ties break to the earliest
-    // recorded_ts, then to the earliest ledger position.
-    // `query` returns candidates in ledger (insertion) order, so
-    // iterating in that order and replacing only on a strictly
-    // better (confidence, recorded_ts) pair gives exactly that
-    // tie-break — no filtered-position indices are involved.
-    // Confidence ranks blockers; it is not an allow/block
-    // threshold: any live lesson in scope blocks.
-    let mut best: Option<&Lesson> = None;
-    for candidate in ledger.query(instrument, Some(regime), now_ts) {
-        let wins = match best {
-            None => true,
-            Some(b) => {
-                candidate.confidence_bps > b.confidence_bps
-                    || (candidate.confidence_bps == b.confidence_bps
-                        && candidate.recorded_ts < b.recorded_ts)
-            }
+    // Candidates ranked as before: highest confidence first,
+    // ties break to the earliest recorded_ts, then to the
+    // earliest ledger position (`query` returns ledger order and
+    // the sort is stable). Confidence ranks blockers; it is not
+    // an allow/block threshold: any verified live lesson in
+    // scope blocks.
+    let mut candidates: Vec<&Lesson> = ledger
+        .query(instrument, Some(regime), now_ts)
+        .into_iter()
+        .filter(|l| policy.trusts(l.evidence.origin))
+        .collect();
+    candidates.sort_by(|a, b| {
+        b.confidence_bps
+            .cmp(&a.confidence_bps)
+            .then(a.recorded_ts.cmp(&b.recorded_ts))
+    });
+    // Verify in rank order against the retained evidence: the
+    // first lesson that verifies blocks. Verification failure is
+    // remembered, not acted on — a lower-ranked verified lesson
+    // still blocks — but if nothing verifies, the refusal names
+    // the highest-ranked candidate and its failure.
+    let mut first_refusal: Option<(String, String)> = None;
+    for lesson in candidates {
+        let verdict = match ledger
+            .evidence
+            .get(&(
+                lesson.evidence.run_id.clone(),
+                lesson.evidence.data_hash.clone(),
+            )) {
+            Some(receipts) => verify_lesson(
+                lesson,
+                &EvidenceSource {
+                    run_id: &lesson.evidence.run_id,
+                    data_hash: &lesson.evidence.data_hash,
+                    receipts,
+                    keyring: ledger.keyring,
+                },
+            ),
+            None => Err(format!(
+                "no retained evidence for run {} — its receipts were never captured into this ledger",
+                lesson.evidence.run_id
+            )),
         };
-        if wins {
-            best = Some(candidate);
+        match verdict {
+            Ok(()) => {
+                return GateDecision::Block {
+                    lesson_id: lesson.lesson_id.clone(),
+                    regime: lesson.scope.regime.clone(),
+                };
+            }
+            Err(reason) => {
+                if first_refusal.is_none() {
+                    first_refusal = Some((lesson.lesson_id.clone(), reason));
+                }
+            }
         }
     }
-    match best {
-        Some(lesson) => GateDecision::Block {
-            lesson_id: lesson.lesson_id.clone(),
-            regime: lesson.scope.regime.clone(),
-        },
+    match first_refusal {
+        Some((lesson_id, reason)) => GateDecision::Refuse { lesson_id, reason },
         None => GateDecision::Allow,
     }
 }
@@ -944,10 +1268,18 @@ mod tests {
     fn trained_ledger() -> (LessonLedger, Vec<HaltReceipt>) {
         let (receipts, run_id, data_hash) = training_run();
         let mut ledger = LessonLedger::new();
+        // capture_into is the session-driver composition: it also
+        // retains the run's receipts as gate evidence, which the
+        // apply exam's verifying gate requires.
         ledger
-            .record_all(capture_from_receipts(&receipts, &run_id, &data_hash))
+            .capture_into(&receipts, &run_id, &data_hash, EvidenceOrigin::PaperRun)
             .unwrap();
         (ledger, receipts)
+    }
+
+    /// The keyring the suite runs under: the ledger default.
+    fn dev_key() -> LessonKeyring {
+        LessonKeyring::dev_default()
     }
 
     // ---- Exam part (a): lessons ledgered with evidence ----
@@ -973,7 +1305,7 @@ mod tests {
             lesson.expires_ts,
             Some(lesson.recorded_ts + LESSON_TTL_SECS)
         );
-        assert!(lesson.id_is_intact());
+        assert!(lesson.id_is_intact(&dev_key()));
     }
 
     #[test]
@@ -989,7 +1321,13 @@ mod tests {
     fn capture_is_idempotent() {
         let (receipts, run_id, data_hash) = training_run();
         let mut ledger = LessonLedger::new();
-        let lessons = capture_from_receipts(&receipts, &run_id, &data_hash);
+        let lessons = capture_from_receipts(
+            &receipts,
+            &run_id,
+            &data_hash,
+            EvidenceOrigin::PaperRun,
+            &dev_key(),
+        );
         ledger.record_all(lessons.clone()).unwrap();
         ledger.record_all(lessons).unwrap();
         assert_eq!(ledger.len(), 1);
@@ -1001,6 +1339,7 @@ mod tests {
     fn exam_b_recall_verifies_against_evidence() {
         let (ledger, receipts) = trained_ledger();
         let source = EvidenceSource {
+            keyring: dev_key(),
             run_id: "run-training-1",
             data_hash: "datahash-training",
             receipts: &receipts,
@@ -1028,6 +1367,7 @@ mod tests {
         let mut tampered = ledger.lessons()[0].clone();
         tampered.evidence.data_hash = "datahash-other".to_string();
         let source = EvidenceSource {
+            keyring: dev_key(),
             run_id: "run-training-1",
             data_hash: "datahash-training",
             receipts: &receipts,
@@ -1036,6 +1376,7 @@ mod tests {
         assert!(verify_lesson(&tampered, &source).is_err());
         // …and a wrong-run source fails an intact lesson too.
         let wrong_run = EvidenceSource {
+            keyring: dev_key(),
             run_id: "run-other",
             data_hash: "datahash-training",
             receipts: &receipts,
@@ -1052,10 +1393,18 @@ mod tests {
     fn held_out_attempt(ledger: Option<&LessonLedger>) -> (usize, Vec<String>) {
         let held_out_ts = NOW + 7 * DAY;
         if let Some(ledger) = ledger {
-            if let GateDecision::Block { lesson_id, .. } =
-                lesson_gate(ledger, "PLUME", "source_disagreement", held_out_ts)
-            {
-                return (0, vec![lesson_id]);
+            match lesson_gate(
+                ledger,
+                "PLUME",
+                "source_disagreement",
+                held_out_ts,
+                &GatePolicy::trust_all(),
+            ) {
+                GateDecision::Block { lesson_id, .. } => return (0, vec![lesson_id]),
+                // Fail-closed refusal: no fill either, but the
+                // delta is not attributable to a verified lesson.
+                GateDecision::Refuse { .. } => return (0, Vec::new()),
+                GateDecision::Allow => {}
             }
         }
         let mut gov = Governor::from_embedded_config(0).unwrap();
@@ -1121,23 +1470,27 @@ mod tests {
     }
 
     fn reid(l: &mut Lesson) {
-        l.lesson_id = Lesson::compute_id(&LessonIdParts {
-            scope: &l.scope,
-            observation: &l.observation,
-            hypothesis: &l.hypothesis,
-            action: &l.action,
-            outcome: &l.outcome,
-            evidence: &l.evidence,
-            confidence_bps: l.confidence_bps,
-            recorded_ts: l.recorded_ts,
-            expires_ts: l.expires_ts,
-        });
+        l.lesson_id = Lesson::compute_id(
+            &LessonIdParts {
+                scope: &l.scope,
+                observation: &l.observation,
+                hypothesis: &l.hypothesis,
+                action: &l.action,
+                outcome: &l.outcome,
+                evidence: &l.evidence,
+                confidence_bps: l.confidence_bps,
+                recorded_ts: l.recorded_ts,
+                expires_ts: l.expires_ts,
+            },
+            &dev_key(),
+        );
     }
 
     #[test]
     fn tampering_any_content_field_breaks_id_and_record_and_verify() {
         let (ledger, receipts) = trained_ledger();
         let source = EvidenceSource {
+            keyring: dev_key(),
             run_id: "run-training-1",
             data_hash: "datahash-training",
             receipts: &receipts,
@@ -1163,7 +1516,7 @@ mod tests {
         m.expires_ts = Some(base.recorded_ts + 10 * LESSON_TTL_SECS);
         tampered.push(m);
         for m in tampered {
-            assert!(!m.id_is_intact());
+            assert!(!m.id_is_intact(&dev_key()));
             assert!(LessonLedger::new().record(m.clone()).is_err());
             assert!(verify_lesson(&m, &source).is_err());
         }
@@ -1171,30 +1524,42 @@ mod tests {
 
     #[test]
     fn gate_tie_breaks_to_earliest_recorded_then_earliest_inserted() {
-        let (ledger, _) = trained_ledger();
-        let base = ledger.lessons()[0].clone();
-        let mut later = base.clone();
-        later.observation = "later".into();
-        later.recorded_ts = NOW + 20;
-        later.expires_ts = Some(later.recorded_ts + LESSON_TTL_SECS);
-        later.confidence_bps = 5_000;
-        reid(&mut later);
-        let mut earlier = base.clone();
-        earlier.observation = "earlier".into();
-        earlier.recorded_ts = NOW + 10;
-        earlier.expires_ts = Some(earlier.recorded_ts + LESSON_TTL_SECS);
-        earlier.confidence_bps = 5_000;
-        reid(&mut earlier);
-        let mut l = LessonLedger::new();
-        l.record(later).unwrap();
-        l.record(earlier.clone()).unwrap();
-        assert_eq!(
-            lesson_gate(&l, "PLUME", "source_disagreement", NOW + 30),
-            GateDecision::Block {
-                lesson_id: earlier.lesson_id.clone(),
-                regime: "source_disagreement".into(),
-            }
-        );
+        // Exercised on captured lessons: hand-built lessons (the
+        // pre-remainder construction, via reid) are exactly what
+        // the keyed, evidence-verifying gate now refuses, so the
+        // tie-break is proven on lessons the gate can verify.
+        // Same kind and shape => same confidence; only the
+        // receipts' timestamps (=> recorded_ts) differ.
+        let early = w4_receipt(1, HaltKind::DailyLoss, None, NOW + 10);
+        let late = w4_receipt(2, HaltKind::DailyLoss, None, NOW + 20);
+        let early_id = capture_from_receipts(
+            std::slice::from_ref(&early),
+            "run-x",
+            "hash-x",
+            EvidenceOrigin::PaperRun,
+            &dev_key(),
+        )[0]
+        .lesson_id
+        .clone();
+        for receipts in [vec![early.clone(), late.clone()], vec![late, early]] {
+            let mut ledger = LessonLedger::new();
+            ledger
+                .capture_into(&receipts, "run-x", "hash-x", EvidenceOrigin::PaperRun)
+                .unwrap();
+            assert_eq!(
+                lesson_gate(
+                    &ledger,
+                    "PLUME",
+                    "daily_loss",
+                    NOW + 30,
+                    &GatePolicy::trust_all()
+                ),
+                GateDecision::Block {
+                    lesson_id: early_id.clone(),
+                    regime: "daily_loss".into(),
+                }
+            );
+        }
     }
 
     #[test]
@@ -1219,7 +1584,13 @@ mod tests {
             receipt(4, HaltKind::KillSwitchesReset),
             receipt(5, HaltKind::InstrumentHaltCleared),
         ];
-        let lessons = capture_from_receipts(&receipts, "run-x", "hash-x");
+        let lessons = capture_from_receipts(
+            &receipts,
+            "run-x",
+            "hash-x",
+            EvidenceOrigin::PaperRun,
+            &dev_key(),
+        );
         assert_eq!(lessons.len(), 2);
         assert_eq!(lessons[0].scope.regime, "drawdown");
         assert_eq!(lessons[1].scope.regime, "kill_switch");
@@ -1256,20 +1627,44 @@ mod tests {
         }
         // F-5: overflow timestamp is skipped, never panics/wraps.
         let overflow = vec![receipt(9, HaltKind::DailyLoss, i64::MAX)];
-        assert!(capture_from_receipts(&overflow, "r", "h").is_empty());
+        assert!(
+            capture_from_receipts(&overflow, "r", "h", EvidenceOrigin::PaperRun, &dev_key())
+                .is_empty()
+        );
         // F-1: BOOK lesson blocks any instrument in its regime only.
         let book = vec![receipt(1, HaltKind::DailyLoss, NOW)];
         let mut ledger = LessonLedger::new();
         ledger
-            .record_all(capture_from_receipts(&book, "run-x", "hash-x"))
+            .record_all(capture_from_receipts(
+                &book,
+                "run-x",
+                "hash-x",
+                EvidenceOrigin::PaperRun,
+                &dev_key(),
+            ))
             .unwrap();
+        // record_all does not retain evidence; the gate needs the
+        // run's receipts retained to verify against (F-18/F-20).
+        ledger.retain_evidence("run-x", "hash-x", &book);
         assert_eq!(ledger.lessons()[0].scope.instrument, BOOK_INSTRUMENT);
         assert!(matches!(
-            lesson_gate(&ledger, "PLUME", "daily_loss", NOW + 60),
+            lesson_gate(
+                &ledger,
+                "PLUME",
+                "daily_loss",
+                NOW + 60,
+                &GatePolicy::trust_all()
+            ),
             GateDecision::Block { .. }
         ));
         assert_eq!(
-            lesson_gate(&ledger, "PLUME", "source_disagreement", NOW + 60),
+            lesson_gate(
+                &ledger,
+                "PLUME",
+                "source_disagreement",
+                NOW + 60,
+                &GatePolicy::trust_all()
+            ),
             GateDecision::Allow
         );
         // F-3: a failing batch inserts nothing.
@@ -1300,6 +1695,7 @@ mod tests {
         let mut source_receipts = train_receipts.clone();
         source_receipts.push(book[0].clone());
         let source = EvidenceSource {
+            keyring: dev_key(),
             run_id: "run-training-1",
             data_hash: "datahash-training",
             receipts: &source_receipts,
@@ -1338,10 +1734,16 @@ mod tests {
     #[test]
     fn fix_f3_validate_rejects_noncanonical_regime_and_malformed_refs() {
         let book = vec![w4_receipt(1, HaltKind::DailyLoss, None, NOW)];
-        let base = capture_from_receipts(&book, "run-x", "hash-x")
-            .into_iter()
-            .next()
-            .unwrap();
+        let base = capture_from_receipts(
+            &book,
+            "run-x",
+            "hash-x",
+            EvidenceOrigin::PaperRun,
+            &dev_key(),
+        )
+        .into_iter()
+        .next()
+        .unwrap();
         // Control: the unmodified captured lesson records fine.
         assert!(LessonLedger::new().record(base.clone()).is_ok());
         // Non-canonical regime: free-form regimes can never be
@@ -1376,6 +1778,7 @@ mod tests {
     fn fix_f2_verify_binds_lesson_content_to_cited_receipt() {
         let (trained, receipts) = trained_ledger();
         let source = EvidenceSource {
+            keyring: dev_key(),
             run_id: "run-training-1",
             data_hash: "datahash-training",
             receipts: &receipts,
@@ -1402,6 +1805,7 @@ mod tests {
     fn fix_f6_verify_requires_candidate_events_cited() {
         let (trained, receipts) = trained_ledger();
         let source = EvidenceSource {
+            keyring: dev_key(),
             run_id: "run-training-1",
             data_hash: "datahash-training",
             receipts: &receipts,
@@ -1423,7 +1827,13 @@ mod tests {
     fn fix_f5_strategy_kill_scopes_to_strategy_not_book() {
         let mut kill = w4_receipt(7, HaltKind::KillSwitchStrategy, None, NOW);
         kill.strategy_id = Some("strat-7".to_string());
-        let lessons = capture_from_receipts(&[kill], "run-x", "hash-x");
+        let lessons = capture_from_receipts(
+            &[kill],
+            "run-x",
+            "hash-x",
+            EvidenceOrigin::PaperRun,
+            &dev_key(),
+        );
         assert_eq!(lessons.len(), 1);
         assert_eq!(lessons[0].scope.instrument, "strategy:strat-7");
         assert_eq!(lessons[0].scope.regime, "kill_switch");
@@ -1432,7 +1842,13 @@ mod tests {
         // A strategy kill must not block unrelated instruments
         // book-wide (the pre-fix code widened it to BOOK).
         assert_eq!(
-            lesson_gate(&ledger, "PLUME", "kill_switch", NOW + 60),
+            lesson_gate(
+                &ledger,
+                "PLUME",
+                "kill_switch",
+                NOW + 60,
+                &GatePolicy::trust_all()
+            ),
             GateDecision::Allow
         );
     }
@@ -1442,7 +1858,13 @@ mod tests {
         let book = vec![w4_receipt(1, HaltKind::DailyLoss, None, NOW)];
         let mut ledger = LessonLedger::new();
         ledger
-            .record_all(capture_from_receipts(&book, "run-x", "hash-x"))
+            .record_all(capture_from_receipts(
+                &book,
+                "run-x",
+                "hash-x",
+                EvidenceOrigin::PaperRun,
+                &dev_key(),
+            ))
             .unwrap();
         // Before the lesson's own recorded_ts it is not live, even
         // though now_ts < expires_ts (the pre-fix query had no
@@ -1451,21 +1873,38 @@ mod tests {
             .query("PLUME", Some("daily_loss"), NOW - 1)
             .is_empty());
         assert_eq!(
-            lesson_gate(&ledger, "PLUME", "daily_loss", NOW - 1),
+            lesson_gate(
+                &ledger,
+                "PLUME",
+                "daily_loss",
+                NOW - 1,
+                &GatePolicy::trust_all()
+            ),
             GateDecision::Allow
         );
-        // A far-future-dated lesson (crafted archive timestamp,
-        // TTL-consistent so validation accepts it) must not block
-        // at ordinary times — only from its recorded_ts on.
-        let mut future = ledger.lessons()[0].clone();
-        future.recorded_ts = NOW + 30 * DAY;
-        future.expires_ts = Some(future.recorded_ts + LESSON_TTL_SECS);
-        reid(&mut future);
+        // A far-future-dated lesson (a receipt carrying a crafted
+        // future timestamp, TTL-consistent so capture accepts it)
+        // must not block at ordinary times — only from its
+        // recorded_ts on.
         let mut ledger2 = LessonLedger::new();
-        ledger2.record(future.clone()).unwrap();
+        let future_receipt = w4_receipt(1, HaltKind::DailyLoss, None, NOW + 30 * DAY);
+        ledger2
+            .capture_into(
+                std::slice::from_ref(&future_receipt),
+                "run-future",
+                "hash-future",
+                EvidenceOrigin::PaperRun,
+            )
+            .unwrap();
         assert!(ledger2.query("PLUME", Some("daily_loss"), NOW).is_empty());
         assert!(matches!(
-            lesson_gate(&ledger2, "PLUME", "daily_loss", future.recorded_ts + 60),
+            lesson_gate(
+                &ledger2,
+                "PLUME",
+                "daily_loss",
+                NOW + 30 * DAY + 60,
+                &GatePolicy::trust_all()
+            ),
             GateDecision::Block { .. }
         ));
     }
@@ -1479,11 +1918,18 @@ mod tests {
                 &[w4_receipt(1, HaltKind::MaxDrawdown, None, NOW)],
                 "run-1",
                 "hash-1",
+                EvidenceOrigin::PaperRun,
             )
             .unwrap();
         assert_eq!(n, 1);
         assert!(matches!(
-            lesson_gate(&ledger, "PLUME", "drawdown", NOW + 60),
+            lesson_gate(
+                &ledger,
+                "PLUME",
+                "drawdown",
+                NOW + 60,
+                &GatePolicy::trust_all()
+            ),
             GateDecision::Block { .. }
         ));
         let reset = w4_receipt(2, HaltKind::DrawdownReset, None, NOW + 120);
@@ -1495,7 +1941,13 @@ mod tests {
             .query("PLUME", Some("drawdown"), NOW + 180)
             .is_empty());
         assert_eq!(
-            lesson_gate(&ledger, "PLUME", "drawdown", NOW + 180),
+            lesson_gate(
+                &ledger,
+                "PLUME",
+                "drawdown",
+                NOW + 180,
+                &GatePolicy::trust_all()
+            ),
             GateDecision::Allow
         );
         // A second clearing supersedes nothing new; a non-clearing
@@ -1511,12 +1963,19 @@ mod tests {
                 &[w4_receipt(1, HaltKind::KillSwitchGlobal, None, NOW)],
                 "run-1",
                 "hash-1",
+                EvidenceOrigin::PaperRun,
             )
             .unwrap();
         let reset = w4_receipt(2, HaltKind::KillSwitchesReset, None, NOW + 60);
         assert_eq!(ledger.apply_clearing(&reset), 1);
         assert_eq!(
-            lesson_gate(&ledger, "PLUME", "kill_switch", NOW + 120),
+            lesson_gate(
+                &ledger,
+                "PLUME",
+                "kill_switch",
+                NOW + 120,
+                &GatePolicy::trust_all()
+            ),
             GateDecision::Allow
         );
 
@@ -1532,6 +1991,7 @@ mod tests {
                 )],
                 "run-1",
                 "hash-1",
+                EvidenceOrigin::PaperRun,
             )
             .unwrap();
         let cleared = w4_receipt(2, HaltKind::InstrumentHaltCleared, Some("PLUME"), NOW + 60);
@@ -1549,6 +2009,7 @@ mod tests {
                 &[w4_receipt(1, HaltKind::MaxDrawdown, None, NOW)],
                 "run-1",
                 "hash-1",
+                EvidenceOrigin::PaperRun,
             )
             .unwrap();
         let old_id = ledger.lessons()[0].lesson_id.clone();
@@ -1560,6 +2021,7 @@ mod tests {
                 ],
                 "run-2",
                 "hash-2",
+                EvidenceOrigin::PaperRun,
             )
             .unwrap();
         let live = ledger.query("PLUME", Some("drawdown"), NOW + 200);
@@ -1569,18 +2031,14 @@ mod tests {
 
     #[test]
     fn fix_f1_gate_tiebreak_prefers_earliest_recorded_any_order() {
+        let r1 = w4_receipt(1, HaltKind::DailyLoss, None, NOW);
+        let r2 = w4_receipt(2, HaltKind::DailyLoss, None, NOW + 100);
         let l1 = capture_from_receipts(
-            &[w4_receipt(1, HaltKind::DailyLoss, None, NOW)],
+            std::slice::from_ref(&r1),
             "run-x",
             "hash-x",
-        )
-        .into_iter()
-        .next()
-        .unwrap();
-        let l2 = capture_from_receipts(
-            &[w4_receipt(2, HaltKind::DailyLoss, None, NOW + 100)],
-            "run-x",
-            "hash-x",
+            EvidenceOrigin::PaperRun,
+            &dev_key(),
         )
         .into_iter()
         .next()
@@ -1588,40 +2046,87 @@ mod tests {
         // Same kind and shape => same confidence; the tie must
         // break to the earliest recorded_ts in both insertion
         // orders (the pre-fix code mixed filtered query indices
-        // into the comparison).
-        for order in [vec![l1.clone(), l2.clone()], vec![l2, l1.clone()]] {
+        // into the comparison). Lessons enter via capture_into so
+        // the gate holds the evidence it verifies against.
+        for order in [vec![r1.clone(), r2.clone()], vec![r2, r1]] {
             let mut ledger = LessonLedger::new();
-            ledger.record_all(order).unwrap();
-            match lesson_gate(&ledger, "PLUME", "daily_loss", NOW + 200) {
+            for receipt in &order {
+                ledger
+                    .capture_into(
+                        std::slice::from_ref(receipt),
+                        "run-x",
+                        "hash-x",
+                        EvidenceOrigin::PaperRun,
+                    )
+                    .unwrap();
+            }
+            match lesson_gate(
+                &ledger,
+                "PLUME",
+                "daily_loss",
+                NOW + 200,
+                &GatePolicy::trust_all(),
+            ) {
                 GateDecision::Block { lesson_id, .. } => {
                     assert_eq!(lesson_id, l1.lesson_id);
                 }
-                GateDecision::Allow => panic!("expected a block"),
+                other => panic!("expected a block, got {other:?}"),
             }
         }
     }
 
     #[test]
-    fn fix_f8_lesson_ids_deterministic_under_domain_separator() {
-        // Ids are content addresses under the v2 domain separator:
-        // identical captures produce identical ids, and any content
-        // change produces a different id (the pre-fix scheme had no
-        // domain/version separation).
+    fn fix3_f8_lesson_ids_keyed_deterministic_and_key_bound() {
+        // Successor to fix_f8 (v2 content addresses): under the v3
+        // keyed scheme, identical captures under the same key
+        // produce identical ids; a different key produces a
+        // different id for identical content — the id is a MAC,
+        // not a content address — and any content change under the
+        // same key changes the id.
         let receipts = vec![w4_receipt(1, HaltKind::DailyLoss, None, NOW)];
-        let a = capture_from_receipts(&receipts, "run-x", "hash-x");
-        let b = capture_from_receipts(&receipts, "run-x", "hash-x");
+        let a = capture_from_receipts(
+            &receipts,
+            "run-x",
+            "hash-x",
+            EvidenceOrigin::PaperRun,
+            &dev_key(),
+        );
+        let b = capture_from_receipts(
+            &receipts,
+            "run-x",
+            "hash-x",
+            EvidenceOrigin::PaperRun,
+            &dev_key(),
+        );
         assert_eq!(a[0].lesson_id, b[0].lesson_id);
-        assert!(a[0].id_is_intact());
+        assert!(a[0].id_is_intact(&dev_key()));
+        let other_key = LessonKeyring::from_secret(b"a-provisioned-test-secret").unwrap();
+        let c = capture_from_receipts(
+            &receipts,
+            "run-x",
+            "hash-x",
+            EvidenceOrigin::PaperRun,
+            &other_key,
+        );
+        assert_ne!(a[0].lesson_id, c[0].lesson_id);
+        assert!(!a[0].id_is_intact(&other_key));
         let mut other = receipts.clone();
         other[0].detail = "different detail".to_string();
-        let c = capture_from_receipts(&other, "run-x", "hash-x");
-        assert_ne!(a[0].lesson_id, c[0].lesson_id);
+        let d = capture_from_receipts(
+            &other,
+            "run-x",
+            "hash-x",
+            EvidenceOrigin::PaperRun,
+            &dev_key(),
+        );
+        assert_ne!(a[0].lesson_id, d[0].lesson_id);
     }
 
     #[test]
     fn fix2_f2_verify_rejects_lesson_citing_no_halt_receipt() {
         let (trained, receipts) = trained_ledger();
         let source = EvidenceSource {
+            keyring: dev_key(),
             run_id: "run-training-1",
             data_hash: "datahash-training",
             receipts: &receipts,
@@ -1651,6 +2156,7 @@ mod tests {
     fn fix2_f14_verify_requires_exact_source_reproduction() {
         let (trained, receipts) = trained_ledger();
         let source = EvidenceSource {
+            keyring: dev_key(),
             run_id: "run-training-1",
             data_hash: "datahash-training",
             receipts: &receipts,
@@ -1687,11 +2193,18 @@ mod tests {
                 ],
                 "run-1",
                 "hash-1",
+                EvidenceOrigin::PaperRun,
             )
             .unwrap();
         assert_eq!(ledger.len(), 1);
         assert_eq!(
-            lesson_gate(&ledger, "PLUME", "drawdown", NOW + 60),
+            lesson_gate(
+                &ledger,
+                "PLUME",
+                "drawdown",
+                NOW + 60,
+                &GatePolicy::trust_all()
+            ),
             GateDecision::Allow
         );
         // Clearing followed by the same halt again (identical
@@ -1704,6 +2217,7 @@ mod tests {
                 &[w4_receipt(1, HaltKind::MaxDrawdown, None, NOW)],
                 "run-1",
                 "hash-1",
+                EvidenceOrigin::PaperRun,
             )
             .unwrap();
         ledger
@@ -1714,10 +2228,17 @@ mod tests {
                 ],
                 "run-2",
                 "hash-2",
+                EvidenceOrigin::PaperRun,
             )
             .unwrap();
         assert!(matches!(
-            lesson_gate(&ledger, "PLUME", "drawdown", NOW + 60),
+            lesson_gate(
+                &ledger,
+                "PLUME",
+                "drawdown",
+                NOW + 60,
+                &GatePolicy::trust_all()
+            ),
             GateDecision::Block { .. }
         ));
         // Same-run revival: halt, clear, then the identical halt
@@ -1734,10 +2255,17 @@ mod tests {
                 ],
                 "run-1",
                 "hash-1",
+                EvidenceOrigin::PaperRun,
             )
             .unwrap();
         assert!(matches!(
-            lesson_gate(&ledger, "PLUME", "drawdown", NOW + 60),
+            lesson_gate(
+                &ledger,
+                "PLUME",
+                "drawdown",
+                NOW + 60,
+                &GatePolicy::trust_all()
+            ),
             GateDecision::Block { .. }
         ));
     }
@@ -1750,6 +2278,7 @@ mod tests {
                 &[w4_receipt(1, HaltKind::MaxDrawdown, None, NOW)],
                 "run-1",
                 "hash-1",
+                EvidenceOrigin::PaperRun,
             )
             .unwrap();
         // The batch carries a clearing receipt AND a halt whose
@@ -1763,11 +2292,18 @@ mod tests {
             &[w4_receipt(2, HaltKind::DrawdownReset, None, NOW + 100), bad],
             "run-2",
             "hash-2",
+            EvidenceOrigin::PaperRun,
         );
         assert!(result.is_err());
         assert_eq!(ledger.len(), 1);
         assert!(matches!(
-            lesson_gate(&ledger, "PLUME", "drawdown", NOW + 200),
+            lesson_gate(
+                &ledger,
+                "PLUME",
+                "drawdown",
+                NOW + 200,
+                &GatePolicy::trust_all()
+            ),
             GateDecision::Block { .. }
         ));
     }
@@ -1777,7 +2313,13 @@ mod tests {
         let book = vec![w4_receipt(1, HaltKind::DailyLoss, None, NOW)];
         let mut ledger = LessonLedger::new();
         ledger
-            .record_all(capture_from_receipts(&book, "run-x", "hash-x"))
+            .record_all(capture_from_receipts(
+                &book,
+                "run-x",
+                "hash-x",
+                EvidenceOrigin::PaperRun,
+                &dev_key(),
+            ))
             .unwrap();
         let lesson = ledger.lessons()[0].clone();
         // Live at its own recorded instant…
@@ -1795,7 +2337,13 @@ mod tests {
             .query("PLUME", Some("daily_loss"), expires)
             .is_empty());
         assert_eq!(
-            lesson_gate(&ledger, "PLUME", "daily_loss", expires),
+            lesson_gate(
+                &ledger,
+                "PLUME",
+                "daily_loss",
+                expires,
+                &GatePolicy::trust_all()
+            ),
             GateDecision::Allow
         );
     }
@@ -1803,12 +2351,221 @@ mod tests {
     #[test]
     fn fix2_f7_record_all_deduplicates_within_the_batch() {
         let book = vec![w4_receipt(1, HaltKind::DailyLoss, None, NOW)];
-        let lesson = capture_from_receipts(&book, "run-x", "hash-x")
-            .into_iter()
-            .next()
-            .unwrap();
+        let lesson = capture_from_receipts(
+            &book,
+            "run-x",
+            "hash-x",
+            EvidenceOrigin::PaperRun,
+            &dev_key(),
+        )
+        .into_iter()
+        .next()
+        .unwrap();
         let mut ledger = LessonLedger::new();
         ledger.record_all(vec![lesson.clone(), lesson]).unwrap();
         assert_eq!(ledger.len(), 1);
+    }
+
+    // ---- W4 remainder: keyed ids + gate-side evidence plumbing ----
+
+    #[test]
+    fn fix3_hmac_sha256_matches_rfc4231_vectors() {
+        fn hex(digest: [u8; 32]) -> String {
+            digest.iter().map(|b| format!("{b:02x}")).collect()
+        }
+        // RFC 4231 test case 1: key 0x0b x20, data "Hi There".
+        let mut mac = HmacSha256::new(&[0x0b; 20]);
+        mac.update(b"Hi There");
+        assert_eq!(
+            hex(mac.finalize()),
+            "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"
+        );
+        // RFC 4231 test case 2: key "Jefe".
+        let mut mac = HmacSha256::new(b"Jefe");
+        mac.update(b"what do ya want for nothing?");
+        assert_eq!(
+            hex(mac.finalize()),
+            "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+        );
+        // RFC 4231 test case 6: a 131-byte key — longer than the
+        // 64-byte block, exercising the hash-the-key-first path.
+        let mut mac = HmacSha256::new(&[0xaa; 131]);
+        mac.update(b"Test Using Larger Than Block-Size Key - Hash Key First");
+        assert_eq!(
+            hex(mac.finalize()),
+            "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54"
+        );
+    }
+
+    #[test]
+    fn fix3_forged_lesson_without_the_key_cannot_record_or_verify() {
+        // The F-10/F-18 attack, end to end: an in-process caller
+        // fabricates the lesson from the genuine run's receipts
+        // but mints it under ITS OWN key (the strongest forgery
+        // available once ids are keyed — under v2 it needed no key
+        // at all). The ledger's key refuses the id at record, and
+        // verification under the ledger's key fails too.
+        let (trained, receipts) = trained_ledger();
+        let attacker_key = LessonKeyring::from_secret(b"attacker-controlled-secret").unwrap();
+        let forged = capture_from_receipts(
+            &receipts,
+            "run-training-1",
+            "datahash-training",
+            EvidenceOrigin::PaperRun,
+            &attacker_key,
+        );
+        assert_eq!(forged.len(), 1);
+        assert_ne!(forged[0].lesson_id, trained.lessons()[0].lesson_id);
+        let mut ledger = LessonLedger::new();
+        assert!(ledger.record(forged[0].clone()).is_err());
+        let source = EvidenceSource {
+            keyring: dev_key(),
+            run_id: "run-training-1",
+            data_hash: "datahash-training",
+            receipts: &receipts,
+        };
+        assert!(verify_lesson(&forged[0], &source).is_err());
+        // And a genuine lesson does not verify under the wrong key.
+        let wrong_key_source = EvidenceSource {
+            keyring: attacker_key,
+            run_id: "run-training-1",
+            data_hash: "datahash-training",
+            receipts: &receipts,
+        };
+        assert!(verify_lesson(&trained.lessons()[0], &wrong_key_source).is_err());
+    }
+
+    #[test]
+    fn fix3_gate_refuses_lesson_without_retained_evidence() {
+        // A structurally valid lesson recorded directly, whose
+        // run's evidence was never retained: the gate must NOT
+        // block on trust and must NOT allow either — it refuses,
+        // fail-closed, naming the lesson (the gate half of
+        // F-18/F-20). Retain the evidence and the same lesson
+        // verifies at the gate and blocks.
+        let book = vec![w4_receipt(1, HaltKind::DailyLoss, None, NOW)];
+        let mut ledger = LessonLedger::new();
+        ledger
+            .record_all(capture_from_receipts(
+                &book,
+                "run-x",
+                "hash-x",
+                EvidenceOrigin::PaperRun,
+                &dev_key(),
+            ))
+            .unwrap();
+        match lesson_gate(
+            &ledger,
+            "PLUME",
+            "daily_loss",
+            NOW + 60,
+            &GatePolicy::trust_all(),
+        ) {
+            GateDecision::Refuse { lesson_id, reason } => {
+                assert_eq!(lesson_id, ledger.lessons()[0].lesson_id);
+                assert!(reason.contains("no retained evidence"), "reason: {reason}");
+            }
+            other => panic!("expected Refuse, got {other:?}"),
+        }
+        ledger.retain_evidence("run-x", "hash-x", &book);
+        assert!(matches!(
+            lesson_gate(
+                &ledger,
+                "PLUME",
+                "daily_loss",
+                NOW + 60,
+                &GatePolicy::trust_all()
+            ),
+            GateDecision::Block { .. }
+        ));
+    }
+
+    #[test]
+    fn fix3_f21_gate_policy_distinguishes_provenance() {
+        // The same halt taught by a backtest and by a live paper
+        // run produces two lessons identical but for provenance
+        // (and id). Under trust_all either can block; under
+        // paper_only only the paper-taught one can (F-21: the
+        // distinction is typed and chosen at the gate, not silent).
+        let receipts = vec![w4_receipt(1, HaltKind::DailyLoss, None, NOW)];
+        let mut backtest_taught = LessonLedger::new();
+        backtest_taught
+            .capture_into(&receipts, "run-x", "hash-x", EvidenceOrigin::Backtest)
+            .unwrap();
+        let mut paper_taught = LessonLedger::new();
+        paper_taught
+            .capture_into(&receipts, "run-x", "hash-x", EvidenceOrigin::PaperRun)
+            .unwrap();
+        assert_ne!(
+            backtest_taught.lessons()[0].lesson_id,
+            paper_taught.lessons()[0].lesson_id
+        );
+        assert_eq!(
+            backtest_taught.lessons()[0].evidence.origin,
+            EvidenceOrigin::Backtest
+        );
+        assert!(matches!(
+            lesson_gate(
+                &backtest_taught,
+                "PLUME",
+                "daily_loss",
+                NOW + 60,
+                &GatePolicy::trust_all()
+            ),
+            GateDecision::Block { .. }
+        ));
+        assert_eq!(
+            lesson_gate(
+                &backtest_taught,
+                "PLUME",
+                "daily_loss",
+                NOW + 60,
+                &GatePolicy::paper_only()
+            ),
+            GateDecision::Allow
+        );
+        assert!(matches!(
+            lesson_gate(
+                &paper_taught,
+                "PLUME",
+                "daily_loss",
+                NOW + 60,
+                &GatePolicy::paper_only()
+            ),
+            GateDecision::Block { .. }
+        ));
+        // Provenance is id-bound: flipping it breaks the id.
+        let mut flipped = paper_taught.lessons()[0].clone();
+        flipped.evidence.origin = EvidenceOrigin::ArchiveReplay;
+        assert!(!flipped.id_is_intact(&dev_key()));
+    }
+
+    #[test]
+    fn fix3_provisioned_keyring_round_trips_and_dev_is_labelled() {
+        assert!(LessonKeyring::dev_default().is_dev_default());
+        let key = LessonKeyring::from_secret(b"host-provisioned-secret-32b").unwrap();
+        assert!(!key.is_dev_default());
+        assert!(LessonKeyring::from_secret(b"short").is_err());
+        // A provisioned-key ledger captures, retains and gates
+        // end-to-end under its own key…
+        let receipts = vec![w4_receipt(1, HaltKind::DailyLoss, None, NOW)];
+        let mut ledger = LessonLedger::with_keyring(key);
+        ledger
+            .capture_into(&receipts, "run-x", "hash-x", EvidenceOrigin::PaperRun)
+            .unwrap();
+        assert!(matches!(
+            lesson_gate(
+                &ledger,
+                "PLUME",
+                "daily_loss",
+                NOW + 60,
+                &GatePolicy::trust_all()
+            ),
+            GateDecision::Block { .. }
+        ));
+        // …and a dev-key ledger refuses the provisioned-key lesson:
+        // the key is the trust root, not a formality.
+        let mut dev_ledger = LessonLedger::new();
+        assert!(dev_ledger.record(ledger.lessons()[0].clone()).is_err());
     }
 }
