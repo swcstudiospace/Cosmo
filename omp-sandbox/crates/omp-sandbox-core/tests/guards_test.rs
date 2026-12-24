@@ -282,7 +282,16 @@ fn run_stage_refuses_overlapping_stages_receipts_are_redacted_and_0600() {
     wait_status(&core, &stage_id, "waiting");
     let e = run_stage(&core, json!({"stage": "execute", "gsdCommand": "gsd-execute-phase", "task": "t2"})).err().unwrap();
     assert!(e.to_string().contains("one stage at a time"), "{e}");
+    // The receipt is written as the stage settles, after its status already reads "completed".
+    let (tx, settled) = std::sync::mpsc::channel();
+    let id = json!(stage_id);
+    core.lock().unwrap().events.on(std::sync::Arc::new(move |e: Value| {
+        if e["event"] == "stage_done" && e["stageId"] == id {
+            let _ = tx.send(());
+        }
+    }));
     core.lock().unwrap().answer(&stage_id, "q1", &AnswerInput { selected: Some(vec!["French".into()]), ..Default::default() }).unwrap();
+    settled.recv_timeout(Duration::from_secs(15)).expect("stage_done");
     let done = wait_status(&core, &stage_id, "completed");
     assert_eq!(done["status"], json!("completed"));
     let p = state().join("receipts").join(format!("{stage_id}.json"));
@@ -693,6 +702,7 @@ fn parallel_first_installs_a_held_fill_lock_skips_the_shared_cache_and_a_stale_l
     fs::write(claude.join("commands/gsd-plan-phase.md"), "plan").unwrap();
     let _ = fs::remove_dir_all(&cache);
     let lock = format!("{}.lock", cache.display());
+    fs::create_dir_all(cache.parent().unwrap()).unwrap();
     fs::write(&lock, "other-wrapper-token").unwrap(); // another wrapper is mid-publish
     let hr = tmpdir("gsd-lockhr");
     let hr2 = hr.clone();
@@ -1280,4 +1290,23 @@ fn parallel_wrappers_recording_shared_services_never_erase_each_others_entry() {
     assert_eq!(services_lock_holder(&file, "/proc"), None);
     a.kill();
     b.kill();
+}
+
+#[test]
+fn the_broker_relay_closes_a_connection_it_cannot_open() {
+    use omp_sandbox_core::providers::broker_relay::BrokerRelay;
+    let out = tmpdir("relay").join("reply");
+    let closed_port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    // Stands in for the in-sandbox relay: announce one connection and record what the host answers.
+    let script = "echo READY 1; echo 'O 7'; read -r reply; echo \"$reply\" > \"$0\"";
+    let proc = StdioProc::spawn("sh", &["-c".into(), script.into(), out.to_string_lossy().into_owned()], SpawnCfg::default()).unwrap();
+    let mut relay = BrokerRelay::new(proc, ("127.0.0.1".into(), closed_port));
+    relay.start(10_000).unwrap();
+    let t0 = Instant::now();
+    while fs::read_to_string(&out).map(|s| s.is_empty()).unwrap_or(true) {
+        assert!(t0.elapsed() < Duration::from_secs(10), "the sandbox side was never told");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(fs::read_to_string(&out).unwrap().trim(), "C 7");
+    relay.stop();
 }

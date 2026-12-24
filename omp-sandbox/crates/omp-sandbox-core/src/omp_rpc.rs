@@ -293,11 +293,12 @@ impl OmpRpcClient {
     }
 
     pub fn send(&self, obj: &Value) -> Result<(), String> {
-        if self.closed() {
-            return Err(format!("{}: rpc process is closed", self.label));
-        }
+        // A broken input pipe kills the child, so it is reported before "closed".
         if let Some(e) = self.input_error() {
             return Err(e);
+        }
+        if self.closed() {
+            return Err(format!("{}: rpc process is closed", self.label));
         }
         let line = serde_json::to_string(obj).unwrap();
         match self.proc.write_line(&line) {

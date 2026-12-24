@@ -74,6 +74,8 @@ struct MappedTier {
     spawn_env: HashMap<String, String>,
     /// The seed checkout script "succeeds" without printing anything.
     silent_seed: bool,
+    /// Running `node` panics inside the tier.
+    panic_on_node: bool,
 }
 
 impl MappedTier {
@@ -117,6 +119,7 @@ impl SandboxTier for MappedTier {
         StdioProc::spawn(&node_bin(), &[fake.to_string()], SpawnCfg { cwd: opts.cwd.as_ref().map(|c| self.map(c)), env: Some(env), env_full: true, ..Default::default() })
     }
     fn exec(&self, argv: &[String], opts: &ExecOptsTier) -> Result<ExecResult, TierErr> {
+        assert!(!(self.panic_on_node && argv[0] == "node"), "tier panic");
         if self.silent_seed && argv.get(2).is_some_and(|s| s == REPO_SEED_SCRIPT) {
             return Ok(ExecResult { code: Some(0), stdout: String::new(), stderr: String::new() });
         }
@@ -149,7 +152,7 @@ impl SandboxTier for MappedTier {
 fn mapped_tier(spawn_env: HashMap<String, String>, root: &str) -> MappedTier {
     let host_root = tmpdir("ops-sbx");
     let n = SEQ.fetch_add(1, Ordering::SeqCst);
-    let t = MappedTier { id: format!("ops-{n}"), root: root.to_string(), host_root, spawn_env, silent_seed: false };
+    let t = MappedTier { id: format!("ops-{n}"), root: root.to_string(), host_root, spawn_env, silent_seed: false, panic_on_node: false };
     fs::create_dir_all(t.host_home()).unwrap();
     fs::create_dir_all(t.host_work()).unwrap();
     t
@@ -708,6 +711,17 @@ fn a_seed_checkout_that_prints_nothing_is_an_error_not_a_panic() {
     tier.silent_seed = true;
     let e = core.lock().unwrap().attach_tier_for_tests(Box::new(tier), Some(&opts), Vec::new()).expect_err("seed without output");
     assert!(e.to_string().contains("seed checkout printed no base commit"), "{e}");
+}
+
+#[test]
+fn a_check_that_panics_is_an_error_and_frees_the_workdir() {
+    let core = shared();
+    let mut tier = mapped_tier(HashMap::new(), "/sandbox");
+    tier.panic_on_node = true;
+    attach(&core, tier, None);
+    let e = Core::run_check(&core, &json!({"argv": ["node", "-v"]})).expect_err("panicking check");
+    assert!(e.to_string().contains("panicked"), "{e}");
+    Core::run_check(&core, &json!({"argv": ["git", "--version"]})).expect("the workdir is free again");
 }
 
 #[test]

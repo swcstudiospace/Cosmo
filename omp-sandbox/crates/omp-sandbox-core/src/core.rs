@@ -20,7 +20,7 @@ use crate::auth::AuthBroker;
 use crate::config::{self, aedt, stage_route, MAGIC};
 use crate::gsd::{ensure_gsd, tail};
 use crate::omp_rpc::{AnswerInput, OmpRpcClient, PendingQuestion, StaleAnswerError};
-use crate::paths::{allowed_dir, copy_seed, PathRefused};
+use crate::paths::{allowed_dir, copy_seed, pin_dir, PathRefused};
 use crate::providers::tiers::start_tier;
 use crate::providers::types::{ExecOptsTier, SandboxTier, SpawnOptsTier, TierOptions};
 use crate::repo::{REPO_SEED_SCRIPT as repo_seed_script, sandbox_home, sandbox_path, seed_ref, SeedRepo, CHECK_BINS, CHECK_TIMEOUT_MS};
@@ -54,6 +54,16 @@ fn seeds_dir() -> std::io::Result<PathBuf> {
     std::fs::create_dir_all(&dir)?;
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
     Ok(dir)
+}
+
+/// Run `cmd -C <dir> <args>` on the allowlist-resolved host folder `dir`, entered through a pinned descriptor:
+/// another job may swap the folder for a link after the check, and the name must not be followed then.
+fn exec_in_checked_dir(cmd: &str, dir: &str, what: &str, args: &[String]) -> Result<crate::util::ExecResult, PathRefused> {
+    let pin = pin_dir(dir, what)?;
+    // The pinned folder is the child's fd 3.
+    let mut argv = vec!["-C".to_string(), "/proc/self/fd/3".to_string()];
+    argv.extend_from_slice(args);
+    Ok(exec_capture(cmd, &argv, ExecOpts { timeout_ms: Some(300_000), extra_fds: vec![pin.fd], ..Default::default() }))
 }
 
 /// Unsolicited core events (question / stage_done / fallback), scrubbed of the exact
@@ -565,7 +575,7 @@ impl Core {
         let home = sandbox_home(&sandbox_root);
         let bundle = seeds_dir()?.join(format!("{tier_id}.bundle"));
         let _cleanup = Artifact(bundle.clone());
-        let b = exec_capture("git", &["-C".into(), s.path.clone(), "bundle".into(), "create".into(), bundle.to_string_lossy().into_owned(), ref_.clone()], ExecOpts { timeout_ms: Some(300_000), ..Default::default() });
+        let b = exec_in_checked_dir("git", &s.path, "seed_repo.path", &["bundle".into(), "create".into(), bundle.to_string_lossy().into_owned(), ref_.clone()])?;
         if b.code != Some(0) {
             return Err(format!("git bundle failed: {}", tail(&b.stderr, 400)).into());
         }
@@ -631,7 +641,7 @@ impl Core {
         let pydeps = format!("{home}/pydeps");
         let tgz = seeds_dir()?.join(format!("{tier_id}-pydeps.tgz"));
         let _cleanup = Artifact(tgz.clone());
-        let tar = exec_capture("tar", &["-C".into(), dir, "-czf".into(), tgz.to_string_lossy().into_owned(), ".".into()], ExecOpts { timeout_ms: Some(300_000), ..Default::default() });
+        let tar = exec_in_checked_dir("tar", &dir, "py_deps", &["-czf".into(), tgz.to_string_lossy().into_owned(), ".".into()])?;
         if tar.code != Some(0) {
             return Err(format!("py_deps tar failed: {}", tail(&tar.stderr, 300)).into());
         }
@@ -665,7 +675,7 @@ impl Core {
         let dest = sandbox_path(&sandbox_root, to).map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
         let tgz = seeds_dir()?.join(format!("{tier_id}-stage-{name}.tgz"));
         let _cleanup = Artifact(tgz.clone());
-        let tar = exec_capture("tar", &["-C".into(), from.clone(), "-czf".into(), tgz.to_string_lossy().into_owned(), ".".into()], ExecOpts { timeout_ms: Some(300_000), ..Default::default() });
+        let tar = exec_in_checked_dir("tar", &from, "stage.from", &["-czf".into(), tgz.to_string_lossy().into_owned(), ".".into()])?;
         if tar.code != Some(0) {
             return Err(format!("stage tar failed: {}", tail(&tar.stderr, 300)).into());
         }
@@ -696,7 +706,7 @@ impl Core {
     /// Every returned and receipted field is scrubbed: the exact values handed to the sandbox, then credential shapes.
     /// The shared lock is free while the command runs.
     pub fn run_check(core: &Arc<Mutex<Core>>, a: &Value) -> Result<Value, Box<dyn std::error::Error>> {
-        let mut work = {
+        let work = {
             let mut g = core.lock().unwrap();
             if g.stopping {
                 return Err("shutting down; no new checks".into());
@@ -713,7 +723,13 @@ impl Core {
             g.workdir_user = Some("run_check");
             g.detached()
         };
-        let r = work.run_check_inner(a);
+        Core::use_workdir(core, work, |w| w.run_check_inner(a))
+    }
+
+    /// Run admitted work on its private Core, then free the workdir. A panic becomes an error, so it cannot
+    /// leave the workdir claimed (or the request unanswered).
+    fn use_workdir(core: &Arc<Mutex<Core>>, mut work: Core, op: impl FnOnce(&mut Core) -> Result<Value, Box<dyn std::error::Error>>) -> Result<Value, Box<dyn std::error::Error>> {
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| op(&mut work))).unwrap_or_else(|_| Err("operation panicked (see stderr)".into()));
         core.lock().unwrap().workdir_user = None;
         r
     }
@@ -766,7 +782,7 @@ impl Core {
     /// earlier session to have settled. The shared lock is free while the export runs.
     pub fn export_commits(core: &Arc<Mutex<Core>>, a: &Value) -> Result<Value, Box<dyn std::error::Error>> {
         let include_dirty = a.get("includeDirty").and_then(|x| x.as_bool()).unwrap_or(false);
-        let mut work = {
+        let work = {
             let mut g = core.lock().unwrap();
             if g.stopping {
                 return Err("shutting down; no new exports".into());
@@ -783,9 +799,7 @@ impl Core {
             g.workdir_user = Some("export");
             g.detached()
         };
-        let r = work.export_commits_inner(include_dirty);
-        core.lock().unwrap().workdir_user = None;
-        r
+        Core::use_workdir(core, work, |w| w.export_commits_inner(include_dirty))
     }
 
     fn export_commits_inner(&mut self, include_dirty: bool) -> Result<Value, Box<dyn std::error::Error>> {

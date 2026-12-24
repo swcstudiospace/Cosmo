@@ -108,10 +108,10 @@ fn serve(core: &Arc<Mutex<Core>>, req: &Value, write_line: &dyn Fn(&Value)) {
     }
 }
 
-/// Wait, at most `limit`, for request threads to write their replies.
-fn flush(requests: &[std::thread::JoinHandle<()>], limit: std::time::Duration) {
+/// Wait, at most `limit`, for requests in flight (each holds a clone of `replies`) to be answered.
+fn flush(replies: &Arc<()>, limit: std::time::Duration) {
     let until = std::time::Instant::now() + limit;
-    while requests.iter().any(|r| !r.is_finished()) && std::time::Instant::now() < until {
+    while Arc::strong_count(replies) > 1 && std::time::Instant::now() < until {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
 }
@@ -158,7 +158,21 @@ pub fn run_server() {
     }
     write_line(&json!({"event": "ready", "pid": std::process::id()}));
     // One thread per request: a long up, check or export must not delay answers, status, abort or down.
-    let mut requests: Vec<std::thread::JoinHandle<()>> = Vec::new();
+    let replies = Arc::new(());
+    // `up` starts processes that outlive the request. bwrap's --die-with-parent fires when the
+    // thread that started it exits, so every `up` runs on this one, which lives as long as the server.
+    let (ups, queued) = std::sync::mpsc::channel::<(Value, Arc<()>)>();
+    {
+        let core = core.clone();
+        let write_line = write_line.clone();
+        std::thread::spawn(move || {
+            for (req, _reply) in queued {
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    serve(&core, &req, write_line.as_ref())
+                }));
+            }
+        });
+    }
     let stdin = std::io::stdin();
     for line in stdin.lock().lines() {
         let line = match line {
@@ -175,17 +189,25 @@ pub fn run_server() {
                 continue;
             }
         };
-        requests.retain(|r| !r.is_finished());
-        if req.get("op").and_then(|x| x.as_str()) == Some("down") {
+        let op = req.get("op").and_then(|x| x.as_str());
+        if op == Some("down") {
             serve(&core, &req, write_line.as_ref());
-            flush(&requests, std::time::Duration::from_secs(5));
+            flush(&replies, std::time::Duration::from_secs(5));
             std::process::exit(0);
+        }
+        let reply = replies.clone();
+        if op == Some("up") {
+            let _ = ups.send((req, reply));
+            continue;
         }
         let core = core.clone();
         let write_line = write_line.clone();
-        requests.push(std::thread::spawn(move || serve(&core, &req, write_line.as_ref())));
+        std::thread::spawn(move || {
+            serve(&core, &req, write_line.as_ref());
+            drop(reply);
+        });
     }
     // Reached only when stdin closes: a `down` op exits the process itself.
     let _ = Core::shutdown(&core);
-    flush(&requests, std::time::Duration::from_secs(5));
+    flush(&replies, std::time::Duration::from_secs(5));
 }
