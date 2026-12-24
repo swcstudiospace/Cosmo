@@ -87,4 +87,5 @@ jobs:
         with:
           name: MODULE.bazel.lock
           path: MODULE.bazel.lock
+          retention-days: 7
           if-no-files-found: ignore
