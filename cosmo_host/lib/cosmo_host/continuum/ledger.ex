@@ -213,13 +213,11 @@ defmodule CosmoHost.Continuum.Ledger do
   def seed_receipt(receipt_id, tool, outcome, detail, correlation \\ "") do
     values = [receipt_id, Continuum.iso_now(), correlation, "omega-host", tool, outcome, detail]
 
-    # All literals are built before the delete: a refused value must not
-    # leave the previous receipt removed.
-    with {:ok, [id | _] = literals} <- lits(values),
-         :ok <- exec("DELETE FROM continuum_receipts WHERE receipt_id = #{id}") do
+    # One statement, so a failed write never leaves the previous receipt removed.
+    with {:ok, literals} <- lits(values) do
       exec(
-        "INSERT INTO continuum_receipts (receipt_id, ts, correlation_id, caller, tool, outcome, detail) " <>
-          "VALUES (#{Enum.join(literals, ", ")})"
+        "REPLACE INTO continuum_receipts (receipt_id, ts, correlation_id, caller, tool, outcome, detail) " <>
+          "ON (receipt_id) VALUES (#{Enum.join(literals, ", ")})"
       )
     end
   end
