@@ -206,3 +206,55 @@ so it does not verify anything from the PR alone (PD-1).
 Remainders: the two videos (architecture data-flow, continuum state
 movement) are W5 scope and remain planned; the docs say so where the
 placeholder notes stood.
+
+## W5 — Motion documentation (Blender videos) (2026-12-24)
+
+The two videos the W3/W4 docs carried as "remains planned for a
+later wave", produced with Blender 5.0.1 (EEVEE) on Texas from
+committed Python scene scripts, in the W4 stills' brand language
+(dark ground #0b0e13, panel #161d27, teal #2dd4bf → violet #8b5cf6,
+Inter) so motion and stills read as one set:
+
+- `docs/architecture.md` — `docs/assets/architecture-data-flow.mp4`:
+  a request's journey (Muse session → Session Provider / bridge
+  seam → CosmoHost dispatch → a kept tool executes → result
+  returns), with the parallel write path (ledger record to
+  Databend, flow event on JetStream). 1920×1080, 24 fps, H.264,
+  25 s, no audio, 535,150 bytes. Scene script:
+  `docs/assets/video-src/architecture-data-flow.py`.
+- `docs/graph-phase-continuum.md` —
+  `docs/assets/graph-phase-continuum-state-movement.mp4`: the
+  continuum stays static; one work-item token's state moves
+  proposed → active → gated → (GATE_APPROVE) → active →
+  held → (RESUME, recorded origin) → active → landed, each
+  event label appearing as its transition fires; only documented
+  states/events are used. 1920×1080, 24 fps, H.264, 27 s, no
+  audio, 349,974 bytes. Scene script:
+  `docs/assets/video-src/graph-phase-continuum-state-movement.py`.
+
+Production notes: this Texas Blender 5.0.1 build exposes no
+FFMPEG image format, so the scene scripts render PNG frame
+sequences and the MP4s are encoded with system ffmpeg (libx264,
+CRF 23, yuv420p). Embedding follows GitHub's rendering: the W4
+still is the poster image linking to the MP4 file, with a caption
+naming duration/format; the docs' factual text and gating markers
+are unchanged and no "remains planned" note survives in either doc
+(verified by grep). Each MP4 was verified with ffprobe (codec
+h264, 1920×1080, 24 fps, durations 25.000 s and 27.000 s) and by
+visual spot-check of extracted frames (intro / mid-journey /
+closing for the data-flow video; ACTIVATE transit / held dwell /
+landed summary for the continuum video — all legible, on-palette,
+no black or garbled frames).
+
+Leverage pass at W5: qua_gates_run ok:true (mix_test exit 0, 339
+passed; cargo_test exit 0, 1 passed), receipt Muse-side at
+`~/workspace/programmes/cosmo-true-form/w5/qua_gates_run.json` —
+that receipt lives outside this repo and is **not included in this
+PR**, so it does not verify anything from the PR alone (PD-1).
+Master copies of both MP4s are also kept Muse-side at
+`~/workspace/media/` (md5-verified identical to the committed
+files).
+
+Remainders: none for the true-form visual set — with W5, every
+asset on the W1 docs-gap visual list that the landed docs call
+for has been produced. No production relaunch (docs/assets only).

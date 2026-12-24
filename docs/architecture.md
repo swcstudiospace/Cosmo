@@ -13,7 +13,11 @@ detail lives in the linked documents; historical record lives in
 
 ![Cosmo host internal module map: continuum (Machine, Node, Driver, Ledger, Flow, Reconciler), connections and the session seam (Client, Supervisor, Connections.Continuum, SessionProvider, Dispatch, KeptTools), Learning, Forge, skills as data, CognitiveOS, the Rust native core and the console/harness](assets/architecture-host-modules.png)
 
-*Host internal module map. SVG source: [assets/architecture-host-modules.svg](assets/architecture-host-modules.svg). The data-flow video (session → bridge → host → tools → ledger/flow) remains planned for a later wave.*
+*Host internal module map. SVG source: [assets/architecture-host-modules.svg](assets/architecture-host-modules.svg).*
+
+[![Data-flow video poster — the system context render: a request travels Muse session → Session Provider / bridge seam → CosmoHost dispatch → a kept tool executes → result returns, with the write path to Databend (ledger) and JetStream (flow) in parallel](assets/architecture-system-context.png)](assets/architecture-data-flow.mp4)
+
+*Video: [assets/architecture-data-flow.mp4](assets/architecture-data-flow.mp4) — MP4 (H.264), 1920×1080, 24 fps, 25 s, no audio. Click the poster to open the file view. Rendered with Blender (EEVEE) from the committed scene script [assets/video-src/architecture-data-flow.py](assets/video-src/architecture-data-flow.py).*
 
 ## The host
 
