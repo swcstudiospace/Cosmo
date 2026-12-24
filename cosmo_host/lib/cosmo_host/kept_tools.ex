@@ -190,12 +190,11 @@ defmodule CosmoHost.KeptTools do
   rescue
     e -> {:error, SafeText.reason(e)}
   catch
-    # Supervision/linked-process exits must propagate, not be
-    # enveloped as errors (422 would mask supervisor signals like
-    # {:restart_limit,_} or GenServer.call :timeout). Only a plain
-    # exit({:error, _}) from the tool itself is enveloped.
+    # Every exit from a served tool — including a downstream
+    # GenServer.call :timeout/:noproc — is enveloped as an error
+    # instead of escaping run/2 and crashing the HTTP caller.
     :exit, {:error, reason} -> {:error, SafeText.reason(reason)}
-    :exit, reason -> exit(reason)
+    :exit, reason -> {:error, "exit: " <> SafeText.bounded_inspect(reason)}
     kind, reason -> {:error, "#{kind}: #{SafeText.bounded_inspect(reason)}"}
   end
 

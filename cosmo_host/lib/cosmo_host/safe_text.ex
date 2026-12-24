@@ -330,7 +330,9 @@ defmodule CosmoHost.SafeText do
       {"...", 0}
     else
       kept = binary_part(value, 0, min(byte_size(value), budget))
-      {kept, budget - byte_size(kept)}
+      # Charge at least 1 so zero-cost leaves ("" included) still
+      # drain the budget when a shared DAG repeats them.
+      {kept, budget - max(byte_size(kept), 1)}
     end
   end
 
@@ -399,7 +401,11 @@ defmodule CosmoHost.SafeText do
   defp truncate_list([], _depth, budget, acc), do: {Enum.reverse(acc), budget}
 
   defp truncate_list([head | tail], depth, budget, acc) when length(acc) < @max_parts do
-    {truncated, remaining} = truncate_value(head, depth + 1, budget)
+    # Charge 1 per element before descending: containers and
+    # zero-cost leaves (empty list/tuple/map/binary) must drain
+    # budget too, or a shared DAG re-expands exponentially.
+    # At budget 0 truncate_value/3 prunes without descending.
+    {truncated, remaining} = truncate_value(head, depth + 1, max(budget - 1, 0))
     truncate_list(tail, depth, remaining, [truncated | acc])
   end
 
@@ -412,7 +418,9 @@ defmodule CosmoHost.SafeText do
         if n >= @max_parts do
           {acc, budget, n}
         else
-          {tk, b1} = truncate_value(key_text(k), depth + 1, budget)
+          # Charge 1 per entry (see truncate_list/4) so shared
+          # map DAGs with zero-cost values also drain budget.
+          {tk, b1} = truncate_value(key_text(k), depth + 1, max(budget - 1, 0))
           {tv, b2} = truncate_value(v, depth + 1, b1)
           {Map.put(acc, tk, tv), b2, n + 1}
         end

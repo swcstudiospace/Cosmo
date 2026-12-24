@@ -455,6 +455,12 @@ defmodule CosmoHost.StructuredOutputTest do
     assert String.length(CosmoHost.SafeText.bounded_inspect(atoms)) <= 500
     dag = Enum.reduce(1..5, atoms, fn _, acc -> List.duplicate(acc, 20) end)
     assert String.length(CosmoHost.SafeText.bounded_inspect(dag)) <= 500
+    # Zero-cost leaves (empty containers/binaries) must drain budget
+    # too, or a compact shared DAG re-expands exponentially.
+    for leaf <- [[], "", {}, %{}] do
+      zero_dag = Enum.reduce(1..5, leaf, fn _, acc -> List.duplicate(acc, 100) end)
+      assert String.length(CosmoHost.SafeText.bounded_inspect(zero_dag)) <= 500
+    end
   end
 
   test "run/2 with non-binary tool keeps binary envelope tool (F-1)" do
