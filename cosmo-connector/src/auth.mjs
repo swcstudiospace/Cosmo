@@ -1,0 +1,262 @@
+// A single-owner OAuth 2.1 authorization server. The protocol work (registration,
+// PKCE, token and revocation endpoints, rate limits) is the MCP SDK's; this file
+// supplies storage and the owner's sign-in page (password plus authenticator code).
+import fs from 'node:fs';
+import path from 'node:path';
+import express from 'express';
+import {
+  InvalidClientMetadataError,
+  InvalidGrantError,
+  InvalidTargetError,
+  InvalidTokenError,
+  TooManyRequestsError,
+} from '@modelcontextprotocol/sdk/server/auth/errors.js';
+import { randomToken, sha256, verifyPassword, verifyTotp } from './secrets.mjs';
+
+export const SCOPE = 'cosmo';
+const MAX_CLIENTS = 20;
+const MAX_PENDING = 100;
+const PENDING_TTL = 10 * 60_000;
+const CODE_TTL = 5 * 60_000;
+
+const escapeHtml = (s) =>
+  String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+
+function loadState(file, passwordHash) {
+  const empty = { owner: sha256(passwordHash), lastTotpStep: 0, clients: {}, access: {}, refresh: {}, used: {} };
+  let saved;
+  try {
+    saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch (error) {
+    if (error.code === 'ENOENT') return empty;
+    throw new Error(`cannot read ${file}: ${error.message}`);
+  }
+  // A new password ends every session signed in under the old one.
+  if (saved.owner !== empty.owner) return { ...empty, clients: saved.clients ?? {} };
+  return { ...empty, ...saved };
+}
+
+export function createAuth(config, { now = Date.now, log = console.log } = {}) {
+  fs.mkdirSync(config.stateDir, { recursive: true, mode: 0o700 });
+  const file = path.join(config.stateDir, 'oauth-state.json');
+  const state = loadState(file, config.passwordHash);
+  const pending = new Map();
+  const codes = new Map();
+  const failures = [];
+
+  function save() {
+    for (const table of [state.access, state.refresh, state.used]) {
+      for (const [key, record] of Object.entries(table)) if (record.expiresAt <= now()) delete table[key];
+    }
+    fs.writeFileSync(`${file}.tmp`, JSON.stringify(state), { mode: 0o600 });
+    fs.renameSync(`${file}.tmp`, file);
+  }
+
+  const audit = (event, detail = '') => log(`[auth] ${new Date(now()).toISOString()} ${event} ${detail}`.trim());
+
+  function sameResource(resource) {
+    if (!resource) return true;
+    const value = String(resource).replace(/\/$/, '');
+    return value === config.mcpUrl || value === config.origin;
+  }
+
+  function revokeFamily(family) {
+    for (const table of [state.access, state.refresh]) {
+      for (const [key, record] of Object.entries(table)) if (record.family === family) delete table[key];
+    }
+  }
+
+  function issue(clientId, family) {
+    const access = randomToken();
+    const refresh = randomToken();
+    state.access[sha256(access)] = { clientId, family, expiresAt: now() + config.accessTokenTtl * 1000 };
+    state.refresh[sha256(refresh)] = { clientId, family, expiresAt: now() + config.refreshTokenTtl * 1000 };
+    save();
+    return { access_token: access, token_type: 'Bearer', expires_in: config.accessTokenTtl, refresh_token: refresh, scope: SCOPE };
+  }
+
+  // ---------- registration ----------
+  const clientsStore = {
+    getClient: (id) => (Object.hasOwn(state.clients, id) ? state.clients[id] : undefined),
+    registerClient(client) {
+      if (!client.redirect_uris.every((uri) => config.redirectUris.includes(uri))) {
+        throw new InvalidClientMetadataError("redirect_uris must be on this server's allow list");
+      }
+      // Make room by dropping the oldest registration that holds no session, so
+      // a stranger registering in a loop cannot sign the owner out.
+      const ids = Object.keys(state.clients);
+      if (ids.length >= MAX_CLIENTS) {
+        const live = new Set(Object.values(state.refresh).map((r) => r.clientId));
+        const idle = ids
+          .filter((id) => !live.has(id))
+          .sort((a, b) => state.clients[a].client_id_issued_at - state.clients[b].client_id_issued_at);
+        if (!idle.length) throw new TooManyRequestsError('too many registered clients');
+        delete state.clients[idle[0]];
+      }
+      state.clients[client.client_id] = client;
+      save();
+      audit('registered client', client.client_id);
+      return client;
+    },
+  };
+
+  // ---------- sign-in page ----------
+  function page(res, status, body, formAction = "'self'") {
+    res
+      .status(status)
+      .set({
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'no-store',
+        'Referrer-Policy': 'no-referrer',
+        'X-Frame-Options': 'DENY',
+        'Content-Security-Policy': `default-src 'none'; style-src 'unsafe-inline'; form-action ${formAction}; frame-ancestors 'none'`,
+      })
+      .send(
+        '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
+          '<title>Cosmo sign-in</title><style>body{font:16px system-ui,sans-serif;max-width:28rem;margin:3rem auto;padding:0 1rem}' +
+          'input{display:block;width:100%;padding:.6rem;margin:.3rem 0 1rem;font-size:1rem;box-sizing:border-box}' +
+          `button{padding:.6rem 1.2rem;font-size:1rem;margin-right:.5rem}</style></head><body>${body}</body></html>`,
+      );
+  }
+
+  function showForm(res, id, request, message = '') {
+    const destination = new URL(request.redirectUri);
+    const reach =
+      config.access === 'work'
+        ? 'read Cosmo, move continuum nodes and run its test gate'
+        : 'read Cosmo (rules, continuum, skills and status) without changing it';
+    page(
+      res,
+      200,
+      `<h1>Allow Claude to use Cosmo?</h1><p>It will be able to ${reach}.</p>` +
+        `<p>Approving sends the sign-in back to <b>${escapeHtml(destination.host)}</b>. Only approve if you just started this from Claude.</p>` +
+        (message ? `<p role="alert" style="color:#b00"><b>${escapeHtml(message)}</b></p>` : '') +
+        `<form method="post" action="/consent"><input type="hidden" name="request_id" value="${escapeHtml(id)}">` +
+        '<label>Owner password<input type="password" name="password" autocomplete="current-password" required autofocus></label>' +
+        '<label>Authenticator code<input name="totp" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" required></label>' +
+        '<button name="action" value="approve">Approve</button><button name="action" value="deny" formnovalidate>Deny</button></form>',
+      `'self' ${destination.origin}`,
+    );
+  }
+
+  function lockedOut(ip) {
+    while (failures.length && failures[0].at < now() - 60 * 60_000) failures.shift();
+    const recent = failures.filter((f) => f.ip === ip && f.at > now() - 15 * 60_000);
+    return recent.length >= 5 || failures.length >= 30;
+  }
+
+  function redirectBack(res, redirectUri, params) {
+    const url = new URL(redirectUri);
+    for (const [key, value] of Object.entries(params)) if (value !== undefined) url.searchParams.set(key, value);
+    res.redirect(302, url.href);
+  }
+
+  const consentRouter = express.Router();
+  consentRouter.post('/consent', express.urlencoded({ extended: false, limit: '16kb' }), (req, res) => {
+    const body = req.body ?? {};
+    const id = String(body.request_id ?? '');
+    const request = pending.get(id);
+    if (!request || request.expiresAt <= now()) {
+      return page(res, 400, '<h1>This sign-in expired</h1><p>Start again from Claude.</p>');
+    }
+    if (body.action === 'deny') {
+      pending.delete(id);
+      return redirectBack(res, request.redirectUri, { error: 'access_denied', state: request.state });
+    }
+    if (lockedOut(req.ip)) {
+      audit('locked out', req.ip);
+      return page(res, 429, '<h1>Too many attempts</h1><p>Wait, then start again from Claude.</p>');
+    }
+    const passwordOk = verifyPassword(String(body.password ?? ''), config.passwordHash);
+    const step = verifyTotp(config.totpSecret, String(body.totp ?? ''), state.lastTotpStep, now());
+    if (!passwordOk || step === null) {
+      failures.push({ ip: req.ip, at: now() });
+      audit('failed sign-in', req.ip);
+      return showForm(res, id, request, 'That password or code was wrong.');
+    }
+    state.lastTotpStep = step;
+    save();
+    pending.delete(id);
+    const code = randomToken();
+    codes.set(code, { ...request, expiresAt: now() + CODE_TTL });
+    audit('approved sign-in', request.clientId);
+    return redirectBack(res, request.redirectUri, { code, state: request.state });
+  });
+
+  function takeGrant(client, code) {
+    const grant = codes.get(code);
+    if (!grant || grant.expiresAt <= now() || grant.clientId !== client.client_id) {
+      throw new InvalidGrantError('code is invalid or expired');
+    }
+    return grant;
+  }
+
+  // ---------- the SDK provider ----------
+  const provider = {
+    clientsStore,
+    async authorize(client, params, res) {
+      if (!sameResource(params.resource)) throw new InvalidTargetError('wrong resource');
+      for (const [key, value] of pending) if (value.expiresAt <= now()) pending.delete(key);
+      if (pending.size >= MAX_PENDING) pending.delete(pending.keys().next().value);
+      const id = randomToken();
+      const request = {
+        clientId: client.client_id,
+        redirectUri: params.redirectUri,
+        state: params.state,
+        codeChallenge: params.codeChallenge,
+        expiresAt: now() + PENDING_TTL,
+      };
+      pending.set(id, request);
+      showForm(res, id, request);
+    },
+    async challengeForAuthorizationCode(client, code) {
+      return takeGrant(client, code).codeChallenge;
+    },
+    async exchangeAuthorizationCode(client, code, _verifier, redirectUri, resource) {
+      const grant = takeGrant(client, code);
+      codes.delete(code);
+      if (redirectUri && redirectUri !== grant.redirectUri) throw new InvalidGrantError('redirect_uri mismatch');
+      if (!sameResource(resource)) throw new InvalidTargetError('wrong resource');
+      return issue(client.client_id, randomToken(16));
+    },
+    async exchangeRefreshToken(client, refreshToken, _scopes, resource) {
+      const key = sha256(refreshToken);
+      const spent = state.used[key];
+      if (spent && spent.clientId === client.client_id) {
+        // A refresh token used twice means a copy exists: end that session.
+        revokeFamily(spent.family);
+        save();
+        audit('refresh token reused, session ended', client.client_id);
+        throw new InvalidGrantError('refresh token was already used');
+      }
+      const record = state.refresh[key];
+      if (!record || record.expiresAt <= now() || record.clientId !== client.client_id) {
+        throw new InvalidGrantError('refresh token is invalid or expired');
+      }
+      if (!sameResource(resource)) throw new InvalidTargetError('wrong resource');
+      delete state.refresh[key];
+      state.used[key] = record;
+      return issue(client.client_id, record.family);
+    },
+    async verifyAccessToken(token) {
+      const record = state.access[sha256(token)];
+      if (!record || record.expiresAt <= now()) throw new InvalidTokenError('sign-in required');
+      return {
+        token,
+        clientId: record.clientId,
+        scopes: [SCOPE],
+        expiresAt: Math.floor(record.expiresAt / 1000),
+        resource: new URL(config.mcpUrl),
+      };
+    },
+    async revokeToken(client, { token }) {
+      const key = sha256(token);
+      const record = state.refresh[key] ?? state.access[key];
+      if (record?.clientId !== client.client_id) return;
+      revokeFamily(record.family);
+      save();
+    },
+  };
+
+  return { provider, consentRouter };
+}

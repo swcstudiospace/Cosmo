@@ -1,0 +1,123 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { HostError } from '../src/host.mjs';
+import { fakeHost, startConnector } from './helpers.mjs';
+
+const READ = [
+  'continuum_board',
+  'continuum_graphs',
+  'continuum_node',
+  'continuum_receipts',
+  'cosmo_report',
+  'cosmo_soul',
+  'cosmo_status',
+  'skill_read',
+  'skills_list',
+];
+const WORK = ['continuum_propose', 'continuum_transition', 'cosmo_gates_run'];
+
+async function session(t, { access, answers } = {}) {
+  const host = fakeHost(answers);
+  const c = await startConnector(t, { host, env: access ? { COSMO_CONNECTOR_ACCESS: access } : undefined });
+  const { tokens } = await c.signIn();
+  const names = async () => (await c.rpc(tokens.access_token, 'tools/list')).body.result.tools.map((tool) => tool.name).sort();
+  const call = async (name, args = {}) => {
+    const { body } = await c.rpc(tokens.access_token, 'tools/call', { name, arguments: args });
+    const result = body.result ?? { isError: true, content: [{ text: body.error.message }] };
+    return { isError: Boolean(result.isError), text: result.content[0].text };
+  };
+  return { host, names, call };
+}
+
+test('the default is read-only', async (t) => {
+  const s = await session(t);
+  assert.deepEqual(await s.names(), READ);
+  const refused = await s.call('continuum_transition', { node_id: 'g/n', event: 'activate' });
+  assert.ok(refused.isError);
+  assert.equal(s.host.calls.length, 0);
+});
+
+test('work access adds moving nodes and the test gate, and nothing that answers gates', async (t) => {
+  const s = await session(t, { access: 'work' });
+  const names = await s.names();
+  assert.deepEqual(names, [...READ, ...WORK].sort());
+  assert.ok(!names.some((n) => /gate_answer|dispatch|forge|agent|workpool|seed/.test(n)));
+});
+
+test('cosmo_report cannot be used to reach an action tool', async (t) => {
+  const s = await session(t);
+  for (const report of ['dispatch', 'forge_run', 'qua_gates_run', 'skill_read']) {
+    assert.ok((await s.call('cosmo_report', { report })).isError, report);
+  }
+  assert.equal(s.host.calls.length, 0);
+  await s.call('cosmo_report', { report: 'lead_receipt_check', ref: 'r-1' });
+  assert.deepEqual(s.host.calls[0].body, { tool: 'lead_receipt_check', args: { ref: 'r-1' } });
+});
+
+test('a transition sends exactly the kernel operation', async (t) => {
+  const s = await session(t, { access: 'work' });
+  await s.call('continuum_transition', { node_id: 'g/n', event: 'gate', question: 'Which?', reason: 'ignored' });
+  assert.deepEqual(s.host.calls[0].body, { op: 'gate', node_id: 'g/n', question: 'Which?' });
+  await s.call('continuum_transition', { node_id: 'g/n', event: 'land', evidence_ref: 'rcpt-1' });
+  assert.deepEqual(s.host.calls[1].body, { op: 'land', node_id: 'g/n', evidence_ref: 'rcpt-1' });
+  const missing = await s.call('continuum_transition', { node_id: 'g/n', event: 'hold' });
+  assert.match(missing.text, /hold needs reason/);
+  assert.equal(s.host.calls.length, 2);
+});
+
+test('an unanswered gate cannot be walked around with repropose', async (t) => {
+  const s = await session(t, {
+    access: 'work',
+    answers: { 'GET /harness/node': { ok: true, result: { state: 'held', gate_question: 'Ship it?' } } },
+  });
+  const refused = await s.call('continuum_transition', { node_id: 'g/n', event: 'repropose', note: 'again' });
+  assert.match(refused.text, /unanswered gate/);
+  assert.ok(s.host.calls.every((call) => call.method === 'GET'));
+});
+
+test('repropose works once no gate question is open', async (t) => {
+  const s = await session(t, {
+    access: 'work',
+    answers: { 'GET /harness/node': { ok: true, result: { state: 'held', gate_question: null } } },
+  });
+  await s.call('continuum_transition', { node_id: 'g/n', event: 'repropose', note: 'smaller change' });
+  assert.deepEqual(s.host.calls[1].body, { op: 'repropose', node_id: 'g/n', note: 'smaller change' });
+});
+
+test('agent-engine nodes are left to their sessions', async (t) => {
+  const s = await session(t, { access: 'work' });
+  assert.ok((await s.call('continuum_transition', { node_id: 'agent-1/turn', event: 'activate' })).isError);
+  assert.ok((await s.call('continuum_propose', { graph_id: 'agent-1', node_name: 'n', title: 't' })).isError);
+  assert.equal(s.host.calls.length, 0);
+});
+
+test('skills are filtered and read by id, without path tricks', async (t) => {
+  const entries = [
+    { id: 'commands/audit', name: 'audit', pack: 'commands', bytes: 10 },
+    { id: 'quantum-rainforest/qr-level-01', name: 'qr-level-01', pack: 'quantum-rainforest', bytes: 20 },
+  ];
+  const s = await session(t, { answers: { 'GET /skills': { counts: { total: 2 }, entries } } });
+  const found = JSON.parse((await s.call('skills_list', { query: 'QR-LEVEL' })).text);
+  assert.deepEqual(found.skills.map((e) => e.id), ['quantum-rainforest/qr-level-01']);
+  await s.call('skill_read', { id: 'commands/audit' });
+  assert.equal(s.host.calls.at(-1).pathname, '/skills/commands/audit');
+  assert.ok((await s.call('skill_read', { id: '../health' })).isError);
+  assert.equal(s.host.calls.at(-1).pathname, '/skills/commands/audit');
+});
+
+test('the soul is served and host failures are reported, not hidden', async (t) => {
+  const s = await session(t, {
+    answers: { 'GET /harness/graphs': new HostError('Cosmo host 422: ledger down', 422) },
+  });
+  assert.match((await s.call('cosmo_soul')).text, /test soul/);
+  const failed = await s.call('continuum_graphs');
+  assert.ok(failed.isError);
+  assert.match(failed.text, /ledger down/);
+});
+
+test('the test gate gets a long timeout', async (t) => {
+  const s = await session(t, { access: 'work' });
+  await s.call('cosmo_gates_run');
+  assert.equal(s.host.calls[0].body.tool, 'qua_gates_run');
+  assert.ok(s.host.calls[0].timeout > 660_000);
+});

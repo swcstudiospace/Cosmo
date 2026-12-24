@@ -59,6 +59,7 @@ one checkout, and removed from this branch. See
 | Path | What it is |
 | --- | --- |
 | `cosmo_host/` | The Super Intelligence host (Phoenix/Elixir + Rust NIFs) and the data it carries |
+| `cosmo-connector/` | The Claude connector: a remote MCP server over the host, read-only by default ([README](cosmo-connector/README.md)) |
 | `console/` | The Cosmo Space app (Bun/Drizzle) — a separate surface, not the host's console |
 | `omp-sandbox/` | The sandbox engine (Rust/TS), with its own workflow |
 | `kb/` | Knowledge-base documents, kept as static docs |

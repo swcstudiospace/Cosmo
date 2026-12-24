@@ -1,0 +1,39 @@
+name: connector-ci
+
+# Tests for the Claude connector (cosmo-connector/).
+
+on:
+  push:
+    branches: [main]
+    paths: ["cosmo-connector/**", ".github/workflows/connector-ci.yml"]
+  pull_request:
+    paths: ["cosmo-connector/**", ".github/workflows/connector-ci.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: connector-ci-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  connector:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: cosmo-connector
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+      - name: install
+        run: npm ci --ignore-scripts
+      - name: test
+        run: npm test
+      - name: audit
+        run: npm audit --omit=dev --audit-level=high

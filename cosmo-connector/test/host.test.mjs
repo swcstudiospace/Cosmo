@@ -1,0 +1,81 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import test from 'node:test';
+import { loadConfig } from '../src/config.mjs';
+import { createHost } from '../src/host.mjs';
+import { base32Encode, hashPassword, totpAt, verifyPassword, verifyTotp } from '../src/secrets.mjs';
+import { tempDir } from './helpers.mjs';
+
+async function fixture(t, handler, mode = 0o600) {
+  const tokenPath = path.join(tempDir(), 'operator-token');
+  fs.writeFileSync(tokenPath, 'op-token-123\n', { mode });
+  fs.chmodSync(tokenPath, mode);
+  const seen = [];
+  const server = http.createServer((req, res) => {
+    seen.push({ url: req.url, authorization: req.headers.authorization });
+    handler(req, res);
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  return { seen, host: createHost({ baseUrl: `http://127.0.0.1:${server.address().port}`, tokenPath }) };
+}
+
+const json = (res, status, body) => {
+  res.writeHead(status, { 'content-type': 'application/json' });
+  res.end(JSON.stringify(body));
+};
+
+test('the token goes to the host, and not on the public health check', async (t) => {
+  const { host, seen } = await fixture(t, (_req, res) => json(res, 200, { ok: true }));
+  await host.get('/harness/node', { query: { node_id: 'g/n' } });
+  await host.get('/health', { auth: false });
+  assert.deepEqual(seen, [
+    { url: '/harness/node?node_id=g%2Fn', authorization: 'Bearer op-token-123' },
+    { url: '/health', authorization: undefined },
+  ]);
+});
+
+test('a refusal is passed on with the token removed', async (t) => {
+  const { host } = await fixture(t, (_req, res) => json(res, 422, { ok: false, refused: 'bad move op-token-123' }));
+  await assert.rejects(host.post('/harness/op', {}), (error) => {
+    assert.match(error.message, /refused: bad move \[redacted\]/);
+    return true;
+  });
+});
+
+test('redirects are not followed', async (t) => {
+  const { host, seen } = await fixture(t, (_req, res) => {
+    res.writeHead(302, { location: 'http://example.com/' });
+    res.end();
+  });
+  await assert.rejects(host.get('/tools'), /not reachable/);
+  assert.equal(seen.length, 1);
+});
+
+test('a token file others can read is refused', async (t) => {
+  const { host, seen } = await fixture(t, (_req, res) => json(res, 200, {}), 0o644);
+  await assert.rejects(host.get('/tools'), /mode 600/);
+  assert.equal(seen.length, 0);
+});
+
+test('settings refuse a remote host, plain http and unknown access', () => {
+  const base = { PUBLIC_URL: 'https://cosmo.example.com', OWNER_PASSWORD_HASH: 'h', TOTP_SECRET: 's' };
+  assert.equal(loadConfig(base).access, 'read');
+  assert.throws(() => loadConfig({ ...base, COSMO_URL: 'http://10.0.0.5:4000' }), /loopback/);
+  assert.throws(() => loadConfig({ ...base, PUBLIC_URL: 'http://cosmo.example.com' }), /https/);
+  assert.throws(() => loadConfig({ ...base, COSMO_CONNECTOR_ACCESS: 'all' }), /one of/);
+  assert.throws(() => loadConfig({ ...base, TOTP_SECRET: '' }), /TOTP_SECRET/);
+});
+
+test('password hashes and authenticator codes', () => {
+  const stored = hashPassword('pw');
+  assert.ok(verifyPassword('pw', stored));
+  assert.ok(!verifyPassword('pW', stored));
+  // RFC 6238 test vector: the SHA-1 secret at T = 59 s.
+  const secret = base32Encode(Buffer.from('12345678901234567890'));
+  assert.equal(totpAt(secret, 1), '287082');
+  assert.equal(verifyTotp(secret, '287082', 0, 59_000), 1);
+  assert.equal(verifyTotp(secret, '287082', 1, 59_000), null);
+});

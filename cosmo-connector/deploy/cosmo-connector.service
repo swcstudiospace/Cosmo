@@ -1,0 +1,36 @@
+# The Cosmo connector for Claude. Install steps: ../README.md
+[Unit]
+Description=Cosmo connector for Claude (MCP)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=administrator
+Group=administrator
+WorkingDirectory=/opt/cosmo-connector
+EnvironmentFile=/home/administrator/.omega-host/claude-connector.env
+Environment=STATE_DIR=/var/lib/cosmo-connector
+Environment=COSMO_SOUL_PATH=/home/administrator/src/repos/Cosmo/SOUL.md
+StateDirectory=cosmo-connector
+StateDirectoryMode=0700
+ExecStart=/usr/bin/node /opt/cosmo-connector/src/server.mjs
+Restart=on-failure
+RestartSec=3
+
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=read-only
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=true
+CapabilityBoundingSet=
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
