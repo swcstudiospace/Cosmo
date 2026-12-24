@@ -1580,10 +1580,16 @@ impl Governor {
         execution: &MarketEvent,
         slippage_tolerance_bps: u32,
     ) -> Result<Fill, OrderRejection> {
-        // F-2: the broker's configured slippage is authoritative —
-        // never this governor's constructor copy — so composing a
+        // F-2/F-40: the broker's configured slippage is authoritative
+        // — never this governor's constructor copy — so composing a
         // governor modelled at 0 with a high-slippage broker cannot
         // bypass the liquidity floor or the slippage-adjusted cap.
+        // This single override feeds both pricing branches of
+        // `pre_trade_with_modelled` (buy `buy_pricing` overflow/cap
+        // and sell truncation-to-zero alike): a buy that overflows
+        // at the broker's slippage is rejected here as `arithmetic`
+        // before any permit is minted, never minted-then-rejected
+        // by the broker (F-8).
         let permit = self.pre_trade_with_modelled(
             intent,
             execution,
@@ -1988,6 +1994,36 @@ mod tests {
             .execute(&mut broker, &intent("s1", Side::Buy, "200"), &exec, 100)
             .unwrap_err();
         assert_eq!(err.code, "governor_position_cap");
+    }
+
+    #[test]
+    fn f40_execute_prices_buy_overflow_at_broker_slippage() {
+        // F-40 buy-side twin of the F-31 sell mirror: governor
+        // modelled at 0, broker at 9999bps. At 0bps the pricing
+        // below succeeds (1e10 x 1e10 = 1e20) and would fail only
+        // the position cap; at the broker's 9999bps the adjusted
+        // notional (1.9999e20) overflows i128. `execute` must price
+        // the buy branch at the broker's slippage too and reject
+        // `arithmetic` pre-mint (F-8) — a sell-only override would
+        // surface `governor_position_cap` here instead.
+        let mut gov = governor(0);
+        let mut broker = PaperBroker::new(
+            BrokerConfig { fee_bps: 0, slippage_bps: 9999 },
+            dec("100000"),
+        )
+        .unwrap();
+        let exec = tick("dia", "PLUME", "10000000000", NOW + 10);
+        let err = gov
+            .execute(
+                &mut broker,
+                &intent("s1", Side::Buy, "10000000000"),
+                &exec,
+                10_000,
+            )
+            .unwrap_err();
+        assert_eq!(err.code, "arithmetic");
+        assert_eq!(broker.cash(), dec("100000"));
+        assert_eq!(broker.position_quantity("PLUME"), Decimal::ZERO);
     }
 
     #[test]
