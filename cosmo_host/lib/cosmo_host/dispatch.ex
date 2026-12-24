@@ -34,6 +34,10 @@ defmodule CosmoHost.Dispatch do
     * `idempotency_key` deduplicates: a repeat origination with the
       same key returns the original receipt, no second work order.
 
+  An origination that fails part-way (ledger or flow) marks its row
+  FAILED with stage `origination_failed`: it holds no in-flight slot,
+  and a retry with the same key originates again.
+
   Every origination outcome — success, duplicate, bounded refusal —
   writes a telemetry record through `CosmoHost.Telemetry` (the
   host's Ledger/Telemetry path), in addition to the kept-tool
@@ -58,6 +62,9 @@ defmodule CosmoHost.Dispatch do
   alias CosmoHost.SafeText
   alias CosmoHost.Telemetry
 
+  require Logger
+
+  @origination_failed "origination_failed"
   @max_in_flight 3
   @max_per_hour 10
   @max_prompt_bytes 65_536
@@ -200,69 +207,111 @@ defmodule CosmoHost.Dispatch do
     }
 
     with {:ok, prompt_xml} <- structure_prompt("dispatch", task, meta),
-         {:ok, hash} <- canonical_prompt_hash_result(prompt_xml),
-         record <- %{
-           "dispatch_id" => dispatch_id,
-           "correlation_id" => correlation,
-           "idempotency_key" => idem,
-           "caller" => @caller,
-           "title" => title,
-           "tier" => seat,
-           "reason" => reason,
-           "board_ref" => "",
-           "status" => "QUEUED",
-           "stage" => "queued",
-           "claimed_by" => "",
-           "version" => 1,
-           "created_at" => ts,
-           "updated_at" => ts,
-           "completed_at" => "",
-           "summary" => ""
-         },
-         :ok <- persist_dispatch(record),
-         {:ok, stage_event} <-
-           emit_event(dispatch_id, "job.stage", "bridge", %{
+         {:ok, hash} <- canonical_prompt_hash_result(prompt_xml) do
+      record = %{
+        "dispatch_id" => dispatch_id,
+        "correlation_id" => correlation,
+        "idempotency_key" => idem,
+        "caller" => @caller,
+        "title" => title,
+        "tier" => seat,
+        "reason" => reason,
+        "board_ref" => "",
+        "status" => "QUEUED",
+        "stage" => "queued",
+        "claimed_by" => "",
+        "version" => 1,
+        "created_at" => ts,
+        "updated_at" => ts,
+        "completed_at" => "",
+        "summary" => ""
+      }
+
+      intent =
+        %{
+          "prompt" => task,
+          "prompt_xml" => prompt_xml,
+          "prompt_sha256" => hash,
+          "structure_hash" => hash,
+          "tier" => seat,
+          "reason" => reason,
+          "title" => title,
+          "board_ref" => "",
+          "correlation_id" => correlation,
+          "priority" => "normal",
+          "required_capabilities" => []
+        }
+        |> maybe_put_quarantine(task)
+
+      case record_and_publish(record, intent) do
+        {:ok, events} ->
+          note("ok", "originated #{dispatch_id} for seat #{seat}", correlation)
+
+          {:ok,
+           %{
+             "tool" => "dispatch",
+             "dispatch_id" => dispatch_id,
              "status" => "QUEUED",
              "stage" => "queued",
-             "version" => 1
-           }),
-         intent <-
-           %{
-             "prompt" => task,
-             "prompt_xml" => prompt_xml,
-             "prompt_sha256" => hash,
-             "structure_hash" => hash,
+             "seat" => seat,
              "tier" => seat,
-             "reason" => reason,
-             "title" => title,
-             "board_ref" => "",
-             "correlation_id" => correlation,
              "priority" => "normal",
-             "required_capabilities" => []
-           }
-           |> maybe_put_quarantine(task),
-         {:ok, intent_event} <- emit_event(dispatch_id, "dispatch.intent", @caller, intent) do
-      note("ok", "originated #{dispatch_id} for seat #{seat}", correlation)
+             "correlation_id" => correlation,
+             "idempotency_key" => idem,
+             "duplicate_suppressed" => false,
+             "contract_version" => @contract_version,
+             "events" => events,
+             "note" =>
+               "async store-and-forward: the work order is recorded in the plane ledger (kanbanos_bridge.dispatches) and its events are on JetStream stream KANBANOS_BRIDGE (kb.event.>); the production bridge claims it asynchronously — dispatch does not wait for completion"
+           }}
 
-      {:ok,
-       %{
-         "tool" => "dispatch",
-         "dispatch_id" => dispatch_id,
-         "status" => "QUEUED",
-         "stage" => "queued",
-         "seat" => seat,
-         "tier" => seat,
-         "priority" => "normal",
-         "correlation_id" => correlation,
-         "idempotency_key" => idem,
-         "duplicate_suppressed" => false,
-         "contract_version" => @contract_version,
-         "events" => [stage_event, intent_event],
-         "note" =>
-           "async store-and-forward: the work order is recorded in the plane ledger (kanbanos_bridge.dispatches) and its events are on JetStream stream KANBANOS_BRIDGE (kb.event.>); the production bridge claims it asynchronously — dispatch does not wait for completion"
-       }}
+        {:error, reason} ->
+          abandon(record)
+          {:error, "dispatch: " <> SafeText.reason(reason)}
+      end
     else
       {:error, reason} -> {:error, "dispatch: " <> SafeText.reason(reason)}
+    end
+  end
+
+  defp record_and_publish(record, intent) do
+    dispatch_id = record["dispatch_id"]
+    queued = %{"status" => "QUEUED", "stage" => "queued", "version" => 1}
+
+    with :ok <- persist_dispatch(record),
+         {:ok, stage_event} <- emit_event(dispatch_id, "job.stage", "bridge", queued),
+         {:ok, intent_event} <- emit_event(dispatch_id, "dispatch.intent", @caller, intent) do
+      {:ok, [stage_event, intent_event]}
+    end
+  catch
+    # A publish call that times out or finds no flow process exits.
+    kind, reason -> {:error, {kind, reason}}
+  end
+
+  # A row left QUEUED would hold an in-flight slot for good and answer a retry
+  # as a duplicate of a work order that was never published.
+  defp abandon(record) do
+    ts = now_iso()
+
+    failed = %{
+      record
+      | "status" => "FAILED",
+        "stage" => @origination_failed,
+        "version" => 2,
+        "updated_at" => ts,
+        "completed_at" => ts,
+        "summary" => "origination failed: the work order was not published"
+    }
+
+    case persist_dispatch(failed) do
+      :ok ->
+        note("failed", "origination failed: #{record["dispatch_id"]}", record["correlation_id"])
+
+      {:error, reason} ->
+        Logger.warning(
+          "dispatch #{record["dispatch_id"]}: origination failed and its row could not be " <>
+            "marked FAILED: #{SafeText.reason(reason)}"
+        )
     end
   end
 
@@ -366,7 +415,8 @@ defmodule CosmoHost.Dispatch do
   defp find_by_idempotency_key(idem) do
     sql =
       "SELECT dispatch_id, correlation_id, status, stage_name FROM dispatches " <>
-        "WHERE idempotency_key = '#{sql_escape(idem)}'"
+        "WHERE idempotency_key = '#{sql_escape(idem)}' " <>
+        "AND stage_name <> '#{@origination_failed}'"
 
     case Ledger.query(sql) do
       {:ok, [[id, correlation, status, stage] | _]} ->

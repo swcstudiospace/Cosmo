@@ -36,12 +36,17 @@ defmodule CosmoHost.Workpool do
   """
 
   alias CosmoHost.Connections.SwarmOps
-  alias CosmoHost.Continuum.Driver
+  alias CosmoHost.Continuum.{Driver, Ledger}
   alias CosmoHost.Harness
+  alias CosmoHost.SafeText
   alias CosmoHost.Telemetry
 
   @manifest_version "1.0.0"
   @risk_order %{"low" => 0, "medium" => 1, "high" => 2}
+  # Ids become flow subjects and node ids: no whitespace, dots or slashes.
+  @id_pattern ~r/\A[A-Za-z0-9_-]+\z/
+  @dispatch_tool "workpool.dispatch"
+  @bindings_limit 10_000
 
   def manifest_version, do: @manifest_version
 
@@ -79,10 +84,13 @@ defmodule CosmoHost.Workpool do
 
   @doc """
   Validate a pool manifest (version 1.0.0): identity fields present,
-  at least one unit, every unit inside the pool's risk ceiling and
-  carrying the dispatch shape's required fields.
+  `pool_id` and unit suffixes made of letters, digits, `_` and `-`,
+  at least one unit, suffixes unique, a known risk ceiling, every unit
+  inside it and carrying the dispatch shape's required fields.
   """
   def validate_manifest(manifest) when is_map(manifest) do
+    ceiling = manifest["risk_ceiling"] || "low"
+
     cond do
       manifest["manifest_version"] != @manifest_version ->
         {:error, "manifest_version must be #{@manifest_version}"}
@@ -90,48 +98,61 @@ defmodule CosmoHost.Workpool do
       not present?(manifest["pool_id"]) ->
         {:error, "pool_id is required"}
 
+      not id?(manifest["pool_id"]) ->
+        {:error, "pool_id may hold only letters, digits, _ and -"}
+
       not present?(manifest["correlation_id"]) ->
         {:error, "correlation_id is required"}
 
       not present?(manifest["prefix"]) ->
         {:error, "prefix is required"}
 
-      not (is_list(manifest["units"]) and manifest["units"] != []) ->
-        {:error, "units must be a non-empty list"}
+      not (is_list(manifest["units"]) and manifest["units"] != [] and
+               Enum.all?(manifest["units"], &is_map/1)) ->
+        {:error, "units must be a non-empty list of objects"}
+
+      not Map.has_key?(@risk_order, ceiling) ->
+        {:error, "risk_ceiling must be low, medium or high"}
+
+      length(Enum.uniq_by(manifest["units"], & &1["suffix"])) != length(manifest["units"]) ->
+        {:error, "unit suffixes must be unique"}
 
       true ->
-        ceiling = manifest["risk_ceiling"] || "low"
-
-        Enum.find_value(manifest["units"], :ok, fn unit ->
-          cond do
-            not present?(unit["suffix"]) ->
-              {:error, "every unit needs a suffix"}
-
-            not present?(unit["capability"]) ->
-              {:error, "unit #{unit["suffix"]}: capability required"}
-
-            not present?(unit["agent_id"]) ->
-              {:error, "unit #{unit["suffix"]}: agent_id required"}
-
-            not present?(unit["title"]) ->
-              {:error, "unit #{unit["suffix"]}: title required"}
-
-            @risk_order[unit["risk_class"] || "low"] > @risk_order[ceiling] ->
-              {:error,
-               "unit #{unit["suffix"]} risk #{unit["risk_class"]} exceeds pool ceiling #{ceiling}"}
-
-            true ->
-              nil
-          end
-        end)
-        |> case do
-          :ok -> {:ok, manifest}
-          {:error, _} = error -> error
+        case Enum.find_value(manifest["units"], &unit_error(&1, ceiling)) do
+          nil -> {:ok, manifest}
+          why -> {:error, why}
         end
     end
   end
 
   def validate_manifest(_), do: {:error, "manifest must be an object"}
+
+  defp unit_error(unit, ceiling) do
+    cond do
+      not present?(unit["suffix"]) ->
+        "every unit needs a suffix"
+
+      not id?(unit["suffix"]) ->
+        "unit suffix may hold only letters, digits, _ and -"
+
+      not present?(unit["capability"]) ->
+        "unit #{unit["suffix"]}: capability required"
+
+      not present?(unit["agent_id"]) ->
+        "unit #{unit["suffix"]}: agent_id required"
+
+      not present?(unit["title"]) ->
+        "unit #{unit["suffix"]}: title required"
+
+      @risk_order[unit["risk_class"] || "low"] > @risk_order[ceiling] ->
+        "unit #{unit["suffix"]} risk #{unit["risk_class"]} exceeds pool ceiling #{ceiling}"
+
+      true ->
+        nil
+    end
+  end
+
+  defp id?(value), do: is_binary(value) and Regex.match?(@id_pattern, value)
 
   defp present?(value), do: is_binary(value) and value != ""
 
@@ -149,46 +170,110 @@ defmodule CosmoHost.Workpool do
   every unit into the Task Store exactly once, and record each
   `node_id ↔ task_id` binding in a ledger receipt. Returns the
   bindings the later legs steer by.
+
+  A unit already bound by an earlier call is not dispatched again
+  (`"already_dispatched"`). Units that failed carry `"error"` in their
+  binding and are named in `"failed"`; when every unit failed, or the
+  existing bindings cannot be read, the call returns `{:error, reason}`.
+
+  `deps` replaces the collaborator modules `harness`, `swarm`, `driver`
+  and `ledger`.
   """
-  def open_pool(manifest) do
-    with {:ok, manifest} <- validate_manifest(manifest) do
+  def open_pool(manifest, deps \\ []) do
+    with {:ok, manifest} <- validate_manifest(manifest),
+         {:ok, bound} <- existing_bindings(manifest, deps) do
       bindings =
         Enum.map(manifest["units"], fn unit ->
-          node = node_id(manifest, unit)
+          case Map.fetch(bound, node_id(manifest, unit)) do
+            {:ok, task} ->
+              %{
+                "unit" => unit["suffix"],
+                "node_id" => node_id(manifest, unit),
+                "task_id" => task,
+                "already_dispatched" => true
+              }
 
-          with {:ok, _} <-
-                 Harness.propose(manifest["pool_id"], unit["suffix"], unit["title"], "omega-host"),
-               {:ok, dispatched} <-
-                 SwarmOps.dispatch(unit, manifest["correlation_id"], manifest["prefix"]),
-               :ok <- record_binding(manifest, unit, dispatched["task_id"]) do
-            %{
-              "unit" => unit["suffix"],
-              "node_id" => node,
-              "task_id" => dispatched["task_id"],
-              "state" => "proposed"
-            }
-          else
-            {:error, reason} ->
-              %{"unit" => unit["suffix"], "node_id" => node, "error" => to_string(reason)}
-
-            {:refused, why} ->
-              %{"unit" => unit["suffix"], "node_id" => node, "error" => "refused: " <> why}
+            :error ->
+              open_unit(manifest, unit, deps)
           end
         end)
 
+      errors = Enum.filter(bindings, &Map.has_key?(&1, "error"))
+
+      outcome =
+        cond do
+          errors == [] -> "ok"
+          length(errors) == length(bindings) -> "failed"
+          true -> "partial"
+        end
+
       Telemetry.record(
         "workpool.open",
-        "ok",
-        "pool=#{manifest["pool_id"]} units=#{length(bindings)}",
+        outcome,
+        "pool=#{manifest["pool_id"]} units=#{length(bindings)} failed=#{length(errors)}",
         manifest["pool_id"]
       )
 
-      {:ok,
-       %{
-         "pool_id" => manifest["pool_id"],
-         "correlation_id" => manifest["correlation_id"],
-         "bindings" => bindings
-       }}
+      if outcome == "failed" do
+        why = Enum.map_join(errors, "; ", &"unit #{&1["unit"]}: #{&1["error"]}")
+        {:error, "workpool open: no unit was opened — " <> why}
+      else
+        {:ok,
+         %{
+           "pool_id" => manifest["pool_id"],
+           "correlation_id" => manifest["correlation_id"],
+           "bindings" => bindings,
+           "failed" => Enum.map(errors, & &1["unit"])
+         }}
+      end
+    end
+  end
+
+  # `%{node_id => task_id}` from the pool's binding receipts.
+  defp existing_bindings(manifest, deps) do
+    ledger = Keyword.get(deps, :ledger, Ledger)
+
+    case ledger.receipts_for_correlation(manifest["pool_id"], @bindings_limit) do
+      {:ok, receipts} ->
+        {:ok,
+         for %{"tool" => @dispatch_tool, "detail" => detail} <- receipts,
+             [_, node, task] <- [Regex.run(~r/\Anode_id=(\S+) task_id=(\S+)/, detail)],
+             into: %{} do
+           {node, task}
+         end}
+
+      {:error, reason} ->
+        {:error, "workpool open: cannot read existing bindings: " <> SafeText.reason(reason)}
+    end
+  end
+
+  defp open_unit(manifest, unit, deps) do
+    harness = Keyword.get(deps, :harness, Harness)
+    swarm = Keyword.get(deps, :swarm, SwarmOps)
+    failed = %{"unit" => unit["suffix"], "node_id" => node_id(manifest, unit)}
+
+    with {:ok, _} <-
+           harness.propose(manifest["pool_id"], unit["suffix"], unit["title"], "omega-host"),
+         {:ok, %{"task_id" => task}} <-
+           swarm.dispatch(unit, manifest["correlation_id"], manifest["prefix"]) do
+      case record_binding(manifest, unit, task, deps) do
+        :ok ->
+          %{
+            "unit" => unit["suffix"],
+            "node_id" => node_id(manifest, unit),
+            "task_id" => task,
+            "state" => "proposed"
+          }
+
+        {:error, reason} ->
+          Map.merge(failed, %{
+            "task_id" => task,
+            "error" => "dispatched, but the binding was not recorded: " <> SafeText.reason(reason)
+          })
+      end
+    else
+      {:error, reason} -> Map.put(failed, "error", SafeText.reason(reason))
+      {:refused, why} -> Map.put(failed, "error", "refused: " <> SafeText.reason(why))
     end
   end
 
@@ -239,28 +324,30 @@ defmodule CosmoHost.Workpool do
   in this wave), so the release walks BLOCKED → CLAIMED →
   IN_PROGRESS, each with the reason, and the node RESUMEs.
   """
-  def release(manifest, binding, reason) do
+  def release(manifest, binding, reason, deps \\ []) do
     task = binding["task_id"]
     node = binding["node_id"]
     correlation = manifest["correlation_id"]
+    harness = Keyword.get(deps, :harness, Harness)
+    swarm = Keyword.get(deps, :swarm, SwarmOps)
 
-    with {:ok, row} <- SwarmOps.task_status(correlation, task),
-         :ok <- release_walk(task, row["state"] || row["status"], reason),
-         {:ok, _} <- Harness.resume(node) do
+    with {:ok, row} <- fetch_task(swarm, correlation, task),
+         :ok <- release_walk(swarm, task, row["state"] || row["status"], reason),
+         {:ok, _} <- harness.resume(node) do
       Telemetry.record("workpool.release", "ok", "task=#{task}", manifest["pool_id"])
       {:ok, %{"task_id" => task, "node_id" => node, "state" => "active"}}
     end
   end
 
-  defp release_walk(task, "BLOCKED", reason) do
-    with {:ok, _} <- SwarmOps.transition(task, "CLAIMED", reason),
-         {:ok, _} <- SwarmOps.transition(task, "IN_PROGRESS", reason) do
+  defp release_walk(swarm, task, "BLOCKED", reason) do
+    with {:ok, _} <- swarm.transition(task, "CLAIMED", reason),
+         {:ok, _} <- swarm.transition(task, "IN_PROGRESS", reason) do
       :ok
     end
   end
 
-  defp release_walk(task, _state, reason) do
-    case SwarmOps.transition(task, "IN_PROGRESS", reason) do
+  defp release_walk(swarm, task, _state, reason) do
+    case swarm.transition(task, "IN_PROGRESS", reason) do
       {:ok, _} -> :ok
       {:error, _} = error -> error
     end
@@ -283,7 +370,7 @@ defmodule CosmoHost.Workpool do
     correlation = manifest["correlation_id"]
 
     with {:ok, _ingested} <- SwarmOps.ingest(task, result),
-         {:ok, row} <- fetch_task(correlation, task),
+         {:ok, row} <- fetch_task(SwarmOps, correlation, task),
          :ok <- require_done(task, row),
          {:ok, verdict} <- SwarmOps.verify(correlation),
          :ok <- require_verdict(correlation, verdict),
@@ -308,8 +395,8 @@ defmodule CosmoHost.Workpool do
     end
   end
 
-  defp fetch_task(correlation, task) do
-    case SwarmOps.task_status(correlation, task) do
+  defp fetch_task(swarm, correlation, task) do
+    case swarm.task_status(correlation, task) do
       {:ok, row} -> {:ok, row}
       :none -> {:error, "task #{task} not found under correlation #{correlation}"}
       {:error, _} = error -> error
@@ -354,7 +441,9 @@ defmodule CosmoHost.Workpool do
     end
   end
 
-  defp record_binding(manifest, unit, task) do
+  defp record_binding(manifest, unit, task, deps) do
+    driver = Keyword.get(deps, :driver, Driver)
+
     id =
       "wp-bind-" <>
         Integer.to_string(:os.system_time(:millisecond)) <>
@@ -363,7 +452,7 @@ defmodule CosmoHost.Workpool do
     detail =
       "node_id=#{node_id(manifest, unit)} task_id=#{task} correlation=#{manifest["correlation_id"]}"
 
-    case Driver.seed_receipt(id, "workpool.dispatch", "dispatched", detail, manifest["pool_id"]) do
+    case driver.seed_receipt(id, @dispatch_tool, "dispatched", detail, manifest["pool_id"]) do
       {:ok, _} -> :ok
       {:error, _} = error -> error
     end

@@ -7,8 +7,8 @@ defmodule CosmoHost.DispatchOriginationTest do
 
   @moduletag :tmp_dir
 
-  # A fake Databend holding the idempotency keys of the inserted dispatches.
-  # Reads answer slowly, so callers that are not serialised see the same state.
+  # A fake Databend holding the inserted dispatch rows. Reads answer slowly, so
+  # callers that are not serialised see the same state.
   defmodule Databend do
     @behaviour Plug
 
@@ -25,19 +25,36 @@ defmodule CosmoHost.DispatchOriginationTest do
       |> Plug.Conn.send_resp(200, Jason.encode!(%{"state" => "Succeeded", "data" => data}))
     end
 
+    defp answer("SELECT count() FROM dispatches WHERE status" <> _, rows),
+      do: slowly([[Enum.count(Agent.get(rows, & &1), &(&1.status != "FAILED"))]])
+
     defp answer("SELECT count() FROM dispatches" <> _, rows),
       do: slowly([[length(Agent.get(rows, & &1))]])
 
     defp answer("SELECT dispatch_id" <> _ = sql, rows) do
-      case Enum.find(Agent.get(rows, & &1), &String.contains?(sql, "'#{&1}'")) do
+      found =
+        Enum.find(Agent.get(rows, & &1), fn row ->
+          String.contains?(sql, "'#{row.key}'") and
+            not (row.stage == "origination_failed" and
+                   String.contains?(sql, "stage_name <> 'origination_failed'"))
+        end)
+
+      case found do
         nil -> slowly([])
-        key -> slowly([["dsp-" <> key, "corr-" <> key, "QUEUED", "queued"]])
+        row -> slowly([[row.id, "corr-" <> row.key, row.status, row.stage]])
       end
     end
 
-    defp answer("INSERT INTO dispatches VALUES " <> values, rows) do
-      [_, key] = Regex.run(~r/\A\('[^']*','[^']*','([^']*)'/, values)
-      Agent.update(rows, &[key | &1])
+    defp answer("DELETE FROM dispatches WHERE dispatch_id = " <> id, rows) do
+      Agent.update(rows, fn all -> Enum.reject(all, &("'#{&1.id}'" == id)) end)
+      []
+    end
+
+    defp answer("INSERT INTO dispatches VALUES ('" <> values, rows) do
+      [id, _corr, key, _caller, _title, _tier, _reason, _board, status, stage | _] =
+        String.split(values, "','")
+
+      Agent.update(rows, &[%{id: id, key: key, status: status, stage: stage} | &1])
       []
     end
 
@@ -49,8 +66,31 @@ defmodule CosmoHost.DispatchOriginationTest do
     end
   end
 
+  # Stands in for the flow connection, which is disabled in tests.
+  defmodule Flow do
+    use GenServer
+
+    def start_link(answer),
+      do: GenServer.start_link(__MODULE__, answer, name: CosmoHost.Continuum.Flow)
+
+    def answer(answer), do: GenServer.call(CosmoHost.Continuum.Flow, {:answer, answer})
+
+    @impl true
+    def init(answer), do: {:ok, answer}
+
+    @impl true
+    def handle_call({:answer, answer}, _from, _old), do: {:reply, :ok, answer}
+    def handle_call({:publish_bridge_event, _, _}, _from, answer), do: {:reply, answer, answer}
+    def handle_call(_other, _from, answer), do: {:reply, {:error, :flow_unavailable}, answer}
+  end
+
   setup %{tmp_dir: tmp} do
     {:ok, rows} = Agent.start_link(fn -> [] end)
+    supervisor = CosmoHost.Continuum.Supervisor
+    :ok = Supervisor.terminate_child(supervisor, CosmoHost.Continuum.Flow)
+    # Runs after the stand-in, started below, has been stopped.
+    on_exit(fn -> Supervisor.restart_child(supervisor, CosmoHost.Continuum.Flow) end)
+    start_supervised!({Flow, {:ok, 1}})
 
     server =
       start_supervised!(
@@ -95,6 +135,17 @@ defmodule CosmoHost.DispatchOriginationTest do
   test "one idempotency key originates once under concurrent callers", %{rows: rows} do
     concurrently(5, fn _ -> Dispatch.originate("haiku", "the same work", "dup") end)
 
-    assert Agent.get(rows, & &1) == ["dup"]
+    assert [%{key: "dup"}] = Agent.get(rows, & &1)
+  end
+
+  test "a failed publish leaves no QUEUED row and a retry originates again", %{rows: rows} do
+    Flow.answer({:error, :flow_unavailable})
+    assert {:error, "dispatch: " <> _} = Dispatch.originate("haiku", "the work", "retry")
+    assert [%{status: "FAILED"}] = Agent.get(rows, & &1)
+
+    Flow.answer({:ok, 1})
+
+    assert {:ok, %{"duplicate_suppressed" => false, "status" => "QUEUED"}} =
+             Dispatch.originate("haiku", "the work", "retry")
   end
 end
