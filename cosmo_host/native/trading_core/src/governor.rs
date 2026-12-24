@@ -87,6 +87,63 @@ pub struct RiskLimits {
     pub disagreement_window_secs: i64,
 }
 
+/// Expand JSON exponent notation (`123.45e-2`) into the plain decimal
+/// string `Decimal::parse` accepts, by shifting digits — exact for
+/// every input, with no float ever involved (F-4). Out-of-range
+/// exponents fail closed instead of allocating an unbounded string.
+fn expand_exponent_notation(text: &str) -> Result<String, String> {
+    let (mantissa, exp_text) = text
+        .split_once(['e', 'E'])
+        .ok_or_else(|| format!("invalid exponent notation: {text:?}"))?;
+    let exponent: i32 = exp_text
+        .parse()
+        .map_err(|_| format!("invalid exponent in {text:?}"))?;
+    let (negative, mantissa) = match mantissa.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, mantissa),
+    };
+    if mantissa.starts_with('+') {
+        return Err(format!("invalid exponent notation: {text:?}"));
+    }
+    let (int_part, frac_part) = match mantissa.split_once('.') {
+        Some((a, b)) => (a, b),
+        None => (mantissa, ""),
+    };
+    if (int_part.is_empty() && frac_part.is_empty())
+        || !int_part.chars().all(|c| c.is_ascii_digit())
+        || !frac_part.chars().all(|c| c.is_ascii_digit())
+    {
+        return Err(format!("invalid exponent notation: {text:?}"));
+    }
+    let digits = format!("{int_part}{frac_part}");
+    let digits = digits.trim_start_matches('0');
+    if digits.is_empty() {
+        return Ok("0".to_string());
+    }
+    let shift = exponent
+        .checked_sub(frac_part.len() as i32)
+        .ok_or_else(|| format!("exponent out of range: {text:?}"))?;
+    if shift.unsigned_abs() > 4096 {
+        return Err(format!("exponent out of range: {text:?}"));
+    }
+    let plain = if shift >= 0 {
+        format!("{digits}{}", "0".repeat(shift as usize))
+    } else {
+        let pos = digits.len() as i64 + shift as i64;
+        if pos > 0 {
+            let pos = pos as usize;
+            format!("{}.{}", &digits[..pos], &digits[pos..])
+        } else {
+            format!("0.{}{digits}", "0".repeat((-pos) as usize))
+        }
+    };
+    Ok(if negative {
+        format!("-{plain}")
+    } else {
+        plain
+    })
+}
+
 impl RiskLimits {
     /// Parse the config JSON. Numbers are read as integers via
     /// `serde_json`'s integer accessors — no float ever enters a
@@ -159,15 +216,13 @@ impl RiskLimits {
                 )
             }
         };
+        // Exponent form expands exactly (digit shifting, never f64):
+        // `arbitrary_precision` keeps the JSON number text intact, so
+        // no precision is lost before this point either (F-4).
         let book_text = if book_text.contains(['e', 'E']) {
-            match book_text.parse::<f64>() {
-                Ok(f) if f.is_finite() => format!("{f}"),
-                _ => {
-                    return Err(format!(
-                        "risk_limits.json paper_book.amount is not a finite number: {book_text}"
-                    ))
-                }
-            }
+            expand_exponent_notation(&book_text).map_err(|e| {
+                format!("risk_limits.json paper_book.amount is not a finite number: {e}")
+            })?
         } else {
             book_text
         };
@@ -282,6 +337,10 @@ pub enum HaltKind {
     KillSwitchGlobal,
     KillSwitchStrategy,
     KillSwitchStaleData,
+    /// A tick from an earlier day than the last seen day: the stream
+    /// is non-monotonic, so the governor halts (stale-data kill)
+    /// instead of silently ignoring the tick (F-5).
+    NonMonotonicStream,
 }
 
 /// A source disagreement, recorded as a lesson candidate per the
@@ -423,12 +482,33 @@ impl Governor {
     pub fn on_tick(&mut self, ts: i64, equity: Decimal) -> Vec<HaltReceipt> {
         let mut fired = Vec::new();
         let today = day_of(ts);
-        // Non-monotonic stream: a tick from an earlier day than the
-        // last seen day carries no usable day/equity state. Ignore it
-        // entirely — never evaluate it against a stale day_start and
-        // never let it move peak/last equity or the day backwards.
+        // Non-monotonic stream (F-5): a tick from an earlier day is
+        // exactly the stale/corrupt-feed condition the halts exist
+        // for — never silently ignore it and keep trading on stale
+        // state. Trip the stale-data kill (blocks every later
+        // pre-trade) and receipt once; the tick itself never moves
+        // day/peak/last equity. Repeated earlier-day ticks while
+        // already halted add no further receipts (F-3 dedup).
         if let Some(day) = self.current_day {
             if today < day {
+                if !self.stale_data_kill {
+                    self.stale_data_kill = true;
+                    let mut values = BTreeMap::new();
+                    values.insert("current_day".to_string(), day.to_string());
+                    values.insert("tick_day".to_string(), today.to_string());
+                    values.insert("tick_ts".to_string(), ts.to_string());
+                    fired.push(self.record(
+                        HaltKind::NonMonotonicStream,
+                        None,
+                        None,
+                        format!(
+                            "non-monotonic tick stream: tick day {today} is earlier than the last seen day {day}; stale-data kill tripped, all strategies halted"
+                        ),
+                        values,
+                        ts,
+                        None,
+                    ));
+                }
                 return fired;
             }
         }
@@ -580,11 +660,10 @@ impl Governor {
                 .find(|e| e.event_id == *first_id)
                 .map(|e| e.instrument.clone());
             if let Some(instrument) = instrument {
-                // Every distinct fault receipts (F-6), even on an
-                // already-halted instrument — the insert is idempotent
-                // state, not the receipt guard.
-                {
-                    self.halted_instruments.insert(instrument.clone());
+                // Receipt only on the newly-halted transition (F-3):
+                // re-checking the same fault on an already-halted
+                // instrument must not append duplicate receipts.
+                if self.halted_instruments.insert(instrument.clone()) {
                     let mut values = BTreeMap::new();
                     values.insert("now_ts".to_string(), now_ts.to_string());
                     values.insert("flag_detail".to_string(), flag.detail.clone());
@@ -622,10 +701,11 @@ impl Governor {
             let first_event = events.iter().find(|e| e.event_id == *first_id);
             let instrument = first_event.map(|e| e.instrument.clone());
             if let Some(instrument) = instrument {
-                // Every distinct fault receipts (F-6), even on an
-                // already-halted instrument.
-                {
-                    self.halted_instruments.insert(instrument.clone());
+                // Receipt only on the newly-halted transition (F-3):
+                // re-checking the same disagreement on an
+                // already-halted instrument must not append
+                // duplicate receipts or lesson candidates.
+                if self.halted_instruments.insert(instrument.clone()) {
                     let ts = first_event.map(|e| e.event_ts).unwrap_or(0);
                     let lesson = LessonCandidate {
                         instrument: instrument.clone(),
@@ -733,7 +813,7 @@ impl Governor {
     /// `current_position` is the broker's held quantity for the
     /// intent's instrument; `slippage_tolerance_bps` is the strategy's
     /// stated tolerance for the liquidity floor.
-    pub(crate) fn pre_trade(
+    pub fn pre_trade(
         &self,
         intent: &OrderIntent,
         execution: &MarketEvent,
@@ -821,13 +901,23 @@ impl Governor {
             ));
         }
         // Position cap (buys only grow a position; a sell can only
-        // shrink it toward the cap).
+        // shrink it toward the cap), enforced on the *filled* value
+        // (F-2): the effective price is the raw price moved adversely
+        // by the modelled slippage — exactly how the broker prices
+        // the fill — so a buy at the raw-price boundary cannot slip
+        // past the cap at its actual fill price.
         if intent.side == Side::Buy {
             let projected_qty = current_position
                 .checked_add(intent.quantity)
                 .map_err(|e| reject("arithmetic", e))?;
-            let projected_value = raw_price
-                .checked_mul(projected_qty)
+            let slippage_factor = 10_000u32
+                .checked_add(self.modelled_slippage_bps)
+                .ok_or_else(|| reject("arithmetic", "modelled slippage overflows bps conversion".to_string()))?;
+            let effective_price = raw_price
+                .mul_ratio_ceil(slippage_factor, 10_000)
+                .map_err(|e| reject("arithmetic", e))?;
+            let projected_value = effective_price
+                .checked_mul_ceil(projected_qty)
                 .map_err(|e| reject("arithmetic", e))?;
             let cap = self
                 .limits
@@ -837,8 +927,8 @@ impl Governor {
                 return Err(reject(
                     "governor_position_cap",
                     format!(
-                        "projected position value {projected_value} exceeds the {} cap ({}% of the {} paper book)",
-                        cap, self.limits.max_position_pct_of_book, self.limits.paper_book
+                        "projected position value {projected_value} at the slippage-adjusted price {effective_price} (modelled slippage {}bps) exceeds the {} cap ({}% of the {} paper book)",
+                        self.modelled_slippage_bps, cap, self.limits.max_position_pct_of_book, self.limits.paper_book
                     ),
                 ));
             }
@@ -1033,7 +1123,9 @@ mod tests {
 
     #[test]
     fn fault_position_cap_rejects_oversized_order() {
-        let gov = governor(5);
+        // 0bps modelled slippage: the boundary below is the raw-price
+        // boundary (the slippage-adjusted cap is tested separately).
+        let gov = governor(0);
         let exec = tick("dia", "PLUME", "10", NOW + 10);
         // 201 units × 10 = 2,010 > the 2,000 cap (2% of 100,000).
         let err = expect_reject(gov.pre_trade(
@@ -1159,5 +1251,54 @@ mod tests {
         assert!(RiskLimits::from_json(&bad).is_err());
         let bad = RISK_LIMITS_JSON.replace("\"max_position_pct_of_book\":2", "\"max_position_pct_of_book\":50000000");
         assert!(RiskLimits::from_json(&bad).is_err());
+    }
+
+    #[test]
+    fn f2_position_cap_uses_slippage_adjusted_fill_value() {
+        let gov = governor(50); // modelled 50bps: effective price 10.05
+        let exec = tick("dia", "PLUME", "10", NOW + 10);
+        // 200 x 10.05 = 2010 > 2000 cap, though raw value is at the cap.
+        let err = expect_reject(gov.pre_trade(&intent("s1", Side::Buy, "200"), &exec, Decimal::ZERO, 100));
+        assert_eq!(err.code, "governor_position_cap");
+        // 199 x 10.05 = 1999.95 <= cap.
+        gov.pre_trade(&intent("s1", Side::Buy, "199"), &exec, Decimal::ZERO, 100).unwrap();
+    }
+
+    #[test]
+    fn f3_repeated_fault_checks_do_not_duplicate_receipts() {
+        let mut gov = governor(5);
+        let stale = tick("dia", "PLUME", "10", NOW - 5_000);
+        assert_eq!(gov.check_stale(&[stale.clone()], NOW).len(), 1);
+        assert!(gov.check_stale(&[stale], NOW).is_empty());
+        assert_eq!(gov.receipts().len(), 1);
+        let mut gov = governor(5);
+        let events = vec![tick("coinmarketcap", "PLUME", "10", NOW), tick("pyth_hermes", "PLUME", "11", NOW + 5)];
+        assert_eq!(gov.check_disagreement(&events).len(), 1);
+        assert!(gov.check_disagreement(&events).is_empty());
+        assert_eq!(gov.receipts().len(), 1);
+    }
+
+    #[test]
+    fn f4_exponent_amount_parses_exactly_without_f64() {
+        let text = RISK_LIMITS_JSON.replace("\"amount\":100000", "\"amount\":123456789012345678e-3");
+        let limits = RiskLimits::from_json(&text).unwrap();
+        assert_eq!(limits.paper_book.to_string(), "123456789012345.678");
+        let text = RISK_LIMITS_JSON.replace("\"amount\":100000", "\"amount\":1e999999999");
+        assert!(RiskLimits::from_json(&text).is_err());
+    }
+
+    #[test]
+    fn f5_earlier_day_tick_halts_instead_of_being_ignored() {
+        let mut gov = governor(5);
+        assert!(gov.on_tick(NOW, dec("100000")).is_empty());
+        let fired = gov.on_tick(NOW - DAY, dec("90000"));
+        assert_eq!(fired.len(), 1);
+        assert_eq!(fired[0].kind, HaltKind::NonMonotonicStream);
+        // Already halted: a repeat adds no receipt, and trading is blocked.
+        assert!(gov.on_tick(NOW - DAY, dec("90000")).is_empty());
+        assert_eq!(gov.receipts().len(), 1);
+        let exec = tick("dia", "PLUME", "10", NOW + 10);
+        let err = expect_reject(gov.pre_trade(&intent("s1", Side::Buy, "10"), &exec, Decimal::ZERO, 100));
+        assert_eq!(err.code, "governor_kill_switch_stale_data");
     }
 }

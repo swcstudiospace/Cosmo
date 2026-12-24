@@ -172,6 +172,19 @@ impl BacktestSpec {
         if self.slippage_tolerance_bps > 10_000 {
             return Err("slippage_tolerance_bps cannot exceed 10000".to_string());
         }
+        // Fail at validation, not as a vacuous run of per-order
+        // governor_slippage_floor rejections (F-6): a tolerance below
+        // the modelled slippage can never fill, including the legacy
+        // absent-tolerance default of 0 with slippage_bps > 0.
+        // Breaking change for pre-W3 `..Default::default()` callers
+        // that raised slippage_bps without a tolerance: state an
+        // explicit tolerance >= slippage_bps.
+        if self.slippage_tolerance_bps < self.slippage_bps {
+            return Err(format!(
+                "slippage_tolerance_bps {} is below slippage_bps {}: the liquidity floor would reject every order; state a tolerance at least the modelled slippage",
+                self.slippage_tolerance_bps, self.slippage_bps
+            ));
+        }
         BrokerConfig {
             fee_bps: self.fee_bps,
             slippage_bps: self.slippage_bps,
@@ -660,16 +673,18 @@ mod tests {
 
     #[test]
     fn f8_slippage_floor_can_reject_in_backtest() {
+        // F-6: tolerance below modelled slippage (including the
+        // legacy absent-tolerance default of 0) is a validation
+        // error, not a vacuous run of per-order floor rejections.
         let mut s = spec();
         s.slippage_bps = 50;
         s.slippage_tolerance_bps = 10;
-        let result = run_backtest(&worked_example_events(), &s).unwrap();
-        assert!(result.fills.is_empty());
-        assert!(result
-            .outcomes
-            .iter()
-            .all(|o| o.rejection.as_ref().map(|r| r.code.as_str())
-                == Some("governor_slippage_floor")));
-        assert!(result.halt_receipts.is_empty());
+        let err = s.validate().unwrap_err();
+        assert!(err.contains("slippage_tolerance_bps"), "got: {err}");
+        assert!(run_backtest(&worked_example_events(), &s).is_err());
+        let mut s = spec();
+        s.slippage_bps = 50;
+        s.slippage_tolerance_bps = 0;
+        assert!(s.validate().is_err());
     }
 }

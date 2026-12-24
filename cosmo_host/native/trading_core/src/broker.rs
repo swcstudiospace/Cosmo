@@ -176,9 +176,9 @@ pub struct ExecutionPermit {
     bound_side: Side,
     bound_quantity: Decimal,
     bound_execution_event_id: String,
-    /// True for every production permit. False only for the
-    /// broker-tests-only minter below (F-3).
-    is_bound: bool,
+    // No `is_bound`/unbound shape exists in any build (F-1): every
+    // permit is bound to one intent + execution tick, and `execute`
+    // checks the binding unconditionally.
 }
 
 impl ExecutionPermit {
@@ -200,25 +200,22 @@ impl ExecutionPermit {
             bound_side: intent.side,
             bound_quantity: intent.quantity,
             bound_execution_event_id: execution.event_id.clone(),
-            is_bound: true,
         }
     }
 
     /// Test-only minter, visible only inside `crate::broker` and its
-    /// `tests` submodule (private `fn`, F-3) — no other module can
-    /// mint an unbound permit. Absent in production builds.
+    /// `tests` submodule (private `fn`) — and bound, like every
+    /// permit: it wraps the test token in the exact intent +
+    /// execution tick supplied, so there is no unbound shape to
+    /// redeem for an arbitrary intent in any build (F-1). Absent in
+    /// production builds.
     #[cfg(test)]
-    fn for_backtest() -> Self {
-        Self {
-            _token: crate::governor::GovernorToken::mint_for_tests(),
-            bound_order_id: String::new(),
-            bound_strategy_id: String::new(),
-            bound_instrument: String::new(),
-            bound_side: Side::Buy,
-            bound_quantity: Decimal::ZERO,
-            bound_execution_event_id: String::new(),
-            is_bound: false,
-        }
+    fn for_tests(intent: &OrderIntent, execution: &MarketEvent) -> Self {
+        Self::from_governor_token(
+            crate::governor::GovernorToken::mint_for_tests(),
+            intent,
+            execution,
+        )
     }
 }
 
@@ -263,7 +260,13 @@ impl PaperBroker {
     /// sessions that pass its §6 checks — the containment the
     /// charter states, enforced by the type system rather than by
     /// prose.
-    pub(crate) fn execute(
+    ///
+    /// `pub` (F-7): external callers compose their own governed
+    /// session with a caller-supplied `RiskLimits` + broker via
+    /// `Governor::pre_trade` (also `pub`) then this method; the
+    /// permit still cannot be forged outside `crate::governor`.
+    /// `Governor::execute` remains the convenience path.
+    pub fn execute(
         &mut self,
         permit: &ExecutionPermit,
         intent: &OrderIntent,
@@ -277,8 +280,7 @@ impl PaperBroker {
         // tick it was issued for (F-1/F-3): every permit is bound
         // (all fields non-optional), so there is no unbound shape
         // that redeems for any intent.
-        if permit.is_bound
-            && (permit.bound_order_id != intent.order_id
+        if permit.bound_order_id != intent.order_id
             || permit.bound_strategy_id != intent.strategy_id
             || permit.bound_instrument != intent.instrument
             || permit.bound_side != intent.side
@@ -695,7 +697,10 @@ mod tests {
         let mut broker = broker();
         let fill = broker
             .execute(
-                &ExecutionPermit::for_backtest(),
+                &ExecutionPermit::for_tests(
+                    &intent(Side::Buy, "1000", 1),
+                    &tick("PLUME", "10", 10),
+                ),
                 &intent(Side::Buy, "1000", 1),
                 &tick("PLUME", "10", 10),
             )
@@ -714,14 +719,20 @@ mod tests {
         let mut broker = broker();
         broker
             .execute(
-                &ExecutionPermit::for_backtest(),
+                &ExecutionPermit::for_tests(
+                    &intent(Side::Buy, "1000", 1),
+                    &tick("PLUME", "10", 10),
+                ),
                 &intent(Side::Buy, "1000", 1),
                 &tick("PLUME", "10", 10),
             )
             .unwrap();
         let fill = broker
             .execute(
-                &ExecutionPermit::for_backtest(),
+                &ExecutionPermit::for_tests(
+                    &intent(Side::Sell, "1000", 2),
+                    &tick("PLUME", "12", 20),
+                ),
                 &intent(Side::Sell, "1000", 2),
                 &tick("PLUME", "12", 20),
             )
@@ -742,8 +753,11 @@ mod tests {
         let mut broker = broker();
         let mut t = tick("PLUME", "10", 10);
         t.price.as_mut().unwrap().quote = "EUR".to_string();
-        let err = broker
-            .execute(&ExecutionPermit::for_backtest(), &intent(Side::Buy, "1", 1), &t)
+        let err = broker.execute(
+            &ExecutionPermit::for_tests(&intent(Side::Buy, "1", 1), &t),
+            &intent(Side::Buy, "1", 1),
+            &t,
+        )
             .unwrap_err();
         assert_eq!(err.code, "unsupported_quote");
         assert!(broker.ledger().entries().is_empty());
@@ -756,7 +770,10 @@ mod tests {
         // Strictly earlier ticks, and the signal tick itself, look ahead.
         let err = broker
             .execute(
-                &ExecutionPermit::for_backtest(),
+                &ExecutionPermit::for_tests(
+                    &intent(Side::Buy, "1", 1),
+                    &tick("PLUME", "10", -1),
+                ),
                 &intent(Side::Buy, "1", 1),
                 &tick("PLUME", "10", -1),
             )
@@ -766,7 +783,7 @@ mod tests {
         same_tick.event_id = "signal".to_string();
         let err = broker
             .execute(
-                &ExecutionPermit::for_backtest(),
+                &ExecutionPermit::for_tests(&intent(Side::Buy, "1", 1), &same_tick),
                 &intent(Side::Buy, "1", 1),
                 &same_tick,
             )
@@ -776,7 +793,10 @@ mod tests {
         // F-6: a distinct next tick at the same event_ts fills.
         let fill = broker
             .execute(
-                &ExecutionPermit::for_backtest(),
+                &ExecutionPermit::for_tests(
+                    &intent(Side::Buy, "1", 1),
+                    &tick("PLUME", "10", 0),
+                ),
                 &intent(Side::Buy, "1", 1),
                 &tick("PLUME", "10", 0),
             )
@@ -790,7 +810,10 @@ mod tests {
         let mut broker = broker();
         let fill = broker
             .execute(
-                &ExecutionPermit::for_backtest(),
+                &ExecutionPermit::for_tests(
+                    &intent(Side::Buy, "1", 1),
+                    &tick("PLUME", "0.000000000000000001", 10),
+                ),
                 &intent(Side::Buy, "1", 1),
                 &tick("PLUME", "0.000000000000000001", 10),
             )
@@ -804,7 +827,10 @@ mod tests {
         let mut broker = broker();
         let err = broker
             .execute(
-                &ExecutionPermit::for_backtest(),
+                &ExecutionPermit::for_tests(
+                    &intent(Side::Buy, "20000", 1),
+                    &tick("PLUME", "10", 10),
+                ),
                 &intent(Side::Buy, "20000", 1),
                 &tick("PLUME", "10", 10),
             )
@@ -819,7 +845,10 @@ mod tests {
         let mut broker = broker();
         let err = broker
             .execute(
-                &ExecutionPermit::for_backtest(),
+                &ExecutionPermit::for_tests(
+                    &intent(Side::Sell, "1", 1),
+                    &tick("PLUME", "10", 10),
+                ),
                 &intent(Side::Sell, "1", 1),
                 &tick("PLUME", "10", 10),
             )
@@ -835,7 +864,7 @@ mod tests {
         let huge = "170141183460469231731";
         broker
             .execute(
-                &ExecutionPermit::for_backtest(),
+                &ExecutionPermit::for_tests(&intent(Side::Buy, huge, 1), &tick("PLUME", "0.000000000000000001", 10)),
                 &intent(Side::Buy, huge, 1),
                 &tick("PLUME", "0.000000000000000001", 10),
             )
@@ -846,7 +875,7 @@ mod tests {
         // the old code. It must now fail before any state moves.
         let err = broker
             .execute(
-                &ExecutionPermit::for_backtest(),
+                &ExecutionPermit::for_tests(&intent(Side::Buy, huge, 2), &tick("PLUME", "0.000000000000000001", 20)),
                 &intent(Side::Buy, huge, 2),
                 &tick("PLUME", "0.000000000000000001", 20),
             )
@@ -863,21 +892,21 @@ mod tests {
         let huge_price = "170141183460469231731";
         broker
             .execute(
-                &ExecutionPermit::for_backtest(),
+                &ExecutionPermit::for_tests(&intent(Side::Buy, "1", 1), &tick("PLUME", "1", 10)),
                 &intent(Side::Buy, "1", 1),
                 &tick("PLUME", "1", 10),
             )
             .unwrap();
         broker
             .execute(
-                &ExecutionPermit::for_backtest(),
+                &ExecutionPermit::for_tests(&intent(Side::Sell, "1", 2), &tick("PLUME", huge_price, 20)),
                 &intent(Side::Sell, "1", 2),
                 &tick("PLUME", huge_price, 20),
             )
             .unwrap();
         broker
             .execute(
-                &ExecutionPermit::for_backtest(),
+                &ExecutionPermit::for_tests(&intent(Side::Buy, "1", 3), &tick("PLUME", "1", 30)),
                 &intent(Side::Buy, "1", 3),
                 &tick("PLUME", "1", 30),
             )
@@ -888,7 +917,7 @@ mod tests {
         // post in the old code. It must now fail before any state moves.
         let err = broker
             .execute(
-                &ExecutionPermit::for_backtest(),
+                &ExecutionPermit::for_tests(&intent(Side::Sell, "1", 4), &tick("PLUME", huge_price, 40)),
                 &intent(Side::Sell, "1", 4),
                 &tick("PLUME", huge_price, 40),
             )
@@ -907,14 +936,14 @@ mod tests {
         let mut broker = broker();
         broker
             .execute(
-                &ExecutionPermit::for_backtest(),
+                &ExecutionPermit::for_tests(&intent(Side::Buy, "0.5", 1), &tick("PLUME", "0.000000000000000001", 10)),
                 &intent(Side::Buy, "0.5", 1),
                 &tick("PLUME", "0.000000000000000001", 10),
             )
             .unwrap();
         broker
             .execute(
-                &ExecutionPermit::for_backtest(),
+                &ExecutionPermit::for_tests(&intent(Side::Sell, "0.000000000000000001", 2), &tick("PLUME", "1", 20)),
                 &intent(Side::Sell, "0.000000000000000001", 2),
                 &tick("PLUME", "1", 20),
             )
@@ -946,7 +975,7 @@ mod tests {
         .unwrap();
         broker
             .execute(
-                &ExecutionPermit::for_backtest(),
+                &ExecutionPermit::for_tests(&intent(Side::Buy, "1", 1), &tick("PLUME", "0.000000000000000001", 10)),
                 &intent(Side::Buy, "1", 1),
                 &tick("PLUME", "0.000000000000000001", 10),
             )
@@ -954,7 +983,7 @@ mod tests {
         let entries_before = broker.ledger().entries().len();
         let err = broker
             .execute(
-                &ExecutionPermit::for_backtest(),
+                &ExecutionPermit::for_tests(&intent(Side::Sell, "1", 2), &tick("PLUME", "0.000000000000000001", 20)),
                 &intent(Side::Sell, "1", 2),
                 &tick("PLUME", "0.000000000000000001", 20),
             )
@@ -969,7 +998,7 @@ mod tests {
         let mut broker = broker();
         broker
             .execute(
-                &ExecutionPermit::for_backtest(),
+                &ExecutionPermit::for_tests(&intent(Side::Buy, "100", 1), &tick("PLUME", "10", 10)),
                 &intent(Side::Buy, "100", 1),
                 &tick("PLUME", "10", 10),
             )
@@ -984,5 +1013,22 @@ mod tests {
             report.equity,
             report.cash.checked_add(report.market_value).unwrap()
         );
+    }
+
+    #[test]
+    fn permit_minted_for_another_intent_is_rejected() {
+        let mut broker = broker();
+        let err = broker
+            .execute(
+                &ExecutionPermit::for_tests(
+                    &intent(Side::Buy, "1", 1),
+                    &tick("PLUME", "10", 10),
+                ),
+                &intent(Side::Buy, "2", 1),
+                &tick("PLUME", "10", 10),
+            )
+            .unwrap_err();
+        assert_eq!(err.code, "permit_mismatch");
+        assert!(broker.ledger().entries().is_empty());
     }
 }
