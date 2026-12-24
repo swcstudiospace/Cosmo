@@ -1,7 +1,9 @@
 defmodule CosmoHost.Soul do
   @moduledoc """
   Cosmo's system prompt: the repository-root `SOUL.md`, compiled into the
-  release.
+  release. It reaches the runtime prompt through
+  `CosmoHost.Skills.assembled_prompt/0`, which prepends it to the
+  prompts-pack core directives and bot-00-prime seat prompt.
 
   The file is read at compile time and declared as an external resource,
   so editing it recompiles this module. Nothing is read at runtime.

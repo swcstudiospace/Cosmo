@@ -375,7 +375,8 @@ defmodule CosmoHost.Skills do
   end
 
   @doc """
-  The assembled seat prompt: core directives prepended to the
+  The assembled seat prompt: `SOUL.md` (via `CosmoHost.Soul`)
+  prepended to the core directives, which are prepended to the
   bot-00-prime seat prompt, extracted from their SKILL.json
   wrappers. Supersedes the retired prompts-assembled/OMEGA_PRIME.xml
   file assembly; no .xml prompt source is read.
@@ -383,7 +384,10 @@ defmodule CosmoHost.Skills do
   def assembled_prompt do
     with {:ok, directives} <- prompt_xml("prompts/core-directives"),
          {:ok, seat} <- prompt_xml("prompts/bot-00-prime") do
-      {:ok, String.trim_trailing(directives) <> "\n" <> String.trim_leading(seat)}
+      soul = CosmoHost.Soul.text() |> String.trim_trailing()
+
+      {:ok,
+       soul <> "\n\n" <> String.trim_trailing(directives) <> "\n" <> String.trim_leading(seat)}
     end
   end
 

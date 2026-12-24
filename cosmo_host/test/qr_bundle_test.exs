@@ -136,10 +136,52 @@ defmodule Mix.Tasks.Qr.BundleTest do
     manifest_before = File.read!(manifest_path)
     File.rm!(Path.join(source, "levels/01-level/concepts/a.json"))
 
-    assert_raise Mix.Error, ~r/escapes output dir/, fn -> run(source, out) end
+    assert_raise Mix.Error, ~r/symlink/, fn -> run(source, out) end
     assert File.read!(Path.join(outside, "stale.json")) == "secret"
     assert File.read!(manifest_path) == manifest_before
     assert File.exists?(Path.join(out, "qr-level-01-level/concepts/a.json"))
+  end
+
+  test "a symlinked directory cycle under levels refuses without writing",
+       %{source: source, out: out} do
+    File.ln_s!(Path.join(source, "levels/01-level"), Path.join(source, "levels/01-level/loop"))
+
+    assert_raise Mix.Error, ~r/symlink cycle/, fn -> run(source, out) end
+    refute File.exists?(out)
+  end
+
+  test "a symlinked companion escaping --source refuses without writing",
+       %{source: source, out: out} do
+    outside = Path.join(Path.dirname(out), "outside.json")
+    File.write!(outside, ~s({"secret": true}))
+    File.ln_s!(outside, Path.join(source, "levels/01-level/concepts/escape.json"))
+
+    assert_raise Mix.Error, ~r/escapes source dir/, fn -> run(source, out) end
+    refute File.exists?(out)
+  end
+
+  test "a symlinked level subdirectory escaping --source refuses without writing",
+       %{source: source, out: out} do
+    outside_dir = Path.join(Path.dirname(out), "outside-dir")
+    File.mkdir_p!(outside_dir)
+    File.write!(Path.join(outside_dir, "x.json"), "{}")
+    File.ln_s!(outside_dir, Path.join(source, "levels/01-level/escape-dir"))
+
+    assert_raise Mix.Error, ~r/escapes source dir/, fn -> run(source, out) end
+    refute File.exists?(out)
+  end
+
+  test "an intermediate output symlink aliasing a sibling skill refuses before anything is overwritten",
+       %{source: source, out: out} do
+    run(source, out)
+    manifest_before = File.read!(Path.join(out, "BUNDLE-MANIFEST.json"))
+    etd_before = File.read!(Path.join(out, "qr-etd/SKILL.json"))
+    File.rm_rf!(Path.join(out, "qr-cognitiveos"))
+    File.ln_s!(Path.join(out, "qr-etd"), Path.join(out, "qr-cognitiveos"))
+
+    assert_raise Mix.Error, ~r/symlink/, fn -> run(source, out) end
+    assert File.read!(Path.join(out, "qr-etd/SKILL.json")) == etd_before
+    assert File.read!(Path.join(out, "BUNDLE-MANIFEST.json")) == manifest_before
   end
 
   test "a stale path that is now a directory refuses before anything is written",

@@ -158,6 +158,7 @@ defmodule CosmoHost.SkillsTest do
     assert {:error, msg} = Skills.read("prime")
     assert msg =~ "ambiguous"
     assert {:ok, xml} = Skills.assembled_prompt()
+    assert String.starts_with?(xml, String.trim_trailing(CosmoHost.Soul.text()))
     assert xml =~ "<core_directives" and xml =~ "<agent id="
     refute String.starts_with?(xml, "<content>")
     refute xml |> String.trim_trailing() |> String.ends_with?("</content>")

@@ -25,8 +25,9 @@ defmodule Mix.Tasks.Qr.Bundle do
   and size, sorted by path. The output is deterministic. Files listed by
   a previous manifest that are no longer generated are removed; nothing
   else under `<out>` is touched. All sources are read, the bundle is
-  staged in a temp directory and checked (including symlink escapes and
-  stale-path types) before anything under `<out>` is removed or written,
+  staged in a temp directory and checked (including source paths escaping
+  `--source`, symlink cycles, output symlink escapes and stale-path types)
+  before anything under `<out>` is removed or written,
   and remove/copy failures raise instead of being ignored.
 
   Afterwards run `mix skills.build --force` to record the new skills in
@@ -112,8 +113,26 @@ defmodule Mix.Tasks.Qr.Bundle do
     end)
   end
 
-  defp json_files(source, rel_dir) do
+  # `ancestors` holds the canonical form of every directory on the
+  # current recursion path, so a symlinked directory that loops back
+  # to an ancestor is refused instead of recursing without bound.
+  # Every directory and `.json` file is canonicalized against the
+  # canonical `--source`, so a symlink pointing outside the source
+  # tree is refused rather than copied into the bundle.
+  defp json_files(source, rel_dir, ancestors \\ MapSet.new()) do
     dir = Path.join(source, rel_dir)
+    source_canonical = canonicalize(source)
+    canonical_dir = canonicalize(dir)
+
+    assert_source_contained!(source_canonical, rel_dir, canonical_dir)
+
+    if MapSet.member?(ancestors, canonical_dir) do
+      Mix.raise(
+        "qr.bundle: refusing source directory #{inspect(rel_dir)}: symlink cycle (canonical path already visited)"
+      )
+    end
+
+    ancestors = MapSet.put(ancestors, canonical_dir)
 
     case File.ls(dir) do
       {:ok, names} ->
@@ -121,16 +140,34 @@ defmodule Mix.Tasks.Qr.Bundle do
         |> Enum.sort()
         |> Enum.flat_map(fn name ->
           rel = rel_dir <> "/" <> name
+          path = Path.join(source, rel)
 
           cond do
-            File.dir?(Path.join(source, rel)) -> json_files(source, rel)
-            String.ends_with?(name, ".json") -> [rel]
-            true -> []
+            File.dir?(path) ->
+              json_files(source, rel, ancestors)
+
+            String.ends_with?(name, ".json") ->
+              assert_source_contained!(source_canonical, rel, canonicalize(path))
+              [rel]
+
+            true ->
+              []
           end
         end)
 
       {:error, reason} ->
         Mix.raise("qr.bundle: cannot list #{dir}: #{:file.format_error(reason)}")
+    end
+  end
+
+  defp assert_source_contained!(source_canonical, rel, canonical) do
+    if canonical == source_canonical or
+         String.starts_with?(canonical, source_canonical <> "/") do
+      :ok
+    else
+      Mix.raise(
+        "qr.bundle: refusing source path #{inspect(rel)}: canonical path #{inspect(canonical)} escapes source dir"
+      )
     end
   end
 
@@ -171,7 +208,10 @@ defmodule Mix.Tasks.Qr.Bundle do
   end
 
   defp read_source!(source, rel) do
-    case File.read(Path.join(source, rel)) do
+    path = Path.join(source, rel)
+    assert_source_contained!(canonicalize(source), rel, canonicalize(path))
+
+    case File.read(path) do
       {:ok, bytes} ->
         bytes
 
@@ -270,8 +310,9 @@ defmodule Mix.Tasks.Qr.Bundle do
   end
 
   # Staged first: every byte is written to a temp dir and every stale /
-  # destination path is preflighted (canonical parent contained in `out`,
-  # no symlink or directory in the way) before `out` is touched. Remove
+  # destination path is preflighted (no symlink component under `out`,
+  # canonical destination equal to the intended one, no directory in
+  # the way) before `out` is touched. Remove
   # and copy failures raise rather than being discarded.
   defp write_bundle(out, files) do
     entries =
@@ -327,7 +368,7 @@ defmodule Mix.Tasks.Qr.Bundle do
 
     Enum.each(stale, fn rel ->
       target = Path.join(out, rel)
-      assert_contained!(out_canonical, Path.dirname(target), rel)
+      assert_contained!(out, out_canonical, target, rel)
 
       case File.lstat(target) do
         {:ok, %{type: :directory}} ->
@@ -340,7 +381,7 @@ defmodule Mix.Tasks.Qr.Bundle do
 
     Enum.each(staged, fn {rel, _bytes} ->
       target = Path.join(out, rel)
-      assert_contained!(out_canonical, Path.dirname(target), rel)
+      assert_contained!(out, out_canonical, target, rel)
 
       case File.lstat(target) do
         {:ok, %{type: :symlink}} ->
@@ -355,20 +396,49 @@ defmodule Mix.Tasks.Qr.Bundle do
     end)
   end
 
-  defp assert_contained!(out_canonical, parent, rel) do
-    canonical_parent = canonicalize(parent)
+  # No symlink component is allowed anywhere under `out` (an
+  # intermediate link aliasing a sibling inside `out` would pass a
+  # mere containment check yet make one skill overwrite another),
+  # and the canonical destination must equal the intended one.
+  defp assert_contained!(out, out_canonical, target, rel) do
+    assert_no_symlink_under!(out, rel)
 
-    if canonical_parent == out_canonical or
-         String.starts_with?(canonical_parent, out_canonical <> "/") do
+    expected = Path.join(out_canonical, rel)
+    canonical = canonicalize(target)
+
+    if canonical == expected do
       :ok
     else
       Mix.raise(
-        "qr.bundle: refusing path #{inspect(rel)}: canonical parent #{inspect(canonical_parent)} escapes output dir"
+        "qr.bundle: refusing path #{inspect(rel)}: symlink under output dir (canonical destination #{inspect(canonical)} escapes its intended destination #{inspect(expected)})"
       )
     end
   end
 
+  defp assert_no_symlink_under!(out, rel) do
+    out = Path.expand(out)
+
+    rel
+    |> Path.split()
+    |> Enum.reduce(out, fn part, acc ->
+      path = Path.join(acc, part)
+
+      case File.lstat(path) do
+        {:ok, %{type: :symlink}} ->
+          Mix.raise(
+            "qr.bundle: refusing path #{inspect(rel)}: symlink component at #{inspect(path)} under output dir"
+          )
+
+        _ ->
+          path
+      end
+    end)
+
+    :ok
+  end
+
   defp remove_stale!(out, rel) do
+    assert_no_symlink_under!(out, rel)
     path = Path.join(out, rel)
 
     case File.lstat(path) do
@@ -384,6 +454,7 @@ defmodule Mix.Tasks.Qr.Bundle do
   end
 
   defp copy_staged!(stage, out, rel) do
+    assert_no_symlink_under!(out, rel)
     dest = Path.join(out, rel)
     File.mkdir_p!(Path.dirname(dest))
 
