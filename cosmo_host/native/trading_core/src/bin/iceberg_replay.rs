@@ -21,7 +21,9 @@
 //! over recorded market data; no keys, no writes.
 
 use trading_core::archive::sha256_hex;
-use trading_core::iceberg_archive::{replay_bytes_at_snapshot, IcebergReplayConfig};
+use trading_core::iceberg_archive::{
+    replay_bytes_at_snapshot, replay_bytes_at_snapshot_verified, IcebergReplayConfig,
+};
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -61,6 +63,18 @@ fn main() {
         }
     };
 
+    // Normalise (trim + lowercase) and validate the hex shape of the
+    // expected digest before use; never echo the raw caller-supplied
+    // value (log injection via wrapped scripts).
+    let expected_normalized = expect_sha256.map(|expected| {
+        let normalized = expected.trim().to_ascii_lowercase();
+        if normalized.len() != 64 || !normalized.bytes().all(|b| b.is_ascii_hexdigit()) {
+            eprintln!("--expect-sha256 must be a 64-character hex digest");
+            std::process::exit(2);
+        }
+        normalized
+    });
+
     let config = match IcebergReplayConfig::from_env() {
         Ok(c) => c,
         Err(e) => {
@@ -68,30 +82,24 @@ fn main() {
             std::process::exit(2);
         }
     };
-    match replay_bytes_at_snapshot(&config, snapshot_id) {
+    // With an expected hash, go through the library's verified path
+    // (PR #248 finding F-2): a mismatch is a hard failure inside
+    // `replay_bytes_at_snapshot_verified`, not a printed afterthought.
+    let result = match &expected_normalized {
+        Some(expected) => replay_bytes_at_snapshot_verified(&config, snapshot_id, expected),
+        None => replay_bytes_at_snapshot(&config, snapshot_id),
+    };
+    match result {
         Ok(bytes) => {
             let sha = sha256_hex(&bytes);
             let count = bytes.lines().filter(|l| !l.trim().is_empty()).count();
             println!("snapshot_id: {snapshot_id}");
             println!("events: {count}");
             println!("sha256: {sha}");
-            if let Some(expected) = &expect_sha256 {
-                // Normalise (trim + lowercase) and validate hex shape
-                // before comparing; never echo the raw caller-supplied
-                // value (log injection via wrapped scripts).
-                let normalized = expected.trim().to_ascii_lowercase();
-                if normalized.len() != 64
-                    || !normalized.bytes().all(|b| b.is_ascii_hexdigit())
-                {
-                    eprintln!("--expect-sha256 must be a 64-character hex digest");
-                    std::process::exit(2);
-                }
-                if sha == normalized {
-                    println!("manifest match: true");
-                } else {
-                    println!("manifest match: false");
-                    std::process::exit(1);
-                }
+            if expected_normalized.is_some() {
+                println!("manifest match: true");
+            } else {
+                println!("manifest match: not checked (no --expect-sha256 given)");
             }
         }
         Err(e) => {

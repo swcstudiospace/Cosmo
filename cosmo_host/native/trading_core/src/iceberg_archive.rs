@@ -68,6 +68,18 @@ pub struct IcebergReplayConfig {
     pub s3_access_key_id: String,
     pub s3_secret_access_key: String,
     pub s3_region: String,
+    /// Hard cap on events accumulated by one replay (PR #248 finding
+    /// F-1): a hostile or broken warehouse must not be able to grow the
+    /// in-memory event set without bound. Default 1,000,000 — two
+    /// orders of magnitude above the seeded sample; override with
+    /// `ICEBERG_REPLAY_MAX_EVENTS`.
+    pub max_events: usize,
+    /// Total wall-clock deadline for one snapshot load, in seconds
+    /// (PR #248 finding F-1): a single deadline for the whole scan,
+    /// not a per-batch idle timeout, so drip-fed batches cannot keep
+    /// a replay alive forever. Default 300; override with
+    /// `ICEBERG_REPLAY_DEADLINE_SECS`.
+    pub deadline_secs: u64,
 }
 
 /// Manual Debug: credentials are redacted so `{:?}` logging can never
@@ -81,6 +93,8 @@ impl fmt::Debug for IcebergReplayConfig {
             .field("s3_access_key_id", &"<redacted>")
             .field("s3_secret_access_key", &"<redacted>")
             .field("s3_region", &self.s3_region)
+            .field("max_events", &self.max_events)
+            .field("deadline_secs", &self.deadline_secs)
             .finish()
     }
 }
@@ -122,6 +136,11 @@ async fn with_timeout<T>(
         .map_err(|_| format!("{label} timed out after {timeout:?}"))
 }
 
+/// Default [`IcebergReplayConfig::max_events`].
+pub const DEFAULT_MAX_EVENTS: usize = 1_000_000;
+/// Default [`IcebergReplayConfig::deadline_secs`].
+pub const DEFAULT_DEADLINE_SECS: u64 = 300;
+
 impl IcebergReplayConfig {
     /// Build the config from environment variables (see struct docs).
     /// Errors naming the missing variable when a credential is absent —
@@ -139,6 +158,12 @@ impl IcebergReplayConfig {
             s3_secret_access_key: get("ICEBERG_S3_SECRET_ACCESS_KEY")
                 .ok_or("ICEBERG_S3_SECRET_ACCESS_KEY is not set")?,
             s3_region: get("ICEBERG_S3_REGION").unwrap_or_else(|| "us-east-1".to_string()),
+            max_events: get("ICEBERG_REPLAY_MAX_EVENTS")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(DEFAULT_MAX_EVENTS),
+            deadline_secs: get("ICEBERG_REPLAY_DEADLINE_SECS")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(DEFAULT_DEADLINE_SECS),
         })
     }
 
@@ -174,7 +199,32 @@ pub fn load_events_at_snapshot(
         .enable_all()
         .build()
         .map_err(|e| format!("tokio runtime: {e}"))?;
-    runtime.block_on(load_events_at_snapshot_async(config, snapshot_id))
+    runtime.block_on(async {
+        // One total deadline for the whole load (PR #248 finding F-1).
+        match tokio::time::timeout(
+            std::time::Duration::from_secs(config.deadline_secs),
+            load_events_at_snapshot_async(config, snapshot_id),
+        )
+        .await
+        {
+            Ok(result) => result,
+            Err(_) => Err(format!(
+                "snapshot load exceeded the total deadline of {}s",
+                config.deadline_secs
+            )),
+        }
+    })
+}
+
+/// Enforce the replay size cap (PR #248 finding F-1).
+fn check_event_cap(count: usize, max_events: usize) -> Result<(), String> {
+    if count > max_events {
+        return Err(format!(
+            "replay exceeds the event cap: {count} > {max_events} \
+             (raise ICEBERG_REPLAY_MAX_EVENTS if this dataset is legitimate)"
+        ));
+    }
+    Ok(())
 }
 
 async fn load_events_at_snapshot_async(
@@ -207,14 +257,15 @@ async fn load_events_at_snapshot_async(
         .snapshot_id(snapshot_id)
         .build()
         .map_err(|e| err(config, format!("scan build (snapshot {snapshot_id}): {e}")))?;
-    let mut stream = with_timeout(
-        "scan to_arrow",
-        timeout,
-        scan.to_arrow(),
-    )
-    .await
-    .map_err(|m| err(config, m))?
-    .map_err(|e| err(config, format!("scan to_arrow (snapshot {snapshot_id}): {e}")))?;
+    let mut stream = with_timeout("scan to_arrow", timeout, scan.to_arrow())
+        .await
+        .map_err(|m| err(config, m))?
+        .map_err(|e| {
+            err(
+                config,
+                format!("scan to_arrow (snapshot {snapshot_id}): {e}"),
+            )
+        })?;
     let mut events = Vec::new();
     loop {
         let next = with_timeout("scan read", timeout, stream.try_next())
@@ -222,7 +273,10 @@ async fn load_events_at_snapshot_async(
             .map_err(|m| err(config, m))?
             .map_err(|e| err(config, format!("scan read: {e}")))?;
         match next {
-            Some(batch) => events.extend(events_from_batch(&batch)?),
+            Some(batch) => {
+                events.extend(events_from_batch(&batch)?);
+                check_event_cap(events.len(), config.max_events)?;
+            }
             None => break,
         }
     }
@@ -239,6 +293,33 @@ pub fn replay_bytes_at_snapshot(
     let mut events = load_events_at_snapshot(config, snapshot_id)?;
     canonical_order(&mut events);
     Ok(archive_bytes(&events))
+}
+
+/// Verify replay bytes against an expected SHA-256 (PR #248 finding
+/// F-2): the integrity check lives in the library, not only in the
+/// proof binary, so any consumer can pin a replay to a manifest.
+pub fn verify_replay_sha256(bytes: &str, expected_sha256: &str) -> Result<(), String> {
+    let actual = crate::archive::sha256_hex(bytes);
+    if actual != expected_sha256 {
+        return Err(format!(
+            "replay sha256 mismatch: expected {expected_sha256}, replay produced {actual}"
+        ));
+    }
+    Ok(())
+}
+
+/// Replay a snapshot and **require** the result to hash to
+/// `expected_sha256` (PR #248 finding F-2). Returns the bytes only
+/// when the manifest check passes; a tampered or drifted dataset is
+/// an error, never a quietly different archive.
+pub fn replay_bytes_at_snapshot_verified(
+    config: &IcebergReplayConfig,
+    snapshot_id: i64,
+    expected_sha256: &str,
+) -> Result<String, String> {
+    let bytes = replay_bytes_at_snapshot(config, snapshot_id)?;
+    verify_replay_sha256(&bytes, expected_sha256)?;
+    Ok(bytes)
 }
 
 /// Reconstruct events from one Arrow batch in the W1 table schema.
@@ -282,8 +363,7 @@ pub fn events_from_batch(batch: &RecordBatch) -> Result<Vec<MarketEvent>, String
         require_non_null(ingest_ts, row, "ingest_ts")?;
         require_non_null(confidence_bps, row, "confidence_bps")?;
         require_non_null(payload_json, row, "payload_json")?;
-        let confidence =
-            checked_u32(confidence_bps.value(row), row, "confidence_bps")?;
+        let confidence = checked_u32(confidence_bps.value(row), row, "confidence_bps")?;
         if confidence > 10_000 {
             return Err(format!(
                 "row {row}: column confidence_bps={confidence} exceeds 10000"
@@ -482,5 +562,19 @@ mod tests {
     #[test]
     fn unknown_kind_is_rejected() {
         assert!(parse_kind("chain_reorg").is_err());
+    }
+
+    #[test]
+    fn event_cap_is_enforced() {
+        assert!(check_event_cap(100, 100).is_ok());
+        assert!(check_event_cap(101, 100).is_err());
+    }
+
+    #[test]
+    fn replay_sha256_verification() {
+        let bytes = "canonical-bytes";
+        let good = crate::archive::sha256_hex(bytes);
+        assert!(verify_replay_sha256(bytes, &good).is_ok());
+        assert!(verify_replay_sha256(bytes, &"0".repeat(64)).is_err());
     }
 }
