@@ -7,7 +7,7 @@ import { mcpAuthRouter, getOAuthProtectedResourceMetadataUrl } from '@modelconte
 import { requireBearerAuth } from '@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js';
 import { createAuth, SCOPE } from './auth.mjs';
 import { createHost } from './host.mjs';
-import { registerTools } from './tools.mjs';
+import { gateState, registerTools } from './tools.mjs';
 
 function instructions(access) {
   return [
@@ -52,7 +52,7 @@ export function createApp(config, { host, auth, log = console.error } = {}) {
   const cosmo = host ?? createHost({ baseUrl: config.cosmoUrl, tokenPath: config.cosmoTokenPath });
   const { provider, consentRouter } = auth ?? createAuth(config);
   const resourceUrl = new URL(config.mcpUrl);
-  const gates = { running: false }; // shared by every request
+  const gates = gateState(); // shared by every request
 
   const app = express();
   app.disable('x-powered-by');

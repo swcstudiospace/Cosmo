@@ -157,7 +157,7 @@ test('tools that change things say so', async (t) => {
 
 test('landing needs a successful receipt recorded for that node', async (t) => {
   const rows = [
-    { receipt_id: 'good', tool: 'qua_gates_run', outcome: 'ok' },
+    { receipt_id: 'good', tool: 'qua_secret_scan', outcome: 'ok' },
     { receipt_id: 'book', tool: 'continuum.activate', outcome: 'ok' },
     { receipt_id: 'bad', tool: 'qua_gates_run', outcome: 'error' },
   ];
@@ -170,8 +170,39 @@ test('landing needs a successful receipt recorded for that node', async (t) => {
   assert.deepEqual(s.host.calls[0].query, { correlation: 'g/n' });
 });
 
-test('a gate run can be recorded against a node', async (t) => {
-  const s = await session(t, { access: 'work' });
-  await s.call('cosmo_gates_run', { node_id: 'g/n' });
+// A host that writes an "ok" receipt for every gate run, pass or fail.
+async function gateHost(t, passes) {
+  const rows = [];
+  const host = fakeHost();
+  const get = host.get;
+  host.get = async (pathname, options) =>
+    pathname === '/harness/receipts' ? { ok: true, result: [...rows] } : get(pathname, options);
+  const post = host.post;
+  host.post = async (pathname, body, options) => {
+    await post(pathname, body, options);
+    if (body.tool !== 'qua_gates_run') return { ok: true, result: {} };
+    rows.unshift({ receipt_id: `run-${rows.length + 1}`, tool: 'qua_gates_run', outcome: 'ok' });
+    return { ok: true, result: { ok: passes.shift() } };
+  };
+  const c = await startConnector(t, { host, env: { COSMO_CONNECTOR_ACCESS: 'work' } });
+  const { tokens } = await c.signIn();
+  const call = async (name, args) =>
+    (await c.rpc(tokens.access_token, 'tools/call', { name, arguments: args })).body.result;
+  return { host, call };
+}
+
+test('a failed gate run cannot land its node; a passing one can', async (t) => {
+  const s = await gateHost(t, [false, true]);
+  const land = (evidence_ref) => s.call('continuum_transition', { node_id: 'g/n', event: 'land', evidence_ref });
+
+  const failed = JSON.parse((await s.call('cosmo_gates_run', { node_id: 'g/n' })).content[0].text);
+  assert.equal(failed.evidence_ref, undefined);
+  assert.ok((await land('run-1')).isError);
+
+  const passed = JSON.parse((await s.call('cosmo_gates_run', { node_id: 'g/n' })).content[0].text);
+  assert.equal(passed.evidence_ref, 'run-2');
+  assert.ok((await land('run-1')).isError, 'the failed run stays unusable');
+  assert.ok(!(await land('run-2')).isError);
+  assert.deepEqual(s.host.calls.at(-1).body, { op: 'land', node_id: 'g/n', evidence_ref: 'run-2' });
   assert.deepEqual(s.host.calls[0].body, { tool: 'qua_gates_run', args: { correlation: 'g/n' } });
 });

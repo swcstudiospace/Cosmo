@@ -60,7 +60,9 @@ function skillPath(id) {
 // Which extra argument each report accepts.
 const REPORT_ARGS = { ult_status: ['session_id'], ult_session_get: ['session_id'], lead_receipt_check: ['ref'] };
 
-export function registerTools(server, { host, soulPath, access, gates = { running: false } }) {
+export const gateState = () => ({ running: false, passed: new Set() });
+
+export function registerTools(server, { host, soulPath, access, gates = gateState() }) {
   const tool = (name, description, inputSchema, handler, annotations = { readOnlyHint: true }) => {
     server.registerTool(
       name,
@@ -177,6 +179,11 @@ export function registerTools(server, { host, soulPath, access, gates = { runnin
 
   if (access !== 'work') return;
 
+  const gateReceipts = async (node_id) => {
+    const { result } = await host.get('/harness/receipts', { query: { correlation: node_id } });
+    return (Array.isArray(result) ? result : []).filter((row) => row.tool === 'qua_gates_run').map((row) => row.receipt_id);
+  };
+
   // ---------- work ----------
   tool(
     'continuum_propose',
@@ -193,7 +200,7 @@ export function registerTools(server, { host, soulPath, access, gates = { runnin
     'continuum_transition',
     'Move a node: activate, gate (needs question), hold or block (needs reason), resume, ' +
       'repropose (needs note: what changes this time), land (needs evidence_ref, a receipt id recorded ' +
-      'for this node, for example from cosmo_gates_run with node_id). ' +
+      'for this node; a test-gate receipt only if cosmo_gates_run returned it as evidence_ref). ' +
       'Gates are answered by the owner, never from here.',
     {
       node_id: shortText,
@@ -221,6 +228,11 @@ export function registerTools(server, { host, soulPath, access, gates = { runnin
         if (!row || BOOKKEEPING.test(row.tool) || !SUCCESS.has(row.outcome)) {
           throw new Error('evidence_ref must be a successful tool receipt recorded for this node (see continuum_receipts)');
         }
+        // The host writes "ok" for a gate run even when tests fail, so a gate
+        // receipt counts only if this connector saw that run pass.
+        if (row.tool === 'qua_gates_run' && !gates.passed.has(row.receipt_id)) {
+          throw new Error('that test-gate run did not pass here; run cosmo_gates_run with this node_id and use its evidence_ref');
+        }
       }
       return host.post('/harness/op', { op: event, node_id, ...(needed && { [needed]: extra[needed] }) });
     },
@@ -230,8 +242,7 @@ export function registerTools(server, { host, soulPath, access, gates = { runnin
   tool(
     'cosmo_gates_run',
     "Run the host's test gate (mix test and cargo test) on the server. Can take up to 11 minutes. " +
-      'Give node_id to record the run against that node. Check "ok" in the answer: the ledger receipt ' +
-      'says the tool ran, not that the tests passed.',
+      'Give node_id to record the run against that node; a passing run then returns evidence_ref for landing it.',
     { node_id: shortText.optional() },
     async ({ node_id }) => {
       if (node_id) refuseAgentNode(node_id);
@@ -240,7 +251,13 @@ export function registerTools(server, { host, soulPath, access, gates = { runnin
       gates.running = true;
       try {
         const args = node_id ? { correlation: node_id } : {};
-        return await host.post('/tools/run', { tool: 'qua_gates_run', args }, { timeout: GATES_TIMEOUT_MS });
+        const before = node_id ? new Set(await gateReceipts(node_id)) : null;
+        const answer = await host.post('/tools/run', { tool: 'qua_gates_run', args }, { timeout: GATES_TIMEOUT_MS });
+        if (!node_id || answer?.result?.ok !== true) return answer;
+        // Only a receipt this run added can stand as its evidence.
+        const evidence_ref = (await gateReceipts(node_id)).find((id) => !before.has(id));
+        if (evidence_ref) gates.passed.add(evidence_ref);
+        return { ...answer, evidence_ref };
       } finally {
         gates.running = false;
       }
