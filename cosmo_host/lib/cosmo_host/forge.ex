@@ -440,7 +440,9 @@ defmodule CosmoHost.Forge do
   measurement the caller actually took (e.g. the candidate's test
   count, via `CosmoHost.Forge.Verifier.candidate_tests/1`).
   """
-  def keep(graph_id, metric), do: settle_candidate(graph_id, metric, "keep")
+  def keep(graph_id, metric) do
+    locked(graph_id, fn -> settle_candidate(graph_id, metric, "keep") end)
+  end
 
   @doc """
   Discard the staged candidate (§5.3): reset the candidate's repo
@@ -449,6 +451,10 @@ defmodule CosmoHost.Forge do
   forge sandbox a proposed discard costs nothing (§5.3).
   """
   def discard(graph_id, metric) do
+    locked(graph_id, fn -> do_discard(graph_id, metric) end)
+  end
+
+  defp do_discard(graph_id, metric) do
     dir = staging_dir(graph_id)
     {:ok, _} = git(dir, ["reset", "--hard", "-q", "HEAD"])
     {:ok, _} = git(dir, ["clean", "-fdq"])
@@ -1020,13 +1026,8 @@ defmodule CosmoHost.Forge do
                    "hitl-relay/forge-promote",
                    "pass",
                    [ref | shadow_refs]
-                 ) do
-            if job["kind"] == "tool" do
-              target_dir = Path.join(promoted_root(), job["name"])
-              File.rm_rf!(target_dir)
-              File.rename!(copy, target_dir)
-            end
-
+                 ),
+               :ok <- install_promoted(job, copy) do
             now = CosmoHost.Continuum.iso_now()
 
             :ok =
@@ -1056,6 +1057,24 @@ defmodule CosmoHost.Forge do
         other
     end
   end
+
+  # Only tools are installed as code; a filesystem fault is reported, not raised.
+  defp install_promoted(%{"kind" => "tool", "name" => name}, copy) do
+    target = Path.join(promoted_root(), name)
+
+    with {:ok, _} <- File.rm_rf(target),
+         :ok <- File.rename(copy, target) do
+      :ok
+    else
+      {:error, reason, path} ->
+        {:error, "promotion install failed: #{path}: #{:file.format_error(reason)}"}
+
+      {:error, reason} ->
+        {:error, "promotion install failed: #{:file.format_error(reason)}"}
+    end
+  end
+
+  defp install_promoted(_job, _copy), do: :ok
 
   # ------------------------------------------------------------------
   # retire (§5.1) — a GATE, always
@@ -1303,8 +1322,8 @@ defmodule CosmoHost.Forge do
     end
   end
 
-  # Serialises the acts that write, judge or copy one candidate, so no
-  # write lands between a hash check and the use of the bytes.
+  # Serialises the acts that write, reset, judge or copy one candidate, so
+  # none changes the staged bytes between a hash check and their use.
   defp locked(graph_id, fun), do: :global.trans({{__MODULE__, graph_id}, self()}, fun, [node()])
 
   defp git(dir, args) do

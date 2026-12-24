@@ -94,8 +94,18 @@ defmodule CosmoHost.Forge.IntegrityTest do
       ]
 
     fail = opts[:fail]
+    block = opts[:block]
+    test = self()
 
     answer = fn sql ->
+      if block && String.contains?(sql, block) do
+        send(test, {:ledger_blocked, self()})
+
+        receive do
+          :release -> :ok
+        end
+      end
+
       cond do
         fail && String.contains?(sql, fail) ->
           {:error, "ledger read failed"}
@@ -169,6 +179,37 @@ defmodule CosmoHost.Forge.IntegrityTest do
 
     assert {:error, "candidate paths" <> _} = Forge.write(@graph, files)
     refute File.exists?(Path.join(Forge.staging_dir(@graph), ".git/config"))
+  end
+
+  test "discard cannot reset the staged bytes while they are being judged", ctx do
+    dir = Forge.staging_dir(@graph)
+    identity = ["-c", "user.email=forge@test.local", "-c", "user.name=forge-test"]
+    stage("kept")
+
+    for args <- [["init", "-q"], ["add", "-A"], identity ++ ["commit", "-q", "-m", "kept"]] do
+      {_, 0} = System.cmd("git", ["-C", dir | args])
+    end
+
+    stage("verified")
+
+    ledger(ctx.tmp_dir, ctx.verified, @verified_states,
+      fail: "FROM continuum_efficacy",
+      block: "FROM continuum_efficacy"
+    )
+
+    register = Task.async(fn -> Forge.register_answer(@graph, "approve") end)
+    assert_receive {:ledger_blocked, request}, 5_000
+
+    metric = %{"metric_name" => "tests", "metric_value" => 1, "direction" => "higher"}
+    discard = Task.async(fn -> Forge.discard(@graph, metric) end)
+
+    assert Task.yield(discard, 500) == nil
+    assert File.read!(staged()) == module_source("verified")
+
+    send(request, :release)
+    assert {:error, "ledger read failed"} = Task.await(register, 15_000)
+    Task.await(discard, 15_000)
+    assert File.read!(staged()) == module_source("kept")
   end
 
   test "register refuses bytes that differ from the verified candidate", ctx do
