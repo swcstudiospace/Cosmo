@@ -84,13 +84,20 @@ defmodule CosmoHost.Forge do
   def stage_ready?(states, stage) do
     case stage do
       "propose" -> true
-      "write" -> states["propose"] == "landed"
+      "write" -> writable?(states)
       "verify" -> states["write"] == "active"
       "register" -> states["verify"] == "landed"
       "promote" -> states["register"] == "landed"
       "retire" -> states["register"] == "landed"
       _ -> false
     end
+  end
+
+  # Staged bytes may change only until a verify verdict passes them: a
+  # landed (or held, or unreadable) `write`/`verify` node is closed.
+  defp writable?(states) do
+    states["propose"] == "landed" and states["write"] in ["proposed", "active"] and
+      states["verify"] in ["proposed", "active"]
   end
 
   @doc """
@@ -335,9 +342,15 @@ defmodule CosmoHost.Forge do
   (the candidate's own git repo — initialised here), activate the
   `write` node, and ledger the artefact receipt (the artefact + its
   content hash, §5.1's write evidence). Iteration is separate acts:
-  `keep/2` commits a candidate, `discard/2` resets it.
+  `keep/2` commits a candidate, `discard/2` resets it. Refused once
+  `write` or `verify` has landed: the verified bytes stay as they
+  were verified.
   """
   def write(graph_id, files, _opts \\ []) do
+    locked(graph_id, fn -> do_write(graph_id, files) end)
+  end
+
+  defp do_write(graph_id, files) do
     with {:ok, job} <- job_for(graph_id),
          {:ok, states} <- stage_states(graph_id),
          :ok <- require_stage(states, "write") do
@@ -393,18 +406,14 @@ defmodule CosmoHost.Forge do
     end
   end
 
-  # Only an approval touches the candidate; checked before the gate
-  # is consumed, so a refusal leaves it open.
-  defp approval_ref("approve", dir), do: tree_ref(dir)
-  defp approval_ref(_decision, _dir), do: {:ok, nil}
-
   defp validate_file_set(job, files) do
     cond do
       not is_map(files) or files == %{} ->
         {:error, "the candidate file set is empty"}
 
-      Enum.any?(Map.keys(files), &(String.contains?(&1, "..") or String.starts_with?(&1, "/"))) ->
-        {:error, "candidate paths must be relative and inside the staging area"}
+      not Enum.all?(Map.keys(files), &safe_path?/1) ->
+        {:error,
+         "candidate paths must be relative, inside the staging area, with no dot-prefixed segment"}
 
       job["kind"] == "tool" and not Map.has_key?(files, job["name"] <> ".ex") ->
         {:error, "a tool candidate must stage its module file #{job["name"]}.ex"}
@@ -415,6 +424,13 @@ defmodule CosmoHost.Forge do
       true ->
         :ok
     end
+  end
+
+  # No dot-prefixed segment: `.git/config` in a candidate would be read
+  # by the host's own git in the staging repo.
+  defp safe_path?(path) do
+    not String.contains?(path, "..") and not String.starts_with?(path, "/") and
+      not Enum.any?(String.split(path, "/"), &String.starts_with?(&1, "."))
   end
 
   @doc """
@@ -500,11 +516,14 @@ defmodule CosmoHost.Forge do
   holds for an owner decision).
   """
   def verify(graph_id, _opts \\ []) do
+    locked(graph_id, fn -> do_verify(graph_id) end)
+  end
+
+  defp do_verify(graph_id) do
     with {:ok, job} <- job_for(graph_id),
          {:ok, states} <- stage_states(graph_id),
-         :ok <- require_stage(states, "verify") do
-      attempts = count_receipts(graph_id, "learning.forge.verify")
-
+         :ok <- require_stage(states, "verify"),
+         {:ok, attempts} <- count_receipts(graph_id, "learning.forge.verify") do
       if attempts >= @max_verify_entries do
         reason =
           "verify attempts exhausted (spec max_entries=#{@max_verify_entries}) — owner decision required"
@@ -593,11 +612,16 @@ defmodule CosmoHost.Forge do
   failure; the handoff receipt names the gate.
   """
   def register(graph_id, _opts \\ []) do
+    locked(graph_id, fn -> do_register(graph_id) end)
+  end
+
+  defp do_register(graph_id) do
     with {:ok, job} <- job_for(graph_id),
          {:ok, states} <- stage_states(graph_id),
          :ok <- require_stage(states, "register"),
-         dir = staging_dir(graph_id),
-         {:ok, ref} <- tree_ref(dir) do
+         {:ok, ref} <- verified_staging_ref(graph_id),
+         {:ok, efficacy} <- birth_record(job) do
+      dir = staging_dir(graph_id)
       node = stage_node(graph_id, "register")
       {:ok, _} = Harness.activate(node)
 
@@ -624,7 +648,7 @@ defmodule CosmoHost.Forge do
             "updated_at" => now
           })
 
-        :ok = birth_efficacy(job)
+        :ok = LStore.upsert_efficacy(efficacy)
 
         {:ok, handoff_id} =
           seed(
@@ -672,8 +696,12 @@ defmodule CosmoHost.Forge do
 
   @doc "Consume the register gate's answer (tools): approve registers in shadow and lands the stage; reject leaves it held, unregistered."
   def register_answer(graph_id, decision, note \\ "") do
+    locked(graph_id, fn -> do_register_answer(graph_id, decision, note) end)
+  end
+
+  defp do_register_answer(graph_id, decision, note) do
     with {:ok, job} <- job_for(graph_id),
-         {:ok, content_ref} <- approval_ref(decision, staging_dir(graph_id)) do
+         {:ok, content_ref, efficacy} <- registration_inputs(decision, graph_id, job) do
       node = stage_node(graph_id, "register")
 
       case Harness.answer_gate(node, decision, note) do
@@ -706,7 +734,7 @@ defmodule CosmoHost.Forge do
                   "updated_at" => now
                 })
 
-              :ok = birth_efficacy(job)
+              :ok = LStore.upsert_efficacy(efficacy)
               {:ok, _} = Harness.land(node, "ledger://receipts/" <> outcome["outcome_id"])
 
               {:ok,
@@ -724,6 +752,35 @@ defmodule CosmoHost.Forge do
 
         other ->
           other
+      end
+    end
+  end
+
+  # Only an approval registers anything; everything it needs is read
+  # before the gate is consumed, so a refusal leaves it open.
+  defp registration_inputs("approve", graph_id, job) do
+    with {:ok, ref} <- verified_staging_ref(graph_id),
+         {:ok, efficacy} <- birth_record(job) do
+      {:ok, ref, efficacy}
+    end
+  end
+
+  defp registration_inputs(_decision, _graph_id, _job), do: {:ok, nil, nil}
+
+  # The staged tree's hash, only when it is the one the newest passing
+  # verify recorded.
+  defp verified_staging_ref(graph_id) do
+    with {:ok, ref} <- tree_ref(staging_dir(graph_id)),
+         {:ok, rows} <- Ledger.receipts_for_correlation(graph_id, 500) do
+      verified =
+        Enum.find(rows, &(&1["tool"] == "learning.forge.verify" and &1["outcome"] == "pass"))
+
+      case verified && Jason.decode(verified["detail"]) do
+        {:ok, %{"candidate_ref" => ^ref}} ->
+          {:ok, ref}
+
+        _ ->
+          {:error, "the staged candidate is not the verified candidate (candidate_ref mismatch)"}
       end
     end
   end
@@ -839,13 +896,15 @@ defmodule CosmoHost.Forge do
       else
         {:ok, outcomes} = Store.outcomes_for_artefact(job["name"])
 
-        efficacy =
-          case LStore.fetch_efficacy(job["kind"], job["name"], job["version"]) do
-            {:ok, rec} -> rec
-            _ -> Efficacy.new(job["kind"], job["name"], job["version"])
+        assessment =
+          with {:ok, efficacy} <- efficacy_for(job) do
+            assess_promotion(outcomes, efficacy, opt(opts, :waiver), row["registered_at"])
           end
 
-        case assess_promotion(outcomes, efficacy, opt(opts, :waiver), row["registered_at"]) do
+        case assessment do
+          {:error, _} = error ->
+            error
+
           {:error, reason, evidence} ->
             {:error, {reason, evidence}}
 
@@ -893,76 +952,108 @@ defmodule CosmoHost.Forge do
     end
   end
 
-  # Only an approved tool promotion copies candidate bytes.
-  defp check_promotable("approve", _job, dir), do: Verifier.check_tree(dir)
-  defp check_promotable(_decision, _job, _dir), do: :ok
-
-  @doc "Consume the promote gate's answer: approve copies the artefact to the promoted area, flips the registry, and lands the stage on the gate outcome."
+  @doc "Consume the promote gate's answer: approve installs the verified files in the promoted area, flips the registry, and lands the stage on the gate outcome."
   def promote_answer(graph_id, decision, note \\ "") do
+    locked(graph_id, fn -> do_promote_answer(graph_id, decision, note) end)
+  end
+
+  defp do_promote_answer(graph_id, decision, note) do
     with {:ok, job} <- job_for(graph_id),
          {:ok, row} <- registry_row(graph_id, job),
-         :ok <- check_promotable(decision, job, staging_dir(graph_id)) do
-      node = stage_node(graph_id, "promote")
-
-      case Harness.answer_gate(node, decision, note) do
-        {:ok, _} ->
-          if decision == "approve" do
-            {:ok, outcomes} = Store.outcomes_for_artefact(job["name"])
-
-            shadow_refs =
-              outcomes
-              |> Enum.filter(&Outcome.scored?/1)
-              |> Enum.filter(&((&1["scored_at"] || "") >= (row["registered_at"] || "")))
-              |> Enum.map(&("ledger://receipts/" <> &1["outcome_id"]))
-
-            with {:ok, ref} <- answer_receipt_ref(node),
-                 {:ok, outcome} <-
-                   record_stage_outcome(
-                     graph_id,
-                     "promote",
-                     "gate",
-                     "hitl-relay/forge-promote",
-                     "pass",
-                     [ref | shadow_refs]
-                   ) do
-              if job["kind"] == "tool" do
-                target_dir = Path.join(promoted_root(), job["name"])
-                File.mkdir_p!(target_dir)
-
-                File.cp!(
-                  Path.join(staging_dir(graph_id), job["name"] <> ".ex"),
-                  Path.join(target_dir, job["name"] <> ".ex")
-                )
-              end
-
-              now = CosmoHost.Continuum.iso_now()
-
-              :ok =
-                Store.upsert_registry(%{
-                  row
-                  | "state" => "promoted",
-                    "note" => "promoted through the gate over its shadow evidence",
-                    "updated_at" => now
-                })
-
-              {:ok, _} = Harness.land(node, "ledger://receipts/" <> outcome["outcome_id"])
-
-              {:ok,
-               %{
-                 "graph_id" => graph_id,
-                 "stage" => "promote",
-                 "state" => "landed",
-                 "registry_state" => "promoted",
-                 "outcome_id" => outcome["outcome_id"]
-               }}
-            end
-          else
-            {:held, %{"graph_id" => graph_id, "stage" => "promote", "state" => "held"}}
-          end
-
-        other ->
-          other
+         {:ok, copy} <- promotion_copy(decision, graph_id, job, row) do
+      try do
+        answer_promotion(graph_id, decision, note, job, row, copy)
+      after
+        if copy, do: File.rm_rf(copy)
       end
+    end
+  end
+
+  # A private copy of the staged files, taken before the gate is
+  # consumed and hashed as copied: what is installed is what was
+  # registered.
+  defp promotion_copy("approve", graph_id, job, row) do
+    dir = staging_dir(graph_id)
+
+    with {:ok, files} <- Verifier.staged_files(dir) do
+      suffix = :crypto.strong_rand_bytes(8) |> Base.encode16(case: :lower)
+      copy = Path.join(promoted_root(), ".incoming-" <> job["name"] <> "-" <> suffix)
+      File.mkdir_p!(copy)
+
+      Enum.each(files, fn file ->
+        target = Path.join(copy, Path.relative_to(file, dir))
+        File.mkdir_p!(Path.dirname(target))
+        File.cp!(file, target)
+      end)
+
+      if Verifier.candidate_ref(copy) == row["content_sha256"] do
+        {:ok, copy}
+      else
+        File.rm_rf!(copy)
+        {:error, "the staged candidate does not match the registered content_sha256"}
+      end
+    end
+  end
+
+  defp promotion_copy(_decision, _graph_id, _job, _row), do: {:ok, nil}
+
+  defp answer_promotion(graph_id, decision, note, job, row, copy) do
+    node = stage_node(graph_id, "promote")
+
+    case Harness.answer_gate(node, decision, note) do
+      {:ok, _} ->
+        if decision == "approve" do
+          {:ok, outcomes} = Store.outcomes_for_artefact(job["name"])
+
+          shadow_refs =
+            outcomes
+            |> Enum.filter(&Outcome.scored?/1)
+            |> Enum.filter(&((&1["scored_at"] || "") >= (row["registered_at"] || "")))
+            |> Enum.map(&("ledger://receipts/" <> &1["outcome_id"]))
+
+          with {:ok, ref} <- answer_receipt_ref(node),
+               {:ok, outcome} <-
+                 record_stage_outcome(
+                   graph_id,
+                   "promote",
+                   "gate",
+                   "hitl-relay/forge-promote",
+                   "pass",
+                   [ref | shadow_refs]
+                 ) do
+            if job["kind"] == "tool" do
+              target_dir = Path.join(promoted_root(), job["name"])
+              File.rm_rf!(target_dir)
+              File.rename!(copy, target_dir)
+            end
+
+            now = CosmoHost.Continuum.iso_now()
+
+            :ok =
+              Store.upsert_registry(%{
+                row
+                | "state" => "promoted",
+                  "note" => "promoted through the gate over its shadow evidence",
+                  "updated_at" => now
+              })
+
+            {:ok, _} = Harness.land(node, "ledger://receipts/" <> outcome["outcome_id"])
+
+            {:ok,
+             %{
+               "graph_id" => graph_id,
+               "stage" => "promote",
+               "state" => "landed",
+               "registry_state" => "promoted",
+               "outcome_id" => outcome["outcome_id"]
+             }}
+          end
+        else
+          {:held, %{"graph_id" => graph_id, "stage" => "promote", "state" => "held"}}
+        end
+
+      other ->
+        other
     end
   end
 
@@ -981,7 +1072,8 @@ defmodule CosmoHost.Forge do
     with {:ok, job} <- job_for(graph_id),
          {:ok, states} <- stage_states(graph_id),
          :ok <- require_stage(states, "retire"),
-         {:ok, row} <- registry_row(graph_id, job) do
+         {:ok, row} <- registry_row(graph_id, job),
+         {:ok, efficacy} <- efficacy_for(job) do
       cond do
         not (is_binary(reason) and String.trim(reason) != "") ->
           {:error, "retire requires a reason (it is cited at the gate)"}
@@ -990,12 +1082,6 @@ defmodule CosmoHost.Forge do
           {:error, {:not_registered_or_already_archived, row["state"]}}
 
         true ->
-          efficacy =
-            case LStore.fetch_efficacy(job["kind"], job["name"], job["version"]) do
-              {:ok, rec} -> rec
-              _ -> Efficacy.new(job["kind"], job["name"], job["version"])
-            end
-
           node = stage_node(graph_id, "retire")
 
           question =
@@ -1161,9 +1247,18 @@ defmodule CosmoHost.Forge do
   end
 
   defp count_receipts(graph_id, tool) do
-    case Ledger.receipts_for_correlation(graph_id, 500) do
-      {:ok, rows} -> Enum.count(rows, &(&1["tool"] == tool))
-      _ -> 0
+    with {:ok, rows} <- Ledger.receipts_for_correlation(graph_id, 500) do
+      {:ok, Enum.count(rows, &(&1["tool"] == tool))}
+    end
+  end
+
+  # The artefact's record, or a fresh one when none exists. A failed
+  # read is an error: a fresh record would overwrite the history.
+  defp efficacy_for(job) do
+    case LStore.fetch_efficacy(job["kind"], job["name"], job["version"]) do
+      {:ok, rec} -> {:ok, rec}
+      :none -> {:ok, Efficacy.new(job["kind"], job["name"], job["version"])}
+      {:error, _} = error -> error
     end
   end
 
@@ -1171,47 +1266,52 @@ defmodule CosmoHost.Forge do
   # fresh version at the uniform prior, or — for an update job —
   # inheriting its parent version's posterior at capped strength
   # (§2.2), exactly as the outcome path's fetch-or-create does.
-  defp birth_efficacy(job) do
+  defp birth_record(job) do
     kind = job["kind"]
     id = job["name"]
     version = job["version"]
-    now = CosmoHost.Continuum.iso_now()
 
-    record =
-      case LStore.fetch_efficacy(kind, id, version) do
-        {:ok, rec} ->
-          rec
+    case LStore.fetch_efficacy(kind, id, version) do
+      {:ok, rec} ->
+        {:ok, rec}
 
-        _ ->
-          case parent_version_record(kind, id, version) do
-            {:ok, parent} -> Efficacy.inherit(parent, version, now)
-            :none -> Efficacy.new(kind, id, version, now)
-          end
-      end
+      :none ->
+        now = CosmoHost.Continuum.iso_now()
 
-    LStore.upsert_efficacy(record)
-  end
-
-  defp parent_version_record(kind, id, version) do
-    case LStore.list_efficacy() do
-      {:ok, records} ->
-        records
-        |> Enum.filter(
-          &(&1["artefact_kind"] == kind and &1["artefact_id"] == id and &1["version"] != version)
-        )
-        |> Enum.sort_by(& &1["n"], :desc)
-        |> case do
-          [parent | _] -> {:ok, parent}
-          [] -> :none
+        case parent_version_record(kind, id, version) do
+          {:ok, parent} -> {:ok, Efficacy.inherit(parent, version, now)}
+          :none -> {:ok, Efficacy.new(kind, id, version, now)}
+          {:error, _} = error -> error
         end
 
-      _ ->
-        :none
+      {:error, _} = error ->
+        error
     end
   end
 
+  defp parent_version_record(kind, id, version) do
+    with {:ok, records} <- LStore.list_efficacy() do
+      records
+      |> Enum.filter(
+        &(&1["artefact_kind"] == kind and &1["artefact_id"] == id and &1["version"] != version)
+      )
+      |> Enum.sort_by(& &1["n"], :desc)
+      |> case do
+        [parent | _] -> {:ok, parent}
+        [] -> :none
+      end
+    end
+  end
+
+  # Serialises the acts that write, judge or copy one candidate, so no
+  # write lands between a hash check and the use of the bytes.
+  defp locked(graph_id, fun), do: :global.trans({{__MODULE__, graph_id}, self()}, fun, [node()])
+
   defp git(dir, args) do
-    case CosmoHost.Connections.Exec.cmd("git", ["-C", dir | args], 60) do
+    # The staging repo's config is never allowed to name a program.
+    argv = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-C", dir | args]
+
+    case CosmoHost.Connections.Exec.cmd("git", argv, 60, env: [{"GIT_CONFIG_NOSYSTEM", "1"}]) do
       {:ok, out} -> {:ok, out}
       {:error, e} -> {:error, "git #{hd(args)} failed (exit #{e.exit}): #{e.output}"}
     end

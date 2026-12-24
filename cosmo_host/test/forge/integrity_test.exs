@@ -1,0 +1,214 @@
+defmodule CosmoHost.Forge.IntegrityTest do
+  @moduledoc """
+  What a forge job registers, promotes and loads is what its verify stage
+  passed, and a failed ledger read never reads as "nothing there".
+  """
+  use ExUnit.Case, async: false
+
+  alias CosmoHost.Continuum.{Ledger, Machine}
+  alias CosmoHost.Forge
+  alias CosmoHost.Forge.{Registry, Verifier}
+
+  @moduletag :tmp_dir
+
+  @name "integrity_probe"
+  @graph "lc-forge-tool-" <> @name
+  @file_name @name <> ".ex"
+
+  defmodule Databend do
+    @behaviour Plug
+
+    @impl true
+    def init(answer), do: answer
+
+    @impl true
+    def call(conn, answer) do
+      {:ok, body, conn} = Plug.Conn.read_body(conn)
+
+      reply =
+        case answer.(Jason.decode!(body)["sql"]) do
+          {:error, message} -> %{"state" => "Failed", "error" => %{"message" => message}}
+          rows -> %{"state" => "Succeeded", "data" => rows}
+        end
+
+      conn
+      |> Plug.Conn.put_resp_content_type("application/json")
+      |> Plug.Conn.send_resp(200, Jason.encode!(reply))
+    end
+  end
+
+  setup %{tmp_dir: tmp} do
+    previous = Application.fetch_env(:cosmo_host, Forge)
+    Application.put_env(:cosmo_host, Forge, root: tmp)
+    on_exit(fn -> restore(Forge, previous) end)
+    File.mkdir_p!(Forge.staging_dir(@graph))
+    stage("verified")
+    %{verified: Verifier.candidate_ref(Forge.staging_dir(@graph))}
+  end
+
+  defp restore(key, {:ok, old}), do: Application.put_env(:cosmo_host, key, old)
+  defp restore(key, :error), do: Application.delete_env(:cosmo_host, key)
+
+  defp stage(marker), do: File.write!(staged(), module_source(marker))
+
+  defp staged, do: Path.join(Forge.staging_dir(@graph), @file_name)
+
+  defp module_source(marker) do
+    """
+    defmodule CosmoHost.ForgedIntegrityProbe do
+      def __forge__, do: %{"name" => "#{@name}"}
+      def run(_), do: {:ok, %{"marker" => "#{marker}"}}
+    end
+    """
+  end
+
+  # A ledger holding one forge job: its stage states, its passing verify
+  # receipt and (optionally) its registry row. `fail` names a statement
+  # fragment whose reads error.
+  defp ledger(tmp, verified, states, opts \\ []) do
+    job = %{
+      "kind" => "tool",
+      "name" => @name,
+      "version" => "0.1.0",
+      "verification_plan" => []
+    }
+
+    receipts = [
+      receipt("fver-1", "learning.forge.verify", "pass", %{"candidate_ref" => verified}),
+      receipt("fspec-1", "learning.forge.spec", "recorded", job)
+    ]
+
+    registry =
+      [
+        "tool",
+        @name,
+        "0.1.0",
+        Keyword.get(opts, :registry, "shadow"),
+        @graph,
+        "read",
+        "R0",
+        Keyword.get(opts, :sha, verified),
+        "",
+        "2026-01-01T00:00:00Z",
+        "2026-01-01T00:00:00Z"
+      ]
+
+    fail = opts[:fail]
+
+    answer = fn sql ->
+      cond do
+        fail && String.contains?(sql, fail) ->
+          {:error, "ledger read failed"}
+
+        String.contains?(sql, "WHERE correlation_id = '#{@graph}'") ->
+          receipts
+
+        String.contains?(sql, "FROM continuum_snapshots") ->
+          snapshot_rows(sql, states)
+
+        String.contains?(sql, "FROM continuum_forge_registry") ->
+          [registry]
+
+        true ->
+          []
+      end
+    end
+
+    server =
+      start_supervised!(
+        {Bandit, plug: {Databend, answer}, port: 0, ip: :loopback, startup_log: false}
+      )
+
+    {:ok, {_ip, port}} = ThousandIsland.listener_info(server)
+    password = Path.join(tmp, "password")
+    File.write!(password, "not-a-real-password\n")
+    previous = Application.fetch_env(:cosmo_host, Ledger)
+
+    Application.put_env(:cosmo_host, Ledger,
+      enabled: true,
+      url: "http://127.0.0.1:#{port}",
+      password_path: password
+    )
+
+    on_exit(fn -> restore(Ledger, previous) end)
+  end
+
+  defp receipt(id, tool, outcome, detail),
+    do: [id, "ts", @graph, "omega-host", tool, outcome, Jason.encode!(detail)]
+
+  defp snapshot_rows(sql, states) do
+    Enum.find_value(states, [], fn {stage, state} ->
+      node = Forge.stage_node(@graph, stage)
+
+      if String.contains?(sql, "'#{node}'") do
+        machine = node |> Machine.new("stage", "test") |> Map.put("state", state)
+        [[state, Jason.encode!(Machine.persisted_snapshot(machine))]]
+      end
+    end)
+  end
+
+  @verified_states %{"propose" => "landed", "write" => "landed", "verify" => "landed"}
+  @writing_states %{"propose" => "landed", "write" => "active", "verify" => "proposed"}
+
+  test "staged bytes cannot be rewritten once verify has landed", ctx do
+    ledger(ctx.tmp_dir, ctx.verified, @verified_states)
+
+    assert {:error, {:stage_order, "write", _}} =
+             Forge.write(@graph, %{@file_name => module_source("swapped")})
+
+    assert File.read!(staged()) == module_source("verified")
+  end
+
+  test "a candidate cannot plant files under a dot directory", ctx do
+    ledger(ctx.tmp_dir, ctx.verified, @writing_states)
+
+    files = %{
+      @file_name => module_source("verified"),
+      ".git/config" => "[core]\n\tfsmonitor = /bin/false\n"
+    }
+
+    assert {:error, "candidate paths" <> _} = Forge.write(@graph, files)
+    refute File.exists?(Path.join(Forge.staging_dir(@graph), ".git/config"))
+  end
+
+  test "register refuses bytes that differ from the verified candidate", ctx do
+    ledger(ctx.tmp_dir, ctx.verified, Map.put(@verified_states, "register", "proposed"))
+    stage("swapped")
+
+    assert {:error, "the staged candidate" <> _} = Forge.register(@graph)
+    assert {:error, "the staged candidate" <> _} = Forge.register_answer(@graph, "approve")
+  end
+
+  test "promotion refuses bytes that differ from the registered hash", ctx do
+    ledger(ctx.tmp_dir, ctx.verified, @verified_states)
+    stage("swapped")
+
+    assert {:error, "the staged candidate" <> _} = Forge.promote_answer(@graph, "approve")
+    refute File.exists?(Path.join(Forge.promoted_root(), @name))
+  end
+
+  test "a promoted tool is loaded only while its files match the registry", ctx do
+    dir = Path.join(Forge.promoted_root(), @name)
+    File.mkdir_p!(dir)
+    File.cp!(staged(), Path.join(dir, @file_name))
+    ledger(ctx.tmp_dir, ctx.verified, %{}, registry: "promoted")
+
+    assert {:ok, %{"marker" => "verified"}} = Registry.invoke(@name, %{})
+
+    File.write!(Path.join(dir, @file_name), module_source("swapped"))
+    assert {:error, message} = Registry.invoke(@name, %{})
+    assert message =~ "content_sha256"
+  end
+
+  test "an unreadable verify history does not reset the attempt cap", ctx do
+    ledger(ctx.tmp_dir, ctx.verified, @writing_states, fail: "LIMIT 500")
+
+    assert {:error, "ledger read failed"} = Forge.verify(@graph)
+  end
+
+  test "an unreadable efficacy record stops registration before the gate", ctx do
+    ledger(ctx.tmp_dir, ctx.verified, @verified_states, fail: "FROM continuum_efficacy")
+
+    assert {:error, "ledger read failed"} = Forge.register_answer(@graph, "approve")
+  end
+end
