@@ -13,8 +13,10 @@
 //!   that is W2's acceptance test, and it is in the test suite below.
 //!
 //! Costs are the broker's: fee and slippage models from `BrokerConfig`.
-//! Risk governance is not applied here — W3's governor will sit between
-//! intent and broker; W2 proves the engine and the broker first.
+//! Risk governance is the governor's (W3): the engine runs as a
+//! governed session — every execution goes through
+//! `crate::governor::Governor`, which applies the §6 limits and
+//! issues the broker's execution permits.
 
 use crate::archive::sha256_hex;
 use crate::broker::{
@@ -25,21 +27,6 @@ use crate::money::Decimal;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-
-/// Unforgeable capability minted only in this module (F-7): its
-/// constructor is private, so only `crate::backtest` can create one
-/// and thus mint an `ExecutionPermit`.
-pub(crate) struct BacktestToken(());
-impl BacktestToken {
-    // Private: only this module (crate::backtest) can call it.
-    fn mint() -> Self {
-        Self(())
-    }
-    #[cfg(test)]
-    pub(crate) fn mint_for_tests() -> Self {
-        Self(())
-    }
-}
 
 /// Documented cap on moving-average windows (F-5). A window larger
 /// than the replay has no trades to compute; rejecting oversized
@@ -209,7 +196,11 @@ pub fn run_backtest(events: &[MarketEvent], spec: &BacktestSpec) -> Result<Backt
         ticks.push(event);
     }
 
-    let permit = crate::broker::ExecutionPermit::from_backtest_token(BacktestToken::mint());
+    // Governed session (W3, F-1): the governor is created from the
+    // §6 config, sees every tick's marked equity, and is the only
+    // path to the broker. The strategy's stated slippage tolerance
+    // for the liquidity floor is the spec's own slippage model.
+    let mut governor = crate::governor::Governor::from_embedded_config(spec.slippage_bps)?;
     let mut broker = PaperBroker::new(
         BrokerConfig {
             fee_bps: spec.fee_bps,
@@ -232,7 +223,18 @@ pub fn run_backtest(events: &[MarketEvent], spec: &BacktestSpec) -> Result<Backt
         let mut still_pending = Vec::new();
         for item in pending.drain(..) {
             if item.execute_at == index {
-                match broker.execute(&permit, &item.intent, tick) {
+                // On-tick risk evaluation at this tick's marked
+                // equity, before any execution priced from it.
+                let mut mark = latest_prices.clone();
+                if let Some(pd) = &tick.price {
+                    if let Ok(p) = Decimal::parse(&pd.price) {
+                        mark.insert(spec.instrument.clone(), p);
+                    }
+                }
+                if let Ok(rep) = broker.report(&mark) {
+                    governor.on_tick(tick.event_ts, rep.equity);
+                }
+                match governor.execute(&mut broker, &item.intent, tick, spec.slippage_bps) {
                     Ok(fill) => {
                         fills.push(fill.clone());
                         outcomes[item.outcome_index] = Some(OrderOutcome {

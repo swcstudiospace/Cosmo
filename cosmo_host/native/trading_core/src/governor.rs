@@ -1,0 +1,950 @@
+//! The risk governor (W3): the §6 standing limits as a pre-trade and
+//! on-tick risk layer over the paper broker.
+//!
+//! Paper only. The governor loads its limits from the machine-readable
+//! config (`cosmo_host/priv/trading/risk_limits.json`, embedded below —
+//! the charter spec governs if the two ever disagree) and enforces, in
+//! Decimal arithmetic only (no floats anywhere in a money/limit path):
+//!
+//! - the fixed paper book and the 2%-of-book per-position cap;
+//! - the daily-loss halt (−2% on the day ⇒ all strategies halt until
+//!   the next-day reset, the day boundary taken from event timestamps);
+//! - the max-drawdown halt (−10% from peak ⇒ component halts,
+//!   **latched**: resume only via [`Governor::owner_reset_drawdown`],
+//!   an explicit owner-decision API — never automatic, never next-day);
+//! - the liquidity floor (no fill where the modelled slippage exceeds
+//!   the strategy's stated tolerance);
+//! - the stale-data halt (a required feed older than its freshness
+//!   bound halts the affected instruments automatically);
+//! - the source-disagreement halt (reference sources disagreeing
+//!   beyond tolerance halt the instrument, and the disagreement is
+//!   recorded as a structured lesson candidate per the config's
+//!   `on_halt` rule);
+//! - the kill switches: global, per-strategy, and stale-data.
+//!
+//! **Halt reporting law:** every halt appends a structured
+//! [`HaltReceipt`] to the governor's receipts log, readable via
+//! [`Governor::receipts`]. A halt is a report, never a silent stop.
+//!
+//! **Permit issuance (F-1 full disposition):** the governor is the
+//! only minter of the broker's `ExecutionPermit`. Its capability token
+//! ([`GovernorToken`]) has a private constructor, so only this module
+//! can mint one, and a permit is only handed out by
+//! [`Governor::pre_trade`] after every applicable check has passed.
+//! The backtest engine runs as a governed session through this module,
+//! so there is no execution path that bypasses the governor.
+
+use crate::broker::{ExecutionPermit, Fill, OrderIntent, OrderRejection, PaperBroker, Side};
+use crate::event::{EventKind, MarketEvent};
+use crate::money::Decimal;
+use crate::quality;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// The machine-readable §6 limits, embedded from the config file that
+/// is this module's source of truth.
+pub const RISK_LIMITS_JSON: &str = include_str!("../../../priv/trading/risk_limits.json");
+
+/// Unforgeable capability minted only in this module: its constructor
+/// is private, so only `crate::governor` can create one and thus mint
+/// an `ExecutionPermit` (the F-1 seam, moved here from the backtest
+/// engine by W3).
+pub struct GovernorToken(());
+
+impl GovernorToken {
+    // Private: only this module (crate::governor) can call it.
+    fn mint() -> Self {
+        Self(())
+    }
+    #[cfg(test)]
+    pub(crate) fn mint_for_tests() -> Self {
+        Self(())
+    }
+}
+
+/// The §6 limits, parsed from `risk_limits.json`. Percentages are kept
+/// as signed basis-point-free integers exactly as the config states
+/// them (percent of book / percent from peak); all comparisons convert
+/// through `Decimal::mul_bps`, never floats.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RiskLimits {
+    /// Fixed paper book, paper USD.
+    pub paper_book: Decimal,
+    /// Max position, percent of the paper book (config: 2).
+    pub max_position_pct_of_book: u32,
+    /// Daily-loss halt threshold, percent of book (config: −2; stored
+    /// as the positive magnitude 2).
+    pub daily_loss_threshold_pct: u32,
+    /// Max-drawdown halt threshold, percent from peak (config: −10;
+    /// stored as the positive magnitude 10).
+    pub max_drawdown_threshold_pct: u32,
+    /// Cross-source disagreement tolerance, basis points (the W1
+    /// quality gate's default; the config fixes the rule, the gate
+    /// fixes this default).
+    pub disagreement_tolerance_bps: u32,
+    /// Window, seconds, within which two ticks count as simultaneous
+    /// for the disagreement check.
+    pub disagreement_window_secs: i64,
+}
+
+impl RiskLimits {
+    /// Parse the config JSON. Numbers are read as integers via
+    /// `serde_json`'s integer accessors — no float ever enters a
+    /// limit path.
+    pub fn from_json(text: &str) -> Result<Self, String> {
+        let value: serde_json::Value =
+            serde_json::from_str(text).map_err(|e| format!("risk_limits.json parse: {e}"))?;
+        let get_u32 = |path: &[&str]| -> Result<u32, String> {
+            let mut cur = &value;
+            for key in path {
+                cur = cur
+                    .get(key)
+                    .ok_or_else(|| format!("risk_limits.json missing {}", path.join(".")))?;
+            }
+            let n = cur
+                .as_i64()
+                .ok_or_else(|| format!("risk_limits.json {} is not an integer", path.join(".")))?;
+            u32::try_from(n.unsigned_abs())
+                .map_err(|_| format!("risk_limits.json {} out of range", path.join(".")))
+        };
+        let book = value
+            .get("paper_book")
+            .and_then(|b| b.get("amount"))
+            .and_then(|a| a.as_i64())
+            .ok_or_else(|| "risk_limits.json missing paper_book.amount".to_string())?;
+        Ok(RiskLimits {
+            paper_book: Decimal::from_i64(book),
+            max_position_pct_of_book: get_u32(&["max_position_pct_of_book"])?,
+            daily_loss_threshold_pct: get_u32(&["daily_loss_halt", "threshold_pct_of_book"])?,
+            max_drawdown_threshold_pct: get_u32(&["max_drawdown_halt", "threshold_pct_from_peak"])?,
+            disagreement_tolerance_bps: quality::DEFAULT_PRICE_TOLERANCE_BPS,
+            disagreement_window_secs: quality::DEFAULT_PRICE_WINDOW_SECS,
+        })
+    }
+
+    /// The limits from the embedded config file.
+    pub fn embedded() -> Result<Self, String> {
+        Self::from_json(RISK_LIMITS_JSON)
+    }
+
+    /// The per-position cap in paper USD: book × pct%.
+    pub fn position_cap(&self) -> Result<Decimal, String> {
+        self.paper_book.mul_bps(self.max_position_pct_of_book * 100)
+    }
+
+    /// The daily-loss threshold in paper USD: book × pct%.
+    pub fn daily_loss_threshold(&self) -> Result<Decimal, String> {
+        self.paper_book.mul_bps(self.daily_loss_threshold_pct * 100)
+    }
+}
+
+/// Which §6 limit fired.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HaltKind {
+    DailyLoss,
+    MaxDrawdown,
+    StaleData,
+    SourceDisagreement,
+    KillSwitchGlobal,
+    KillSwitchStrategy,
+    KillSwitchStaleData,
+}
+
+/// A source disagreement, recorded as a lesson candidate per the
+/// config's `on_halt: record_disagreement_as_lesson_candidate` rule.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LessonCandidate {
+    pub instrument: String,
+    pub detail: String,
+    pub event_ids: Vec<String>,
+    pub recorded_ts: i64,
+}
+
+/// One halt, receipted. `triggering_values` carries the exact Decimal /
+/// integer values that tripped the limit, as strings, so a receipt is
+/// auditable without re-running anything.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HaltReceipt {
+    pub seq: u64,
+    pub kind: HaltKind,
+    /// Instrument scope, when the halt is instrument-scoped.
+    pub instrument: Option<String>,
+    /// Strategy scope, when the halt is strategy-scoped.
+    pub strategy_id: Option<String>,
+    pub detail: String,
+    pub triggering_values: BTreeMap<String, String>,
+    /// Event-timestamp of the tick/check that fired the halt.
+    pub timestamp: i64,
+    /// Set only for source-disagreement halts.
+    pub lesson_candidate: Option<LessonCandidate>,
+}
+
+fn day_of(ts: i64) -> i64 {
+    ts.div_euclid(86_400)
+}
+
+/// The governor. Owns the halt state and the receipts log; the broker
+/// stays arithmetic-only behind it.
+#[derive(Debug, Clone)]
+pub struct Governor {
+    limits: RiskLimits,
+    /// The broker's modelled slippage, basis points (the liquidity
+    /// floor compares this against each strategy's stated tolerance).
+    modelled_slippage_bps: u32,
+    // Equity tracking (daily-loss + drawdown).
+    current_day: Option<i64>,
+    day_start_equity: Option<Decimal>,
+    peak_equity: Option<Decimal>,
+    last_equity: Option<Decimal>,
+    daily_halted: bool,
+    drawdown_latched: bool,
+    // Kill switches.
+    global_kill: bool,
+    strategy_kills: BTreeSet<String>,
+    stale_data_kill: bool,
+    // Instrument halts (stale data / disagreement).
+    halted_instruments: BTreeSet<String>,
+    // Receipts log.
+    receipts: Vec<HaltReceipt>,
+    next_receipt_seq: u64,
+}
+
+impl Governor {
+    pub fn new(limits: RiskLimits, modelled_slippage_bps: u32) -> Self {
+        Governor {
+            limits,
+            modelled_slippage_bps,
+            current_day: None,
+            day_start_equity: None,
+            peak_equity: None,
+            last_equity: None,
+            daily_halted: false,
+            drawdown_latched: false,
+            global_kill: false,
+            strategy_kills: BTreeSet::new(),
+            stale_data_kill: false,
+            halted_instruments: BTreeSet::new(),
+            receipts: Vec::new(),
+            next_receipt_seq: 1,
+        }
+    }
+
+    /// A governor over the embedded §6 config.
+    pub fn from_embedded_config(modelled_slippage_bps: u32) -> Result<Self, String> {
+        Ok(Self::new(RiskLimits::embedded()?, modelled_slippage_bps))
+    }
+
+    pub fn limits(&self) -> &RiskLimits {
+        &self.limits
+    }
+
+    /// The receipts log: every halt this governor has fired, in order.
+    pub fn receipts(&self) -> &[HaltReceipt] {
+        &self.receipts
+    }
+
+    pub fn is_daily_halted(&self) -> bool {
+        self.daily_halted
+    }
+
+    pub fn is_drawdown_latched(&self) -> bool {
+        self.drawdown_latched
+    }
+
+    pub fn is_instrument_halted(&self, instrument: &str) -> bool {
+        self.halted_instruments.contains(instrument)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn record(
+        &mut self,
+        kind: HaltKind,
+        instrument: Option<String>,
+        strategy_id: Option<String>,
+        detail: String,
+        triggering_values: BTreeMap<String, String>,
+        timestamp: i64,
+        lesson_candidate: Option<LessonCandidate>,
+    ) -> HaltReceipt {
+        let receipt = HaltReceipt {
+            seq: self.next_receipt_seq,
+            kind,
+            instrument,
+            strategy_id,
+            detail,
+            triggering_values,
+            timestamp,
+            lesson_candidate,
+        };
+        self.next_receipt_seq += 1;
+        self.receipts.push(receipt.clone());
+        receipt
+    }
+
+    /// On-tick equity evaluation: day rollover (the daily-loss reset
+    /// path), then the daily-loss and drawdown checks against `equity`
+    /// marked at this tick. Returns the receipts fired by this tick
+    /// (empty when nothing tripped). A latched drawdown is **never**
+    /// cleared here — not by a new day, not by recovery.
+    pub fn on_tick(&mut self, ts: i64, equity: Decimal) -> Vec<HaltReceipt> {
+        let mut fired = Vec::new();
+        let today = day_of(ts);
+        match self.current_day {
+            None => {
+                self.current_day = Some(today);
+                self.day_start_equity = Some(equity);
+                self.peak_equity = Some(equity);
+            }
+            Some(day) if today > day => {
+                // Next-day reset: the daily-loss halt clears and the
+                // day re-bases. The drawdown latch does not clear.
+                self.current_day = Some(today);
+                self.day_start_equity = Some(equity);
+                self.daily_halted = false;
+            }
+            _ => {}
+        }
+        if let Some(peak) = self.peak_equity {
+            if equity > peak {
+                self.peak_equity = Some(equity);
+            }
+        }
+        self.last_equity = Some(equity);
+
+        // Daily-loss halt: book down threshold% from the day's start.
+        if !self.daily_halted {
+            if let (Some(start), Ok(threshold)) =
+                (self.day_start_equity, self.limits.daily_loss_threshold())
+            {
+                if let Ok(loss) = start.checked_sub(equity) {
+                    if loss.is_positive() && loss >= threshold {
+                        self.daily_halted = true;
+                        let mut values = BTreeMap::new();
+                        values.insert("day_start_equity".to_string(), start.to_string());
+                        values.insert("equity".to_string(), equity.to_string());
+                        values.insert("loss".to_string(), loss.to_string());
+                        values.insert("threshold".to_string(), threshold.to_string());
+                        fired.push(self.record(
+                            HaltKind::DailyLoss,
+                            None,
+                            None,
+                            format!(
+                                "daily loss {loss} reached the {} threshold (day start {start}, equity {equity}); all strategies halted until next-day reset",
+                                self.limits.daily_loss_threshold()
+                                    .map(|d| d.to_string())
+                                    .unwrap_or_default()
+                            ),
+                            values,
+                            ts,
+                            None,
+                        ));
+                    }
+                }
+            }
+        }
+
+        // Max-drawdown halt: down threshold% from peak. Latches.
+        if !self.drawdown_latched {
+            if let Some(peak) = self.peak_equity {
+                if let Ok(threshold) = peak.mul_bps(self.limits.max_drawdown_threshold_pct * 100) {
+                    if let Ok(drawdown) = peak.checked_sub(equity) {
+                        if drawdown.is_positive() && drawdown >= threshold {
+                            self.drawdown_latched = true;
+                            let mut values = BTreeMap::new();
+                            values.insert("peak_equity".to_string(), peak.to_string());
+                            values.insert("equity".to_string(), equity.to_string());
+                            values.insert("drawdown".to_string(), drawdown.to_string());
+                            values.insert("threshold".to_string(), threshold.to_string());
+                            fired.push(self.record(
+                                HaltKind::MaxDrawdown,
+                                None,
+                                None,
+                                format!(
+                                    "drawdown {drawdown} from peak {peak} reached the threshold; component halted, latched pending an explicit owner reset"
+                                ),
+                                values,
+                                ts,
+                                None,
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        fired
+    }
+
+    /// The explicit owner reset for the latched drawdown halt — the
+    /// ONLY path that resumes a drawdown-halted component. Re-bases
+    /// the peak and the day at the current equity so trading resumes
+    /// from here, and receipts the reset itself.
+    pub fn owner_reset_drawdown(&mut self, ts: i64) -> Option<HaltReceipt> {
+        if !self.drawdown_latched {
+            return None;
+        }
+        self.drawdown_latched = false;
+        if let Some(equity) = self.last_equity {
+            self.peak_equity = Some(equity);
+            self.day_start_equity = Some(equity);
+            self.current_day = Some(day_of(ts));
+            self.daily_halted = false;
+        }
+        let mut values = BTreeMap::new();
+        if let Some(equity) = self.last_equity {
+            values.insert("equity_at_reset".to_string(), equity.to_string());
+        }
+        Some(self.record(
+            HaltKind::MaxDrawdown,
+            None,
+            None,
+            "owner reset: latched max-drawdown halt cleared by explicit owner decision; peak and day re-based at current equity".to_string(),
+            values,
+            ts,
+            None,
+        ))
+    }
+
+    /// Stale-data halt: any price tick in `events` older than its
+    /// feed's freshness bound at `now_ts` halts its instrument.
+    /// Returns the receipts fired (one per newly halted instrument).
+    pub fn check_stale(&mut self, events: &[MarketEvent], now_ts: i64) -> Vec<HaltReceipt> {
+        let mut fired = Vec::new();
+        for flag in quality::check_staleness(events, now_ts) {
+            // The flag names one event; find its instrument.
+            let instrument = events
+                .iter()
+                .find(|e| e.event_id == flag.event_ids[0])
+                .map(|e| e.instrument.clone());
+            if let Some(instrument) = instrument {
+                if self.halted_instruments.insert(instrument.clone()) {
+                    let mut values = BTreeMap::new();
+                    values.insert("now_ts".to_string(), now_ts.to_string());
+                    values.insert("flag_detail".to_string(), flag.detail.clone());
+                    fired.push(self.record(
+                        HaltKind::StaleData,
+                        Some(instrument),
+                        None,
+                        format!("stale-data halt: {}", flag.detail),
+                        values,
+                        now_ts,
+                        None,
+                    ));
+                }
+            }
+        }
+        fired
+    }
+
+    /// Source-disagreement halt: reference ticks for an instrument
+    /// disagreeing beyond tolerance halt the instrument, and each
+    /// newly halted instrument's disagreement is recorded as a lesson
+    /// candidate. Returns the receipts fired.
+    pub fn check_disagreement(&mut self, events: &[MarketEvent]) -> Vec<HaltReceipt> {
+        let mut fired = Vec::new();
+        let flags = quality::check_price_disagreement(
+            events,
+            self.limits.disagreement_tolerance_bps,
+            self.limits.disagreement_window_secs,
+        );
+        for flag in flags {
+            let instrument = events
+                .iter()
+                .find(|e| e.event_id == flag.event_ids[0])
+                .map(|e| e.instrument.clone());
+            if let Some(instrument) = instrument {
+                if self.halted_instruments.insert(instrument.clone()) {
+                    let ts = events
+                        .iter()
+                        .find(|e| e.event_id == flag.event_ids[0])
+                        .map(|e| e.event_ts)
+                        .unwrap_or(0);
+                    let lesson = LessonCandidate {
+                        instrument: instrument.clone(),
+                        detail: flag.detail.clone(),
+                        event_ids: flag.event_ids.clone(),
+                        recorded_ts: ts,
+                    };
+                    let mut values = BTreeMap::new();
+                    values.insert(
+                        "tolerance_bps".to_string(),
+                        self.limits.disagreement_tolerance_bps.to_string(),
+                    );
+                    values.insert("flag_detail".to_string(), flag.detail.clone());
+                    fired.push(self.record(
+                        HaltKind::SourceDisagreement,
+                        Some(instrument),
+                        None,
+                        format!(
+                            "source-disagreement halt: {}; disagreement recorded as a lesson candidate",
+                            flag.detail
+                        ),
+                        values,
+                        ts,
+                        Some(lesson),
+                    ));
+                }
+            }
+        }
+        fired
+    }
+
+    /// Clear an instrument halt (e.g. a fresh feed arrived and the
+    /// operator re-admits the instrument). Halts receipted stay in
+    /// the log; clearing is an admission decision, not an erasure.
+    pub fn clear_instrument_halt(&mut self, instrument: &str) {
+        self.halted_instruments.remove(instrument);
+    }
+
+    /// Trip the global kill switch. Receipts the trip.
+    pub fn trip_global_kill(&mut self, ts: i64) -> HaltReceipt {
+        self.global_kill = true;
+        self.record(
+            HaltKind::KillSwitchGlobal,
+            None,
+            None,
+            "global kill switch tripped; all strategies halted".to_string(),
+            BTreeMap::new(),
+            ts,
+            None,
+        )
+    }
+
+    /// Trip one strategy's kill switch. Receipts the trip.
+    pub fn trip_strategy_kill(&mut self, strategy_id: &str, ts: i64) -> HaltReceipt {
+        self.strategy_kills.insert(strategy_id.to_string());
+        self.record(
+            HaltKind::KillSwitchStrategy,
+            None,
+            Some(strategy_id.to_string()),
+            format!("per-strategy kill switch tripped for {strategy_id}"),
+            BTreeMap::new(),
+            ts,
+            None,
+        )
+    }
+
+    /// Trip the stale-data kill switch. Receipts the trip.
+    pub fn trip_stale_data_kill(&mut self, ts: i64) -> HaltReceipt {
+        self.stale_data_kill = true;
+        self.record(
+            HaltKind::KillSwitchStaleData,
+            None,
+            None,
+            "stale-data kill switch tripped; all strategies halted".to_string(),
+            BTreeMap::new(),
+            ts,
+            None,
+        )
+    }
+
+    /// Reset all kill switches (an operator action; the trips stay in
+    /// the receipts log).
+    pub fn reset_kill_switches(&mut self) {
+        self.global_kill = false;
+        self.strategy_kills.clear();
+        self.stale_data_kill = false;
+    }
+
+    /// Pre-trade gate: every applicable §6 check, in halt-first order.
+    /// On success, mints the broker's `ExecutionPermit` — the only
+    /// way a permit now comes to exist outside this module's tests.
+    ///
+    /// `current_position` is the broker's held quantity for the
+    /// intent's instrument; `slippage_tolerance_bps` is the strategy's
+    /// stated tolerance for the liquidity floor.
+    pub fn pre_trade(
+        &self,
+        intent: &OrderIntent,
+        execution: &MarketEvent,
+        current_position: Decimal,
+        slippage_tolerance_bps: u32,
+    ) -> Result<ExecutionPermit, OrderRejection> {
+        let reject = |code: &str, message: String| OrderRejection {
+            code: code.to_string(),
+            message,
+        };
+        if self.global_kill {
+            return Err(reject(
+                "governor_kill_switch_global",
+                "global kill switch is tripped; all trading halted".to_string(),
+            ));
+        }
+        if self.stale_data_kill {
+            return Err(reject(
+                "governor_kill_switch_stale_data",
+                "stale-data kill switch is tripped; all trading halted".to_string(),
+            ));
+        }
+        if self.strategy_kills.contains(&intent.strategy_id) {
+            return Err(reject(
+                "governor_kill_switch_strategy",
+                format!("kill switch is tripped for strategy {}", intent.strategy_id),
+            ));
+        }
+        if self.drawdown_latched {
+            return Err(reject(
+                "governor_drawdown_halt",
+                "max-drawdown halt is latched; resume requires an explicit owner reset".to_string(),
+            ));
+        }
+        if self.daily_halted {
+            return Err(reject(
+                "governor_daily_loss_halt",
+                "daily-loss halt is active; strategies resume at the next-day reset".to_string(),
+            ));
+        }
+        if self.halted_instruments.contains(&intent.instrument) {
+            return Err(reject(
+                "governor_instrument_halt",
+                format!(
+                    "instrument {} is halted (stale data or source disagreement)",
+                    intent.instrument
+                ),
+            ));
+        }
+        // Liquidity floor: no fill where the modelled slippage
+        // exceeds the strategy's stated tolerance.
+        if self.modelled_slippage_bps > slippage_tolerance_bps {
+            return Err(reject(
+                "governor_slippage_floor",
+                format!(
+                    "modelled slippage {}bps exceeds strategy {} tolerance {}bps; liquidity floor forbids the fill",
+                    self.modelled_slippage_bps, intent.strategy_id, slippage_tolerance_bps
+                ),
+            ));
+        }
+        // Position cap (buys only grow a position; a sell can only
+        // shrink it toward the cap).
+        if intent.side == Side::Buy {
+            if execution.kind != EventKind::PriceTick || execution.instrument != intent.instrument {
+                // The broker owns tick-shape validation; the cap
+                // cannot be priced without a tick for the instrument,
+                // so defer to the broker's own rejection by minting
+                // no permit and naming the mismatch here.
+                return Err(reject(
+                    "execution_tick_mismatch",
+                    format!(
+                        "execution event {} is not a price tick for {}",
+                        execution.event_id, intent.instrument
+                    ),
+                ));
+            }
+            let price_data = execution.price.as_ref().ok_or_else(|| {
+                reject(
+                    "execution_tick_mismatch",
+                    "execution tick carries no price payload".to_string(),
+                )
+            })?;
+            let raw_price =
+                Decimal::parse(&price_data.price).map_err(|e| reject("invalid_price", e))?;
+            if raw_price.is_positive() {
+                let projected_qty = current_position
+                    .checked_add(intent.quantity)
+                    .map_err(|e| reject("arithmetic", e))?;
+                let projected_value = raw_price
+                    .checked_mul(projected_qty)
+                    .map_err(|e| reject("arithmetic", e))?;
+                let cap = self
+                    .limits
+                    .position_cap()
+                    .map_err(|e| reject("arithmetic", e))?;
+                if projected_value > cap {
+                    return Err(reject(
+                        "governor_position_cap",
+                        format!(
+                            "projected position value {projected_value} exceeds the {} cap ({}% of the {} paper book)",
+                            cap, self.limits.max_position_pct_of_book, self.limits.paper_book
+                        ),
+                    ));
+                }
+            }
+        }
+        Ok(ExecutionPermit::from_governor_token(GovernorToken::mint()))
+    }
+
+    /// Governed execution: pre-trade gate, then the broker. This is
+    /// the single execution path — the backtest engine and any future
+    /// paper session both go through here.
+    pub fn execute(
+        &self,
+        broker: &mut PaperBroker,
+        intent: &OrderIntent,
+        execution: &MarketEvent,
+        slippage_tolerance_bps: u32,
+    ) -> Result<Fill, OrderRejection> {
+        let permit = self.pre_trade(
+            intent,
+            execution,
+            broker.position_quantity(&intent.instrument),
+            slippage_tolerance_bps,
+        )?;
+        broker.execute(&permit, intent, execution)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::broker::{BrokerConfig, PaperBroker};
+    use crate::event::PriceData;
+
+    const NOW: i64 = 1_700_000_000; // 2023-11-14T22:13:20Z
+    const DAY: i64 = 86_400;
+
+    fn tick(source: &str, instrument: &str, price: &str, ts: i64) -> MarketEvent {
+        MarketEvent::price_tick(
+            source,
+            "ethereum",
+            instrument,
+            ts,
+            10_000,
+            PriceData {
+                price: price.to_string(),
+                quote: "USD".to_string(),
+                expo: None,
+                volume_24h: None,
+            },
+            ts,
+        )
+    }
+
+    fn intent(strategy: &str, side: Side, quantity: &str) -> OrderIntent {
+        OrderIntent {
+            order_id: "order-1".to_string(),
+            strategy_id: strategy.to_string(),
+            instrument: "PLUME".to_string(),
+            side,
+            quantity: Decimal::parse(quantity).unwrap(),
+            signal_event_id: "signal".to_string(),
+            signal_ts: NOW,
+            reason: "test".to_string(),
+        }
+    }
+
+    fn governor(slippage_bps: u32) -> Governor {
+        Governor::from_embedded_config(slippage_bps).unwrap()
+    }
+
+    fn expect_reject(result: Result<ExecutionPermit, OrderRejection>) -> OrderRejection {
+        match result {
+            Ok(_) => panic!("expected a governor rejection, got a permit"),
+            Err(e) => e,
+        }
+    }
+
+    fn dec(text: &str) -> Decimal {
+        Decimal::parse(text).unwrap()
+    }
+
+    #[test]
+    fn limits_come_from_the_config_file() {
+        let limits = RiskLimits::embedded().unwrap();
+        assert_eq!(limits.paper_book.to_string(), "100000");
+        assert_eq!(limits.max_position_pct_of_book, 2);
+        assert_eq!(limits.daily_loss_threshold_pct, 2);
+        assert_eq!(limits.max_drawdown_threshold_pct, 10);
+        assert_eq!(limits.position_cap().unwrap().to_string(), "2000");
+        assert_eq!(limits.daily_loss_threshold().unwrap().to_string(), "2000");
+    }
+
+    #[test]
+    fn fault_stale_feed_halts_and_receipts() {
+        let mut gov = governor(5);
+        // DIA's freshness bound is 900s; this tick is 5,000s old.
+        let stale = tick("dia", "PLUME", "10", NOW - 5_000);
+        let fired = gov.check_stale(&[stale], NOW);
+        assert_eq!(fired.len(), 1);
+        assert_eq!(fired[0].kind, HaltKind::StaleData);
+        assert_eq!(fired[0].instrument.as_deref(), Some("PLUME"));
+        assert_eq!(gov.receipts().len(), 1);
+        assert!(gov.is_instrument_halted("PLUME"));
+        // And the halt actually blocks a trade on that instrument.
+        let exec = tick("dia", "PLUME", "10", NOW + 10);
+        let err =
+            expect_reject(gov.pre_trade(&intent("s1", Side::Buy, "10"), &exec, Decimal::ZERO, 100));
+        assert_eq!(err.code, "governor_instrument_halt");
+    }
+
+    #[test]
+    fn fault_source_disagreement_halts_receipts_and_records_lesson() {
+        let mut gov = governor(5);
+        // CMC 10.00 vs Pyth 11.00 within the window: 10% > 5% tolerance.
+        let events = vec![
+            tick("coinmarketcap", "PLUME", "10", NOW),
+            tick("pyth_hermes", "PLUME", "11", NOW + 5),
+        ];
+        let fired = gov.check_disagreement(&events);
+        assert_eq!(fired.len(), 1);
+        assert_eq!(fired[0].kind, HaltKind::SourceDisagreement);
+        let lesson = fired[0]
+            .lesson_candidate
+            .as_ref()
+            .expect("disagreement must record a lesson candidate");
+        assert_eq!(lesson.instrument, "PLUME");
+        assert_eq!(lesson.event_ids.len(), 2);
+        assert!(gov.is_instrument_halted("PLUME"));
+        assert_eq!(gov.receipts().len(), 1);
+    }
+
+    #[test]
+    fn fault_daily_loss_halts_receipts_and_next_day_resets() {
+        let mut gov = governor(5);
+        assert!(gov.on_tick(NOW, dec("100000")).is_empty());
+        // Down 2,500 on the day: past the 2,000 (2%) threshold.
+        let fired = gov.on_tick(NOW + 60, dec("97500"));
+        assert_eq!(fired.len(), 1);
+        assert_eq!(fired[0].kind, HaltKind::DailyLoss);
+        assert_eq!(
+            fired[0].triggering_values.get("loss").map(String::as_str),
+            Some("2500")
+        );
+        assert!(gov.is_daily_halted());
+        let exec = tick("dia", "PLUME", "10", NOW + 70);
+        let err =
+            expect_reject(gov.pre_trade(&intent("s1", Side::Buy, "10"), &exec, Decimal::ZERO, 100));
+        assert_eq!(err.code, "governor_daily_loss_halt");
+        // Next-day reset (day boundary from event timestamps): the
+        // halt clears and trading resumes.
+        assert!(gov.on_tick(NOW + DAY, dec("97500")).is_empty());
+        assert!(!gov.is_daily_halted());
+        gov.pre_trade(&intent("s1", Side::Buy, "10"), &exec, Decimal::ZERO, 100)
+            .unwrap();
+    }
+
+    #[test]
+    fn fault_drawdown_latches_and_only_owner_reset_resumes() {
+        let mut gov = governor(5);
+        assert!(gov.on_tick(NOW, dec("100000")).is_empty());
+        // Peak re-bases at 100,000; a fall to 89,000 is −11% from peak.
+        let fired = gov.on_tick(NOW + 60, dec("89000"));
+        // The daily-loss halt fires on the same tick (loss 11,000 is
+        // past both thresholds); the drawdown receipt is the second.
+        assert_eq!(fired.len(), 2);
+        assert_eq!(fired[1].kind, HaltKind::MaxDrawdown);
+        assert!(gov.is_drawdown_latched());
+        // Next day does NOT clear the latch.
+        assert!(gov.on_tick(NOW + DAY, dec("89000")).is_empty());
+        assert!(gov.is_drawdown_latched());
+        // Recovery does NOT clear the latch either.
+        assert!(gov.on_tick(NOW + DAY + 60, dec("100000")).is_empty());
+        assert!(gov.is_drawdown_latched());
+        let exec = tick("dia", "PLUME", "10", NOW + DAY + 70);
+        let err =
+            expect_reject(gov.pre_trade(&intent("s1", Side::Buy, "10"), &exec, Decimal::ZERO, 100));
+        assert_eq!(err.code, "governor_drawdown_halt");
+        // The explicit owner reset is the only resume path — and it
+        // receipts itself (3 receipts total: daily-loss + drawdown + reset).
+        let reset = gov.owner_reset_drawdown(NOW + DAY + 80).unwrap();
+        assert_eq!(reset.kind, HaltKind::MaxDrawdown);
+        assert!(!gov.is_drawdown_latched());
+        assert_eq!(gov.receipts().len(), 3);
+        gov.pre_trade(&intent("s1", Side::Buy, "10"), &exec, Decimal::ZERO, 100)
+            .unwrap();
+    }
+
+    #[test]
+    fn fault_position_cap_rejects_oversized_order() {
+        let gov = governor(5);
+        let exec = tick("dia", "PLUME", "10", NOW + 10);
+        // 201 units × 10 = 2,010 > the 2,000 cap (2% of 100,000).
+        let err = expect_reject(gov.pre_trade(
+            &intent("s1", Side::Buy, "201"),
+            &exec,
+            Decimal::ZERO,
+            100,
+        ));
+        assert_eq!(err.code, "governor_position_cap");
+        // Exactly at the cap is admitted; an existing position counts.
+        gov.pre_trade(&intent("s1", Side::Buy, "200"), &exec, Decimal::ZERO, 100)
+            .unwrap();
+        let err =
+            expect_reject(gov.pre_trade(&intent("s1", Side::Buy, "1"), &exec, dec("200"), 100));
+        assert_eq!(err.code, "governor_position_cap");
+        // A sell only shrinks a position: never cap-rejected.
+        gov.pre_trade(&intent("s1", Side::Sell, "201"), &exec, dec("201"), 100)
+            .unwrap();
+    }
+
+    #[test]
+    fn fault_slippage_floor_rejects_when_modelled_exceeds_tolerance() {
+        let gov = governor(50); // modelled slippage 50bps
+        let exec = tick("dia", "PLUME", "10", NOW + 10);
+        let err =
+            expect_reject(gov.pre_trade(&intent("s1", Side::Buy, "10"), &exec, Decimal::ZERO, 10));
+        assert_eq!(err.code, "governor_slippage_floor");
+        // Tolerance at the modelled slippage admits the fill.
+        gov.pre_trade(&intent("s1", Side::Buy, "10"), &exec, Decimal::ZERO, 50)
+            .unwrap();
+    }
+
+    #[test]
+    fn fault_global_kill_switch_halts_all_and_receipts() {
+        let mut gov = governor(5);
+        let receipt = gov.trip_global_kill(NOW);
+        assert_eq!(receipt.kind, HaltKind::KillSwitchGlobal);
+        assert_eq!(gov.receipts().len(), 1);
+        let exec = tick("dia", "PLUME", "10", NOW + 10);
+        let err =
+            expect_reject(gov.pre_trade(&intent("s1", Side::Buy, "10"), &exec, Decimal::ZERO, 100));
+        assert_eq!(err.code, "governor_kill_switch_global");
+        gov.reset_kill_switches();
+        gov.pre_trade(&intent("s1", Side::Buy, "10"), &exec, Decimal::ZERO, 100)
+            .unwrap();
+    }
+
+    #[test]
+    fn fault_per_strategy_kill_switch_halts_only_that_strategy() {
+        let mut gov = governor(5);
+        let receipt = gov.trip_strategy_kill("rogue", NOW);
+        assert_eq!(receipt.kind, HaltKind::KillSwitchStrategy);
+        assert_eq!(receipt.strategy_id.as_deref(), Some("rogue"));
+        let exec = tick("dia", "PLUME", "10", NOW + 10);
+        let err = expect_reject(gov.pre_trade(
+            &intent("rogue", Side::Buy, "10"),
+            &exec,
+            Decimal::ZERO,
+            100,
+        ));
+        assert_eq!(err.code, "governor_kill_switch_strategy");
+        // Another strategy is untouched.
+        gov.pre_trade(
+            &intent("honest", Side::Buy, "10"),
+            &exec,
+            Decimal::ZERO,
+            100,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn fault_stale_data_kill_switch_halts_and_receipts() {
+        let mut gov = governor(5);
+        let receipt = gov.trip_stale_data_kill(NOW);
+        assert_eq!(receipt.kind, HaltKind::KillSwitchStaleData);
+        assert_eq!(gov.receipts().len(), 1);
+        let exec = tick("dia", "PLUME", "10", NOW + 10);
+        let err =
+            expect_reject(gov.pre_trade(&intent("s1", Side::Buy, "10"), &exec, Decimal::ZERO, 100));
+        assert_eq!(err.code, "governor_kill_switch_stale_data");
+    }
+
+    #[test]
+    fn governed_execution_fills_through_the_broker() {
+        let gov = governor(5);
+        let mut broker = PaperBroker::new(
+            BrokerConfig {
+                fee_bps: 10,
+                slippage_bps: 5,
+            },
+            dec("100000"),
+        )
+        .unwrap();
+        let exec = tick("dia", "PLUME", "10", NOW + 10);
+        let mut order = intent("s1", Side::Buy, "100");
+        order.signal_ts = NOW;
+        let fill = gov.execute(&mut broker, &order, &exec, 5).unwrap();
+        assert_eq!(fill.position_after.to_string(), "100");
+        assert_eq!(broker.ledger().trial_balance().unwrap(), Decimal::ZERO);
+    }
+}

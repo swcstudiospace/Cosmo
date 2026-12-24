@@ -8,10 +8,11 @@
 //! balanced transaction to the PnL ledger.
 //!
 //! Risk limits (position caps, loss halts, kill switches) are **not**
-//! enforced here — that is W3's Risk Governor, the only module allowed
-//! to say NO on risk grounds. This broker enforces only arithmetic
-//! reality: you cannot spend cash you do not have or sell units you do
-//! not hold.
+//! enforced here — that is the Risk Governor (`crate::governor`, W3),
+//! the only module allowed to say NO on risk grounds and the only
+//! minter of this broker's `ExecutionPermit`. This broker enforces
+//! only arithmetic reality: you cannot spend cash you do not have or
+//! sell units you do not hold.
 
 use crate::event::{EventKind, MarketEvent};
 use crate::ledger::{Account, Ledger, Posting};
@@ -153,33 +154,34 @@ pub struct PaperBroker {
     next_fill: u64,
 }
 
-/// Capability token proving the caller is the backtest engine.
+/// Capability token proving the caller holds a governor-issued
+/// permit.
 ///
-/// The broker performs arithmetic only; the risk governor that will
-/// bound *whether* an order may trade is W3. Until then this token
-/// enforces the programme's containment rule in the type system: a
-/// permit can only be minted inside this crate, and the backtest
-/// engine is the only minter, so no other caller — in-tree or future —
-/// can execute against the paper book. W3's governor will mint its
-/// own permits when it lands; this seam is where it plugs in.
+/// The broker performs arithmetic only; *whether* an order may trade
+/// is the risk governor's call (`crate::governor`, W3). A permit can
+/// only be minted from the governor's unforgeable token, and the
+/// governor hands permits out only after every applicable §6 check
+/// has passed — so no caller, in-tree or future, can execute against
+/// the paper book without going through the governor (F-1, full
+/// disposition in W3).
 pub struct ExecutionPermit {
-    _token: crate::backtest::BacktestToken,
+    _token: crate::governor::GovernorToken,
 }
 
 impl ExecutionPermit {
-    /// Wrap the backtest module's unforgeable token (F-7). The token
-    /// can only be minted inside `crate::backtest`, so no other
-    /// in-crate module can mint a permit — unlike a `pub(crate)`
-    /// constructor, which any crate module could call.
-    pub(crate) fn from_backtest_token(token: crate::backtest::BacktestToken) -> Self {
+    /// Wrap the governor module's unforgeable token. The token can
+    /// only be minted inside `crate::governor`, so no other in-crate
+    /// module can mint a permit — unlike a `pub(crate)` constructor,
+    /// which any crate module could call.
+    pub(crate) fn from_governor_token(token: crate::governor::GovernorToken) -> Self {
         Self { _token: token }
     }
 
     /// Test-only minter for this module's own tests; absent in
-    /// production builds, where only the backtest token mints.
+    /// production builds, where only the governor token mints.
     #[cfg(test)]
     pub(crate) fn for_backtest() -> Self {
-        Self::from_backtest_token(crate::backtest::BacktestToken::mint_for_tests())
+        Self::from_governor_token(crate::governor::GovernorToken::mint_for_tests())
     }
 }
 
@@ -219,11 +221,11 @@ impl PaperBroker {
     /// Execute an intent against an execution tick. The tick must be a
     /// price tick for the intent's instrument.
     ///
-    /// Requires an `ExecutionPermit`: until the W3 risk governor
-    /// lands, the only minter is the backtest engine, so nothing
-    /// outside a backtest can trade against the paper book — the
-    /// containment the charter states, enforced by the type system
-    /// rather than by prose.
+    /// Requires an `ExecutionPermit`: the only minter is the W3
+    /// risk governor, which issues permits only for governed
+    /// sessions that pass its §6 checks — the containment the
+    /// charter states, enforced by the type system rather than by
+    /// prose.
     pub fn execute(
         &mut self,
         _permit: &ExecutionPermit,
@@ -881,7 +883,10 @@ mod tests {
     fn sell_slippage_truncating_tiny_price_to_zero_is_rejected() {
         // F-7: 1 scaled unit at >5000 bps sell slippage adjusts to 0.
         let mut broker = PaperBroker::new(
-            BrokerConfig { fee_bps: 10, slippage_bps: 6000 },
+            BrokerConfig {
+                fee_bps: 10,
+                slippage_bps: 6000,
+            },
             Decimal::parse("100000").unwrap(),
         )
         .unwrap();
