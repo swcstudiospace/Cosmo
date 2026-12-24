@@ -666,12 +666,18 @@ defmodule CosmoHost.Dispatch do
   # decodes itself; (2) xmerl failures are Erlang *exits*, which
   # `rescue` does not catch — every call site goes through this
   # wrapper's try/catch and degrades to `{:error, reason}`.
-  defp xmerl_scan_safe(xml_text) when is_binary(xml_text) do
+  defp xmerl_scan_safe(xml_text), do: xmerl_scan_safe(xml_text, false)
+
+  # `allow_internal` (parse_ok/1 only, on internally generated,
+  # escaped documents): harmless internal entities are accepted as
+  # pre-W4, while external entities/DTDs stay refused and the
+  # fetch_fun backstop below still aborts any external fetch.
+  defp xmerl_scan_safe(xml_text, allow_internal) when is_binary(xml_text) do
     try do
       stripped = String.replace_prefix(xml_text, <<0xEF, 0xBB, 0xBF>>, "")
 
-      case check_no_external_entities(stripped) do
-        :ok ->
+      with :ok <- check_utf8_only(stripped),
+           :ok <- check_no_external_entities(stripped, allow_internal) do
           doc = normalize_xml_declaration(stripped)
 
           # fetch_fun backstop: :xmerl_scan calls it for any external
@@ -691,9 +697,6 @@ defmodule CosmoHost.Dispatch do
             )
 
           {:ok, element}
-
-        {:error, _} = error ->
-          error
       end
     catch
       :exit, reason -> {:error, "xmerl scan failed: #{SafeText.bounded_inspect(reason)}"}
@@ -746,21 +749,46 @@ defmodule CosmoHost.Dispatch do
   # declaration is refused (internal ones expand under :xmerl_scan
   # with no fetch_fun backstop: billion-laughs), as is a DOCTYPE
   # naming an external DTD.
-  defp check_no_external_entities(doc) do
-    prolog =
+  # Only UTF-8 (ASCII-compatible) inputs: a UTF-16/32 document has
+  # no ASCII "<!ENTITY" bytes for the prolog check to see, yet
+  # xmerl would decode it under its declared encoding and expand
+  # entities. Reject NUL bytes (UTF-16/32 encodings of ASCII),
+  # invalid UTF-8, and any non-UTF-8 declared encoding.
+  defp check_utf8_only(doc) do
+    encoding =
       doc
-      |> prolog_declarations()
-      |> Enum.map(fn segment ->
-        Regex.replace(~r/<!--.*?-->|<\?.*?\?>/s, segment, "")
+      |> String.trim_leading()
+      |> then(fn trimmed ->
+        if xml_declaration?(trimmed) do
+          case Regex.run(~r/encoding\s*=\s*["']([^"']+)["']/i, trimmed) do
+            [_, enc] -> enc |> String.trim() |> String.downcase()
+            _ -> nil
+          end
+        end
       end)
-      |> Enum.join(" ")
 
-    if Regex.match?(~r/<!ENTITY\b/i, prolog) or
-         Regex.match?(~r/<!DOCTYPE[^>\[]*\b(?:SYSTEM|PUBLIC)\b/i, prolog) do
-      {:error, "xmerl scan failed: external entity forbidden"}
-    else
-      :ok
+    cond do
+      String.contains?(doc, <<0>>) -> {:error, "xmerl scan failed: external entity forbidden"}
+      not String.valid?(doc) -> {:error, "xmerl scan failed: external entity forbidden"}
+      encoding not in [nil, "utf-8", "utf8"] -> {:error, "xmerl scan failed: external entity forbidden"}
+      true -> :ok
     end
+  end
+
+  # No regex-stripping of the collected declarations: stripping
+  # comment/PI-like spans without respecting quoted literals lets
+  # an ATTLIST default containing "<!--" hide following ENTITY
+  # declarations (billion-laughs). Strict mode refuses any DOCTYPE
+  # or ENTITY; allow_internal refuses only external ones.
+  defp check_no_external_entities(doc, allow_internal) do
+    prolog = doc |> prolog_declarations() |> Enum.join(" ")
+
+    forbidden =
+      (not allow_internal and Regex.match?(~r/<!\s*(?:DOCTYPE|ENTITY)\b/i, prolog)) or
+        Regex.match?(~r/<!ENTITY[^>]*\b(?:SYSTEM|PUBLIC)\b/is, prolog) or
+        Regex.match?(~r/<!DOCTYPE[^>\[]*\b(?:SYSTEM|PUBLIC)\b/i, prolog)
+
+    if forbidden, do: {:error, "xmerl scan failed: external entity forbidden"}, else: :ok
   end
 
   defp prolog_declarations(doc), do: prolog_declarations(doc, [])
@@ -866,21 +894,18 @@ defmodule CosmoHost.Dispatch do
   defp local_name(name) when is_binary(name), do: name |> SafeText.sanitize_binary() |> local_part()
   defp local_name(name) when is_list(name), do: name |> to_string() |> local_part()
 
-  defp local_name(name) when is_tuple(name) do
-    # xmerl expanded names are {uri, local} or {local, uri}
-    # (charlists/atoms/binaries by context). Shortest-wins
-    # inverts when the uri is empty/short or the local name is
-    # long; instead drop empty/URI-like components (a local
-    # name never contains "://", "urn:" or "/") and take the
-    # last remaining component, in either tuple order.
-    parts = name |> Tuple.to_list() |> Enum.map(&local_name/1)
-    candidates = Enum.reject(parts, &( &1 == "" or uri_like?(&1)))
-    List.last(candidates) || List.last(parts) || ""
+  defp local_name(name) when is_tuple(name) and tuple_size(name) == 2 do
+    # xmerl expanded names are documented as {uri, local}: the
+    # local name is the second component regardless of URI length
+    # (a short URI like "x" must not win over the local name).
+    case elem(name, 1) do
+      local when local in [nil, ""] -> local_name(elem(name, 0))
+      local -> local_name(local)
+    end
   end
 
-  defp uri_like?(part) do
-    String.contains?(part, "://") or String.starts_with?(part, "urn:") or
-      String.contains?(part, "/")
+  defp local_name(name) when is_tuple(name) do
+    name |> Tuple.to_list() |> Enum.map(&local_name/1) |> List.last() || ""
   end
 
   defp local_name(name), do: name |> SafeText.bounded_inspect() |> local_part()
@@ -996,8 +1021,11 @@ defmodule CosmoHost.Dispatch do
     end
   end
 
+  # Only called on internally generated, escaped documents
+  # (xml_event_envelope/6): allow harmless internal entities as
+  # pre-W4 parse_ok/1 did; external entities/DTDs stay refused.
   defp parse_ok(doc) do
-    case xmerl_scan_safe(doc) do
+    case xmerl_scan_safe(doc, true) do
       {:ok, _element} -> :ok
       {:error, _} = error -> error
     end

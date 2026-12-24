@@ -12,6 +12,8 @@ defmodule CosmoHostWeb.HarnessController do
 
   use CosmoHostWeb, :controller
 
+  require Logger
+
   alias CosmoHost.{DispatchWait, Harness, KeptTools, SafeText, Skills, Workpool}
 
   # ------------------------------------------------------------------
@@ -106,14 +108,13 @@ defmodule CosmoHostWeb.HarnessController do
     # tool output escapes the envelope through this controller.
     case KeptTools.run(tool, params["args"] || %{}) do
       # jsonable/1 even for envelopes: a caller bypassing
-      # KeptTools must not crash Jason on unshaped maps.
-      {:ok, envelope} when is_map(envelope) ->
+      # KeptTools must not crash Jason on unshaped maps. A
+      # non-envelope {:ok, value} is NOT wrapped unshaped: it
+      # falls through to the unexpected-shape 500 below.
+      {:ok, %{"tool" => _, "xml" => _} = envelope} ->
         json(conn, KeptTools.jsonable(envelope))
 
-      {:ok, value} ->
-        json(conn, %{ok: true, result: KeptTools.jsonable(value)})
-
-      {:error, envelope} when is_map(envelope) ->
+      {:error, %{"tool" => _, "xml" => _} = envelope} ->
         conn |> put_status(422) |> json(KeptTools.jsonable(envelope))
 
       {:error, reason} ->
@@ -223,7 +224,12 @@ defmodule CosmoHostWeb.HarnessController do
     json(conn, %{ok: true, result: present(other)})
   end
 
-  defp safe_error(reason), do: SafeText.reason(reason)
+  # Non-tool harness responders keep the pre-W4 faithful contract:
+  # present/1 (KeptTools.jsonable/1) renders tuple/map reasons
+  # structurally instead of collapsing them to "tool error" or
+  # truncating to 500 chars via SafeText.reason/1. That sanitizer
+  # applies only to tool-envelope errors above.
+  defp safe_error(reason), do: present(reason)
 
   # Tuples and atoms are not JSON: the one shared JSON-shape walk
   # is KeptTools.jsonable/1 (kept only for this controller's own

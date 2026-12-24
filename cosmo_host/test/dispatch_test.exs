@@ -98,6 +98,34 @@ defmodule CosmoHost.DispatchTest do
     assert why =~ "entity forbidden"
   end
 
+  test "canonicalize refuses billion-laughs hidden behind a quoted comment opener in an ATTLIST default" do
+    # The "<!--" lives inside a quoted ATTLIST default; a later
+    # quoted "-->" must not let comment-stripping delete the
+    # intervening ENTITY declarations.
+    payload =
+      ~s(<!DOCTYPE prompt [<!ATTLIST prompt a CDATA "<!--"><!ENTITY x "lol"><!ENTITY y "&x;&x;">]><prompt>&y;</prompt>)
+
+    assert {:error, why} = Dispatch.canonicalize(payload)
+    assert why =~ "entity forbidden"
+  end
+
+  test "canonicalize refuses non-UTF-8 encoded documents carrying entities" do
+    utf16 = :unicode.characters_to_binary(~s(<prompt>&x;</prompt>), :utf8, :utf16)
+    assert {:error, why} = Dispatch.canonicalize(utf16)
+    assert why =~ "entity forbidden"
+
+    declared = ~s(<?xml version="1.0" encoding="UTF-16"?><prompt/>)
+    assert {:error, _} = Dispatch.canonicalize(declared)
+  end
+
+  test "canonicalize uses the local component of {uri, local} names even for a short URI" do
+    assert {:ok, canonical} =
+             Dispatch.canonicalize(~s(<prompt xmlns:ns="x"><ns:verylonglocalname>x</ns:verylonglocalname></prompt>))
+
+    assert canonical =~ ~s(<verylonglocalname>x</verylonglocalname>)
+    refute canonical =~ "<x>"
+  end
+
   test "canonicalize refuses external DTD hidden after a comment or PI containing markup" do
     commented = ~s(<!-- <x> --><!DOCTYPE prompt SYSTEM "file:///etc/passwd"><prompt/>)
     assert {:error, why} = Dispatch.canonicalize(commented)

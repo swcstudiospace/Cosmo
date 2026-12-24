@@ -11,6 +11,8 @@ defmodule CosmoHostWeb.ConnectorController do
 
   use CosmoHostWeb, :controller
 
+  require Logger
+
   alias CosmoHost.KeptTools
   alias CosmoHost.SafeText
 
@@ -29,16 +31,15 @@ defmodule CosmoHostWeb.ConnectorController do
   # jsonable/1 even here: a caller bypassing KeptTools (mock,
   # future internal path) must not crash Jason on pid/tuple/
   # atom-keyed maps instead of getting a rendered response.
-  defp respond(conn, {:ok, envelope}) when is_map(envelope) do
+  # A non-envelope {:ok, value} is NOT wrapped unshaped: it falls
+  # through to the unexpected-shape 500 below (enveloped or errored,
+  # never unshaped).
+  defp respond(conn, {:ok, %{"tool" => _, "xml" => _} = envelope}) do
     json(conn, KeptTools.jsonable(envelope))
   end
 
-  defp respond(conn, {:error, envelope}) when is_map(envelope) do
+  defp respond(conn, {:error, %{"tool" => _, "xml" => _} = envelope}) do
     conn |> put_status(422) |> json(KeptTools.jsonable(envelope))
-  end
-
-  defp respond(conn, {:ok, value}) do
-    json(conn, %{ok: true, result: KeptTools.jsonable(value)})
   end
 
   defp respond(conn, {:error, reason}) do
