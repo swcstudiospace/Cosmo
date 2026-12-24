@@ -14,6 +14,9 @@ packages/eventstream-ts/dist
 **/dist
 **/.venv
 **/__pycache__
+# Cargo and other build output, wherever it lands.
+**/target
+**/build
 # The Rattle kernel is its own Bazel workspace (kernel/MODULE.bazel), built from inside kernel/.
 kernel
 # Cargo build output of the NIF and of the Rust kernel twin.

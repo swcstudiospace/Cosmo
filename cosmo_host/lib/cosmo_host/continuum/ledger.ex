@@ -38,19 +38,25 @@ defmodule CosmoHost.Continuum.Ledger do
   defp database, do: Keyword.get(cfg(), :database, "kanbanos_bridge")
   defp role, do: Keyword.get(cfg(), :role, "omega_plane")
 
-  # Fail fast without raising: a missing/unreadable password file
-  # surfaces as {:error, {:password_read_failed, _, _}} per query/1's
-  # contract — never as an empty-password query against Databend.
-  defp password do
+  @doc "Where the ledger password is read from."
+  @spec password_path() :: Path.t()
+  def password_path do
     path =
       System.get_env("OMEGA_DATABEND_PASSWORD_PATH") ||
         Keyword.get(cfg(), :password_path, "~/.omega-bridge/databend-omega.pass")
 
-    expanded = Path.expand(path)
+    Path.expand(path)
+  end
 
-    case File.read(expanded) do
+  # Fail fast without raising: a missing/unreadable password file
+  # surfaces as {:error, {:password_read_failed, _, _}} per query/1's
+  # contract — never as an empty-password query against Databend.
+  defp password do
+    path = password_path()
+
+    case File.read(path) do
       {:ok, contents} -> {:ok, String.trim(contents)}
-      {:error, reason} -> {:error, {:password_read_failed, reason, expanded}}
+      {:error, reason} -> {:error, {:password_read_failed, reason, path}}
     end
   end
 
