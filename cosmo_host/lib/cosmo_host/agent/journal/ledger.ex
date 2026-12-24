@@ -46,6 +46,44 @@ defmodule CosmoHost.Agent.Journal.Ledger do
   end
 
   @impl true
+  def search(query, limit) do
+    with :nomatch <- :binary.match(query, <<0>>),
+         {:ok, rows} <- Ledger.query(search_sql(query, limit)) do
+      needle = String.downcase(query)
+
+      hits =
+        for [@correlation_prefix <> session_id, detail] <- rows,
+            hit <- [CosmoHost.Agent.Journal.hit(session_id, Jason.decode!(detail), needle)],
+            hit != nil do
+          hit
+        end
+
+      {:ok, Enum.take(hits, limit)}
+    else
+      {:error, _} = error -> error
+      _nul -> {:error, :invalid_input}
+    end
+  end
+
+  @doc false
+  # The query is matched against the entry's JSON, so it is encoded the same
+  # way; `instr` has no wildcards and `esc` keeps it inside its literal. Rows
+  # that match outside the text are dropped after decoding, hence the margin.
+  @spec search_sql(String.t(), pos_integer()) :: String.t()
+  def search_sql(query, limit) when is_integer(limit) do
+    needle = query |> Jason.encode!() |> String.slice(1..-2//1) |> String.downcase()
+
+    kinds =
+      Enum.map_join(CosmoHost.Agent.Journal.searched_kinds(), " OR ", fn kind ->
+        ~s|instr(detail, '"kind":"#{kind}"') > 0|
+      end)
+
+    "SELECT correlation_id, detail FROM continuum_receipts " <>
+      "WHERE tool = '#{@tool}' AND instr(lower(detail), '#{Ledger.esc(needle)}') > 0 " <>
+      "AND (#{kinds}) ORDER BY ts DESC LIMIT #{limit * 3}"
+  end
+
+  @impl true
   def sessions do
     with {:ok, receipts} <- Ledger.recent_receipts_by_prefix(@id_prefix <> "agt-", @limit) do
       ids =

@@ -33,7 +33,7 @@ config :cosmo_host, CosmoHost.Continuum.Reconciler, enabled: false
 config :cosmo_host, CosmoHost.Connections, enabled: false
 
 # The agent engine's hold-and-retry backoff, {first, longest} in milliseconds.
-config :cosmo_host, agent_backoff_ms: {5, 20}, agent_revive_ms: {5, 20}
+config :cosmo_host, agent_backoff_ms: {5, 20}, agent_revive_ms: {5, 20}, agent_learning: false
 
 # A writable stand-in for the operator token; tests create the file.
 config :cosmo_host, CosmoHost.OperatorSurface,

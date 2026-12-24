@@ -200,6 +200,26 @@ defmodule CosmoHost.Agent.SessionTest do
     assert [%{"status" => "not_executed", "why" => "unknown_tool"}] = entries(id, "tool_result")
   end
 
+  test "an idle session stops and is revived by the next call" do
+    previous = Application.get_env(:cosmo_host, :agent_idle_stop_ms)
+    Application.put_env(:cosmo_host, :agent_idle_stop_ms, 20)
+
+    on_exit(fn ->
+      if previous,
+        do: Application.put_env(:cosmo_host, :agent_idle_stop_ms, previous),
+        else: Application.delete_env(:cosmo_host, :agent_idle_stop_ms)
+    end)
+
+    id = start([reply("done")])
+    assert %{"completed" => true} = turn_end(id)
+    monitor = Process.monitor(Agent.whereis(id))
+    assert_receive {:DOWN, ^monitor, :process, _, :normal}, 2_000
+
+    assert %{"state" => "idle", "turn" => 1} = Enum.find(Agent.list(), &(&1["id"] == id))
+    assert Agent.whereis(id) == nil
+    assert {:ok, [_ | _]} = Agent.transcript(id)
+  end
+
   test "unfinished?/1 finds turns without an end and unadmitted inputs" do
     alias CosmoHost.Agent.Reviver
 

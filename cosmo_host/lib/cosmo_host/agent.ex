@@ -70,11 +70,13 @@ defmodule CosmoHost.Agent do
     end
   end
 
-  @doc "Every session that is running or in the default journal."
+  @doc "Every session that is running or in the default journal. Stopped ones stay stopped."
   @spec list() :: [status()]
   def list do
+    journal = Journal.default()
+
     journalled =
-      case Journal.default().sessions() do
+      case journal.sessions() do
         {:ok, ids} -> ids
         {:error, _} -> []
       end
@@ -84,12 +86,23 @@ defmodule CosmoHost.Agent do
     (journalled ++ running)
     |> Enum.uniq()
     |> Enum.sort()
-    |> Enum.flat_map(fn id ->
-      case status(id) do
-        {:ok, status} -> [status]
-        {:error, :not_found} -> []
-      end
-    end)
+    |> Enum.flat_map(&current(&1, journal))
+  end
+
+  defp current(id, journal) do
+    cond do
+      whereis(id) != nil ->
+        case status(id) do
+          {:ok, status} -> [status]
+          {:error, :not_found} -> []
+        end
+
+      true ->
+        case journal.load(id) do
+          {:ok, [_ | _] = records} -> [Session.summary(id, records)]
+          _ -> []
+        end
+    end
   end
 
   @spec transcript(String.t()) :: {:ok, [map()]} | {:error, term()}

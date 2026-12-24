@@ -1,8 +1,9 @@
 defmodule CosmoHost.Agent.Supervisor do
   @moduledoc """
   The agent engine's tree: the session registry, the task supervisor of
-  providers and tools, the in-memory journal and graph, and one `:transient`
-  session process per live session.
+  providers and tools, the in-memory journal, graph and store, one temporary
+  session process per live session, and the processes that act between turns:
+  memory, learning, goals and the scheduler.
   """
 
   use Supervisor
@@ -22,9 +23,23 @@ defmodule CosmoHost.Agent.Supervisor do
        strategy: :one_for_one,
        max_restarts: 20,
        max_seconds: 10},
-      CosmoHost.Agent.Reviver
+      CosmoHost.Agent.Scheduler.Store.Memory,
+      CosmoHost.Agent.Memory
     ]
 
-    Supervisor.init(children, strategy: :rest_for_one)
+    # These hear turn ends, so they start before the reviver resumes sessions.
+    # Tests turn the learner off and start their own.
+    learning =
+      if Application.get_env(:cosmo_host, :agent_learning, true),
+        do: [CosmoHost.Agent.Learning],
+        else: []
+
+    between_turns = [
+      CosmoHost.Agent.Goals,
+      CosmoHost.Agent.Reviver,
+      CosmoHost.Agent.Scheduler
+    ]
+
+    Supervisor.init(children ++ learning ++ between_turns, strategy: :rest_for_one)
   end
 end

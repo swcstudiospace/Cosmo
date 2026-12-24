@@ -1,0 +1,84 @@
+defmodule CosmoHost.Agent.SchedulerTest do
+  use ExUnit.Case, async: false
+
+  alias CosmoHost.Agent
+  alias CosmoHost.Agent.{Graph, Journal, Scheduler}
+  alias CosmoHost.Agent.Provider.Scripted
+
+  setup do
+    Application.put_env(:cosmo_host, :agent_schedule_min_ms, 10)
+    on_exit(fn -> Application.delete_env(:cosmo_host, :agent_schedule_min_ms) end)
+
+    reply = {:ok, %{stop: "end", text: "ok", calls: [], usage: nil}}
+    start_supervised!({Scripted, List.duplicate(reply, 50)})
+
+    {:ok, id} =
+      Agent.open_session(
+        provider: Scripted,
+        tools: [],
+        journal: Journal.Memory,
+        graph: Graph.Memory
+      )
+
+    :ok = Agent.subscribe(id)
+
+    on_exit(fn ->
+      {:ok, schedules} = Scheduler.list(id)
+      Enum.each(schedules, &Scheduler.remove(&1["id"]))
+    end)
+
+    %{id: id}
+  end
+
+  defp turn_end(id),
+    do: assert_receive({:agent_event, ^id, %{"kind" => "turn_end"}}, 3_000)
+
+  defp fired(id) do
+    {:ok, records} = Journal.Memory.load(id)
+    Enum.filter(records, &(&1["kind"] == "queued"))
+  end
+
+  defp stop_scheduler,
+    do: :ok = Supervisor.terminate_child(CosmoHost.Agent.Supervisor, Scheduler)
+
+  defp start_scheduler,
+    do: {:ok, _} = Supervisor.restart_child(CosmoHost.Agent.Supervisor, Scheduler)
+
+  test "a one-shot fires once, also across a restart", %{id: id} do
+    at = DateTime.add(DateTime.utc_now(), 50, :millisecond)
+    {:ok, _} = Scheduler.add(id, {:at, at}, "wake up")
+    turn_end(id)
+
+    stop_scheduler()
+    start_scheduler()
+    Process.sleep(150)
+
+    assert [%{"lane" => "continuation", "source" => "runtime", "content" => "wake up"}] =
+             fired(id)
+
+    assert {:ok, [%{"state" => "done", "occurrences" => [_]}]} = Scheduler.list(id)
+  end
+
+  test "missed heartbeats collapse into one catch-up and no instant repeats", %{id: id} do
+    {:ok, %{"id" => schedule}} = Scheduler.add(id, {:every, 200}, "beat")
+    stop_scheduler()
+    Process.sleep(900)
+    start_scheduler()
+    turn_end(id)
+    {:ok, _} = Scheduler.pause(schedule)
+
+    {:ok, [%{"occurrences" => occurrences}]} = Scheduler.list(id)
+    assert List.last(occurrences)["missed"] >= 2
+    assert length(fired(id)) == length(occurrences)
+    instants = Enum.map(occurrences, & &1["instant"])
+    assert instants == Enum.uniq(instants)
+  end
+
+  test "refuses a short interval and an unknown session", %{id: id} do
+    Application.delete_env(:cosmo_host, :agent_schedule_min_ms)
+    assert {:error, :invalid_interval} = Scheduler.add(id, {:every, 59_000}, "beat")
+
+    assert {:error, :unknown_session} =
+             Scheduler.add("agt-0000000000000000", {:every, 60_000}, "beat")
+  end
+end

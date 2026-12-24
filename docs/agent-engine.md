@@ -31,14 +31,43 @@ after a backoff, with the options it was opened with; after five crashes in a ro
 it stays stopped until something calls it. At boot, sessions with unfinished work
 resume with only the tools they were granted.
 
+## Learning
+
+Every primary turn is an episode in the learning continuum, so the existing
+session review drafts lessons and forge proposals behind the forge's gates.
+Every tenth primary turn a review session (tools: `memory`, `lesson_mint`; six
+model calls) saves what will matter later. Two bounded note stores, `user` and
+`memory`, are shown to the model as data; secrets and instruction-like text are
+refused.
+
+## Between turns
+
+- Schedules: a heartbeat (at least a minute apart) or a one-shot per session,
+  each instant firing at most once.
+- Goals: after each completed turn the model judges the goal and continues,
+  waits or stops, within a turn budget.
+- Compaction: past 40,000 bytes the older transcript is summarised; the latest
+  input is never dropped.
+
+## Delegation and search
+
+`delegate` runs a task in a child session and returns its reply: two levels deep,
+four per parent, never more tools than the parent. `session_search` finds past
+inputs, replies and summaries. Idle sessions stop after ten minutes and are
+revived by the next call.
+
 ## Operator surface
 
 Behind the operator token: `POST /agent/sessions`, `GET /agent/sessions[/:id]`,
 `GET .../:id/transcript`, `POST .../:id/input`,
 `POST .../:id/approvals/:call_id`, `POST .../:id/cancel`, and the console page
-`/console/agents`.
+`/console/agents`. Schedules and goals: `GET|POST /agent/schedules`,
+`DELETE /agent/schedules/:id`, `POST .../:id/pause|resume`, and
+`PUT|GET|DELETE /agent/sessions/:id/goal`.
 
 ## Configuration (`:cosmo_host`)
 
 `:agent_provider`, `:agent_tools`, `:agent_backoff_ms`, `:agent_revive_ms`,
-`:agent_muse_window_ms` (default 30 minutes), `:agent_muse_poll_ms`.
+`:agent_muse_window_ms` (default 30 minutes), `:agent_muse_poll_ms`,
+`:agent_learning`, `:agent_review_every` (10), `:agent_compact_bytes`,
+`:agent_idle_stop_ms`.

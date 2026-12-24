@@ -82,6 +82,16 @@ defmodule CosmoHostWeb.Router do
     post "/agent/sessions/:id/input", AgentController, :input
     post "/agent/sessions/:id/approvals/:call_id", AgentController, :approval
     post "/agent/sessions/:id/cancel", AgentController, :cancel
+
+    # Its schedules and standing goals.
+    get "/agent/schedules", AgentScheduleController, :index
+    post "/agent/schedules", AgentScheduleController, :create
+    delete "/agent/schedules/:id", AgentScheduleController, :delete
+    post "/agent/schedules/:id/pause", AgentScheduleController, :pause
+    post "/agent/schedules/:id/resume", AgentScheduleController, :resume
+    put "/agent/sessions/:id/goal", AgentScheduleController, :set_goal
+    get "/agent/sessions/:id/goal", AgentScheduleController, :show_goal
+    delete "/agent/sessions/:id/goal", AgentScheduleController, :clear_goal
   end
 
   scope "/connector", CosmoHostWeb do

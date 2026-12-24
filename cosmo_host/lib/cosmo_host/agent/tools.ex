@@ -13,7 +13,7 @@ defmodule CosmoHost.Agent.Tools do
           principal: String.t(),
           kind: String.t(),
           depth: non_neg_integer(),
-          tools: [String.t()]
+          tools: [tool()]
         }
 
   @type tool :: %{
@@ -36,7 +36,13 @@ defmodule CosmoHost.Agent.Tools do
 
   @doc "The configured tool list, else the built-in one."
   @spec default() :: [tool()]
-  def default, do: Application.get_env(:cosmo_host, :agent_tools) || Builtin.tools()
+  def default do
+    Application.get_env(:cosmo_host, :agent_tools) ||
+      Builtin.tools() ++
+        CosmoHost.Agent.Tools.Memory.tools() ++
+        CosmoHost.Agent.Tools.Delegate.tools() ++
+        CosmoHost.Agent.Tools.SessionSearch.tools()
+  end
 
   @doc "Check every tool and that no two share a name."
   @spec validate(term()) :: {:ok, [tool()]} | {:error, term()}
