@@ -112,6 +112,81 @@ defmodule CosmoHost.Agent.WorkspaceTest do
     assert {:error, message} = Workspace.write(session, ".git/config", "absent", "x")
     assert message =~ ".git"
     refute File.exists?(Path.join(root, ".git/config"))
+
+    File.write!(Path.join(root, ".git/config"), "url = https://token@host\n")
+
+    for path <- [".git/config", "lib/../.git/config", ".GIT/config"] do
+      assert {:error, _} = Workspace.read(session, path, 1, nil), path
+    end
+
+    assert {:error, _} = Workspace.list(".git")
+    assert {:error, _} = Workspace.search("token", ".git", nil)
+  end
+
+  test "the file access follows no symlink, whatever was checked before", %{root: root} do
+    File.ln_s!("a.txt", Path.join(root, "lib/link"))
+
+    assert Native.fs_read(root, ["out", "secret.txt"], 100) == {:error, :symlink}
+    assert Native.fs_read(root, ["lib", "link"], 100) == {:error, :symlink}
+    assert Native.fs_list(root, ["out"]) == {:error, :symlink}
+    assert Native.fs_create(root, ["out", "new"], "x", 0o644) == {:error, :symlink}
+
+    assert Native.fs_replace(root, ["out", "secret.txt"], "x", 0o644, "outside needle\n") ==
+             {:error, :symlink}
+
+    refute File.exists?(Path.join(root, "../new"))
+    assert File.read!(Path.join(root, "../secret.txt")) == "outside needle\n"
+    assert {:error, {:io, _}} = Native.fs_read(root, ["..", "secret.txt"], 100)
+  end
+
+  test "reads no more than the limit and replaces only what it expected", %{root: root} do
+    assert Native.fs_read(root, ["lib", "a.txt"], 4) == {:error, {:too_large, 19}}
+
+    assert Native.fs_replace(root, ["lib", "a.txt"], "x", 0o644, "one\n") == {:error, :changed}
+    assert File.read!(Path.join(root, "lib/a.txt")) == "one\ntwo\nthree\nfour\n"
+    assert File.ls!(Path.join(root, "lib")) == ["a.txt"]
+  end
+
+  test "refuses an edit that would outgrow the limit", %{session: session, root: root} do
+    content = String.duplicate(String.duplicate("x", 99) <> "\n", 2_600)
+    File.write!(Path.join(root, "big.txt"), content)
+    {:ok, _} = Workspace.read(session, "big.txt", 1, 1)
+
+    added = [[1, 0, String.duplicate("y", 3_000)]]
+    assert {:error, message} = Workspace.edit(session, "big.txt", sha(content), added)
+    assert message =~ "limit"
+    assert File.read!(Path.join(root, "big.txt")) == content
+  end
+
+  test "keeps CRLF endings when the last line has none", %{session: session, root: root} do
+    file = Path.join(root, "win.txt")
+    File.write!(file, "a\r\nb")
+    {:ok, _} = Workspace.read(session, "win.txt", 1, nil)
+
+    assert {:ok, _} = Workspace.edit(session, "win.txt", sha("a\r\nb"), [[3, 2, "c"]])
+    assert File.read!(file) == "a\r\nb\r\nc"
+  end
+
+  test "refuses a search that backtracks without end", %{root: root} do
+    File.write!(Path.join(root, "lib/long.txt"), String.duplicate("a", 40) <> "!\n")
+
+    assert {:error, message} = Workspace.search("(a+)+$", ".", nil)
+    assert message =~ "too costly"
+  end
+
+  test "no tool but a read runs on cut arguments", %{session: session, root: root} do
+    tools = Tools.Workspace.tools()
+    context = %{session_id: session}
+    args = %{"path" => "cut.txt", "hash" => "absent", "content" => "x", "_truncated" => true}
+
+    assert {false, message} =
+             Tools.run(Tools.lookup(tools, "workspace_write"), args, context, self())
+
+    assert message =~ "cut"
+    refute File.exists?(Path.join(root, "cut.txt"))
+
+    args = %{"path" => "lib/a.txt", "_truncated" => true}
+    assert {true, _} = Tools.run(Tools.lookup(tools, "workspace_read"), args, context, self())
   end
 
   test "search skips symlinks, .git and binaries", %{root: root} do

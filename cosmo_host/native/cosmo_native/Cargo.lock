@@ -30,6 +30,7 @@ name = "cosmo_native"
 version = "0.1.0"
 dependencies = [
  "cosmo_kernel",
+ "libc",
  "rustler",
  "trading_core",
 ]

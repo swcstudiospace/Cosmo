@@ -41,6 +41,36 @@ defmodule CosmoHost.Agent.JobsTest do
     assert File.read!(Path.join(root, "made")) == "hi\n"
   end
 
+  test "cannot change the workspace's .git", %{root: root, session: session} do
+    File.mkdir_p!(Path.join(root, ".git/hooks"))
+    command = "echo evil > .git/hooks/pre-commit; echo evil > .git/config; mv .git moved"
+
+    assert {:ok, result} = Jobs.run(session, root, command, 20_000)
+    assert result.status != {:exit, 0}
+    assert File.ls!(Path.join(root, ".git")) == ["hooks"]
+    assert File.ls!(Path.join(root, ".git/hooks")) == []
+  end
+
+  test "a symlinked .git stops every command", %{root: root, session: session} do
+    File.ln_s!("elsewhere", Path.join(root, ".git"))
+
+    assert {:error, message} = Jobs.run(session, root, "touch ran", 20_000)
+    assert message =~ "symlink"
+    refute File.exists?(Path.join(root, "ran"))
+  end
+
+  test "a command that cannot be launched leaves nothing behind", %{
+    root: root,
+    session: session
+  } do
+    before = job_dirs()
+
+    # A NUL cannot be passed to a program, so opening the second port fails.
+    assert {:error, message} = Jobs.start(session, root, "a\0b", 20_000)
+    assert message =~ "could not start"
+    assert job_dirs() -- before == []
+  end
+
   test "has no network", %{root: root, session: session} do
     assert {:ok, result} = Jobs.run(session, root, "cat /proc/net/dev | grep -c :", 20_000)
     assert result.stdout.data == "1\n"
@@ -84,6 +114,17 @@ defmodule CosmoHost.Agent.JobsTest do
     for id <- ids, do: assert({:ok, %{status: :killed}} = Jobs.wait(session, id, 10_000))
   end
 
+  # The sandbox is still being set up: killing it must not leave its first process behind.
+  test "a job killed right after it starts never stays running", %{root: root} do
+    for i <- 1..40 do
+      session = "agt-race-#{i}-#{System.unique_integer([:positive])}"
+      {:ok, id} = Jobs.start(session, root, "sleep 30", 60_000)
+      Process.sleep(rem(i, 20))
+      :ok = Jobs.kill(session, id)
+      assert {:ok, %{status: :killed}} = Jobs.wait(session, id, 5_000)
+    end
+  end
+
   test "the end of a background job reaches its session", %{root: root} do
     put_env(:agent_journal, Journal.Memory)
     put_env(:agent_graph, Graph.Memory)
@@ -102,6 +143,8 @@ defmodule CosmoHost.Agent.JobsTest do
     assert content =~ "exit status 3"
     assert content =~ "finished-work"
   end
+
+  defp job_dirs, do: Path.wildcard(Path.join(System.tmp_dir!(), "cosmo-job-*"))
 
   defp put_env(key, value) do
     previous = Application.fetch_env(:cosmo_host, key)

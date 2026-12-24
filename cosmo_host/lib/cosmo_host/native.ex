@@ -2,7 +2,8 @@ defmodule CosmoHost.Native do
   @moduledoc """
   Rust NIF surface over the kernel twin (`native/cosmo_kernel`).
 
-  Every function is a pure, bounded step on a regular scheduler. An argument of
+  The kernel functions are pure, bounded steps; the `fs_*` functions are the
+  workspace tools' file access and run on dirty IO schedulers. An argument of
   the wrong type raises `ArgumentError`; an unknown name is an error tuple. A
   panic on the Rust side is contained at the boundary and never takes the BEAM
   down.
@@ -70,6 +71,42 @@ defmodule CosmoHost.Native do
              {:no_edits | :too_many | :out_of_range | :unseen_lines | :overlap, non_neg_integer(),
               non_neg_integer()}}
   def edit_check(_total, _shown, _edits), do: :erlang.nif_error(:nif_not_loaded)
+
+  @typedoc "Why a confined file operation was not done."
+  @type fault ::
+          :symlink
+          | :not_directory
+          | :not_regular
+          | :exists
+          | :changed
+          | {:too_large, non_neg_integer()}
+          | {:io, String.t()}
+
+  @doc """
+  A regular file of at most `max` bytes and its permission bits. In this and the
+  other `fs_*` functions a path is the names in `parts` under `root`, none of
+  them followed through a symlink.
+  """
+  @spec fs_read(String.t(), [binary()], non_neg_integer()) ::
+          {:ok, {binary(), non_neg_integer()}} | {:error, fault()}
+  def fs_read(_root, _parts, _max), do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc "The entries of a directory with their kind and size, unsorted."
+  @spec fs_list(String.t(), [binary()]) ::
+          {:ok, [{binary(), :directory | :symlink | :regular | :other, non_neg_integer()}]}
+          | {:error, fault()}
+  def fs_list(_root, _parts), do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc "Create a file and its missing directories; an existing name is kept."
+  @spec fs_create(String.t(), [binary()], binary(), non_neg_integer()) ::
+          {:ok, :done} | {:error, fault()}
+  def fs_create(_root, _parts, _content, _mode), do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc "Rename new content over a file that still holds `expected`."
+  @spec fs_replace(String.t(), [binary()], binary(), non_neg_integer(), binary()) ::
+          {:ok, :done} | {:error, fault()}
+  def fs_replace(_root, _parts, _content, _mode, _expected),
+    do: :erlang.nif_error(:nif_not_loaded)
 
   @typedoc "One turn of the proved turn kernel, held and locked by the native side."
   @opaque turn :: reference()

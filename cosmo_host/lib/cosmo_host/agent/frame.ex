@@ -91,8 +91,8 @@ defmodule CosmoHost.Agent.Frame do
   at most `#{65_536}` encoded bytes per call. String values and keys are
   truncated whole (never split mid-character), excess map entries and list
   elements are dropped, and non-JSON values become strings. A map that lost
-  anything gains `"_truncated" => true`, so that a tool which writes can refuse
-  it.
+  anything gains `"_truncated" => true`, and `CosmoHost.Agent.Tools.run/4` runs
+  no tool but a read on it.
   """
   @spec cap_args(term()) :: map()
   def cap_args(args) do

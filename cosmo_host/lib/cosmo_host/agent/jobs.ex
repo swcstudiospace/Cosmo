@@ -1,8 +1,8 @@
 defmodule CosmoHost.Agent.Jobs do
   @moduledoc """
   The commands of the `shell` and `job_*` tools. Each runs in a bubblewrap jail:
-  the workspace bound read-write, `/usr` read-only, an empty `/tmp`, no network,
-  a cleared environment, and nothing that outlives its jail. There is no
+  the workspace bound read-write but for its `.git`, `/usr` read-only, an empty
+  `/tmp`, no network, a cleared environment, and nothing that outlives its jail. There is no
   unsandboxed fallback.
 
   A session owns its jobs and runs at most 8 at a time. Each stream keeps its
@@ -29,7 +29,7 @@ defmodule CosmoHost.Agent.Jobs do
   @kept_per_session 16
   @kept 128
   @probe_timeout_s 10
-  # How long the error stream may still drain after the command has exited.
+  # How long the error stream may be silent after the command has exited.
   @drain_ms 1_000
   @submit_attempts 5
 
@@ -108,9 +108,16 @@ defmodule CosmoHost.Agent.Jobs do
   end
 
   defp available(root) do
-    case sandbox(root) do
-      {:ok, bwrap} -> {:ok, bwrap}
-      :error -> {:error, "the sandbox is unavailable; nothing was run"}
+    # A symlink cannot be mounted read-only, and the command could replace it.
+    case {File.lstat(Path.join(root, ".git")), sandbox(root)} do
+      {{:ok, %{type: :symlink}}, _} ->
+        {:error, "the workspace's .git is a symlink; nothing was run"}
+
+      {_, {:ok, bwrap}} ->
+        {:ok, bwrap}
+
+      {_, :error} ->
+        {:error, "the sandbox is unavailable; nothing was run"}
     end
   end
 
@@ -144,9 +151,17 @@ defmodule CosmoHost.Agent.Jobs do
       ),
       ["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", "/home"],
       ["--bind", root, root, "--chdir", root],
+      git_args(root),
       ["--setenv", "PATH", "/usr/bin:/bin", "--setenv", "HOME", "/tmp"],
       ["--setenv", "LANG", "C.UTF-8"]
     ])
+  end
+
+  # Git on the host runs what `.git` names (hooks, `core.fsmonitor`), outside any
+  # jail, so no command may change it.
+  defp git_args(root) do
+    git = Path.join(root, ".git")
+    if File.exists?(git), do: ["--ro-bind", git, git], else: []
   end
 
   # Mirror the host: a symlink into /usr on merged-usr systems, else the directory.
@@ -167,11 +182,7 @@ defmodule CosmoHost.Agent.Jobs do
     with :ok <- File.mkdir(dir),
          :ok <- File.chmod(dir, 0o700),
          {_, 0} <- System.cmd("mkfifo", ["-m", "600", fifo], stderr_to_stdout: true) do
-      err = open(System.find_executable("cat"), [fifo])
-      argv = jail(spec.root) ++ ["--", "/bin/sh", "-c", spec.command]
-      script = ~S(f="$1"; shift; exec /usr/bin/env -i "$@" </dev/null 2>"$f")
-      out = open("/bin/sh", ["-c", script, "sh", fifo, spec.bwrap | argv])
-      {:ok, %{dir: dir, out: out, err: err, out_pid: os_pid(out), err_pid: os_pid(err)}}
+      open_ports(spec, dir, fifo)
     else
       _ ->
         File.rm_rf(dir)
@@ -179,6 +190,24 @@ defmodule CosmoHost.Agent.Jobs do
     end
   rescue
     e -> {:error, "could not start the command: " <> Exception.message(e)}
+  end
+
+  defp open_ports(spec, dir, fifo) do
+    err = open(System.find_executable("cat"), [fifo])
+    err_pid = os_pid(err)
+
+    try do
+      argv = jail(spec.root) ++ ["--", "/bin/sh", "-c", spec.command]
+      script = ~S(f="$1"; shift; exec /usr/bin/env -i "$@" </dev/null 2>"$f")
+      out = open("/bin/sh", ["-c", script, "sh", fifo, spec.bwrap | argv])
+      {:ok, %{dir: dir, out: out, err: err, out_pid: os_pid(out), err_pid: err_pid}}
+    rescue
+      e ->
+        # No writer will ever open the fifo, so its reader would wait forever.
+        kill_os(err_pid)
+        File.rm_rf(dir)
+        reraise e, __STACKTRACE__
+    end
   end
 
   defp open(executable, args),
@@ -191,11 +220,16 @@ defmodule CosmoHost.Agent.Jobs do
     end
   end
 
-  # Killing bwrap takes the whole jail with it (`--die-with-parent`).
+  # Killing bwrap takes the jail with it (`--die-with-parent`), except before the
+  # jail's first process has asked for that: until then it is still in the port's
+  # process group, so the group is killed too.
   defp kill_os(nil), do: :ok
 
   defp kill_os(pid) do
-    _ = System.cmd("kill", ["-KILL", Integer.to_string(pid)], stderr_to_stdout: true)
+    for target <- ["-" <> Integer.to_string(pid), Integer.to_string(pid)] do
+      System.cmd("kill", ["-KILL", "--", target], stderr_to_stdout: true)
+    end
+
     :ok
   end
 
@@ -279,7 +313,7 @@ defmodule CosmoHost.Agent.Jobs do
     state =
       update_job(state, id, fn
         job when stream == :stdout ->
-          Process.send_after(self(), {:drained, id}, @drain_ms)
+          await_drain(id, job.stderr.total)
           %{job | out_pid: nil, code: code}
 
         job ->
@@ -289,11 +323,18 @@ defmodule CosmoHost.Agent.Jobs do
     {:noreply, maybe_finish(state, id)}
   end
 
-  # The reader of the error stream never saw it close.
-  def handle_info({:drained, id}, state) do
+  # The jail is gone, so what is left of the error stream is finite. Its reader is
+  # killed only once it has gone silent without closing (it never got a writer).
+  def handle_info({:drained, id, seen}, state) do
     case state.jobs[id] do
-      %{status: :running, err_pid: pid} -> kill_os(pid)
-      _ -> :ok
+      %{status: :running, err_done: false, stderr: %{total: ^seen}, err_pid: pid} ->
+        kill_os(pid)
+
+      %{status: :running, err_done: false, stderr: %{total: total}} ->
+        await_drain(id, total)
+
+      _ ->
+        :ok
     end
 
     {:noreply, state}
@@ -351,6 +392,8 @@ defmodule CosmoHost.Agent.Jobs do
 
   # ------------------------------------------------------------------
   # Jobs
+
+  defp await_drain(id, seen), do: Process.send_after(self(), {:drained, id, seen}, @drain_ms)
 
   defp add(state, session_id, kind, spec) do
     running =

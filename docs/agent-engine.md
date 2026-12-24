@@ -36,21 +36,25 @@ sessions file and shell tools inside it. Unset, or set to `/`, they are absent.
 
 `workspace_read`, `workspace_list` and `workspace_search` run unasked.
 `workspace_read` shows numbered lines and the file's sha256 (files up to
-256 KiB, 2,000 lines by default). Paths are relative to the workspace; `..` and
-symlinks are refused, and search skips `.git`, binaries and files over 1 MiB.
+256 KiB, 2,000 lines by default). Paths are relative to the workspace; `..`,
+symlinks and anything under `.git` are refused, and search skips binaries and
+files over 1 MiB. A pattern or glob that backtracks too much is refused.
 
 `workspace_edit` and `workspace_write` wait for the operator. An edit is
 `[start, end, text]` with 1-based inclusive lines (`end = start - 1` inserts),
 and may only touch lines the session was shown for that hash, as decided by the
 kernel's edit check. The file must still have that hash; it is replaced by
 rename and keeps its mode. `workspace_write` creates a file (`hash: "absent"`)
-or replaces one that was read whole. Writes under `.git` are refused. After a
+or replaces one that was read whole. After a
 change or a session restart, read the file again.
 
 `shell` and `job_start` also wait for the operator, and exist only when `bwrap`
 (`:agent_bwrap`, else found on `PATH`) can build the jail: the workspace bound
-read-write, `/usr` read-only, an empty `/tmp`, no network, a cleared
-environment. There is no unsandboxed fallback. `shell` waits for the command
+read-write with its top `.git` read-only (so commands cannot commit or plant
+hooks; a `.git` that is a symlink stops them), `/usr` read-only, an empty
+`/tmp`, no network, a cleared environment. Repositories nested below the root
+are writable like other files: do not run git in them on the host without
+looking. There is no unsandboxed fallback. `shell` waits for the command
 (2 minutes by default, at most 10). `job_start` runs it in the background (1
 hour by default, at most 24); `job_wait` returns its status and unread output,
 `job_kill` ends it. A session runs at most 8 commands, and each stream keeps its

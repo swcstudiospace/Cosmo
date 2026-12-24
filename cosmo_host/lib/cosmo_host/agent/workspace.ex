@@ -3,11 +3,13 @@ defmodule CosmoHost.Agent.Workspace do
   The one directory the workspace tools work in (`:agent_workspace`), and the
   lines of its files each session has been shown.
 
-  Paths are relative to the root and may not climb out of it or pass through a
-  symlink. A file is changed only by compare-and-swap on the hash the model
-  read, only on lines it was shown (decided by the proved kernel's edit check),
-  and through a temporary file that is renamed over it. Writes under `.git` are
-  refused.
+  Paths are relative to the root and may not climb out of it, pass through a
+  symlink or name anything under `.git`. Files are reached only through the
+  `fs_*` NIFs of `CosmoHost.Native`, which hold that even while a shell job
+  renames things in the same directory. A file is changed only by
+  compare-and-swap on the hash the model read, only on lines it was shown
+  (decided by the proved kernel's edit check), and through a temporary file that
+  is renamed over it.
 
   Shown lines live in this process and die with the session process: after a
   restart the model reads again.
@@ -17,8 +19,6 @@ defmodule CosmoHost.Agent.Workspace do
 
   alias CosmoHost.Agent
   alias CosmoHost.Native
-
-  import Bitwise
 
   @max_file 262_144
   @default_lines 2_000
@@ -31,6 +31,11 @@ defmodule CosmoHost.Agent.Workspace do
   @max_search_bytes 67_108_864
   @max_search_files 20_000
   @max_preview 300
+  # Bytes of a search pattern or glob, the backtracking one match may take, and
+  # the time a whole search may take.
+  @max_pattern 1_000
+  @match_limit 100_000
+  @search_ms 20_000
   @max_edits 256
   @max_files_per_session 256
 
@@ -59,8 +64,9 @@ defmodule CosmoHost.Agent.Workspace do
   @spec read(String.t(), String.t(), pos_integer(), pos_integer() | nil) :: result()
   def read(session_id, path, offset, limit) do
     with {:ok, root} <- require_root(),
-         {:ok, abs, rel} <- resolve(root, path),
-         {:ok, data, _mode} <- load(abs) do
+         {:ok, parts, rel} <- resolve(path),
+         {:ok, data, _mode} <- load(root, parts) do
+      abs = Path.join(root, rel)
       lines = lines(data)
       total = length(lines)
 
@@ -92,25 +98,24 @@ defmodule CosmoHost.Agent.Workspace do
   @spec list(String.t()) :: result()
   def list(path) do
     with {:ok, root} <- require_root(),
-         {:ok, abs, _rel} <- resolve(root, path),
-         {:ok, names} <- File.ls(abs) do
-      {shown, rest} = names |> Enum.sort() |> Enum.split(@max_entries)
+         {:ok, parts, _rel} <- resolve(path) do
+      case Native.fs_list(root, parts) do
+        {:ok, found} ->
+          {shown, rest} = found |> Enum.sort() |> Enum.split(@max_entries)
 
-      entries =
-        Enum.map(shown, fn name ->
-          case File.lstat(Path.join(abs, name)) do
-            {:ok, %{type: :directory}} -> printable(name) <> "/"
-            {:ok, %{type: :symlink}} -> printable(name) <> "@"
-            {:ok, %{size: size}} -> "#{printable(name)} (#{size} bytes)"
-            {:error, _} -> printable(name)
-          end
-        end)
+          entries =
+            Enum.map(shown, fn
+              {name, :directory, _size} -> printable(name) <> "/"
+              {name, :symlink, _size} -> printable(name) <> "@"
+              {name, _kind, size} -> "#{printable(name)} (#{size} bytes)"
+            end)
 
-      more = if rest == [], do: [], else: ["[#{length(rest)} more entries not shown]"]
-      {:ok, Enum.join(entries ++ more, "\n")}
-    else
-      {:error, reason} when is_atom(reason) -> {:error, "cannot list: #{posix(reason)}"}
-      error -> error
+          more = if rest == [], do: [], else: ["[#{length(rest)} more entries not shown]"]
+          {:ok, Enum.join(entries ++ more, "\n")}
+
+        {:error, fault} ->
+          {:error, explain("list", fault)}
+      end
     end
   end
 
@@ -118,22 +123,47 @@ defmodule CosmoHost.Agent.Workspace do
   @spec search(String.t(), String.t(), String.t() | nil) :: result()
   def search(pattern, path, glob) do
     with {:ok, root} <- require_root(),
-         {:ok, abs, rel} <- resolve(root, path),
+         {:ok, parts, rel} <- resolve(path),
          {:ok, regex} <- compile(pattern),
          {:ok, filter} <- glob_filter(glob) do
-      acc = %{matches: [], count: 0, size: 0, files: 0, bytes: 0, skipped: 0, capped: false}
-      acc = walk(abs, rel, regex, filter, acc)
+      acc = %{
+        root: root,
+        regex: regex,
+        filter: filter,
+        deadline: System.monotonic_time(:millisecond) + @search_ms,
+        matches: [],
+        count: 0,
+        size: 0,
+        files: 0,
+        bytes: 0,
+        skipped: 0,
+        capped: false
+      }
 
-      notes =
-        [
-          acc.capped && "[search stopped at a limit; narrow the path, glob or pattern]",
-          acc.skipped > 0 && "[#{acc.skipped} large files skipped]",
-          acc.count == 0 && "no matches"
-        ]
-        |> Enum.filter(& &1)
-
-      {:ok, Enum.join(Enum.reverse(acc.matches) ++ notes, "\n")}
+      search_from(parts, rel, acc)
     end
+  end
+
+  defp search_from(parts, rel, acc) do
+    case Native.fs_list(acc.root, parts) do
+      {:ok, entries} -> {:ok, report(walk(entries, parts, rel, acc))}
+      {:error, :not_directory} -> {:ok, report(visit(parts, rel, 0, acc))}
+      {:error, fault} -> {:error, explain("search", fault)}
+    end
+  catch
+    :throw, :costly -> {:error, "the pattern or glob is too costly to match; simplify it"}
+  end
+
+  defp report(acc) do
+    notes =
+      [
+        acc.capped && "[search stopped at a limit; narrow the path, glob or pattern]",
+        acc.skipped > 0 && "[#{acc.skipped} large files skipped]",
+        acc.count == 0 && "no matches"
+      ]
+      |> Enum.filter(& &1)
+
+    Enum.join(Enum.reverse(acc.matches) ++ notes, "\n")
   end
 
   @doc """
@@ -143,16 +173,18 @@ defmodule CosmoHost.Agent.Workspace do
   @spec edit(String.t(), String.t(), String.t(), list()) :: result()
   def edit(session_id, path, hash, edits) do
     with {:ok, root} <- require_root(),
-         {:ok, abs, rel} <- resolve(root, path),
-         :ok <- writable(rel),
+         {:ok, parts, rel} <- resolve(path),
          {:ok, edits} <- parse_edits(edits) do
+      abs = Path.join(root, rel)
+
       locked(abs, fn ->
-        with {:ok, data, mode} <- load(abs),
+        with {:ok, data, mode} <- load(root, parts),
              :ok <- unchanged(data, hash),
              lines = lines(data),
              :ok <- check_edit(session_id, abs, hash, length(lines), edits),
              new = splice(data, lines, edits),
-             :ok <- replace(abs, new, mode, hash) do
+             :ok <- within_limit(new),
+             :ok <- replace(root, parts, new, mode, data) do
           {:ok, "edited #{rel}\nsha256: #{hash(new)}\nRead it again before editing further."}
         end
       end)
@@ -166,26 +198,33 @@ defmodule CosmoHost.Agent.Workspace do
   @spec write(String.t(), String.t(), String.t(), String.t()) :: result()
   def write(session_id, path, hash, content) do
     with {:ok, root} <- require_root(),
-         {:ok, abs, rel} <- resolve(root, path),
-         :ok <- writable(rel),
+         {:ok, parts, rel} <- resolve(path),
          :ok <- not_root(rel) do
-      locked(abs, fn -> do_write(session_id, abs, rel, hash, content) end)
+      abs = Path.join(root, rel)
+
+      locked(abs, fn ->
+        case hash do
+          "absent" -> create(root, parts, rel, content)
+          _ -> overwrite(session_id, root, parts, rel, hash, content)
+        end
+      end)
     end
   end
 
-  defp do_write(_session_id, abs, rel, "absent", content) do
-    with :ok <- make_parents(abs),
-         :ok <- create(abs, content) do
-      {:ok, "created #{rel}\nsha256: #{hash(content)}"}
+  defp create(root, parts, rel, content) do
+    case Native.fs_create(root, parts, content, 0o644) do
+      {:ok, :done} -> {:ok, "created #{rel}\nsha256: #{hash(content)}"}
+      {:error, fault} -> {:error, explain("write", fault)}
     end
   end
 
-  defp do_write(session_id, abs, rel, hash, content) do
-    with {:ok, data, mode} <- load(abs),
+  defp overwrite(session_id, root, parts, rel, hash, content) do
+    with {:ok, data, mode} <- load(root, parts),
          :ok <- unchanged(data, hash),
          total = length(lines(data)),
+         abs = Path.join(root, rel),
          :ok <- check_edit(session_id, abs, hash, total, [{0, total, content}]),
-         :ok <- replace(abs, content, mode, hash) do
+         :ok <- replace(root, parts, content, mode, data) do
       {:ok, "wrote #{rel}\nsha256: #{hash(content)}"}
     end
   end
@@ -200,42 +239,24 @@ defmodule CosmoHost.Agent.Workspace do
     end
   end
 
-  @doc "The absolute and root-relative forms of a path confined to `root`."
-  @spec resolve(String.t(), term()) :: {:ok, String.t(), String.t()} | {:error, String.t()}
-  def resolve(root, path) when is_binary(path) do
+  # The names of a path under the root, and the root-relative path they spell.
+  # Symlinks are refused where the file is opened, not here.
+  defp resolve(path) when is_binary(path) do
     with false <- String.contains?(path, <<0>>),
          :relative <- Path.type(path),
-         false <- ".." in Path.split(path),
-         {:ok, safe} <- Path.safe_relative(path, root),
-         parts = safe |> Path.split() |> Enum.reject(&(&1 == ".")),
-         :ok <- no_symlink(root, parts) do
-      {:ok, Path.join([root | parts]), Enum.join(parts, "/")}
+         parts = path |> Path.split() |> Enum.reject(&(&1 == ".")),
+         false <- ".." in parts,
+         false <- Enum.any?(parts, &git?/1) do
+      {:ok, parts, Enum.join(parts, "/")}
     else
-      {:error, reason} -> {:error, reason}
-      _ -> {:error, "refused: the path must be relative and stay inside the workspace"}
+      _ ->
+        {:error, "refused: the path must be relative, stay inside the workspace and outside .git"}
     end
   end
 
-  def resolve(_root, _path), do: {:error, "path must be a string"}
+  defp resolve(_path), do: {:error, "path must be a string"}
 
-  defp no_symlink(_at, []), do: :ok
-
-  defp no_symlink(at, [part | rest]) do
-    at = Path.join(at, part)
-
-    case File.lstat(at) do
-      {:ok, %{type: :symlink}} -> {:error, "refused: the path goes through a symlink"}
-      {:ok, _} -> no_symlink(at, rest)
-      {:error, reason} when reason in [:enoent, :enotdir] -> :ok
-      {:error, reason} -> {:error, "cannot inspect the path: #{posix(reason)}"}
-    end
-  end
-
-  defp writable(rel) do
-    if rel |> Path.split() |> Enum.any?(&(String.downcase(&1) == ".git")),
-      do: {:error, "refused: writes under .git are not allowed"},
-      else: :ok
-  end
+  defp git?(name), do: String.downcase(name) == ".git"
 
   defp not_root(""), do: {:error, "path must name a file"}
   defp not_root(_rel), do: :ok
@@ -243,29 +264,37 @@ defmodule CosmoHost.Agent.Workspace do
   # ------------------------------------------------------------------
   # Files
 
-  defp load(abs) do
-    case File.lstat(abs) do
-      {:ok, %{type: :regular, size: size, mode: mode}} when size <= @max_file ->
-        case File.read(abs) do
-          {:ok, data} ->
-            if text?(data),
-              do: {:ok, data, mode},
-              else: {:error, "not a UTF-8 text file"}
+  defp load(root, parts) do
+    case Native.fs_read(root, parts, @max_file) do
+      {:ok, {data, mode}} ->
+        if text?(data), do: {:ok, data, mode}, else: {:error, "not a UTF-8 text file"}
 
-          {:error, reason} ->
-            {:error, "cannot read: #{posix(reason)}"}
-        end
-
-      {:ok, %{type: :regular, size: size}} ->
-        {:error, "the file is #{size} bytes; the limit is #{@max_file}"}
-
-      {:ok, _} ->
-        {:error, "not a regular file"}
-
-      {:error, reason} ->
-        {:error, "cannot read: #{posix(reason)}"}
+      {:error, fault} ->
+        {:error, explain("read", fault)}
     end
   end
+
+  defp replace(root, parts, content, mode, expected) do
+    case Native.fs_replace(root, parts, content, mode, expected) do
+      {:ok, :done} -> :ok
+      {:error, fault} -> {:error, explain("write", fault)}
+    end
+  end
+
+  # A larger file could never be read, and so never changed, again.
+  defp within_limit(data) when byte_size(data) <= @max_file, do: :ok
+  defp within_limit(data), do: {:error, explain("write", {:too_large, byte_size(data)})}
+
+  defp explain(_action, :symlink), do: "refused: the path goes through a symlink"
+  defp explain(action, :not_directory), do: "cannot #{action}: not a directory"
+  defp explain(_action, :not_regular), do: "not a regular file"
+  defp explain(_action, :exists), do: "the file exists; read it and pass its hash"
+  defp explain(_action, :changed), do: "the file changed since that hash; read it again"
+
+  defp explain(_action, {:too_large, size}),
+    do: "the file is #{size} bytes; the limit is #{@max_file}"
+
+  defp explain(action, {:io, message}), do: "cannot #{action}: #{message}"
 
   defp text?(data), do: :binary.match(data, <<0>>) == :nomatch and String.valid?(data)
 
@@ -280,7 +309,7 @@ defmodule CosmoHost.Agent.Workspace do
   defp unchanged(data, hash) do
     if hash(data) == hash,
       do: :ok,
-      else: {:error, "the file changed since that hash; read it again"}
+      else: {:error, explain("read", :changed)}
   end
 
   # The numbered text and how many lines of it are whole, hence shown.
@@ -365,13 +394,13 @@ defmodule CosmoHost.Agent.Workspace do
   end
 
   defp splice(data, lines, edits) do
-    crlf? = :binary.match(data, "\r\n") != :nomatch
+    eol = if :binary.match(data, "\r\n") == :nomatch, do: "\n", else: "\r\n"
 
     {parts, rest, _at} =
       Enum.reduce(edits, {[], lines, 0}, fn {first, last, text}, {parts, rest, at} ->
         {before, rest} = Enum.split(rest, first - at)
         rest = Enum.drop(rest, last - first)
-        {[replacement(text, crlf?), before | parts], rest, last}
+        {[replacement(text, eol), before | parts], rest, last}
       end)
 
     chunks =
@@ -380,102 +409,65 @@ defmodule CosmoHost.Agent.Workspace do
       |> Enum.concat()
       |> Enum.reject(&(&1 == ""))
 
-    out = chunks |> terminate() |> IO.iodata_to_binary()
+    out = chunks |> end_lines(eol) |> IO.iodata_to_binary()
 
     # A file without a final newline stays without one.
     if data != "" and not String.ends_with?(data, "\n"),
-      do: out |> String.trim_trailing("\n") |> String.trim_trailing("\r"),
+      do: out |> String.replace_suffix("\r\n", "\n") |> String.replace_suffix("\n", ""),
       else: out
   end
 
-  defp replacement("", _crlf?), do: [""]
+  defp replacement("", _eol), do: [""]
 
-  defp replacement(text, crlf?) do
+  defp replacement(text, eol) do
     text = if String.ends_with?(text, "\n"), do: text, else: text <> "\n"
 
-    if crlf?,
-      do: [text |> String.replace("\r\n", "\n") |> String.replace("\n", "\r\n")],
+    if eol == "\r\n",
+      do: [text |> String.replace("\r\n", "\n") |> String.replace("\n", eol)],
       else: [text]
   end
 
   # Every chunk that another follows must end its line.
-  defp terminate([]), do: []
-  defp terminate([last]), do: [last]
+  defp end_lines([], _eol), do: []
+  defp end_lines([last], _eol), do: [last]
 
-  defp terminate([chunk | rest]) do
-    chunk = if String.ends_with?(chunk, "\n"), do: chunk, else: chunk <> "\n"
-    [chunk | terminate(rest)]
+  defp end_lines([chunk | rest], eol) do
+    chunk = if String.ends_with?(chunk, "\n"), do: chunk, else: chunk <> eol
+    [chunk | end_lines(rest, eol)]
   end
 
   # One change to a file at a time on this node.
   defp locked(abs, fun), do: :global.trans({{__MODULE__, abs}, self()}, fun, [node()])
-
-  defp make_parents(abs) do
-    case File.mkdir_p(Path.dirname(abs)) do
-      :ok -> :ok
-      {:error, reason} -> {:error, "cannot create the directory: #{posix(reason)}"}
-    end
-  end
-
-  # A hard link fails when the name exists, so creating never overwrites.
-  defp create(abs, content) do
-    with_temp(abs, content, 0o644, fn temp ->
-      case :file.make_link(temp, abs) do
-        :ok -> :ok
-        {:error, :eexist} -> {:error, "the file exists; read it and pass its hash"}
-        {:error, reason} -> {:error, "cannot write: #{posix(reason)}"}
-      end
-    end)
-  end
-
-  defp replace(abs, content, mode, expected) do
-    with_temp(abs, content, mode &&& 0o7777, fn temp ->
-      # Again, as late as possible, for changes made outside this process.
-      with {:ok, data, _mode} <- load(abs),
-           :ok <- unchanged(data, expected) do
-        case File.rename(temp, abs) do
-          :ok -> :ok
-          {:error, reason} -> {:error, "cannot write: #{posix(reason)}"}
-        end
-      end
-    end)
-  end
-
-  defp with_temp(abs, content, mode, fun) do
-    name = ".cosmo-tmp-" <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
-    temp = Path.join(Path.dirname(abs), name)
-
-    try do
-      with :ok <- File.write(temp, content, [:exclusive]),
-           :ok <- File.chmod(temp, mode) do
-        fun.(temp)
-      else
-        {:error, reason} -> {:error, "cannot write: #{posix(reason)}"}
-      end
-    after
-      _ = File.rm(temp)
-    end
-  end
-
-  defp posix(reason), do: reason |> :file.format_error() |> to_string()
 
   defp printable(name), do: String.replace_invalid(name)
 
   # ------------------------------------------------------------------
   # Search
 
-  defp compile(pattern) when is_binary(pattern) and pattern != "" do
-    case Regex.compile(pattern, "u") do
+  defp compile(pattern)
+       when is_binary(pattern) and pattern != "" and byte_size(pattern) <= @max_pattern do
+    case :re.compile(pattern, [:unicode, :ucp]) do
       {:ok, regex} -> {:ok, regex}
       {:error, {reason, at}} -> {:error, "bad pattern: #{reason} at #{at}"}
     end
   end
 
-  defp compile(_pattern), do: {:error, "pattern must be a non-empty string"}
+  defp compile(_pattern),
+    do: {:error, "pattern must be a non-empty string of at most #{@max_pattern} bytes"}
+
+  # Backtracking is bounded, so a hostile expression fails instead of spinning.
+  defp matches?(regex, subject) do
+    case :re.run(subject, regex, [:report_errors, capture: :none, match_limit: @match_limit]) do
+      :match -> true
+      :nomatch -> false
+      {:error, _} -> throw(:costly)
+    end
+  end
 
   defp glob_filter(nil), do: {:ok, fn _rel -> true end}
 
-  defp glob_filter(glob) when is_binary(glob) and glob != "" do
+  defp glob_filter(glob)
+       when is_binary(glob) and glob != "" and byte_size(glob) <= @max_pattern do
     source =
       ~r/\*\*\/|\*\*|\*|\?|\{[^{}]*\}|[^*?{]+|\{/
       |> Regex.scan(glob)
@@ -489,87 +481,106 @@ defmodule CosmoHost.Agent.Workspace do
         [literal] -> Regex.escape(literal)
       end)
 
-    case Regex.compile("\\A" <> source <> "\\z", "u") do
+    case :re.compile("\\A" <> source <> "\\z", [:unicode, :ucp]) do
       {:ok, regex} ->
         # A glob without a slash names files in any directory.
         if String.contains?(glob, "/"),
-          do: {:ok, &Regex.match?(regex, &1)},
-          else: {:ok, &Regex.match?(regex, Path.basename(&1))}
+          do: {:ok, &matches?(regex, &1)},
+          else: {:ok, &matches?(regex, Path.basename(&1))}
 
       {:error, _} ->
         {:error, "bad glob"}
     end
   end
 
-  defp glob_filter(_glob), do: {:error, "glob must be a non-empty string"}
+  defp glob_filter(_glob),
+    do: {:error, "glob must be a non-empty string of at most #{@max_pattern} bytes"}
 
   defp alternatives(rest) do
     choices = rest |> String.trim_trailing("}") |> String.split(",")
     "(?:" <> Enum.map_join(choices, "|", &Regex.escape/1) <> ")"
   end
 
-  defp walk(_abs, _rel, _regex, _filter, %{capped: true} = acc), do: acc
+  defp walk(entries, parts, rel, acc) do
+    entries
+    |> Enum.reject(fn {name, _, _} -> String.valid?(name) and git?(name) end)
+    |> Enum.sort()
+    |> Enum.reduce_while(acc, fn {name, kind, size}, acc ->
+      acc = if expired?(acc), do: %{acc | capped: true}, else: acc
 
-  defp walk(abs, rel, regex, filter, acc) do
-    case File.lstat(abs) do
-      {:ok, %{type: :directory}} ->
-        case File.ls(abs) do
-          {:ok, names} ->
-            names
-            |> Enum.sort()
-            |> Enum.reject(&(String.downcase(&1) == ".git"))
-            |> Enum.reduce(acc, fn name, acc ->
-              child = if rel == "", do: name, else: rel <> "/" <> name
-              walk(Path.join(abs, name), child, regex, filter, acc)
-            end)
+      if acc.capped do
+        {:halt, acc}
+      else
+        child = if rel == "", do: name, else: rel <> "/" <> name
+        {:cont, enter(kind, parts ++ [name], child, size, acc)}
+      end
+    end)
+  end
 
-          {:error, _} ->
-            acc
-        end
+  defp enter(:directory, parts, rel, _size, acc) do
+    case Native.fs_list(acc.root, parts) do
+      {:ok, entries} -> walk(entries, parts, rel, acc)
+      {:error, _} -> acc
+    end
+  end
 
-      {:ok, %{type: :regular, size: size}} ->
-        cond do
-          not (String.valid?(rel) and filter.(rel)) -> acc
-          size > @max_search_file -> %{acc | skipped: acc.skipped + 1}
-          true -> scan(abs, rel, size, regex, acc)
-        end
+  defp enter(:regular, parts, rel, size, acc), do: visit(parts, rel, size, acc)
+  defp enter(_symlink_or_special, _parts, _rel, _size, acc), do: acc
 
-      _symlink_or_special ->
+  defp visit(parts, rel, size, acc) do
+    cond do
+      not (String.valid?(rel) and acc.filter.(rel)) ->
+        acc
+
+      size > @max_search_file ->
+        %{acc | skipped: acc.skipped + 1}
+
+      acc.files >= @max_search_files or acc.bytes + size > @max_search_bytes ->
+        %{acc | capped: true}
+
+      true ->
+        scan(parts, rel, acc)
+    end
+  end
+
+  defp scan(parts, rel, acc) do
+    case Native.fs_read(acc.root, parts, @max_search_file) do
+      {:ok, {data, _mode}} ->
+        acc = %{acc | files: acc.files + 1, bytes: acc.bytes + byte_size(data)}
+        if text?(data), do: match_lines(data, rel, acc), else: acc
+
+      {:error, {:too_large, _}} ->
+        %{acc | skipped: acc.skipped + 1}
+
+      {:error, _} ->
         acc
     end
   end
 
-  defp scan(abs, rel, size, regex, acc) do
-    acc = %{acc | files: acc.files + 1, bytes: acc.bytes + size}
+  defp expired?(acc), do: System.monotonic_time(:millisecond) > acc.deadline
 
-    cond do
-      acc.files > @max_search_files or acc.bytes > @max_search_bytes ->
-        %{acc | capped: true}
-
-      true ->
-        case File.read(abs) do
-          {:ok, data} -> if text?(data), do: match_lines(data, rel, regex, acc), else: acc
-          {:error, _} -> acc
-        end
-    end
-  end
-
-  defp match_lines(data, rel, regex, acc) do
+  defp match_lines(data, rel, acc) do
     data
     |> lines()
     |> Enum.with_index(1)
     |> Enum.reduce_while(acc, fn {line, number}, acc ->
       line = chomp(line)
 
-      if Regex.match?(regex, line) do
-        entry = "#{rel}:#{number}: #{String.slice(line, 0, @max_preview)}"
-        size = acc.size + byte_size(entry) + 1
+      cond do
+        expired?(acc) ->
+          {:halt, %{acc | capped: true}}
 
-        if acc.count >= @max_matches or size > @max_search_output,
-          do: {:halt, %{acc | capped: true}},
-          else: {:cont, %{acc | matches: [entry | acc.matches], count: acc.count + 1, size: size}}
-      else
-        {:cont, acc}
+        matches?(acc.regex, line) ->
+          entry = "#{rel}:#{number}: #{String.slice(line, 0, @max_preview)}"
+          size = acc.size + byte_size(entry) + 1
+
+          if acc.count >= @max_matches or size > @max_search_output,
+            do: {:halt, %{acc | capped: true}},
+            else:
+              {:cont, %{acc | matches: [entry | acc.matches], count: acc.count + 1, size: size}}
+
+        true ->
+          {:cont, acc}
       end
     end)
   end

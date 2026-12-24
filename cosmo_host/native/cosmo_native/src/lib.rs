@@ -2,7 +2,10 @@
 //!
 //! Every function is a bounded step. All run on a regular scheduler except `turn_frame`, which
 //! parses up to a whole frame and so runs on a dirty CPU scheduler. Arguments of the wrong type
-//! raise `badarg`, and a panic is contained by Rustler; neither takes the BEAM down.
+//! raise `badarg`, and a panic is contained by Rustler; neither takes the BEAM down. The one part
+//! that is not the kernel twin is `fs`, the confined file access of the workspace tools.
+
+mod fs;
 
 use std::sync::{Mutex, PoisonError};
 

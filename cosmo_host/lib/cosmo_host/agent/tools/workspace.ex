@@ -112,21 +112,14 @@ defmodule CosmoHost.Agent.Tools.Workspace do
 
   defp search(_args, _context), do: {:error, "pattern is required"}
 
-  defp edit(%{"_truncated" => true}, _context), do: truncated()
-
   defp edit(%{"path" => path, "hash" => hash, "edits" => edits}, context) when is_binary(hash),
     do: Workspace.edit(context.session_id, path, hash, edits)
 
   defp edit(_args, _context), do: {:error, "path, hash and edits are required"}
-
-  defp write(%{"_truncated" => true}, _context), do: truncated()
 
   defp write(%{"path" => path, "hash" => hash, "content" => content}, context)
        when is_binary(hash) and is_binary(content),
        do: Workspace.write(context.session_id, path, hash, content)
 
   defp write(_args, _context), do: {:error, "path, hash and content are required"}
-
-  defp truncated,
-    do: {:error, "refused: the arguments were too large and were cut; change less at a time"}
 end

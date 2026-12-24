@@ -131,9 +131,6 @@ defmodule CosmoHost.Agent.Tools.Shell do
 
   defp job_kill(_args, _context), do: {:error, "id is required"}
 
-  defp prepare(%{"_truncated" => true}),
-    do: {:error, "refused: the command was too large and was cut; nothing was run"}
-
   defp prepare(%{"command" => command})
        when is_binary(command) and command != "" and byte_size(command) <= @max_command do
     cond do
