@@ -77,6 +77,10 @@ defmodule CosmoHost.SafeText do
           replace_surrogates(tail, original, seg_start, acc)
         end
 
+      {:invalid, len, tail} ->
+        segment = binary_part(original, seg_start, pos - seg_start)
+        replace_surrogates(tail, original, pos + len, ["?", segment | acc || []])
+
       :error ->
         <<_byte, tail::binary>> = rest
         segment = binary_part(original, seg_start, pos - seg_start)
@@ -84,9 +88,46 @@ defmodule CosmoHost.SafeText do
     end
   end
 
-  # Strict UTF-8 decode by arithmetic: lead-byte ranges, `10xxxxxx`
-  # continuations, and overlong encodings rejected. Returns
-  # `{:ok, codepoint, byte_len, rest}` or `:error`.
+  @doc """
+  Replace every codepoint outside the XML 1.0 Char production
+  (#x9 | #xA | #xD | [#x20-#xD7FF] | [#xE000-#xFFFD] |
+  [#x10000-#x10FFFF]) — including surrogates, overlong encodings
+  and codepoints above U+10FFFF — with a single `"?"` per
+  sequence, so a fallback note/attribute is itself renderable.
+  Shares `decode_utf8/1` with `sanitize_binary/1` (one decode,
+  so the JSON and XML sanitizers cannot diverge per-byte).
+  """
+  def xml_safe_text(value) when is_binary(value), do: xml_safe_text_chars(value, "")
+
+  defp xml_safe_text_chars(<<>>, acc), do: acc
+
+  defp xml_safe_text_chars(rest, acc) do
+    case decode_utf8(rest) do
+      {:ok, o, len, tail} ->
+        repl = if xml10_char?(o), do: binary_part(rest, 0, len), else: "?"
+        xml_safe_text_chars(tail, acc <> repl)
+
+      {:invalid, _len, tail} ->
+        xml_safe_text_chars(tail, acc <> "?")
+
+      :error ->
+        <<_byte, tail::binary>> = rest
+        xml_safe_text_chars(tail, acc <> "?")
+    end
+  end
+
+  defp xml10_char?(o) do
+    o in [0x9, 0xA, 0xD] or (o >= 0x20 and o <= 0xD7FF) or
+      (o >= 0xE000 and o <= 0xFFFD) or (o >= 0x10000 and o <= 0x10FFFF)
+  end
+
+  # Strict UTF-8 decode by arithmetic: lead-byte ranges and
+  # `10xxxxxx` continuations required. Returns
+  # `{:ok, codepoint, byte_len, rest}` for a well-formed sequence
+  # (surrogates included, for callers to reject), `{:invalid,
+  # byte_len, rest}` for a structurally complete but overlong or
+  # above-U+10FFFF sequence (consumed whole as one replacement),
+  # or `:error` for a truncated/malformed lead byte.
   defp decode_utf8(<<c, rest::binary>>) when c < 0x80, do: {:ok, c, 1, rest}
 
   defp decode_utf8(<<c1, c2, rest::binary>>)
@@ -96,7 +137,7 @@ defmodule CosmoHost.SafeText do
   defp decode_utf8(<<c1, c2, c3, rest::binary>>)
        when c1 in 0xE0..0xEF and c2 in 0x80..0xBF and c3 in 0x80..0xBF do
     cp = Bitwise.bsl(c1 - 0xE0, 12) + Bitwise.bsl(c2 - 0x80, 6) + (c3 - 0x80)
-    if cp < 0x800, do: :error, else: {:ok, cp, 3, rest}
+    if cp < 0x800, do: {:invalid, 3, rest}, else: {:ok, cp, 3, rest}
   end
 
   defp decode_utf8(<<c1, c2, c3, c4, rest::binary>>)
@@ -105,7 +146,7 @@ defmodule CosmoHost.SafeText do
       Bitwise.bsl(c1 - 0xF0, 18) + Bitwise.bsl(c2 - 0x80, 12) + Bitwise.bsl(c3 - 0x80, 6) +
         (c4 - 0x80)
 
-    if cp < 0x10000 or cp > 0x10FFFF, do: :error, else: {:ok, cp, 4, rest}
+    if cp < 0x10000 or cp > 0x10FFFF, do: {:invalid, 4, rest}, else: {:ok, cp, 4, rest}
   end
 
   defp decode_utf8(_other), do: :error

@@ -306,6 +306,13 @@ defmodule CosmoHost.StructuredOutputTest do
   test "CESU-8 lone surrogates are replaced, not passed through to Jason/XML (F-1/F-2/F-3)" do
     surrogate = <<0xED, 0xA0, 0x80>>
     assert CosmoHost.SafeText.sanitize_binary("a" <> surrogate <> "b") == "a?b"
+    # Structurally complete but out-of-range/overlong sequences are
+    # consumed whole as one "?", not shredded per byte (F-23), and
+    # the XML twin shares the same decode.
+    assert CosmoHost.SafeText.sanitize_binary("a" <> <<0xF4, 0x90, 0x80, 0x80>> <> "b") == "a?b"
+    assert CosmoHost.SafeText.sanitize_binary("a" <> <<0xE0, 0x80, 0x80>> <> "b") == "a?b"
+    assert CosmoHost.SafeText.xml_safe_text("a" <> <<0xF4, 0x90, 0x80, 0x80, 0x01>> <> "b") == "a??b"
+    assert CosmoHost.SafeText.xml_safe_text("a" <> surrogate <> "b") == "a?b"
     assert CosmoHost.SafeText.reason("x" <> surrogate) == "x?"
     assert is_binary(Jason.encode!(%{"e" => CosmoHost.SafeText.reason(surrogate)}))
 

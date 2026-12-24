@@ -339,11 +339,11 @@ defmodule CosmoHost.KeptTools do
   end
 
   # Drop/replace every codepoint outside the XML 1.0 Char
-  # production (#x9 | #xA | #xD | [#x20-#xD7FF] | [#xE000-#xFFFD] |
-  # [#x10000-#x10FFFF]) so a fallback note/attribute is itself
-  # renderable — including surrogates U+D800-U+DFFF arriving as
-  # CESU-8 bytes, which <<o::utf8>> otherwise passes through.
-  defp xml_safe_text(s), do: xml_safe_text_chars(safe_to_string(s), "")
+  # production so a fallback note/attribute is itself renderable.
+  # Delegates to SafeText.xml_safe_text/1 — the one shared decode,
+  # so this twin cannot diverge from sanitize_binary/1 per-byte
+  # (e.g. "????" for a 4-byte sequence above U+10FFFF).
+  defp xml_safe_text(s), do: SafeText.xml_safe_text(safe_to_string(s))
 
   # to_string/1 raises Protocol.UndefinedError for tuples/pids/etc.;
   # the never-crash envelope guarantee requires a bounded fallback.
@@ -376,59 +376,6 @@ defmodule CosmoHost.KeptTools do
 
   defp safe_correlation(_args), do: ""
 
-  # Byte-wise decode by arithmetic, never `<<o::utf8>>`: that
-  # segment refuses CESU-8 lone surrogates, which previously fell
-  # through to the per-byte branch ("???" per surrogate) while
-  # Dispatch's codepoints-based check crashed on the same bytes.
-  # Now the layers agree — Dispatch refuses a surrogate with
-  # {:error, _} and this fallback replaces the whole sequence with
-  # a single "?", matching SafeText.sanitize_binary/1.
-  defp xml_safe_text_chars(<<>>, acc), do: acc
-
-  defp xml_safe_text_chars(rest, acc) do
-    case decode_utf8(rest) do
-      {:ok, o, len, tail} ->
-        repl = if xml10_char?(o), do: binary_part(rest, 0, len), else: "?"
-        xml_safe_text_chars(tail, acc <> repl)
-
-      :error ->
-        <<_byte, tail::binary>> = rest
-        xml_safe_text_chars(tail, acc <> "?")
-    end
-  end
-
-  # XML 1.0 Char production; excludes surrogates and >U+10FFFF.
-  defp xml10_char?(o) do
-    o in [0x9, 0xA, 0xD] or (o >= 0x20 and o <= 0xD7FF) or
-      (o >= 0xE000 and o <= 0xFFFD) or (o >= 0x10000 and o <= 0x10FFFF)
-  end
-
-  # Strict UTF-8 decode by arithmetic (see SafeText.decode_utf8/1);
-  # surrogates decode as their codepoint so xml10_char?/1 rejects
-  # them here instead of a utf8-segment match failing.
-  defp decode_utf8(<<c, rest::binary>>) when c < 0x80, do: {:ok, c, 1, rest}
-
-  defp decode_utf8(<<c1, c2, rest::binary>>)
-       when c1 in 0xC2..0xDF and c2 in 0x80..0xBF,
-       do: {:ok, Bitwise.bsl(c1 - 0xC0, 6) + (c2 - 0x80), 2, rest}
-
-  defp decode_utf8(<<c1, c2, c3, rest::binary>>)
-       when c1 in 0xE0..0xEF and c2 in 0x80..0xBF and c3 in 0x80..0xBF do
-    cp = Bitwise.bsl(c1 - 0xE0, 12) + Bitwise.bsl(c2 - 0x80, 6) + (c3 - 0x80)
-    if cp < 0x800, do: :error, else: {:ok, cp, 3, rest}
-  end
-
-  defp decode_utf8(<<c1, c2, c3, c4, rest::binary>>)
-       when c1 in 0xF0..0xF4 and c2 in 0x80..0xBF and c3 in 0x80..0xBF and c4 in 0x80..0xBF do
-    cp =
-      Bitwise.bsl(c1 - 0xF0, 18) + Bitwise.bsl(c2 - 0x80, 12) + Bitwise.bsl(c3 - 0x80, 6) +
-        (c4 - 0x80)
-
-    if cp < 0x10000 or cp > 0x10FFFF, do: :error, else: {:ok, cp, 4, rest}
-  end
-
-  defp decode_utf8(_other), do: :error
-
   # Walk a value into JSON shape: the controllers' presentation
   # rule, applied here so the envelope is JSON-shaped at the
   # choke point itself.
@@ -437,16 +384,11 @@ defmodule CosmoHost.KeptTools do
   defp wrap_non_map_result(result) when is_map(result), do: result
   defp wrap_non_map_result(result), do: %{"value" => result}
 
-  defp literal_tool_envelope(tool, ok, note) do
-    # ok is always a boolean from envelope/2 callers; render
-    # "unknown" (typed string) rather than a misleading "false"
-    # if a future caller passes anything else.
-    {ok_type, ok_str} =
-      case ok do
-        true -> {"boolean", "true"}
-        false -> {"boolean", "false"}
-        _ -> {"string", "unknown"}
-      end
+  # `ok` is always a boolean here: envelope/2 builds payload
+  # with "ok" => true/false, and tool_xml/2 is its only caller.
+  defp literal_tool_envelope(tool, ok, note) when is_boolean(ok) do
+    ok_type = "boolean"
+    ok_str = if ok, do: "true", else: "false"
 
     # Strong-random dispatch_id (the dedup key); seq is
     # node-monotonic (see Dispatch.xml_tool_envelope/2).
