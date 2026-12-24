@@ -117,6 +117,10 @@ impl Lesson {
             hasher.update(bytes);
         }
         let mut hasher = Sha256::new();
+        // Domain separator + schema version (F-8): a future schema
+        // change bumps the version instead of silently
+        // reinterpreting existing ids.
+        put(&mut hasher, b"cosmo.trading.lesson/v2");
         put(&mut hasher, parts.scope.instrument.as_bytes());
         put(&mut hasher, parts.scope.regime.as_bytes());
         put(&mut hasher, parts.observation.as_bytes());
@@ -172,6 +176,32 @@ fn is_clearing_receipt(kind: HaltKind) -> bool {
         kind,
         HaltKind::DrawdownReset | HaltKind::KillSwitchesReset | HaltKind::InstrumentHaltCleared
     )
+}
+
+/// The scope instrument a receipt teaches about: its own
+/// instrument, else its lesson candidate's, else — for a
+/// strategy-scoped halt — a strategy-qualified scope (a strategy
+/// kill must never widen to the whole book), else
+/// [`BOOK_INSTRUMENT`] for genuinely book-scoped halts (daily loss,
+/// drawdown, global kill switch). Capture and verification share
+/// this one definition so they can never drift.
+fn effective_instrument(receipt: &HaltReceipt) -> String {
+    receipt
+        .instrument
+        .clone()
+        .or_else(|| {
+            receipt
+                .lesson_candidate
+                .as_ref()
+                .map(|c| c.instrument.clone())
+        })
+        .or_else(|| {
+            receipt
+                .strategy_id
+                .as_ref()
+                .map(|s| format!("strategy:{s}"))
+        })
+        .unwrap_or_else(|| BOOK_INSTRUMENT.to_string())
 }
 
 /// The regime name a halt kind teaches about. One fixed name per
@@ -268,16 +298,7 @@ pub fn capture_from_receipts(
         .filter_map(|receipt| {
             let expires_ts = receipt.timestamp.checked_add(LESSON_TTL_SECS)?;
             let (hypothesis, action, outcome) = lesson_shape(receipt.kind);
-            let instrument = receipt
-                .instrument
-                .clone()
-                .or_else(|| {
-                    receipt
-                        .lesson_candidate
-                        .as_ref()
-                        .map(|c| c.instrument.clone())
-                })
-                .unwrap_or_else(|| BOOK_INSTRUMENT.to_string());
+            let instrument = effective_instrument(receipt);
             let mut receipt_refs = vec![format!("halt_receipt:{}", receipt.seq)];
             if let Some(candidate) = &receipt.lesson_candidate {
                 for event_id in &candidate.event_ids {
@@ -342,6 +363,31 @@ pub fn capture_from_backtest(result: &BacktestResult) -> Vec<Lesson> {
 #[derive(Debug, Clone, Default)]
 pub struct LessonLedger {
     lessons: Vec<Lesson>,
+    /// Lesson ids superseded by a clearing receipt (an owner
+    /// drawdown reset, a kill-switch reset, an instrument-halt
+    /// clear). Superseded lessons stay in the ledger for audit —
+    /// with their ids intact — but are never recalled or applied:
+    /// a cleared halt must not keep blocking for the lesson's
+    /// full TTL after the governor has re-admitted the scope.
+    superseded: std::collections::BTreeSet<String>,
+}
+
+/// The closed regime vocabulary: exactly the names `regime_for`
+/// can produce for some `HaltKind`.
+fn is_canonical_regime(regime: &str) -> bool {
+    matches!(
+        regime,
+        "source_disagreement"
+            | "stale_data"
+            | "daily_loss"
+            | "drawdown"
+            | "drawdown_reset"
+            | "kill_switch"
+            | "kill_switch_reset"
+            | "instrument_halt_cleared"
+            | "non_monotonic_stream"
+            | "marking_overflow"
+    )
 }
 
 fn validate_lesson(lesson: &Lesson) -> Result<(), String> {
@@ -354,6 +400,42 @@ fn validate_lesson(lesson: &Lesson) -> Result<(), String> {
     }
     if lesson.scope.instrument.is_empty() || lesson.scope.regime.is_empty() {
         return Err("lesson scope must name an instrument and a regime".to_string());
+    }
+    // The regime vocabulary is closed: exactly the names
+    // `regime_for` can produce. A free-form regime could never be
+    // recalled by the gate's exact matching and would silently
+    // widen or strand the lesson.
+    if !is_canonical_regime(&lesson.scope.regime) {
+        return Err(format!(
+            "lesson regime {} is not a canonical regime name",
+            lesson.scope.regime
+        ));
+    }
+    // Every evidence ref must be well-formed, and at least one must
+    // be a halt-receipt ref: an event-only lesson cites no halt and
+    // can never verify (its `cited` set would be empty), yet would
+    // still block via the gate — the record/verify asymmetry is
+    // closed here, at the record boundary.
+    let mut halt_refs = 0usize;
+    for r in &lesson.evidence.receipt_refs {
+        if let Some(seq) = r.strip_prefix("halt_receipt:") {
+            if seq.parse::<u64>().is_err() {
+                return Err(format!("malformed halt_receipt ref {r}"));
+            }
+            halt_refs += 1;
+        } else if let Some(event_id) = r.strip_prefix("event:") {
+            if event_id.is_empty() {
+                return Err("event ref must name an event id".to_string());
+            }
+        } else {
+            return Err(format!("unrecognised evidence ref {r}"));
+        }
+    }
+    if halt_refs == 0 {
+        return Err(
+            "lesson must cite at least one halt_receipt ref: event refs alone cite no halt"
+                .to_string(),
+        );
     }
     if lesson.evidence.run_id.is_empty()
         || lesson.evidence.data_hash.is_empty()
@@ -417,6 +499,57 @@ impl LessonLedger {
         Ok(())
     }
 
+    /// Apply one clearing receipt to the ledger: lessons in the
+    /// cleared scope are superseded (see the `superseded` field).
+    /// Returns how many lessons were newly superseded. Mapping:
+    /// a drawdown reset clears BOOK drawdown lessons; a
+    /// kill-switch reset clears kill-switch lessons; an
+    /// instrument-halt clear clears that instrument's lessons.
+    /// Non-clearing receipts change nothing.
+    pub fn apply_clearing(&mut self, receipt: &HaltReceipt) -> usize {
+        if !is_clearing_receipt(receipt.kind) {
+            return 0;
+        }
+        let mut newly = 0;
+        for lesson in &self.lessons {
+            let hit = match receipt.kind {
+                HaltKind::DrawdownReset => {
+                    lesson.scope.instrument == BOOK_INSTRUMENT && lesson.scope.regime == "drawdown"
+                }
+                HaltKind::KillSwitchesReset => lesson.scope.regime == "kill_switch",
+                HaltKind::InstrumentHaltCleared => receipt
+                    .instrument
+                    .as_ref()
+                    .is_some_and(|i| lesson.scope.instrument == *i),
+                _ => false,
+            };
+            if hit && self.superseded.insert(lesson.lesson_id.clone()) {
+                newly += 1;
+            }
+        }
+        newly
+    }
+
+    /// Capture one run into this ledger: clearing receipts in the
+    /// run supersede earlier lessons first, then the run's halt
+    /// lessons are recorded atomically. This is the composition a
+    /// session driver should use — `capture_from_receipts` alone
+    /// is the pure conversion, without ledger effects.
+    pub fn capture_into(
+        &mut self,
+        receipts: &[HaltReceipt],
+        run_id: &str,
+        data_hash: &str,
+    ) -> Result<usize, String> {
+        for receipt in receipts {
+            self.apply_clearing(receipt);
+        }
+        let lessons = capture_from_receipts(receipts, run_id, data_hash);
+        let count = lessons.len();
+        self.record_all(lessons)?;
+        Ok(count)
+    }
+
     pub fn lessons(&self) -> &[Lesson] {
         &self.lessons
     }
@@ -439,6 +572,13 @@ impl LessonLedger {
             .iter()
             .filter(|l| l.scope.instrument == instrument || l.scope.instrument == BOOK_INSTRUMENT)
             .filter(|l| regime.is_none_or(|r| l.scope.regime == r))
+            .filter(|l| !self.superseded.contains(&l.lesson_id))
+            // Live window is [recorded_ts, expires_ts): a lesson is
+            // not live before it was recorded (a future-dated
+            // lesson — e.g. captured from a far-future archive
+            // timestamp — must not block at ordinary times) and is
+            // expired at its expiry instant.
+            .filter(|l| l.recorded_ts <= now_ts)
             .filter(|l| matches!(l.expires_ts, Some(e) if now_ts < e))
             .collect()
     }
@@ -515,16 +655,7 @@ pub fn verify_lesson(lesson: &Lesson, source: &EvidenceSource<'_>) -> Result<(),
                         lesson.scope.regime
                     ));
                 }
-                let effective = receipt
-                    .instrument
-                    .clone()
-                    .or_else(|| {
-                        receipt
-                            .lesson_candidate
-                            .as_ref()
-                            .map(|c| c.instrument.clone())
-                    })
-                    .unwrap_or_else(|| BOOK_INSTRUMENT.to_string());
+                let effective = effective_instrument(receipt);
                 if effective != lesson.scope.instrument {
                     return Err(format!(
                         "lesson {}: cited halt receipt seq {seq} is for instrument {effective} but the lesson claims {}",
@@ -538,6 +669,38 @@ pub fn verify_lesson(lesson: &Lesson, source: &EvidenceSource<'_>) -> Result<(),
                 "lesson {}: unrecognised evidence ref {r}",
                 lesson.lesson_id
             ));
+        }
+    }
+    // Content binding: the lesson must BE the cited halt, not
+    // merely share its regime and instrument. Capture sets the
+    // observation to the receipt's detail and the recorded
+    // timestamp to the receipt's timestamp; a lesson whose
+    // observation or timestamp differs from every cited receipt
+    // is a fabrication riding on a real receipt's identity.
+    for receipt in &cited {
+        if receipt.detail != lesson.observation || receipt.timestamp != lesson.recorded_ts {
+            return Err(format!(
+                "lesson {}: observation/recorded_ts do not match cited halt receipt seq {} (content binding)",
+                lesson.lesson_id, receipt.seq
+            ));
+        }
+        // Candidate completeness: if a cited receipt carries a
+        // lesson candidate, the lesson must cite that candidate's
+        // event ids — a disagreement lesson that drops the
+        // candidate's events has dropped its evidence.
+        if let Some(candidate) = &receipt.lesson_candidate {
+            for event_id in &candidate.event_ids {
+                if !lesson
+                    .evidence
+                    .receipt_refs
+                    .contains(&format!("event:{event_id}"))
+                {
+                    return Err(format!(
+                        "lesson {}: cited halt receipt seq {} carries a lesson candidate whose event {event_id} is not cited",
+                        lesson.lesson_id, receipt.seq
+                    ));
+                }
+            }
         }
     }
     // Event refs must belong to a cited receipt's own lesson
@@ -615,29 +778,28 @@ pub fn lesson_gate(
     regime: &str,
     now_ts: i64,
 ) -> GateDecision {
-    // Highest confidence wins; ties break to the earliest recorded_ts
-    // (then earliest ledger position), so the decision is deterministic
-    // for a given ledger. `max_by_key` on confidence alone would
-    // return the *last* maximal lesson instead.
-    let mut best: Option<(usize, &Lesson)> = None;
-    for (idx, candidate) in ledger
-        .query(instrument, Some(regime), now_ts)
-        .into_iter()
-        .enumerate()
-    {
+    // Highest confidence wins; ties break to the earliest
+    // recorded_ts, then to the earliest ledger position.
+    // `query` returns candidates in ledger (insertion) order, so
+    // iterating in that order and replacing only on a strictly
+    // better (confidence, recorded_ts) pair gives exactly that
+    // tie-break — no filtered-position indices are involved.
+    // Confidence ranks blockers; it is not an allow/block
+    // threshold: any live lesson in scope blocks.
+    let mut best: Option<&Lesson> = None;
+    for candidate in ledger.query(instrument, Some(regime), now_ts) {
         let wins = match best {
             None => true,
-            Some((best_idx, b)) => {
+            Some(b) => {
                 candidate.confidence_bps > b.confidence_bps
                     || (candidate.confidence_bps == b.confidence_bps
-                        && (candidate.recorded_ts, idx) < (b.recorded_ts, best_idx))
+                        && candidate.recorded_ts < b.recorded_ts)
             }
         };
         if wins {
-            best = Some((idx, candidate));
+            best = Some(candidate);
         }
     }
-    let best = best.map(|(_, lesson)| lesson);
     match best {
         Some(lesson) => GateDecision::Block {
             lesson_id: lesson.lesson_id.clone(),
@@ -1097,5 +1259,305 @@ mod tests {
         ];
         reid(&mut fab2);
         assert!(verify_lesson(&fab2, &source).is_err());
+    }
+
+    /// Shared builder for the fix-round tests (existing tests define
+    /// their own local `receipt` fns; this one is module-level and
+    /// distinctly named to avoid collisions).
+    fn w4_receipt(seq: u64, kind: HaltKind, instrument: Option<&str>, ts: i64) -> HaltReceipt {
+        use std::collections::BTreeMap;
+        HaltReceipt {
+            seq,
+            kind,
+            instrument: instrument.map(str::to_string),
+            strategy_id: None,
+            detail: format!("detail-{seq}"),
+            triggering_values: BTreeMap::new(),
+            timestamp: ts,
+            lesson_candidate: None,
+        }
+    }
+
+    #[test]
+    fn fix_f3_validate_rejects_noncanonical_regime_and_malformed_refs() {
+        let book = vec![w4_receipt(1, HaltKind::DailyLoss, None, NOW)];
+        let base = capture_from_receipts(&book, "run-x", "hash-x")
+            .into_iter()
+            .next()
+            .unwrap();
+        // Control: the unmodified captured lesson records fine.
+        assert!(LessonLedger::new().record(base.clone()).is_ok());
+        // Non-canonical regime: free-form regimes can never be
+        // recalled by the gate's exact matching.
+        let mut bad = base.clone();
+        bad.scope.regime = "not_a_regime".to_string();
+        reid(&mut bad);
+        assert!(LessonLedger::new().record(bad).is_err());
+        // Event-only refs: cites no halt, could never verify.
+        let mut bad = base.clone();
+        bad.evidence.receipt_refs = vec!["event:evt-1".to_string()];
+        reid(&mut bad);
+        assert!(LessonLedger::new().record(bad).is_err());
+        // Malformed halt ref (non-numeric seq).
+        let mut bad = base.clone();
+        bad.evidence.receipt_refs = vec!["halt_receipt:NaN".to_string()];
+        reid(&mut bad);
+        assert!(LessonLedger::new().record(bad).is_err());
+        // Empty event id alongside a valid halt ref.
+        let mut bad = base.clone();
+        bad.evidence.receipt_refs = vec!["halt_receipt:1".to_string(), "event:".to_string()];
+        reid(&mut bad);
+        assert!(LessonLedger::new().record(bad).is_err());
+        // Unrecognised ref scheme.
+        let mut bad = base.clone();
+        bad.evidence.receipt_refs = vec!["mystery:1".to_string()];
+        reid(&mut bad);
+        assert!(LessonLedger::new().record(bad).is_err());
+    }
+
+    #[test]
+    fn fix_f2_verify_binds_lesson_content_to_cited_receipt() {
+        let (trained, receipts) = trained_ledger();
+        let source = EvidenceSource {
+            run_id: "run-training-1",
+            data_hash: "datahash-training",
+            receipts: &receipts,
+        };
+        let genuine = trained.lessons()[0].clone();
+        // Control: the genuinely captured lesson verifies.
+        assert!(verify_lesson(&genuine, &source).is_ok());
+        // Fabricated observation riding on the real receipt's refs:
+        // regime/instrument/run/hash all match, content does not.
+        let mut fab = genuine.clone();
+        fab.observation = "fabricated observation".to_string();
+        reid(&mut fab);
+        assert!(verify_lesson(&fab, &source).is_err());
+        // Shifted recorded timestamp (TTL kept consistent so only
+        // the content binding can catch it).
+        let mut fab = genuine.clone();
+        fab.recorded_ts += 1;
+        fab.expires_ts = Some(fab.recorded_ts + LESSON_TTL_SECS);
+        reid(&mut fab);
+        assert!(verify_lesson(&fab, &source).is_err());
+    }
+
+    #[test]
+    fn fix_f6_verify_requires_candidate_events_cited() {
+        let (trained, receipts) = trained_ledger();
+        let source = EvidenceSource {
+            run_id: "run-training-1",
+            data_hash: "datahash-training",
+            receipts: &receipts,
+        };
+        let mut dropped = trained.lessons()[0].clone();
+        // The disagreement candidate carries event ids; the captured
+        // lesson cites the halt ref plus every candidate event.
+        assert!(
+            dropped.evidence.receipt_refs.len() > 2,
+            "training lesson should cite halt ref + >=2 candidate events, got {:?}",
+            dropped.evidence.receipt_refs
+        );
+        dropped.evidence.receipt_refs.pop();
+        reid(&mut dropped);
+        assert!(verify_lesson(&dropped, &source).is_err());
+    }
+
+    #[test]
+    fn fix_f5_strategy_kill_scopes_to_strategy_not_book() {
+        let mut kill = w4_receipt(7, HaltKind::KillSwitchStrategy, None, NOW);
+        kill.strategy_id = Some("strat-7".to_string());
+        let lessons = capture_from_receipts(&[kill], "run-x", "hash-x");
+        assert_eq!(lessons.len(), 1);
+        assert_eq!(lessons[0].scope.instrument, "strategy:strat-7");
+        assert_eq!(lessons[0].scope.regime, "kill_switch");
+        let mut ledger = LessonLedger::new();
+        ledger.record_all(lessons).unwrap();
+        // A strategy kill must not block unrelated instruments
+        // book-wide (the pre-fix code widened it to BOOK).
+        assert_eq!(
+            lesson_gate(&ledger, "PLUME", "kill_switch", NOW + 60),
+            GateDecision::Allow
+        );
+    }
+
+    #[test]
+    fn fix_f11_future_dated_lesson_not_live_before_its_recorded_ts() {
+        let book = vec![w4_receipt(1, HaltKind::DailyLoss, None, NOW)];
+        let mut ledger = LessonLedger::new();
+        ledger
+            .record_all(capture_from_receipts(&book, "run-x", "hash-x"))
+            .unwrap();
+        // Before the lesson's own recorded_ts it is not live, even
+        // though now_ts < expires_ts (the pre-fix query had no
+        // lower bound).
+        assert!(ledger
+            .query("PLUME", Some("daily_loss"), NOW - 1)
+            .is_empty());
+        assert_eq!(
+            lesson_gate(&ledger, "PLUME", "daily_loss", NOW - 1),
+            GateDecision::Allow
+        );
+        // A far-future-dated lesson (crafted archive timestamp,
+        // TTL-consistent so validation accepts it) must not block
+        // at ordinary times — only from its recorded_ts on.
+        let mut future = ledger.lessons()[0].clone();
+        future.recorded_ts = NOW + 30 * DAY;
+        future.expires_ts = Some(future.recorded_ts + LESSON_TTL_SECS);
+        reid(&mut future);
+        let mut ledger2 = LessonLedger::new();
+        ledger2.record(future.clone()).unwrap();
+        assert!(ledger2.query("PLUME", Some("daily_loss"), NOW).is_empty());
+        assert!(matches!(
+            lesson_gate(&ledger2, "PLUME", "daily_loss", future.recorded_ts + 60),
+            GateDecision::Block { .. }
+        ));
+    }
+
+    #[test]
+    fn fix_f4_f12_clearing_receipts_supersede_lessons() {
+        // Drawdown: BOOK drawdown lesson, then a drawdown reset.
+        let mut ledger = LessonLedger::new();
+        let n = ledger
+            .capture_into(
+                &[w4_receipt(1, HaltKind::MaxDrawdown, None, NOW)],
+                "run-1",
+                "hash-1",
+            )
+            .unwrap();
+        assert_eq!(n, 1);
+        assert!(matches!(
+            lesson_gate(&ledger, "PLUME", "drawdown", NOW + 60),
+            GateDecision::Block { .. }
+        ));
+        let reset = w4_receipt(2, HaltKind::DrawdownReset, None, NOW + 120);
+        assert_eq!(ledger.apply_clearing(&reset), 1);
+        // Superseded lessons stay in the ledger for audit…
+        assert_eq!(ledger.len(), 1);
+        // …but are never recalled or applied again.
+        assert!(ledger
+            .query("PLUME", Some("drawdown"), NOW + 180)
+            .is_empty());
+        assert_eq!(
+            lesson_gate(&ledger, "PLUME", "drawdown", NOW + 180),
+            GateDecision::Allow
+        );
+        // A second clearing supersedes nothing new; a non-clearing
+        // receipt changes nothing.
+        assert_eq!(ledger.apply_clearing(&reset), 0);
+        let halt = w4_receipt(3, HaltKind::DailyLoss, None, NOW + 200);
+        assert_eq!(ledger.apply_clearing(&halt), 0);
+
+        // Kill switch: global kill lesson cleared by the reset.
+        let mut ledger = LessonLedger::new();
+        ledger
+            .capture_into(
+                &[w4_receipt(1, HaltKind::KillSwitchGlobal, None, NOW)],
+                "run-1",
+                "hash-1",
+            )
+            .unwrap();
+        let reset = w4_receipt(2, HaltKind::KillSwitchesReset, None, NOW + 60);
+        assert_eq!(ledger.apply_clearing(&reset), 1);
+        assert_eq!(
+            lesson_gate(&ledger, "PLUME", "kill_switch", NOW + 120),
+            GateDecision::Allow
+        );
+
+        // Instrument halt cleared: only that instrument's lessons.
+        let mut ledger = LessonLedger::new();
+        ledger
+            .capture_into(
+                &[w4_receipt(
+                    1,
+                    HaltKind::SourceDisagreement,
+                    Some("PLUME"),
+                    NOW,
+                )],
+                "run-1",
+                "hash-1",
+            )
+            .unwrap();
+        let cleared = w4_receipt(2, HaltKind::InstrumentHaltCleared, Some("PLUME"), NOW + 60);
+        assert_eq!(ledger.apply_clearing(&cleared), 1);
+        assert!(ledger
+            .query("PLUME", Some("source_disagreement"), NOW + 120)
+            .is_empty());
+
+        // capture_into composition: a run whose receipts clear an
+        // earlier halt supersedes the old lesson before recording
+        // the run's own new lessons.
+        let mut ledger = LessonLedger::new();
+        ledger
+            .capture_into(
+                &[w4_receipt(1, HaltKind::MaxDrawdown, None, NOW)],
+                "run-1",
+                "hash-1",
+            )
+            .unwrap();
+        let old_id = ledger.lessons()[0].lesson_id.clone();
+        ledger
+            .capture_into(
+                &[
+                    w4_receipt(2, HaltKind::DrawdownReset, None, NOW + 100),
+                    w4_receipt(3, HaltKind::MaxDrawdown, None, NOW + 110),
+                ],
+                "run-2",
+                "hash-2",
+            )
+            .unwrap();
+        let live = ledger.query("PLUME", Some("drawdown"), NOW + 200);
+        assert_eq!(live.len(), 1);
+        assert_ne!(live[0].lesson_id, old_id);
+    }
+
+    #[test]
+    fn fix_f1_gate_tiebreak_prefers_earliest_recorded_any_order() {
+        let l1 = capture_from_receipts(
+            &[w4_receipt(1, HaltKind::DailyLoss, None, NOW)],
+            "run-x",
+            "hash-x",
+        )
+        .into_iter()
+        .next()
+        .unwrap();
+        let l2 = capture_from_receipts(
+            &[w4_receipt(2, HaltKind::DailyLoss, None, NOW + 100)],
+            "run-x",
+            "hash-x",
+        )
+        .into_iter()
+        .next()
+        .unwrap();
+        // Same kind and shape => same confidence; the tie must
+        // break to the earliest recorded_ts in both insertion
+        // orders (the pre-fix code mixed filtered query indices
+        // into the comparison).
+        for order in [vec![l1.clone(), l2.clone()], vec![l2, l1.clone()]] {
+            let mut ledger = LessonLedger::new();
+            ledger.record_all(order).unwrap();
+            match lesson_gate(&ledger, "PLUME", "daily_loss", NOW + 200) {
+                GateDecision::Block { lesson_id, .. } => {
+                    assert_eq!(lesson_id, l1.lesson_id);
+                }
+                GateDecision::Allow => panic!("expected a block"),
+            }
+        }
+    }
+
+    #[test]
+    fn fix_f8_lesson_ids_deterministic_under_domain_separator() {
+        // Ids are content addresses under the v2 domain separator:
+        // identical captures produce identical ids, and any content
+        // change produces a different id (the pre-fix scheme had no
+        // domain/version separation).
+        let receipts = vec![w4_receipt(1, HaltKind::DailyLoss, None, NOW)];
+        let a = capture_from_receipts(&receipts, "run-x", "hash-x");
+        let b = capture_from_receipts(&receipts, "run-x", "hash-x");
+        assert_eq!(a[0].lesson_id, b[0].lesson_id);
+        assert!(a[0].id_is_intact());
+        let mut other = receipts.clone();
+        other[0].detail = "different detail".to_string();
+        let c = capture_from_receipts(&other, "run-x", "hash-x");
+        assert_ne!(a[0].lesson_id, c[0].lesson_id);
     }
 }
