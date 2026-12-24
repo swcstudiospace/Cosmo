@@ -1,8 +1,8 @@
 {
   "schema": "omega-prime-console/commands.manifest/v1",
-  "project": "omega-prime",
+  "project": "cosmo",
   "title": "Omega Prime",
-  "sourceRepo": "swcstudiospace/Omega-Prime",
+  "sourceRepo": "swcstudiospace/Cosmo",
   "pinnedCommit": "ab02701235d98d9e8fe4acae2a3330900a80348a",
   "registryPath": "omega_prime/grokbot/plugin/commands",
   "status": "extracted",
