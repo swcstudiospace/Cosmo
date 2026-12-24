@@ -1,0 +1,23 @@
+{
+  "schema_version": "1.0.0",
+  "name": "rlm-heartbeat",
+  "description": "Manage agent-owned RLM heartbeats from the Python REPL. Use when the user asks the agent to start, create, schedule, or manage a heartbeat, unless they explicitly request the user's /heartbeat.",
+  "id": "prime-agent/rlm-heartbeat",
+  "pack": "prime-agent",
+  "body": {
+    "content": "<content>\n# RLM Heartbeat\n\nRLM heartbeats are internal recurring prompts for the current agent session.\nThey are separate from the user's visible `/heartbeat`: this skill cannot read,\nreplace, pause, resume, or clear that user-level heartbeat.\n\nCall directly from the Python REPL:\n\n```python\nawait rlm_heartbeat.create(\"check test progress\", interval=\"5m\", label=\"tests\")\nawait rlm_heartbeat.create(\"watch build\", delivery_mode=\"follow_up\")\nawait rlm_heartbeat.list()\nawait rlm_heartbeat.update(\"job-id\", status=\"pause\")\nawait rlm_heartbeat.delete(\"job-id\")\n```\n</content>",
+    "api": "<api>\n## API\n\n- `await rlm_heartbeat.list(include_inactive=False)` — list this session's\n  internal RLM heartbeats. By default this includes active and paused entries.\n- `await rlm_heartbeat.create(instruction, interval=None, label=None,\n  delivery_mode=None)` — create a recurring heartbeat for this session. The\n  default interval is every 5 minutes. Multiple RLM heartbeats may run at once;\n  use labels to distinguish them. `delivery_mode` is `\"steer\"` (default) or\n  `\"follow_up\"`.\n- `await rlm_heartbeat.update(id, instruction=None, interval=None, label=None,\n  status=None, delivery_mode=None)` — update one RLM heartbeat by id. `status`\n  may be `\"pause\"` or `\"resume\"`; `delivery_mode` may be `\"steer\"` or\n  `\"follow_up\"`.\n- `await rlm_heartbeat.delete(id)` — cancel one RLM heartbeat by id.\n</api>",
+    "delivery-mode": "<delivery-mode>\n## Delivery mode\n\nEach heartbeat has a delivery mode controlling how the scheduled prompt reaches\nthe session when it is busy:\n\n- `steer` (default): interrupt the current turn so the heartbeat runs promptly.\n- `follow_up`: wait for the current turn to finish before running the heartbeat.\n</delivery-mode>",
+    "rules": "<rules>\n## Rules\n\n- Use this when the user asks you to start, create, schedule, or manage your own\n  heartbeat without explicitly referring to `/heartbeat`.\n- Use this only for agent-internal recurring checks and long-running task\n  coordination.\n- Do not use this skill to satisfy a user's request to configure `/heartbeat`;\n  that is a separate user-level surface.\n- Keep heartbeat instructions specific and actionable so each recurring turn\n  knows exactly what to inspect or continue.\n</rules>"
+  },
+  "provenance": {
+    "converted_at": "2026-12-24T07:51:15+11:00",
+    "converted_from": "prime-agent/rlm-heartbeat/SKILL.md",
+    "source_pack": "prime-agent",
+    "source_format": "Markdown with YAML frontmatter",
+    "source_sha256": "021daa60f9e9a89d682eee8257703d8b34355d1e0d05124860e37db3e3117565",
+    "source_bytes": 2364
+  },
+  "referenced_files": [],
+  "links": []
+}

@@ -418,7 +418,8 @@ defmodule OmegaHost.KeptTools do
           error
       end
     else
-      {:error, "skill_read requires an id (a manifest skill id, e.g. commands/omega-audit)"}
+      {:error,
+       "skill_read requires an id (a manifest skill id, e.g. commands/audit; formerly commands/omega-audit)"}
     end
   end
 

@@ -1,0 +1,28 @@
+{
+  "schema_version": "1.0.0",
+  "name": "blue-coverage-matrix",
+  "description": "Use when the operator types /blue-coverage-matrix with findings: builds a finding-by-countermeasure coverage matrix from the backend gap report.",
+  "id": "redteam/blue-coverage-matrix",
+  "pack": "redteam",
+  "body": {
+    "content": "<content>\n# Blue coverage matrix\n\nOne row per finding, one cell per D3FEND countermeasure, each cell covered,\nuncovered, or unresolved. Never a single verdict without the cells behind it.\n\nShared grammar (quoting, `<target>`/`<scope>`/`<mission-id>`, fallback,\nlifecycle, parked/resume): see `../GRAMMAR.md`.\n</content>",
+    "doctrine": "<doctrine>\n## Doctrine\n\nA verdict is only as honest as the cells that produced it. Every cell is copied\nfrom the backend, never recomputed.\n</doctrine>",
+    "grammar": "<grammar>\n## Grammar\n\n```\n/blue-coverage-matrix \"<finding ids or scope>\" [--mission <mission-id>]\n```\n</grammar>",
+    "module": "<module>\n## Module\n\nRelies on `coverageGaps()` in `src/teams/blue/coverage.ts`. The backend runs it\nover the findings ledger against `registryTelemetry()` from\n`src/teams/blue/telemetry.ts`, and resolves ids through `D3FEND_BY_ID` in\n`src/teams/blue/d3fend.ts`.\n</module>",
+    "s1-acknowledge-immediately": "<s1-acknowledge-immediately>\n## 1. Acknowledge immediately\n\nReply at once with the mission id (quoted back, or a local\n`matrix-<date>-<n>` label while waiting) and the parsed findings scope.\n</s1-acknowledge-immediately>",
+    "s2-dispatch-the-read": "<s2-dispatch-the-read>\n## 2. Dispatch the read\n\nPull findings with `tempest_findings` (or\n`curl -s http://127.0.0.1:3333/api/findings?missionId=<mission-id>`). Then pull\nthe gap report with `tempest_blue_gaps` or\n`curl -s http://127.0.0.1:3333/api/teams/blue/gaps`. Off loopback, add\n`-H \"Authorization: Bearer $T3MP3ST_BEARER_TOKEN\"` (or use\n`T3MP3ST_BEARER_TOKEN_FILE`); loopback needs no token.\n\nRelay short progress updates quoting the mission id.\n</s2-dispatch-the-read>",
+    "s3-build-the-matrix": "<s3-build-the-matrix>\n## 3. Build the matrix\n\nFor each entry in the `gaps` array, copy the fields as returned:\n\n- Row: `findingId` and `coverage`.\n- Cover cell: each id in `coveredCountermeasures`.\n- Gap cell: each id in `uncoveredCountermeasures`.\n- Unresolved column: each id in `unresolvedCountermeasures`, raw spelling kept.\n  Unresolved ids are never dropped and never remapped.\n\nInterpretation, from `coverage.ts`:\n\n- `covered`: every resolved countermeasure is credited by deployed telemetry.\n- `partial`: telemetry is deployed but does not credit every countermeasure.\n  This is the logged-but-not-alerted case.\n- `none`: no telemetry is deployed at all, so every uncovered countermeasure is\n  unseen.\n\nA finding with no countermeasure keys has no cells. List it under a keyless\nheading and quote its `recommendation`. Do not invent cells for it.\n</s3-build-the-matrix>",
+    "s4-totals": "<s4-totals>\n## 4. Totals\n\nCount rows by coverage value. Report the unresolved id count and the keyless\ncount. Totals must match the matrix rows exactly.\n</s4-totals>",
+    "s5-completion-summary": "<s5-completion-summary>\n## 5. Completion summary\n\nClose with: scope and mission id; the matrix; the totals line; the unresolved\nids and keyless findings in full; the report pointer\n(`/tempest-report <mission id>`).\n\nIf the backend is unreachable, say so in one line:\n\n> t3mp3st backend unreachable — start it with npm run server; this matrix is\n> parked under its mission id and resumes when the backend answers.\n\nNever present a remembered matrix as current. The seat never opens a browser\npanel; every step goes through the MCP tools or the loopback HTTP API.\n</s5-completion-summary>"
+  },
+  "provenance": {
+    "converted_at": "2026-12-24T07:51:15+11:00",
+    "converted_from": "redteam/blue-coverage-matrix/SKILL.md",
+    "source_pack": "redteam",
+    "source_format": "Markdown with YAML frontmatter",
+    "source_sha256": "bd3f682912cddba8dbba8636b182b81728b088e14929ee901a0e32b938738d26",
+    "source_bytes": 3086
+  },
+  "referenced_files": [],
+  "links": []
+}

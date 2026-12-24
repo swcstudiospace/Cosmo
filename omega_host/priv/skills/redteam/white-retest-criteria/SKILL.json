@@ -1,0 +1,32 @@
+{
+  "schema_version": "1.0.0",
+  "name": "white-retest-criteria",
+  "description": "Use when the operator types /white-retest-criteria with a finding id: lists the finding's recommended fix and retest acceptance criteria, matches ledger retest entries to each criterion, and reports which criteria are proven or unproven.",
+  "id": "redteam/white-retest-criteria",
+  "pack": "redteam",
+  "body": {
+    "content": "<content>\n# White retest criteria\n\nDecides whether a finding's fix has been proven by a retest in the ledger, criterion by\ncriterion. A statement that a fix was made is not a retest.\n\nShared grammar (quoting, `<target>`/`<scope>`/`<mission-id>`, fallback,\nlifecycle, parked/resume): see `../GRAMMAR.md`.\n</content>",
+    "doctrine": "<doctrine>\n## Doctrine\n\nThe report contract in `auditReport` (`src/teams/white/report-auditor.ts`) requires a\nrecommended fix and at least one acceptance criterion. Those criteria are the\noperator's retest contract. A criterion is proven only by a ledger entry that carries\nthe finding at tool-grade or better, on the same resource as the original evidence,\nand replayable where severity requires.\n\n`auditorScore` in `src/teams/hats.ts` produces a generic `retestCriterion` string for\neach evidence entry. Those strings describe a replay recipe. They are not proof.\n\nThe ledger has no retest type. Identify retest entries by `findingId` and a\n`createdAt` later than the original evidence, and say that this is the method used.\n</doctrine>",
+    "grammar": "<grammar>\n## Grammar\n\n```\n/white-retest-criteria \"<finding id>\" [--mission <mission-id>]\n```\n</grammar>",
+    "modules-and-routes": "<modules-and-routes>\n## Modules and routes\n\n- `auditReport` in `src/teams/white/report-auditor.ts`: `recommendedFix`,\n  `acceptanceCriteria`, and the gaps \"no recommended fix\" and \"no retest acceptance\n  criteria\".\n- `auditEvidenceChain` in `src/teams/white/evidence-chain.ts`: each entry's `status`,\n  `strength`, `replayHook`, and `resourceIds`.\n- `auditorScore` in `src/teams/hats.ts`: the generic `retestCriterion` strings. These\n  are context only.\n- `GET /api/teams/white/report-audit`, `GET /api/teams/white/evidence`,\n  `GET /api/findings` in `src/server.ts`.\n</modules-and-routes>",
+    "s1-acknowledge-immediately": "<s1-acknowledge-immediately>\n## 1. Acknowledge immediately\n\nReply with the mission id (quoted back, or a local `retest-<date>-<n>` label while\nwaiting) and the finding id. Send this before any backend call resolves.\n</s1-acknowledge-immediately>",
+    "s2-read-the-finding-and-its-contract": "<s2-read-the-finding-and-its-contract>\n## 2. Read the finding and its contract\n\nCall `tempest_findings` for the finding, and `tempest_white_report` for its audit\nentry. Quote `recommendedFix` and `acceptanceCriteria` exactly. If either is missing,\nname the gap and stop. Verification cannot start until the contract is complete.\n</s2-read-the-finding-and-its-contract>",
+    "s3-find-the-original-and-the-retest-entries": "<s3-find-the-original-and-the-retest-entries>\n## 3. Find the original and the retest entries\n\nRead `GET /api/teams/white/evidence`. The original is the carrying link the audit names.\nRetest entries share the finding's `findingId` and have a `createdAt` later than the\noriginal. State that this is the method used.\n</s3-find-the-original-and-the-retest-entries>",
+    "s4-coverage-check": "<s4-coverage-check>\n## 4. Coverage check\n\nFor each retest entry, compare `resourceIds`, `command`, and `uri` with the original's.\nIf they name a different resource, that retest does not cover the finding. Say so.\n</s4-coverage-check>",
+    "s5-criterion-by-criterion-verdict": "<s5-criterion-by-criterion-verdict>\n## 5. Criterion-by-criterion verdict\n\nFor each criterion, record the matching retest entry id, its `strength`, its `status`,\nits `replayHook`, and one of three marks:\n\n- **proven**: a covering retest entry is accepted, intact, and meets the severity rule\n- **unproven**: no covering retest entry, or the entry is broken\n- **not testable from the ledger**: the criterion needs something the ledger cannot\n  hold; name it\n\nQuote each criterion as written. Never reword one.\n</s5-criterion-by-criterion-verdict>",
+    "s6-severity-rule": "<s6-severity-rule>\n## 6. Severity rule\n\nFor high and critical findings, a tool-grade-only retest gets a condition: attach a\nreceipt a third party can re-run. Report the condition with the verdict. Confirm the\nhook with `white-severity-replay` when it matters.\n</s6-severity-rule>",
+    "s7-overall-verdict": "<s7-overall-verdict>\n## 7. Overall verdict\n\n- **verified**: every criterion proven, and any severity condition met\n- **not verified**: name the first unproven criterion or the first named gap\n- **regression**: a new failure on the same resource. Record it as a new finding linked\n  to the original id. Do not record it as a retest result.\n</s7-overall-verdict>",
+    "s8-defensive-artifact": "<s8-defensive-artifact>\n## 8. Defensive artifact\n\nFor each unproven criterion, name the retest receipt the operator should attach: its\nexact re-run command or uri, and the criterion it proves. Do not run the command.\n</s8-defensive-artifact>",
+    "s9-completion-summary": "<s9-completion-summary>\n## 9. Completion summary\n\nClose with: finding id, mission id, the fix and criteria as written, the criterion table\n(criterion, retest entry id, strength, hook, mark), the overall verdict, the conditions\nand gaps, and the report pointer `/tempest-report <mission id>`.\n\nIf the backend is unreachable, say so in one line:\n\n> t3mp3st backend unreachable — start it with npm run server; this retest check\n> is parked under its mission id and resumes when the backend answers.\n\nNever call a fix verified without a ledger retest entry. Never rerun a retest command.\nSeats never open a browser panel; every step goes through the MCP tools or the loopback\nHTTP API.\n</s9-completion-summary>"
+  },
+  "provenance": {
+    "converted_at": "2026-12-24T07:51:15+11:00",
+    "converted_from": "redteam/white-retest-criteria/SKILL.md",
+    "source_pack": "redteam",
+    "source_format": "Markdown with YAML frontmatter",
+    "source_sha256": "a65362f2967eea5be1d51fb95d524172f6aa09069744968c01a34fb6261686c3",
+    "source_bytes": 4766
+  },
+  "referenced_files": [],
+  "links": []
+}

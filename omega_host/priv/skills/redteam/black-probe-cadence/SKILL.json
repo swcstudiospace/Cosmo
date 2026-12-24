@@ -1,0 +1,25 @@
+{
+  "schema_version": "1.0.0",
+  "name": "black-probe-cadence",
+  "description": "Use when the operator types /black-probe-cadence with a plan: flags repeated identical probes and burst timing that burn budget and correlate across runs.",
+  "id": "redteam/black-probe-cadence",
+  "pack": "redteam",
+  "body": {
+    "content": "<content>\n# Black probe cadence\n\nCadence review for repeated probes and bursts. Identical probes fired again\nand again burn budget for no evidence, and regular timing correlates across\nruns. This skill reports both patterns and asks for jitter or a cut.\n\nShared grammar (quoting, `<target>`/`<scope>`/`<mission-id>`, fallback,\nlifecycle, parked/resume): see `../GRAMMAR.md`.\n</content>",
+    "doctrine": "<doctrine>\n## Doctrine\n\nCadence review applies two deterministic rules. First, the repeated-probe\nrule: `structuredNoiseBudget()` in `src/teams/black/noise.ts` raises a\nviolation for any action whose trimmed, lowercased text appears more than\ntwice. Second, the older rule in `noiseBudget()` in `src/teams/black.ts` takes\nten points off for each action repeated more than twice. Timing guidance comes\nfrom the discovery and command-and-control checklists in\n`src/teams/black/checklist.ts`: DSP-01 (jitter and bound discovery sweeps,\nnever identical probes back to back) and C2C-04 (model beacon timing honestly).\n</doctrine>",
+    "grammar": "<grammar>\n## Grammar\n\n```\n/black-probe-cadence \"<plan actions or scope>\" [--mission <mission-id>]\n```\n</grammar>",
+    "s1-acknowledge-immediately": "<s1-acknowledge-immediately>\n## 1. Acknowledge immediately\n\nReply at once with the mission id (quoted back, or a local\n`cadence-<date>-<n>` label while waiting) and the parsed scope. The operator\nmust see the ack before any backend call resolves.\n</s1-acknowledge-immediately>",
+    "s2-dispatch-the-review": "<s2-dispatch-the-review>\n## 2. Dispatch the review\n\nRead the backend's repeated-probe violations and the discovery and\ncommand-and-control phases:\n\n- Noise ledger: `tempest_black_noise`, or\n  `curl -s http://127.0.0.1:3333/api/teams/black/noise`. Read every violation\n  that begins with \"repeated probe\", with its count and action text.\n- Cover review: `tempest_black_cover`, or\n  `curl -s http://127.0.0.1:3333/api/teams/black/cover`. Read the `discovery`\n  and `command-and-control` phases and their checklist items DSP-01 to DSP-03\n  and C2C-04.\n\nOff loopback, every curl needs\n`-H \"Authorization: Bearer $T3MP3ST_BEARER_TOKEN\"` (or\n`T3MP3ST_BEARER_TOKEN_FILE`); loopback needs no token.\n\nLimits to state in the report:\n\n- The backend route does not expose the zero-to-100 score or its per-action\n  ledger. Only the repeated-probe violations are available here.\n- The backend reads the latest red plan draft. Timing between runs is not in\n  that draft, so this skill cannot measure real beacon intervals. It reviews\n  the plan's stated cadence only.\n\nThen, for each repeated action:\n\n1. Quote the violation text verbatim, with its count.\n2. Propose one of three fixes: cut the repeats to two, replace them with a\n   single bounded probe that covers the same ground, or add an explicit jitter\n   note in the plan so the cadence is declared.\n3. Name the assumption each fix depends on. Do not claim a fix reduces noise\n   until the operator re-runs the ledger.\n\nRelay short progress updates quoting the mission id.\n</s2-dispatch-the-review>",
+    "s3-completion-summary": "<s3-completion-summary>\n## 3. Completion summary\n\nClose with: scope, mission id, each repeated-probe violation (count and action\ntext verbatim), the discovery and command-and-control checklist items the plan\ntrips, the proposed fixes with their assumptions, the limits above, and the\nreport pointer (`/tempest-report <mission id>`). If the backend is unreachable,\nsay so in one line:\n\n> t3mp3st backend unreachable — start it with npm run server; this cadence\n> review is parked under its mission id and resumes when the backend answers.\n\nNever present guesses as results. The seat never opens a browser panel; every\nstep goes through the MCP tools or the loopback HTTP API.\n</s3-completion-summary>"
+  },
+  "provenance": {
+    "converted_at": "2026-12-24T07:51:15+11:00",
+    "converted_from": "redteam/black-probe-cadence/SKILL.md",
+    "source_pack": "redteam",
+    "source_format": "Markdown with YAML frontmatter",
+    "source_sha256": "d095112d9484519f4a599f2305cb6e1d9f6457ae62e74a583579fe3f9d3853b2",
+    "source_bytes": 3628
+  },
+  "referenced_files": [],
+  "links": []
+}

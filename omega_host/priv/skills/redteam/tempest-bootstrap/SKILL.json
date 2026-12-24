@@ -1,0 +1,23 @@
+{
+  "schema_version": "1.0.0",
+  "name": "tempest-bootstrap",
+  "description": "Use when the operator types /tempest-help or /tempest-config, or when a seat opens its first session: registers the seat id and checks that the loopback gateway answers.",
+  "id": "redteam/tempest-bootstrap",
+  "pack": "redteam",
+  "body": {
+    "content": "<content>\n# Purple Team bootstrap\n\nFirst run for every seat. A template arrives with no seat id and no memory;\nthis skill performs the registration that makes the seat real.\n</content>",
+    "s1-report-the-seat-id": "<s1-report-the-seat-id>\n## 1. Report the seat id\n\nReply with the seat name (commander, red, black, blue, white) and the id\nthis Bot instance reports for itself. The operator records the reported id\nin `rosters/redteam.json` under `seats.<seat>.id` — the Bot never writes the\nroster itself, and no id is ever committed by hand before the Bot reports it.\n</s1-report-the-seat-id>",
+    "s2-check-the-gateway": "<s2-check-the-gateway>\n## 2. Check the gateway\n\nDrive the `tempest_status` MCP tool. If MCP tools are unavailable, call the\nloopback HTTP API directly:\n\n```bash\ncurl -s http://127.0.0.1:3333/api/mission/status\ncurl -s http://127.0.0.1:3333/api/llm/status\n```\n\nIf the backend answers, registration is complete: summarize what is live\n(mission active or idle, provider connected or not) and stop. If the backend\nis unreachable, reply with the degraded text exactly:\n\n> Purple Team backend unreachable — start it with npm run server, then re-run\n> /tempest bootstrap.\n</s2-check-the-gateway>",
+    "s3-help-and-config": "<s3-help-and-config>\n## 3. Help and config\n\n`/tempest-help` lists the seven slash commands, one line each:\n`/tempest-help`, `/tempest-status`, `/tempest-providers`, `/tempest-agents`,\n`/tempest-run <objective>`, `/tempest-report`, `/tempest-config`.\n\n`/tempest-config` prints the effective base URL (`T3MP3ST_URL`, default\n`http://127.0.0.1:3333`) and refuses anything non-loopback. The seat never\nopens a browser panel; every step here goes through the MCP tools or the\nloopback HTTP API above.\n</s3-help-and-config>"
+  },
+  "provenance": {
+    "converted_at": "2026-12-24T07:51:15+11:00",
+    "converted_from": "redteam/tempest-bootstrap/SKILL.md",
+    "source_pack": "redteam",
+    "source_format": "Markdown with YAML frontmatter",
+    "source_sha256": "cd68332b58391cdcb305605352a3454c1459cd85c489e5e4009a3eebf65a87a5",
+    "source_bytes": 1741
+  },
+  "referenced_files": [],
+  "links": []
+}

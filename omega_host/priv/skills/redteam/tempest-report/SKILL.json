@@ -1,0 +1,21 @@
+{
+  "schema_version": "1.0.0",
+  "name": "tempest-report",
+  "description": "Use when the operator types /tempest-report: exports the engagement report for a mission id.",
+  "id": "redteam/tempest-report",
+  "pack": "redteam",
+  "body": {
+    "content": "<content>\n# Purple Team report\n</content>",
+    "tempest-report-export": "<tempest-report-export>\n## /tempest-report — export\n\n```\n/tempest-report [<mission id>]\n```\n\nDrive the `tempest_report` MCP tool with the mission id, or directly:\n\n```bash\ncurl -s 'http://127.0.0.1:3333/api/mission/report?missionId=<mission-id>'\n```\n\nWith no id, report the active mission; with an id, report that mission even\nif it is parked or stopped. Findings stay in the ledger after a stop, so a\nclosed mission still reports.\n\nPresent the report as: mission id, scope, findings ordered by severity with\nevidence pointers, detection gaps from the blue seat, verdict notes from the\nwhite seat, and prioritized next steps. For the purple synthesis view, drive\n`tempest_purple_synthesize` (red findings plus blue detection gaps into one\nposture ledger):\n\n```bash\ncurl -s -X POST http://127.0.0.1:3333/api/teams/purple/synthesize \\\n  -H 'Content-Type: application/json' \\\n  -d '{\"findings\":[],\"detections\":[]}'\n```\n\nIf the mission has no findings, say so instead of padding. If the backend is\nunreachable, reply with the one-line degraded text and keep the mission id\nfor retry. The seat never opens a browser panel; every step goes through the\nMCP tools or the loopback HTTP API.\n</tempest-report-export>"
+  },
+  "provenance": {
+    "converted_at": "2026-12-24T07:51:15+11:00",
+    "converted_from": "redteam/tempest-report/SKILL.md",
+    "source_pack": "redteam",
+    "source_format": "Markdown with YAML frontmatter",
+    "source_sha256": "d4f4bb20520576a53bbdbb5ea373e511431b55396362e14ca5e9cd71110d60dd",
+    "source_bytes": 1324
+  },
+  "referenced_files": [],
+  "links": []
+}

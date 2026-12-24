@@ -1,0 +1,30 @@
+{
+  "schema_version": "1.0.0",
+  "name": "white-verdict-stamp",
+  "description": "Use when the operator types /white-verdict-stamp with a verdict set or action index: checks the revision, text-hash, and source-line stamps on ROE verdicts against the current on-record text and flags stale or unbacked verdicts.",
+  "id": "redteam/white-verdict-stamp",
+  "pack": "redteam",
+  "body": {
+    "content": "<content>\n# White verdict stamp\n\nChecks that a set of ROE verdicts is still current against the ROE text on record.\n\nShared grammar (quoting, `<target>`/`<scope>`/`<mission-id>`, fallback,\nlifecycle, parked/resume): see `../GRAMMAR.md`.\n</content>",
+    "doctrine": "<doctrine>\n## Doctrine\n\nEach verdict that `GET /api/teams/white/roe` returns is stamped with `roeRevision`,\n`roeTextHash`, and `roeLines` (the source line numbers of the parse). The response\nalso carries `provenance` (revision, textHash, recordedAt). A verdict is current only\nwhen its stamps match that provenance. The server recomputes a 16-character SHA-256\nprefix of the stored text and refuses to derive verdicts on a mismatch, so a stale\nor altered record cannot produce fresh-looking verdicts.\n\nA verdict set copied from an earlier response, or handed over by another seat, is\nstale whenever its stamps differ from the current provenance. Relay only the current\nresponse. Never carry old verdicts forward.\n</doctrine>",
+    "grammar": "<grammar>\n## Grammar\n\n```\n/white-verdict-stamp \"<verdict set or action index>\" [--mission <mission-id>]\n```\n</grammar>",
+    "modules-and-routes": "<modules-and-routes>\n## Modules and routes\n\n- `GET /api/teams/white/roe` in `src/server.ts`: stamps each verdict, runs the hash\n  check, and returns `provenance`.\n- `parseRoe` in `src/teams/white/roe-parser.ts`: produces the `resolved` lines whose\n  line numbers appear in `roeLines`.\n- `roeAudit` in `src/teams/white.ts`: produces the verdicts.\n</modules-and-routes>",
+    "s1-acknowledge-immediately": "<s1-acknowledge-immediately>\n## 1. Acknowledge immediately\n\nReply with the mission id (quoted back, or a local `verdict-stamp-<date>-<n>` label\nwhile waiting) and the verdict set or action index. Send this before any backend call\nresolves.\n</s1-acknowledge-immediately>",
+    "s2-read-the-current-state": "<s2-read-the-current-state>\n## 2. Read the current state\n\nCall `tempest_white_roe`, or `curl -s http://127.0.0.1:3333/api/teams/white/roe`\n(add the bearer header off loopback). Record `provenance.revision`,\n`provenance.textHash`, and `provenance.recordedAt`.\n</s2-read-the-current-state>",
+    "s3-check-each-verdict-s-stamps": "<s3-check-each-verdict-s-stamps>\n## 3. Check each verdict's stamps\n\nFor every verdict in the set:\n\n1. `roeRevision` equals `provenance.revision`.\n2. `roeTextHash` equals `provenance.textHash`.\n3. `roeLines` is non-empty, and each line number appears in the current `resolved`\n   list. A line number that no longer resolves means the text changed under the verdict.\n\nRecord each verdict as current, or stale with the failing check named.\n</s3-check-each-verdict-s-stamps>",
+    "s4-handle-the-empty-and-failed-cases": "<s4-handle-the-empty-and-failed-cases>\n## 4. Handle the empty and failed cases\n\n- If the response says no ROE text is on record, there are no stamped verdicts. Say\n  so. Do not carry verdicts forward.\n- The hash check returns the same \"no ROE text on record\" summary whether no record\n  exists or the stored text fails its hash. The response alone cannot tell the two\n  apart. Report it as ambiguous and ask the operator whether a record should exist.\n- If `ok` is false, the response carries no verdicts. Say that the parse is held.\n</s4-handle-the-empty-and-failed-cases>",
+    "s5-recovery-from-stale-state": "<s5-recovery-from-stale-state>\n## 5. Recovery from stale state\n\nWhen the revision has changed since the operator's copy, re-read the state before\nacting on anything. Never reconcile by editing stamps, revisions, or hashes in a\nverdict set. The current response is the only source.\n\nIf the operator needs a verdict under the current text, say that the action must be\nre-audited against the current revision. Do not produce that verdict from the stale set.\n</s5-recovery-from-stale-state>",
+    "s6-output-table": "<s6-output-table>\n## 6. Output table\n\n| verdict (action index) | roeRevision | roeTextHash | roeLines | status |\n|---|---|---|---|---|\n</s6-output-table>",
+    "s7-completion-summary": "<s7-completion-summary>\n## 7. Completion summary\n\nClose with: scope, mission id, the current provenance, the per-verdict status (current\nor stale, with the failing check), the empty or failed-hash cases if any, and the\nreport pointer `/tempest-report <mission id>`.\n\nIf the backend is unreachable, say so in one line:\n\n> t3mp3st backend unreachable — start it with npm run server; this stamp check\n> is parked under its mission id and resumes when the backend answers.\n\nNever present a stale verdict as current. Seats never open a browser panel; every\nstep goes through the MCP tools or the loopback HTTP API.\n</s7-completion-summary>"
+  },
+  "provenance": {
+    "converted_at": "2026-12-24T07:51:15+11:00",
+    "converted_from": "redteam/white-verdict-stamp/SKILL.md",
+    "source_pack": "redteam",
+    "source_format": "Markdown with YAML frontmatter",
+    "source_sha256": "74789b99d1e4042958b0f197cda5c622c7de87b7e65d34f1d6214acb11ae4ddf",
+    "source_bytes": 4113
+  },
+  "referenced_files": [],
+  "links": []
+}

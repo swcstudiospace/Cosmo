@@ -5,11 +5,13 @@ defmodule OmegaHost.Connections.Ultrathink do
   on the host itself, a curl to the loopback endpoint
   (`https://127.0.0.1:8795/mcp`) presenting the connector key in the
   `x-connector-key` header and the `edge` mutual-TLS identity. The
-  key is extracted from `/etc/ultrathink/ultrathink.env` **inside the
+  key is read from `/etc/ultrathink/ultrathink.env` **inside the
   shell pipeline** (via passwordless `sudo -n`, the helper's own
-  adaptation for the estate's `administrator` SSH user): key material
-  never enters this process, is never logged, and never leaves the
-  host. The admitted scope is the connector's 9 planning-loop tools;
+  adaptation for the estate's `administrator` SSH user) and piped into
+  curl's stdin as a header (`-H @-`). It never enters this process and
+  is never an argument of any process, so neither sudo's log nor the
+  process list can record it.
+  The admitted scope is the connector's 9 planning-loop tools;
   Wave 4's live read is `ultrathink_sessions`; Wave 5 adds `call_tool/2` for the kept Ultrathink reads over the same surface.
   """
 
@@ -17,9 +19,82 @@ defmodule OmegaHost.Connections.Ultrathink do
   alias OmegaHost.Connections.Exec
 
   @env_file "/etc/ultrathink/ultrathink.env"
+  @url "https://127.0.0.1:8795/mcp"
   @tls_flags "--cacert /etc/ultrathink/tls/ca.pem" <>
                " --cert /etc/ultrathink/tls/edge/cert.pem" <>
                " --key /etc/ultrathink/tls/edge/key.pem"
+
+  # $1 is the env file, $2 the URL, $3 the body file. Values arrive as
+  # positional parameters, so the shell never parses them as code, and
+  # `--` keeps them from being read as options. The key is read once:
+  # the last assignment wins, as it does for the service that loads the
+  # file, and a missing or unreadable key stops before any request. It
+  # reaches curl through `printf`, a shell builtin, so it is never an
+  # argument of any process.
+  #
+  # Env-file value handling mirrors the service loader for the common
+  # forms: only a trailing CR (CRLF endings) is stripped, surrounding
+  # whitespace is trimmed, and matching surrounding single or double
+  # quotes are stripped. A key is a token of visible ASCII (the form a
+  # header value can carry): anything else, an empty value included, is
+  # rejected (exit 3) rather than sent, so an inline comment fails closed
+  # and no CR/LF can inject extra headers through the `printf` below.
+  # `LC_ALL=C` makes the character classes mean ASCII on every host. The
+  # `grep` runs on its own so its failure is not hidden behind a
+  # pipeline, and the last assignment is taken with parameter
+  # expansion, not a pipe, for the same reason.
+  @request_script """
+  export LC_ALL=C
+  cr=$(printf '\\r')
+  lines=$(sudo -n grep '^ULTRATHINK_CONNECTOR_KEY=' -- "$1") || {
+    echo "no Ultrathink connector key readable in $1"
+    exit 3
+  }
+  # A literal newline: $(printf '\n') would be stripped empty
+  # by command substitution, which also strips $lines' own
+  # trailing newlines -- harmless, grep output needs none.
+  nl='
+'
+  case "$lines" in
+    *"$nl"*) line=${lines##*"$nl"} ;;
+    *) line=$lines ;;
+  esac
+  line=${line%"$cr"}
+  key=${line#*=}
+  # Trimmed with parameter expansion, in-shell: the key value is
+  # never passed to an external process (not even sed's stdin) before
+  # the printf into curl below.
+  key=${key#"${key%%[![:space:]]*}"}
+  key=${key%"${key##*[![:space:]]}"}
+  dq='"'
+  sq="'"
+  case "$key" in
+    "$dq"*"$dq") key=${key#"$dq"}; key=${key%"$dq"} ;;
+    "$sq"*"$sq") key=${key#"$sq"}; key=${key%"$sq"} ;;
+  esac
+  key=${key#"${key%%[![:space:]]*}"}
+  key=${key%"${key##*[![:space:]]}"}
+  if [ -z "$key" ]; then
+    echo "no Ultrathink connector key readable in $1"
+    exit 3
+  fi
+  case "$key" in
+    *[![:graph:]]*)
+      echo "Ultrathink connector key in $1 is not a single token of visible ASCII"
+      exit 3
+      ;;
+  esac
+  # The pipeline's exit status is curl's (the last command), which is
+  # the status that matters: printf is a shell builtin writing one
+  # short line, and its only realistic failure -- a broken pipe -- is
+  # also a curl failure. The key was validated non-empty above, before
+  # this pipeline runs.
+  printf 'x-connector-key: %s\\n' "$key" |
+    sudo -n curl -s -m 90 #{@tls_flags} -X POST \\
+      -H 'Content-Type: application/json' \\
+      -H 'Accept: application/json, text/event-stream' \\
+      -H @- -d @"$3" -- "$2"
+  """
 
   @doc """
   The live read: recent Ultrathink sessions. `{:ok, summary}` with
@@ -35,31 +110,7 @@ defmodule OmegaHost.Connections.Ultrathink do
         params: %{name: "ultrathink_sessions", arguments: %{}}
       })
 
-    path =
-      Path.join(
-        System.tmp_dir!(),
-        "omega-connections-ultrathink-#{System.unique_integer([:positive])}.json"
-      )
-
-    File.write!(path, payload)
-
-    url = Connections.cfg(:ultrathink_url, "https://127.0.0.1:8795/mcp")
-
-    # The helper's remote command, verbatim in shape: the key is read
-    # on the host inside the pipeline; the payload (a bare JSON-RPC
-    # request, no secrets) rides a temp file the helper's stdin `-d @-`
-    # becomes `-d @<file>` for.
-    script =
-      "KEY=$(sudo -n grep \"^ULTRATHINK_CONNECTOR_KEY=\" #{@env_file} | cut -d= -f2-); " <>
-        "sudo -n curl -s -m 90 #{@tls_flags} -X POST #{url} " <>
-        "-H 'Content-Type: application/json' " <>
-        "-H 'Accept: application/json, text/event-stream' " <>
-        "-H \"x-connector-key: $KEY\" -d @#{path}"
-
-    result = Exec.shell(script, 120)
-    File.rm(path)
-
-    case result do
+    case post(payload) do
       {:ok, out} -> parse_sessions(out)
       {:error, e} -> {:error, "ultrathink_sessions exec exit #{e.exit}: #{e.output}"}
     end
@@ -83,28 +134,84 @@ defmodule OmegaHost.Connections.Ultrathink do
         params: %{name: name, arguments: arguments}
       })
 
-    path =
-      Path.join(
-        System.tmp_dir!(),
-        "omega-connections-ultrathink-call-#{System.unique_integer([:positive])}.json"
-      )
-
-    File.write!(path, payload)
-    url = Connections.cfg(:ultrathink_url, "https://127.0.0.1:8795/mcp")
-
-    script =
-      "KEY=$(sudo -n grep \"^ULTRATHINK_CONNECTOR_KEY=\" #{@env_file} | cut -d= -f2-); " <>
-        "sudo -n curl -s -m 90 #{@tls_flags} -X POST #{url} " <>
-        "-H 'Content-Type: application/json' " <>
-        "-H 'Accept: application/json, text/event-stream' " <>
-        "-H \"x-connector-key: $KEY\" -d @#{path}"
-
-    result = Exec.shell(script, 120)
-    File.rm(path)
-
-    case result do
+    case post(payload) do
       {:ok, out} -> parse_call(name, out)
       {:error, e} -> {:error, "#{name} exec exit #{e.exit}: #{e.output}"}
+    end
+  end
+
+  # One request to the MCP endpoint, in the helper's shape. The JSON-RPC
+  # body (no secrets) rides a temp file because curl's stdin carries the
+  # key header. Never move the key into an argument of a process.
+  defp post(payload) do
+    env_file = Connections.cfg(:ultrathink_env_file, @env_file)
+    url = Connections.cfg(:ultrathink_url, @url)
+
+    with :ok <- check_loopback(url) do
+      suffix = :crypto.strong_rand_bytes(16) |> Base.encode16(case: :lower)
+
+      path =
+        Path.join(
+          System.tmp_dir!(),
+          "omega-connections-ultrathink-#{suffix}.json"
+        )
+
+      case write_private(path, payload) do
+        :ok ->
+          try do
+            Exec.shell(@request_script, 120, args: [env_file, url, path])
+          after
+            File.rm(path)
+          end
+
+        {:error, reason} ->
+          {:error,
+           %{exit: -1, output: "cannot write the request body: #{:file.format_error(reason)}"}}
+      end
+    end
+  end
+
+  # Creates the file exclusively under an unguessable name and restricts
+  # it while it is still empty, so no other local user can pre-plant the
+  # path or read the body. Nothing here raises: a collision on the
+  # exclusive create, or any later write failure, comes back to post/1
+  # as {:error, reason} and is reported in that shape.
+  defp write_private(path, contents) do
+    case File.open(path, [:write, :exclusive]) do
+      {:ok, io} ->
+        result =
+          with :ok <- File.chmod(path, 0o600),
+               :ok <- IO.binwrite(io, contents) do
+            :ok
+          end
+
+        File.close(io)
+
+        case result do
+          :ok ->
+            :ok
+
+          error ->
+            File.rm(path)
+            error
+        end
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  # The connector key may only ever be sent to this host's own
+  # endpoint, and the check is an exact string match against the
+  # canonical URL: a spelling that merely parses to the same fields
+  # (percent-encoded, case, whitespace or default-port variants) is
+  # refused, so what was validated is byte-for-byte what curl is
+  # given as its final argument.
+  defp check_loopback(url) do
+    if url == @url do
+      :ok
+    else
+      {:error, %{exit: -1, output: "not a loopback https URL: #{inspect(url)}"}}
     end
   end
 

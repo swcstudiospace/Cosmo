@@ -1,0 +1,31 @@
+{
+  "schema_version": "1.0.0",
+  "name": "getting-started",
+  "description": "Self-install for a freshly imported bot: clone a pinned release into /workspace/omes-bot, bootstrap, ask the owner to add the stdio Command server, then collect secrets only through request cards.",
+  "id": "core/getting-started",
+  "pack": "core",
+  "bots": [
+    "bot-00-prime"
+  ],
+  "gates": [],
+  "body": {
+    "content": "<content>\n# Getting started\n\nUse this on the first turn of a bot imported from the Omega Prime template.\nThe template does not carry the Command server. You clone, bootstrap, and\nthen the owner adds the server. You never ask for a secret in chat.\n</content>",
+    "s1-clone-a-pinned-release": "<s1-clone-a-pinned-release>\n## 1. Clone a pinned release\n\nThe repository has no git tag yet (checked 2026-10-19: `git tag` and\n`git ls-remote --tags` are empty). `<release-tag>` is the placeholder pin.\nDo not clone `main`. When a release tag exists, substitute that tag and\nkeep the same path.\n\n```bash\ngit clone --recurse-submodules --branch <release-tag> https://github.com/swcstudiospace/Omega-Prime.git /workspace/omes-bot\n```\n</s1-clone-a-pinned-release>",
+    "s2-bootstrap-then-verify": "<s2-bootstrap-then-verify>\n## 2. Bootstrap, then verify\n\n```bash\nbash /workspace/omes-bot/omega_prime/scripts/grokbot-1click.sh --bootstrap-only\nbash /workspace/omes-bot/omega_prime/scripts/grokbot-1click.sh --verify --json\n```\n\nStop on exit 10, 11, or 12 and show the JSON class line from stderr.\n`--verify --json` must print `{\"ok\": true, ...}` before you continue.\n</s2-bootstrap-then-verify>",
+    "s3-ask-the-owner-to-add-the-server": "<s3-ask-the-owner-to-add-the-server>\n## 3. Ask the owner to add the server\n\nAsk the owner to add a Command MCP server named `omega-prime`. The command\nis absolute. It has no environment variables and no `env` block:\n\n```bash\nbash /workspace/omes-bot/omega_prime/scripts/grokbot-1click.sh --bootstrap --transport stdio\n```\n\nIf you cannot add MCP servers yourself, stop and give the owner that\ncommand. Do not invent a URL, a token argument, or an env map.\n</s3-ask-the-owner-to-add-the-server>",
+    "s4-check-the-command-surface": "<s4-check-the-command-surface>\n## 4. Check the command surface\n\nCall `omega_command` with `/omega-help`. Show the owner the result.\n</s4-check-the-command-surface>",
+    "s5-secrets-only-through-request-cards": "<s5-secrets-only-through-request-cards>\n## 5. Secrets, only through request cards\n\nCollect a secret only with a Grok Bot secret-request card. Never ask the\nowner to paste a token, key, or passphrase into chat.\n\nWrite each value to a mode `0600` file under `$OMEGA_PRIME_STATE_DIR/secrets/`.\nThe file name is the variable name (`X_API_TOKEN`, not a nickname). The host\nreads, in order:\n\n1. `NAME` in the environment the server process already inherited\n2. `NAME_FILE`, a mode `0600` path\n3. `$OMEGA_PRIME_STATE_DIR/secrets/NAME` when that file exists\n\nThe Command server entry itself stays without `env`. The launcher exports\n`OMEGA_PRIME_STATE_DIR` (default `$XDG_STATE_HOME/omega-prime` or\n`~/.local/state/omega-prime`), so the file in that directory is enough.\n\nThe running server reads those files once, at startup. After the owner\nsaves a secret, ask them to restart the Command server. Until that\nrestart, tools that need the new value stay unconfigured.\n\nOffer these first: one delegate provider key (`XAI_API_KEY`,\n`OPENAI_API_KEY`, or `ANTHROPIC_API_KEY`), GitHub auth, `LINEAR_API_KEY`,\n`NOTION_TOKEN`.\n\nOptional, same file rule: `X_API_TOKEN`, `TELEGRAM_BOT_TOKEN`,\n`DISCORD_BOT_TOKEN`, `SUBSTRATE_TOKEN`, `HINDSIGHT_API_KEY`,\n`RAILWAY_TOKEN`, `VERCEL_TOKEN`, `GREPTILE_API_KEY`, and the other delegate\nkeys (`ANTHROPIC_OAUTH_TOKEN`, `OPENROUTER_API_KEY`, `GEMINI_API_KEY`,\n`GOOGLE_API_KEY`, `COPILOT_GITHUB_TOKEN`, `GH_TOKEN`, `GITHUB_TOKEN`).\n`GREPTILE_GITHUB_TOKEN` uses the same rule when Greptile needs GitHub.\nThose files do not sign in the `gh` CLI. For `gh`, the owner runs\n`gh auth login`, or exports `GH_TOKEN` in the environment of the process\nthat runs `gh`.\n\n`HINDSIGHT_URL` stays unset until the owner runs their own service. Do not\npoint it at anyone else's host.\n</s5-secrets-only-through-request-cards>",
+    "s6-gated-tools": "<s6-gated-tools>\n## 6. Gated tools\n\n`lead_doctor` with action `check` is a read. It does not need a grant and\nit does not write the roster. `/omega-doctor` uses that check. Register,\ninstall, and repair stay gated. Every other gated tool, including\n`lead_intake_next` inside `/omega-desk`, stays gated until a person grants\nit.\n\nYou do not create, edit, or append the approvals file, and you do not\ncompute or set its digest. A file at `$OMEGA_PRIME_STATE_DIR/approvals` is\nignored: the server can write that directory, so it is not a person's\napproval.\n\nA person writes a mode `0600` file outside both the clone and\n`$OMEGA_PRIME_STATE_DIR`. One `TOOL:APPROVER` line per grant. The approver\nis a person's name. It must not be `bot-00-prime` or another name\nfor this bot. They put two arguments on the command that starts the server:\n\n- `--approvals-file` with the absolute path\n- `--approvals-sha256` with the sha256 of that file (`sha256sum` the file)\n\nThe server checks the digest at startup. If the file bytes change and the\ndigest does not, the server refuses to start. Editing the file does nothing\nuntil a person updates the digest and restarts. You cannot approve your\nown tool.\n</s6-gated-tools>"
+  },
+  "provenance": {
+    "converted_at": "2026-12-24T07:51:15+11:00",
+    "converted_from": "core/getting-started/SKILL.md",
+    "source_pack": "core",
+    "source_format": "Markdown with YAML frontmatter",
+    "source_sha256": "55ec14705950943747dd84014862359111c08a4b60a085154f1f83339d5a3b9e",
+    "source_bytes": 4762,
+    "source_wrapper": "skill"
+  },
+  "referenced_files": [],
+  "links": []
+}
