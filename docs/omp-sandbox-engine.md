@@ -2,7 +2,7 @@
 
 The engine backend that runs GSD stages through the omp-sandbox Anda wrapper
 instead of bubblewrap. It is selected per run and reached unchanged from both
-call paths: the loop's own routine ([ultrathink_turn](agent-loop.md)) and the
+call paths: the loop's own routine (`ultrathink_turn`) and the
 delegate path. Everything upstream — prompts, stage routing, plan gating —
 behaves exactly as on the bwrap path; only the sandbox tier changes. See
 [architecture.md](architecture.md) for where the engine sits in the loop.

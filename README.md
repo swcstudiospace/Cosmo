@@ -37,11 +37,12 @@ one checkout, and removed from this branch. See
 - **Five connections** — Core, Ultrathink, Substrate, Swarm and Realm,
   each an OTP-supervised client at its admitted scope. No
   cross-surface fallback, ever.
-- **The kept tools** — a closed surface of fourteen tools, proven by
-  use: the quality gates (`qua_gates_run`, `qua_secret_scan`,
-  `qua_supply_chain_check`), the desk reads, the Ultrathink reads, and
-  the scheduler/fleet reads. Everything else the Python build carried
-  was archived with it.
+- **The kept tools** — the host presents 77 tools and serves 17 of
+  them (the kept surface, proven by use): the quality gates
+  (`qua_gates_run`, `qua_secret_scan`, `qua_supply_chain_check`), the
+  desk reads, the Ultrathink reads, and the scheduler/fleet reads.
+  Every other presented tool is refused cleanly by the host surface.
+  Everything else the Python build carried was archived with it.
 - **The Learning Continuum** — episodes and an outcome contract feed
   an efficacy ledger; a tool-forge writes, verifies and promotes new
   tools and skills through the same gates; teachable moments and
