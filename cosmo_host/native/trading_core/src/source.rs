@@ -46,6 +46,59 @@ fn get_u64(v: &Value, key: &str) -> Option<u64> {
 /// must itself be a plain decimal literal (digits with an optional
 /// fractional part and optional exponent) that parses to a finite
 /// positive value — it is stored verbatim once validated, never quoted.
+/// Validate a source-reported 24h volume at the adapter boundary
+/// (PR #246 finding F-32): volumes bypassed the F-10 price
+/// validation — DIA `VolumeYesterdayUSD`, CMC `volume_24h` and SQD
+/// tx `value` were stored via `Value::to_string()` for any JSON
+/// type, so a string volume was stored *with its quotes* and
+/// objects/bools were stored as JSON text. A volume must be a JSON
+/// number or a plain numeric string, finite and non-negative; the
+/// stored form is the canonical decimal string. Any other shape is
+/// an adapter error, not a silently-stored string.
+fn validated_volume(v: &Value, ctx: &str) -> Result<String, String> {
+    match v {
+        Value::Number(n) => {
+            let f = n
+                .as_f64()
+                .ok_or_else(|| format!("{ctx}: volume not representable as a number"))?;
+            if !f.is_finite() || f < 0.0 {
+                return Err(format!("{ctx}: volume {f} is not finite and non-negative"));
+            }
+            Ok(n.to_string())
+        }
+        Value::String(s) => {
+            let t = s.trim();
+            let f: f64 = t
+                .parse()
+                .map_err(|_| format!("{ctx}: volume {s:?} is not numeric"))?;
+            if !f.is_finite() || f < 0.0 {
+                return Err(format!("{ctx}: volume {f} is not finite and non-negative"));
+            }
+            Ok(t.to_string())
+        }
+        other => Err(format!("{ctx}: volume has unexpected JSON type {}", other)),
+    }
+}
+
+/// Optional string field, strict (PR #246 finding F-34): an absent
+/// field is `None`, a string field is `Some`, and a field present
+/// with any other JSON type is an adapter error. The adapters
+/// previously dropped wrongly-typed optional provenance silently
+/// (`get_str` -> None, topics -> None), which is inconsistent with
+/// the F-4/F-20 hardening applied to required fields: a source
+/// that sends a number where an address belongs is malformed, and
+/// the archive must not quietly record it as "no address".
+fn get_opt_str_strict(obj: &Value, key: &str, ctx: &str) -> Result<Option<String>, String> {
+    match obj.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s.clone())),
+        Some(other) => Err(format!(
+            "{ctx}: field {key} has unexpected JSON type {}",
+            other
+        )),
+    }
+}
+
 fn validated_price(v: &Value, ctx: &str) -> Result<String, String> {
     let (text, value) = match v {
         Value::Number(n) => {
@@ -61,12 +114,7 @@ fn validated_price(v: &Value, ctx: &str) -> Result<String, String> {
                 .map_err(|_| format!("{ctx}: price {s:?} is not numeric"))?;
             (s.trim().to_string(), f)
         }
-        other => {
-            return Err(format!(
-                "{ctx}: price has unexpected JSON type {}",
-                other
-            ))
-        }
+        other => return Err(format!("{ctx}: price has unexpected JSON type {}", other)),
     };
     if !value.is_finite() || value <= 0.0 {
         return Err(format!(
@@ -139,7 +187,9 @@ impl SourceAdapter for SqdPortalAdapter {
             let ts = header
                 .get("timestamp")
                 .and_then(Value::as_i64)
-                .ok_or_else(|| format!("sqd batch line {}: header.timestamp missing", lineno + 1))?;
+                .ok_or_else(|| {
+                    format!("sqd batch line {}: header.timestamp missing", lineno + 1)
+                })?;
             // Present-but-wrong-type is an error (PR #246 finding
             // F-20): a non-array `transactions`/`logs` field means the
             // payload is not the shape the adapter was asked to parse,
@@ -192,12 +242,14 @@ impl SourceAdapter for SqdPortalAdapter {
                     TxData {
                         hash,
                         block_number: number,
-                        from: get_str(tx, "from").map(str::to_string),
-                        to: get_str(tx, "to").map(str::to_string),
-                        value: tx.get("value").map(|v| match v {
-                            Value::String(s) => s.clone(),
-                            other => other.to_string(),
-                        }),
+                        from: get_opt_str_strict(tx, "from", &ctx)?,
+                        to: get_opt_str_strict(tx, "to", &ctx)?,
+                        // Tx  is an EVM hex quantity
+                        // ("0x0"), not a decimal volume: the
+                        // strictness F-34 asks for is that a
+                        // present non-string is an error, never
+                        // silently dropped or JSON-stringified.
+                        value: get_opt_str_strict(tx, "value", &ctx)?,
                     },
                     ts,
                 ));
@@ -216,12 +268,26 @@ impl SourceAdapter for SqdPortalAdapter {
             };
             {
                 for log in &logs {
-                    let topic0 = log
-                        .get("topics")
-                        .and_then(Value::as_array)
-                        .and_then(|t| t.first())
-                        .and_then(Value::as_str)
-                        .map(str::to_string);
+                    // F-34: `topics` present but not an array of
+                    // strings is malformed provenance, not "no
+                    // topic" — error rather than dropping it.
+                    let topic0 = match log.get("topics") {
+                        None | Some(Value::Null) => None,
+                        Some(Value::Array(topics)) => match topics.first() {
+                            None => None,
+                            Some(Value::String(t)) => Some(t.clone()),
+                            Some(other) => {
+                                return Err(format!(
+                                    "{ctx}: log topics[0] has unexpected JSON type {other}"
+                                ))
+                            }
+                        },
+                        Some(other) => {
+                            return Err(format!(
+                                "{ctx}: log topics has unexpected JSON type {other}"
+                            ))
+                        }
+                    };
                     events.push(MarketEvent::chain_log(
                         self.name(),
                         "plume-mainnet",
@@ -230,11 +296,9 @@ impl SourceAdapter for SqdPortalAdapter {
                         SQD_CONFIDENCE_BPS,
                         LogData {
                             block_number: number,
-                            tx_hash: get_required_str(log, "transactionHash", &ctx)?
-                                .to_string(),
-                            log_index: get_u64(log, "logIndex").ok_or_else(|| {
-                                format!("{ctx}: logIndex missing")
-                            })?,
+                            tx_hash: get_required_str(log, "transactionHash", &ctx)?.to_string(),
+                            log_index: get_u64(log, "logIndex")
+                                .ok_or_else(|| format!("{ctx}: logIndex missing"))?,
                             address: get_required_str(log, "address", &ctx)?.to_string(),
                             topic0,
                         },
@@ -292,7 +356,10 @@ impl SourceAdapter for DiaAdapter {
                     price,
                     quote: "USD".to_string(),
                     expo: None,
-                    volume_24h: item.get("VolumeYesterdayUSD").map(|x| x.to_string()),
+                    volume_24h: match item.get("VolumeYesterdayUSD") {
+                        None | Some(Value::Null) => None,
+                        Some(v) => Some(validated_volume(v, "dia payload")?),
+                    },
                 },
                 event_ts,
             ));
@@ -337,8 +404,9 @@ impl SourceAdapter for PythHermesAdapter {
     }
 
     fn parse(&self, raw: &str, ingest_ts: i64) -> Result<Vec<MarketEvent>, String> {
-        let v: Value = serde_json::from_str(raw)
-            .map_err(|e| format!("pyth payload: not JSON ({e}) — an HTTP error body is not a payload"))?;
+        let v: Value = serde_json::from_str(raw).map_err(|e| {
+            format!("pyth payload: not JSON ({e}) — an HTTP error body is not a payload")
+        })?;
         let parsed = v
             .get("parsed")
             .and_then(Value::as_array)
@@ -381,7 +449,9 @@ impl SourceAdapter for PythHermesAdapter {
             if conf_raw < 0 {
                 return Err("pyth payload: price.conf negative".to_string());
             }
-            let price_raw: i128 = raw_price.parse().map_err(|_| "pyth payload: price not an integer")?;
+            let price_raw: i128 = raw_price
+                .parse()
+                .map_err(|_| "pyth payload: price not an integer")?;
             // The same validated_price rule DIA/CMC enforce (PR #246
             // finding F-16): a price must be numeric, finite and
             // strictly positive. Before the fix a zero price merely
@@ -467,7 +537,8 @@ impl SourceAdapter for CmcAdapter {
                     .ok_or("cmc payload: quote.USD.price missing")?,
                 "cmc payload",
             )?;
-            let updated = get_str(usd, "last_updated").ok_or("cmc payload: last_updated missing")?;
+            let updated =
+                get_str(usd, "last_updated").ok_or("cmc payload: last_updated missing")?;
             let event_ts = crate::event::rfc3339_to_unix(updated)
                 .ok_or_else(|| format!("cmc payload: unparseable last_updated {updated}"))?;
             events.push(MarketEvent::price_tick(
@@ -480,7 +551,10 @@ impl SourceAdapter for CmcAdapter {
                     price,
                     quote: "USD".to_string(),
                     expo: None,
-                    volume_24h: usd.get("volume_24h").map(|x| x.to_string()),
+                    volume_24h: match usd.get("volume_24h") {
+                        None | Some(Value::Null) => None,
+                        Some(v) => Some(validated_volume(v, "cmc payload")?),
+                    },
                 },
                 event_ts,
             ));
@@ -504,6 +578,42 @@ mod tests {
     use super::*;
 
     const INGEST: i64 = 1_798_111_800;
+
+    #[test]
+    fn w7_sqd_wrongly_typed_provenance_is_an_error() {
+        // PR #246 F-34: a present-but-wrongly-typed optional
+        // provenance field (tx `from` as a number, topics[0] as a
+        // number) is malformed — the adapter errors instead of
+        // silently recording None.
+        let bad_from = r#"{"header":{"number":1,"timestamp":1700000000,"hash":"0xa","parentHash":"0xb"},"transactions":[{"hash":"0xt","from":123,"to":"0xu","value":"0x0"}],"logs":[]}"#;
+        assert!(SqdPortalAdapter.parse(bad_from, INGEST).is_err());
+        let bad_topic = r#"{"header":{"number":1,"timestamp":1700000000,"hash":"0xa","parentHash":"0xb"},"transactions":[],"logs":[{"address":"0x1","topics":[42],"logIndex":0,"transactionHash":"0xt"}]}"#;
+        assert!(SqdPortalAdapter.parse(bad_topic, INGEST).is_err());
+    }
+
+    #[test]
+    fn w7_volume_fields_are_validated() {
+        // PR #246 F-32: volumes bypassed the F-10 price
+        // validation and were stored via Value::to_string() for
+        // any JSON type. A numeric volume stores canonically, a
+        // numeric string stores bare, a non-numeric shape errors.
+        let ok = r#"{"Symbol":"PLUME","Price":0.0088,"Time":"2026-12-24T11:29:59Z","Blockchain":"Ethereum","VolumeYesterdayUSD":12345.5}"#;
+        let evs = DiaAdapter.parse(ok, INGEST).unwrap();
+        assert_eq!(
+            evs[0].price.as_ref().unwrap().volume_24h.as_deref(),
+            Some("12345.5")
+        );
+        let quoted = r#"{"Symbol":"PLUME","Price":0.0088,"Time":"2026-12-24T11:29:59Z","Blockchain":"Ethereum","VolumeYesterdayUSD":"678.25"}"#;
+        let evs = DiaAdapter.parse(quoted, INGEST).unwrap();
+        assert_eq!(
+            evs[0].price.as_ref().unwrap().volume_24h.as_deref(),
+            Some("678.25")
+        );
+        let bad = r#"{"Symbol":"PLUME","Price":0.0088,"Time":"2026-12-24T11:29:59Z","Blockchain":"Ethereum","VolumeYesterdayUSD":{"usd":1}}"#;
+        assert!(DiaAdapter.parse(bad, INGEST).is_err());
+        let negative = r#"{"Symbol":"PLUME","Price":0.0088,"Time":"2026-12-24T11:29:59Z","Blockchain":"Ethereum","VolumeYesterdayUSD":-5}"#;
+        assert!(DiaAdapter.parse(negative, INGEST).is_err());
+    }
 
     #[test]
     fn sqd_fixture_parses_blocks_and_txs() {
@@ -563,9 +673,7 @@ mod tests {
             // header.hash empty
             r#"{"header":{"number":7,"hash":"","timestamp":1798111000},"transactions":[]}"#.into(),
             // tx hash missing
-            format!(
-                r#"{{"header":{header},"transactions":[{{"from":"0x1"}}]}}"#
-            ),
+            format!(r#"{{"header":{header},"transactions":[{{"from":"0x1"}}]}}"#),
             // log transactionHash missing
             format!(
                 r#"{{"header":{header},"transactions":[],"logs":[{{"address":"0x1","logIndex":0}}]}}"#
@@ -621,9 +729,13 @@ mod tests {
         }
         // A genuine zero-width interval is the only perfect score, and a
         // real interval still lowers confidence as before.
-        let perfect = PythHermesAdapter.parse(&pyth_payload(r#""0""#), INGEST).unwrap();
+        let perfect = PythHermesAdapter
+            .parse(&pyth_payload(r#""0""#), INGEST)
+            .unwrap();
         assert_eq!(perfect[0].confidence_bps, 10_000);
-        let wide = PythHermesAdapter.parse(&pyth_payload(r#""450000000000""#), INGEST).unwrap();
+        let wide = PythHermesAdapter
+            .parse(&pyth_payload(r#""450000000000""#), INGEST)
+            .unwrap();
         assert!(wide[0].confidence_bps < 10_000);
     }
 
@@ -679,15 +791,21 @@ mod tests {
     #[test]
     fn f10_dia_cmc_prices_validated_and_canonical() {
         // A string price is stored bare (no JSON quotes).
-        let evs = DiaAdapter.parse(&dia_payload(r#""0.0088""#), INGEST).unwrap();
+        let evs = DiaAdapter
+            .parse(&dia_payload(r#""0.0088""#), INGEST)
+            .unwrap();
         assert_eq!(evs[0].price.as_ref().unwrap().price, "0.0088");
-        let evs = CmcAdapter.parse(&cmc_payload(r#""0.0088""#), INGEST).unwrap();
+        let evs = CmcAdapter
+            .parse(&cmc_payload(r#""0.0088""#), INGEST)
+            .unwrap();
         assert_eq!(evs[0].price.as_ref().unwrap().price, "0.0088");
         // A numeric price stores its canonical decimal form.
         let evs = DiaAdapter.parse(&dia_payload("0.0088"), INGEST).unwrap();
         assert_eq!(evs[0].price.as_ref().unwrap().price, "0.0088");
 
-        for bad in ["0", "-1", "-0.5", "\"0\"", "\"-2.5\"", "\"abc\"", "\"\"", "null", "true"] {
+        for bad in [
+            "0", "-1", "-0.5", "\"0\"", "\"-2.5\"", "\"abc\"", "\"\"", "null", "true",
+        ] {
             let err = DiaAdapter.parse(&dia_payload(bad), INGEST).unwrap_err();
             assert!(err.contains("price"), "dia price {bad} gave: {err}");
             let err = CmcAdapter.parse(&cmc_payload(bad), INGEST).unwrap_err();
@@ -713,7 +831,14 @@ mod tests {
     /// zero-confidence tick or a negative rendered price.
     #[test]
     fn f16_pyth_non_positive_price_errors() {
-        for bad in [r#""0""#, r#""-1""#, r#""-8846748264270335""#, r#""abc""#, "0", "-5"] {
+        for bad in [
+            r#""0""#,
+            r#""-1""#,
+            r#""-8846748264270335""#,
+            r#""abc""#,
+            "0",
+            "-5",
+        ] {
             let err = PythHermesAdapter
                 .parse(&pyth_payload_with_price(bad), INGEST)
                 .unwrap_err();
@@ -796,10 +921,7 @@ mod tests {
             format!(r#"{{"header":{header},"transactions":[],"logs":"none"}}"#),
         ] {
             let err = SqdPortalAdapter.parse(&raw, INGEST).unwrap_err();
-            assert!(
-                err.contains("not an array"),
-                "case {raw} gave: {err}"
-            );
+            assert!(err.contains("not an array"), "case {raw} gave: {err}");
         }
         // Absent transactions/logs parse as an empty block.
         let raw = format!(r#"{{"header":{header}}}"#);
