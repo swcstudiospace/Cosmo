@@ -133,6 +133,9 @@ defmodule CosmoHost.Board do
       {:ok, []} ->
         {:error, :not_found}
 
+      {:ok, _rows} ->
+        {:error, :duplicate_rows}
+
       {:error, _} = error ->
         error
     end
@@ -521,8 +524,18 @@ defmodule CosmoHost.Board do
     cond do
       String.contains?(value, <<0>>) -> {:error, "must not contain a NUL byte"}
       byte_size(value) > @max_field_bytes -> {:error, "exceeds maximum length"}
+      # The ledger refuses other control bytes at write time (only
+      # tab/LF/CR may be stored), so reject them here, before any
+      # table is mirrored.
+      unledgerable?(value) -> {:error, "must not contain control bytes other than tab, LF or CR"}
       true -> {:ok, value}
     end
+  end
+
+  defp unledgerable?(value) do
+    value
+    |> :binary.bin_to_list()
+    |> Enum.any?(fn b -> (b < 32 and b not in [9, 10, 13]) or b == 127 end)
   end
 
   defp parse_value(_value, :string), do: {:error, "must be a string"}

@@ -242,6 +242,34 @@ defmodule CosmoHost.BoardParityTest do
     assert Enum.join(messages, "\n") =~ "body exceeds maximum length"
   end
 
+  test "control bytes other than tab/LF/CR are rejected whole, nothing written (F-1)" do
+    for byte <- [<<0x1B>>, <<0x0C>>, <<0x0B>>, <<0x08>>, <<0x7F>>, <<0x01>>] do
+      bad =
+        update_in(payload(), ["entries"], fn [e | rest] ->
+          [%{e | "body" => "x" <> byte <> "y"} | rest]
+        end)
+
+      assert {:error, {:invalid, messages}} = Board.import_payload(bad)
+      assert Enum.join(messages, "\n") =~ "body must not contain control bytes"
+    end
+
+    bad_wave =
+      update_in(payload(), ["waves"], fn [w | rest] ->
+        [%{w | "detail" => "x" <> <<0x1B>>} | rest]
+      end)
+
+    assert {:error, {:invalid, messages}} = Board.import_payload(bad_wave)
+    assert Enum.join(messages, "\n") =~ "detail must not contain control bytes"
+    assert {:ok, []} = Board.list_tasks()
+
+    ok =
+      update_in(payload(), ["entries"], fn [e | rest] ->
+        [%{e | "body" => "a\tb\nc\rd"} | rest]
+      end)
+
+    assert {:ok, _} = Board.import_payload(ok)
+  end
+
   test "tampering fails verification" do
     tamper = fn id, field, value ->
       update_in(payload(), ["entries"], fn entries ->
