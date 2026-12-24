@@ -50,12 +50,36 @@ defmodule CosmoHost.Continuum.FlowTest do
     assert GenServer.whereis(name) == pid
   end
 
+  test "a node with a dropped row publishes no later seq", %{tmp_dir: tmp} do
+    token = Path.join(tmp, "token")
+    File.write!(token, "not-a-real-token\n")
+    name = :"flow-#{System.unique_integer([:positive])}"
+
+    start_supervised!(
+      {Flow,
+       name: name, enabled: true, port: TestNats.start!(self()), token_path: token, max_backlog: 0}
+    )
+
+    assert Flow.connected?(name)
+    Flow.republish_later("g/n", 3, %{"event" => "HOLD"}, name)
+
+    assert {:error, :republish_pending} =
+             GenServer.call(name, {:publish_transition, "g/n", 4, %{"event" => "RESUME"}})
+
+    assert {:ok, _} =
+             GenServer.call(name, {:publish_transition, "g/other", 1, %{"event" => "HOLD"}})
+
+    assert_receive {:nats_publish, "continuum.machine.g/other", _, _}
+    refute_received {:nats_publish, "continuum.machine.g/n", _, _}
+  end
+
   test "a queued transition is published with its dedupe id", %{tmp_dir: tmp} do
     {name, _pid} = start_flow(tmp, TestNats.start!(self()))
 
     Flow.republish_later("g/n", 3, %{"event" => "HOLD"}, name)
 
-    assert_receive {:nats_publish, "continuum.machine.g/n", headers, body}, 2_000
+    # Long enough for one reconnect: a connect lost under load retries after 5 s.
+    assert_receive {:nats_publish, "continuum.machine.g/n", headers, body}, 10_000
     assert headers =~ "nats-msg-id: g/n:3"
     assert %{"seq" => 3, "node_id" => "g/n", "event" => "HOLD"} = Jason.decode!(body)
   end

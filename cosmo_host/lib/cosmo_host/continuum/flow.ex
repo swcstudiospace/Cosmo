@@ -14,6 +14,8 @@ defmodule CosmoHost.Continuum.Flow do
   hands a committed row that failed to publish to `republish_later/3`,
   which retries it in seq order per node until it is acked. The
   backlog is in memory; the reconciler reports whatever a restart drops.
+  A row the full backlog drops ends that node's flow there: later seqs are
+  withheld too, so consumers see a prefix of the ledger, never a gap.
 
   The connection is linked and its exits trapped: losing the plane
   schedules a reconnect and never takes this process down.
@@ -105,7 +107,8 @@ defmodule CosmoHost.Continuum.Flow do
   def init(opts) do
     Process.flag(:trap_exit, true)
     cfg = Keyword.merge(cfg(), opts)
-    state = %{conn: nil, cfg: cfg, backlog: %{}, flushing?: false}
+    # `gaps`: node id => lowest seq dropped from the full backlog.
+    state = %{conn: nil, cfg: cfg, backlog: %{}, gaps: %{}, flushing?: false}
 
     if Keyword.get(cfg, :enabled, true) do
       {:ok, state, {:continue, :connect}}
@@ -143,9 +146,10 @@ defmodule CosmoHost.Continuum.Flow do
       not Keyword.get(state.cfg, :enabled, true) ->
         {:noreply, state}
 
-      queued >= @max_backlog ->
+      gapped?(state, node_id, seq) or
+          queued >= Keyword.get(state.cfg, :max_backlog, @max_backlog) ->
         Logger.error("continuum flow: republish backlog full; dropping #{node_id} seq #{seq}")
-        {:noreply, state}
+        {:noreply, %{state | gaps: Map.update(state.gaps, node_id, seq, &min(&1, seq))}}
 
       true ->
         rows = Map.put(Map.get(state.backlog, node_id, %{}), seq, record)
@@ -165,7 +169,7 @@ defmodule CosmoHost.Continuum.Flow do
   # A node with rows still waiting must not be overtaken by a later one.
   def handle_call({:publish_transition, node_id, seq, record}, _from, state) do
     reply =
-      if Map.has_key?(state.backlog, node_id),
+      if Map.has_key?(state.backlog, node_id) or gapped?(state, node_id, seq),
         do: {:error, :republish_pending},
         else: send_transition(state.conn, node_id, seq, record)
 
@@ -186,6 +190,13 @@ defmodule CosmoHost.Continuum.Flow do
 
   def handle_call({:subject_count, subject}, _from, %{conn: conn} = state) do
     {:reply, guarded(fn -> js_subject_count(conn, subject) end), state}
+  end
+
+  defp gapped?(%{gaps: gaps}, node_id, seq) do
+    case gaps do
+      %{^node_id => first_dropped} -> seq > first_dropped
+      _ -> false
+    end
   end
 
   # ------------------------------------------------------------------

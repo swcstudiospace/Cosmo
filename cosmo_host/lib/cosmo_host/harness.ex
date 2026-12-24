@@ -54,8 +54,8 @@ defmodule CosmoHost.Harness do
   absent). Idempotent: an existing node is returned as it stands.
   """
   def propose(graph_id, node_name, title, owner, opts \\ []) do
-    with :ok <- require_id("graph_id", graph_id),
-         :ok <- require_id("node_name", node_name),
+    with :ok <- require_graph_id(graph_id),
+         :ok <- require_node_name(node_name),
          node_id = graph_id <> "/" <> node_name,
          :ok <- require_operator("propose", node_id, opts) do
       result =
@@ -136,7 +136,8 @@ defmodule CosmoHost.Harness do
   drives GATE_REJECT (gated → held, origin gated, question
   preserved in the relay record). Refused when the node is not
   gated. The answer is receipted once the transition has been taken,
-  so a failed transition leaves the question answerable.
+  so a failed transition leaves the question answerable. A receipt
+  that fails after the transition is flagged `"answer_receipt_failed"`.
   """
   def answer_gate(node_id, decision, note \\ "", opts \\ [])
 
@@ -168,21 +169,21 @@ defmodule CosmoHost.Harness do
 
     case Driver.transition(node_id, event) do
       {:ok, record} ->
+        answered = %{
+          "node_id" => node_id,
+          "decision" => decision,
+          "state" => current_state(node_id),
+          "record" => record
+        }
+
         case Relay.answer(node_id, decision, note) do
           {:ok, _answer_id} ->
-            :ok
+            {:ok, answered}
 
           {:error, reason} ->
             Logger.error("harness: answer receipt for #{node_id} failed: #{inspect(reason)}")
+            {:ok, Map.put(answered, "answer_receipt_failed", true)}
         end
-
-        {:ok,
-         %{
-           "node_id" => node_id,
-           "decision" => decision,
-           "state" => current_state(node_id),
-           "record" => record
-         }}
 
       {:refused, why} ->
         record_refusal("answer_gate", node_id, why, "REFUSED")
@@ -333,6 +334,18 @@ defmodule CosmoHost.Harness do
     if Continuum.valid_id?(id),
       do: :ok,
       else: {:error, "#{name} must be a non-empty string without whitespace"}
+  end
+
+  defp require_graph_id(id) do
+    if Continuum.valid_graph_id?(id),
+      do: :ok,
+      else: {:error, "graph_id must be a non-empty string without whitespace or \"/\""}
+  end
+
+  defp require_node_name(id) do
+    if Continuum.valid_node_name?(id),
+      do: :ok,
+      else: {:error, "node_name must be a non-empty string without whitespace, \"/\" or \".\""}
   end
 
   defp steer(op, node_id, event, opts) do

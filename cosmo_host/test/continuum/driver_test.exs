@@ -240,6 +240,22 @@ defmodule CosmoHost.Continuum.DriverTest do
     assert_received {:republish, ^id, 1, "ACTIVATE"}
   end
 
+  @tag :capture_log
+  test "a republish that raises after the insert does not take the node down" do
+    id = unique_id("republish-raises")
+
+    mirror =
+      recording_mirror(%{
+        publish: fn _, _, _ -> {:error, :flow_unavailable} end,
+        republish: fn _, _, _ -> raise "flow gone" end
+      })
+
+    assert {:ok, %{"publish_pending" => true}} =
+             Driver.transition(id, %{"type" => "ACTIVATE"}, mirror: mirror)
+
+    assert Machine.state(Node.machine(id)) == "active"
+  end
+
   test "a snapshot failure after the insert succeeds and says so" do
     id = unique_id("snapshot-down")
     mirror = recording_mirror(%{snapshot: fn _, _, _ -> {:error, :disk} end})

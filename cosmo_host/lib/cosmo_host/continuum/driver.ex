@@ -194,7 +194,17 @@ defmodule CosmoHost.Continuum.Driver do
 
   defp pending(record, flag, {:error, reason}, node_id, repair) do
     Logger.warning("continuum driver: #{node_id} committed with #{flag}: #{inspect(reason)}")
-    repair.()
+
+    repaired =
+      attempt(fn ->
+        repair.()
+        :ok
+      end)
+
+    with {:error, failure} <- repaired do
+      Logger.error("continuum driver: #{node_id} #{flag} repair not queued: #{inspect(failure)}")
+    end
+
     Map.put(record, flag, true)
   end
 
@@ -246,10 +256,11 @@ defmodule CosmoHost.Continuum.Driver do
   end
 
   defp check_graph_id(graph_id) do
-    if Continuum.valid_id?(graph_id),
+    if Continuum.valid_graph_id?(graph_id),
       do: :ok,
       else:
-        {:error, "invalid graph_id #{inspect(graph_id)}: a non-empty string without whitespace"}
+        {:error,
+         "invalid graph_id #{inspect(graph_id)}: a non-empty string without whitespace or \"/\""}
   end
 
   defp drive_node!(scenario, node_spec) do

@@ -47,6 +47,17 @@ defmodule CosmoHost.HarnessLedgerTest do
     assert {:ok, %{"detail" => "ship?"}} = Relay.pending(id)
   end
 
+  test "a gate answer whose receipt fails says so", %{tmp_dir: tmp} do
+    ledger(tmp, [{"'hitl.answer'", {:error, "ledger down"}}])
+    id = unique_id("unreceipted")
+    {:ok, _} = Node.ensure_node(id)
+    {:ok, _} = Node.send_event(id, %{"type" => "ACTIVATE"})
+    {:ok, _} = Node.send_event(id, %{"type" => "GATE", "question" => "ship?"})
+
+    assert {:ok, %{"state" => "active", "answer_receipt_failed" => true}} =
+             Harness.answer_gate(id, "approve")
+  end
+
   test "the driver applies the outcome-typed guard to a direct LAND", %{tmp_dir: tmp} do
     ledger(tmp, [
       {"SELECT receipt_id FROM", [["r"]]},
