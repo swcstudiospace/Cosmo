@@ -1275,6 +1275,11 @@ defmodule CosmoHost.Dispatch do
   # exponentially in traversal and rendering.
   @xml_max_depth 100
   @xml_max_nodes 100_000
+  # Cumulative rendered-byte ceiling (F-3): binaries charge their
+  # byte_size (not 1 node), so a payload of huge binaries is
+  # refused here instead of being materialised in full into the
+  # XML twin (and, via KeptTools, the JSON body).
+  @xml_max_bytes 1_000_000
 
   @doc """
   Port of `xml_event_envelope`: the mechanical XML rendering of
@@ -1595,45 +1600,64 @@ defmodule CosmoHost.Dispatch do
   # instead of expanding exponentially in check_value/2 and in
   # xml_field/xml_item rendering, which only run on bounded terms.
   defp check_envelope_budget(value, what) do
-    case count_envelope_nodes(value, what, 0, @xml_max_nodes) do
+    case count_envelope_nodes(value, what, 0, {@xml_max_nodes, @xml_max_bytes}) do
       {:ok, _remaining} -> :ok
       {:error, _} = error -> error
     end
   end
 
+  defp byte_budget_error(what),
+    do: {:error, "#{what} exceeds the XML envelope byte budget (#{@xml_max_bytes} bytes)"}
+
+  defp node_budget_error(what),
+    do: {:error, "#{what} exceeds the XML envelope node budget (#{@xml_max_nodes} nodes)"}
+
   defp count_envelope_nodes(_value, what, depth, _remaining) when depth > @xml_max_depth,
     do: {:error, "#{what} is too deeply nested for the XML envelope (over #{@xml_max_depth} levels)"}
 
-  defp count_envelope_nodes(_value, what, _depth, remaining) when remaining <= 0,
-    do: {:error, "#{what} exceeds the XML envelope node budget (#{@xml_max_nodes} nodes)"}
+  defp count_envelope_nodes(_value, what, _depth, {nodes, _bytes}) when nodes <= 0,
+    do: node_budget_error(what)
 
-  defp count_envelope_nodes(%_{}, _what, _depth, remaining), do: {:ok, remaining - 1}
+  defp count_envelope_nodes(%_{}, _what, _depth, {nodes, bytes}), do: {:ok, {nodes - 1, bytes}}
 
-  defp count_envelope_nodes(value, what, depth, remaining) when is_map(value) do
-    Enum.reduce_while(value, {:ok, remaining - 1}, fn {_k, v}, {:ok, rem} ->
-      if rem <= 0 do
-        {:halt, {:error, "#{what} exceeds the XML envelope node budget (#{@xml_max_nodes} nodes)"}}
-      else
-        case count_envelope_nodes(v, what, depth + 1, rem - 1) do
-          {:ok, rem2} -> {:cont, {:ok, rem2}}
-          {:error, _} = error -> {:halt, error}
-        end
+  # F-3: a binary charges its full byte_size against the shared
+  # byte budget (keys included via the map clause), not 1 node.
+  defp count_envelope_nodes(value, what, _depth, {nodes, bytes}) when is_binary(value) do
+    if byte_size(value) > bytes, do: byte_budget_error(what), else: {:ok, {nodes - 1, bytes - byte_size(value)}}
+  end
+
+  defp count_envelope_nodes(value, what, depth, {nodes, bytes}) when is_map(value) do
+    Enum.reduce_while(value, {:ok, {nodes - 1, bytes}}, fn {k, v}, {:ok, {rem_nodes, rem_bytes}} ->
+      key_cost = envelope_key_byte_cost(k)
+
+      cond do
+        rem_nodes <= 0 ->
+          {:halt, node_budget_error(what)}
+
+        key_cost > rem_bytes ->
+          {:halt, byte_budget_error(what)}
+
+        true ->
+          case count_envelope_nodes(v, what, depth + 1, {rem_nodes - 1, rem_bytes - key_cost}) do
+            {:ok, rem} -> {:cont, {:ok, rem}}
+            {:error, _} = error -> {:halt, error}
+          end
       end
     end)
   end
 
-  defp count_envelope_nodes(value, what, depth, remaining) when is_list(value),
-    do: count_envelope_list(value, what, depth, remaining - 1)
+  defp count_envelope_nodes(value, what, depth, {nodes, bytes}) when is_list(value),
+    do: count_envelope_list(value, what, depth, {nodes - 1, bytes})
 
-  defp count_envelope_nodes(_value, _what, _depth, remaining), do: {:ok, remaining - 1}
+  defp count_envelope_nodes(_value, _what, _depth, {nodes, bytes}), do: {:ok, {nodes - 1, bytes}}
 
   defp count_envelope_list([], _what, _depth, remaining), do: {:ok, remaining}
 
-  defp count_envelope_list([head | tail], what, depth, remaining) when is_list(tail) do
-    if remaining <= 0 do
-      {:error, "#{what} exceeds the XML envelope node budget (#{@xml_max_nodes} nodes)"}
+  defp count_envelope_list([head | tail], what, depth, {nodes, bytes}) when is_list(tail) do
+    if nodes <= 0 do
+      node_budget_error(what)
     else
-      case count_envelope_nodes(head, what, depth + 1, remaining - 1) do
+      case count_envelope_nodes(head, what, depth + 1, {nodes - 1, bytes}) do
         {:ok, rem} -> count_envelope_list(tail, what, depth, rem)
         {:error, _} = error -> error
       end
@@ -1641,6 +1665,13 @@ defmodule CosmoHost.Dispatch do
   end
 
   defp count_envelope_list(_improper, _what, _depth, remaining), do: {:ok, remaining}
+
+  defp envelope_key_byte_cost(key) when is_binary(key), do: byte_size(key)
+  defp envelope_key_byte_cost(key) when is_atom(key), do: key |> Atom.to_string() |> byte_size()
+  defp envelope_key_byte_cost(key) when is_list(key) do
+    if charlist_string?(key), do: length(key), else: 500
+  end
+  defp envelope_key_byte_cost(_key), do: 500
 
   defp check_value(value, what) when is_binary(value), do: check_representable(value, what)
 

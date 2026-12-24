@@ -463,10 +463,22 @@ defmodule CosmoHost.KeptTools do
   # cap the subtree collapses to "..." without descending.
   @jsonable_max_depth 100
   @jsonable_max_nodes 100_000
+  # Cumulative byte budget (F-3): node counts alone charge a binary
+  # 1 node regardless of size, so a list of huge binaries could
+  # materialise unbounded bytes into both twins. Binaries/keys are
+  # truncated against this shared budget before sanitizing copies
+  # them, bounding total output bytes, not just node count.
+  @jsonable_max_bytes 1_000_000
 
   def jsonable(value) do
-    {result, _left} = jsonable_bounded(value, 0, @jsonable_max_nodes)
+    {result, _nodes, _bytes} =
+      jsonable_bounded(value, 0, @jsonable_max_nodes, @jsonable_max_bytes)
+
     result
+  rescue
+    _ -> SafeText.bounded_inspect(value)
+  catch
+    _, _ -> SafeText.bounded_inspect(value)
   end
 
   defp non_finite_float?(value) do
@@ -474,79 +486,151 @@ defmodule CosmoHost.KeptTools do
     exp == 2047
   end
 
-  defp jsonable_bounded(_value, depth, left) when depth > @jsonable_max_depth, do: {"...", left}
-  defp jsonable_bounded(_value, _depth, 0), do: {"...", 0}
+  defp jsonable_bounded(_value, depth, nodes, bytes)
+       when depth > @jsonable_max_depth,
+       do: {"...", nodes, bytes}
 
-  defp jsonable_bounded(value, _depth, left) when is_float(value) do
-    {if(non_finite_float?(value), do: inspect(value), else: value), left - 1}
+  defp jsonable_bounded(_value, _depth, nodes, bytes) when nodes <= 0,
+    do: {"...", nodes, bytes}
+
+  defp jsonable_bounded(value, _depth, nodes, bytes) when is_float(value) do
+    {if(non_finite_float?(value), do: inspect(value), else: value), nodes - 1, bytes}
   end
 
-  defp jsonable_bounded(value, _depth, left)
-       when is_pid(value) or is_port(value) or is_reference(value) or is_function(value),
-       do: {inspect(value), left - 1}
-
-  defp jsonable_bounded(%DateTime{} = value, _depth, left), do: {DateTime.to_iso8601(value), left - 1}
-  defp jsonable_bounded(%NaiveDateTime{} = value, _depth, left), do: {NaiveDateTime.to_iso8601(value), left - 1}
-  defp jsonable_bounded(%Date{} = value, _depth, left), do: {Date.to_iso8601(value), left - 1}
-  defp jsonable_bounded(%Time{} = value, _depth, left), do: {Time.to_iso8601(value), left - 1}
-
-  defp jsonable_bounded(%_{} = value, depth, left) do
-    jsonable_bounded(Map.from_struct(value), depth + 1, left - 1)
+  defp jsonable_bounded(value, _depth, nodes, bytes)
+       when is_pid(value) or is_port(value) or is_reference(value) or is_function(value) do
+    text = inspect(value)
+    {text, nodes - 1, max(bytes - byte_size(text), 0)}
   end
 
-  defp jsonable_bounded(value, depth, left) when is_map(value) do
-    {entries, left} =
-      Enum.reduce(value, {[], left - 1}, fn {k, v}, {acc, left} ->
-        if left <= 0, do: {acc, left}, else: {[{jsonable_key(k), v} | acc], left - 1}
+  defp jsonable_bounded(%DateTime{} = value, _depth, nodes, bytes),
+    do: {DateTime.to_iso8601(value), nodes - 1, bytes}
+
+  defp jsonable_bounded(%NaiveDateTime{} = value, _depth, nodes, bytes),
+    do: {NaiveDateTime.to_iso8601(value), nodes - 1, bytes}
+
+  defp jsonable_bounded(%Date{} = value, _depth, nodes, bytes),
+    do: {Date.to_iso8601(value), nodes - 1, bytes}
+
+  defp jsonable_bounded(%Time{} = value, _depth, nodes, bytes),
+    do: {Time.to_iso8601(value), nodes - 1, bytes}
+
+  # F-1: Map.from_struct/1 raises ArgumentError when __struct__ is
+  # not an atom module (forged %{__struct__: 123}); treat forged
+  # structs as plain maps (drop the __struct__ key) instead. The
+  # public jsonable/1 rescue above backstops any other raise so
+  # controllers re-running jsonable on an envelope never 500 here.
+  defp jsonable_bounded(%_{} = value, depth, nodes, bytes) do
+    plain =
+      if is_atom(value.__struct__),
+        do: Map.from_struct(value),
+        else: Map.delete(value, :__struct__)
+
+    jsonable_bounded(plain, depth + 1, nodes - 1, bytes)
+  end
+
+  defp jsonable_bounded(value, depth, nodes, bytes) when is_map(value) do
+    {entries, nodes, bytes} =
+      Enum.reduce(value, {[], nodes - 1, bytes}, fn {k, v}, {acc, nodes, bytes} ->
+        if nodes <= 0 do
+          {acc, nodes, bytes}
+        else
+          {key, bytes} = bounded_jsonable_key(k, bytes)
+          {[{key, v} | acc], nodes - 1, bytes}
+        end
       end)
 
     entries = Enum.reverse(entries)
     reserved = MapSet.new(entries, fn {k, _v} -> k end)
 
-    Enum.reduce(entries, {%{}, left}, fn {k, v}, {acc, left} ->
-      {bv, left} =
-        if left <= 0, do: {"...", left}, else: jsonable_bounded(v, depth + 1, left)
+    Enum.reduce(entries, {%{}, nodes, bytes}, fn {k, v}, {acc, nodes, bytes} ->
+      {bv, nodes, bytes} =
+        if nodes <= 0 do
+          {"...", nodes, bytes}
+        else
+          jsonable_bounded(v, depth + 1, nodes, bytes)
+        end
 
-      {Map.put(acc, unique_jsonable_key(acc, reserved, k), bv), left}
+      {Map.put(acc, unique_jsonable_key(acc, reserved, k), bv), nodes, bytes}
     end)
   end
 
-  defp jsonable_bounded(value, depth, left) when is_list(value) do
-    jsonable_list_bounded(value, depth, left - 1)
+  defp jsonable_bounded(value, depth, nodes, bytes) when is_list(value) do
+    jsonable_list_bounded(value, depth, nodes - 1, bytes)
   end
 
-  defp jsonable_bounded(value, depth, left) when is_tuple(value) do
-    jsonable_list_bounded(Tuple.to_list(value), depth + 1, left - 1)
+  defp jsonable_bounded(value, depth, nodes, bytes) when is_tuple(value) do
+    jsonable_list_bounded(Tuple.to_list(value), depth + 1, nodes - 1, bytes)
   end
 
-  defp jsonable_bounded(value, _depth, left)
-       when is_atom(value) and not is_nil(value) and not is_boolean(value),
-       do: {SafeText.sanitize_binary(Atom.to_string(value)), left - 1}
-
-  defp jsonable_bounded(value, _depth, left) when is_binary(value),
-    do: {SafeText.sanitize_binary(value), left - 1}
-
-  defp jsonable_bounded(value, _depth, left) when is_integer(value) do
-    {if(integer_over_budget?(value, 2000), do: "...", else: value), left - 1}
+  defp jsonable_bounded(value, _depth, nodes, bytes)
+       when is_atom(value) and not is_nil(value) and not is_boolean(value) do
+    text = SafeText.sanitize_binary(Atom.to_string(value))
+    {text, nodes - 1, max(bytes - byte_size(text), 0)}
   end
 
-  defp jsonable_bounded(value, _depth, left) when is_boolean(value) or is_nil(value),
-    do: {value, left - 1}
-
-  defp jsonable_bounded(value, _depth, left), do: {SafeText.bounded_inspect(value), left - 1}
-
-  defp jsonable_list_bounded([], _depth, left), do: {[], left}
-  defp jsonable_list_bounded(_rest, _depth, left) when left <= 0, do: {["..."], left}
-
-  defp jsonable_list_bounded([head | tail], depth, left) when is_list(tail) do
-    {bv, left} = jsonable_bounded(head, depth + 1, left)
-    {rest, left} = jsonable_list_bounded(tail, depth, left)
-    {[bv | rest], left}
+  # F-3: slice to the remaining byte budget BEFORE sanitize copies
+  # the binary; a truncated binary gains a "..." marker and drains
+  # the shared budget so later siblings collapse too.
+  defp jsonable_bounded(value, _depth, nodes, bytes) when is_binary(value) do
+    take = min(byte_size(value), max(bytes, 0))
+    kept = value |> binary_part(0, take) |> SafeText.sanitize_binary()
+    text = if byte_size(value) > take, do: kept <> "...", else: kept
+    {text, nodes - 1, max(bytes - byte_size(text), 0)}
   end
 
-  defp jsonable_list_bounded([head | _tail], depth, left) do
-    {bv, left} = jsonable_bounded(head, depth + 1, left)
-    {[bv, "..."], left}
+  defp jsonable_bounded(value, _depth, nodes, bytes) when is_integer(value) do
+    if integer_over_budget?(value, 2000) do
+      {"...", nodes - 1, max(bytes - 3, 0)}
+    else
+      {value, nodes - 1, max(bytes - byte_size(Integer.to_string(value)), 0)}
+    end
+  end
+
+  defp jsonable_bounded(value, _depth, nodes, bytes) when is_boolean(value) or is_nil(value),
+    do: {value, nodes - 1, bytes}
+
+  defp jsonable_bounded(value, _depth, nodes, bytes) do
+    text = SafeText.bounded_inspect(value)
+    {text, nodes - 1, max(bytes - byte_size(text), 0)}
+  end
+
+  # Keys charge the shared byte budget too, and binary keys are
+  # sliced before sanitize/1 copies them (F-3).
+  defp bounded_jsonable_key(key, bytes) when is_binary(key) do
+    take = min(byte_size(key), max(bytes, 0))
+    text = key |> binary_part(0, take) |> SafeText.sanitize_binary()
+    text = if byte_size(key) > take, do: text <> "...", else: text
+    {text, max(bytes - byte_size(text), 0)}
+  end
+
+  defp bounded_jsonable_key(key, bytes) do
+    text = jsonable_key(key)
+    take = min(byte_size(text), max(bytes, 0))
+
+    kept =
+      text
+      |> binary_part(0, take)
+      |> SafeText.sanitize_binary()
+
+    text = if byte_size(text) > take, do: kept <> "...", else: kept
+    {text, max(bytes - byte_size(text), 0)}
+  end
+
+  defp jsonable_list_bounded([], _depth, nodes, bytes), do: {[], nodes, bytes}
+
+  defp jsonable_list_bounded(_rest, _depth, nodes, bytes) when nodes <= 0,
+    do: {["..."], nodes, bytes}
+
+  defp jsonable_list_bounded([head | tail], depth, nodes, bytes) when is_list(tail) do
+    {bv, nodes, bytes} = jsonable_bounded(head, depth + 1, nodes, bytes)
+    {rest, nodes, bytes} = jsonable_list_bounded(tail, depth, nodes, bytes)
+    {[bv | rest], nodes, bytes}
+  end
+
+  defp jsonable_list_bounded([head | _tail], depth, nodes, bytes) do
+    {bv, nodes, bytes} = jsonable_bounded(head, depth + 1, nodes, bytes)
+    {[bv, "..."], nodes, bytes}
   end
 
   # Sanitized binary keys can collide ("?" replacements for

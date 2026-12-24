@@ -346,6 +346,32 @@ defmodule CosmoHost.StructuredOutputTest do
     assert is_binary(Jason.encode!(envelope))
   end
 
+  test "jsonable handles a forged non-atom __struct__ without raising (F-1)" do
+    assert KeptTools.jsonable(%{__struct__: 123, x: 1}) == %{"x" => 1}
+    assert KeptTools.jsonable(%{"r" => %{__struct__: "nope", "y" => 2}}) == %{"r" => %{"y" => 2}}
+    assert is_binary(Jason.encode!(KeptTools.jsonable(%{__struct__: 123, x: 1})))
+  end
+
+  test "SafeText collapses a secret/path-bearing map diagnostic field (F-2)" do
+    assert CosmoHost.SafeText.reason(%{"detail" => "boom"}) == "boom"
+    assert CosmoHost.SafeText.reason(%{"detail" => "connect failed password=hunter2"}) == "tool error"
+    assert CosmoHost.SafeText.reason(%{"detail" => "open /home/runner/secret.txt failed"}) == "tool error"
+    assert CosmoHost.SafeText.reason(%{"error" => "Bearer abcdefgh12345678"}) == "tool error"
+    assert CosmoHost.SafeText.reason(%{"detail" => "crash at lib/foo.ex:12"}) == "tool error"
+    assert CosmoHost.SafeText.reason(%{"detail" => String.duplicate("a", 40)}) == "tool error"
+  end
+
+  test "jsonable/Dispatch bound total binary bytes, not just node count (F-3)" do
+    values = List.duplicate(String.duplicate("a", 100_000), 20)
+    encoded = KeptTools.jsonable(%{"values" => values}) |> Jason.encode!()
+    assert byte_size(encoded) <= 1_100_000
+
+    huge = %{"v" => String.duplicate("a", 1_500_000)}
+    assert {:error, why} = CosmoHost.Dispatch.xml_tool_envelope("probe", huge)
+    assert why =~ "byte budget"
+    assert {:ok, _xml} = CosmoHost.Dispatch.xml_tool_envelope("probe", %{"v" => "small"})
+  end
+
   test "SafeText collapses a large error map without a diagnostic field, renders a safe detail" do
     huge = Map.new(1..500, fn n -> {"k#{n}", "v#{n}"} end)
     assert CosmoHost.SafeText.reason(huge) == "tool error"

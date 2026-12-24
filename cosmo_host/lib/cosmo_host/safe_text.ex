@@ -13,7 +13,13 @@ defmodule CosmoHost.SafeText do
   (`detail`/`error`/`message`/`reason`, string or atom key)
   when that field is a safe binary/atom — map-shaped errors
   from internal/forged/harness ops keep their detail instead
-  of collapsing indistinguishably. All other maps, non-exception
+  of collapsing indistinguishably. A diagnostic field that
+  looks secret- or path-bearing (credential assignment or
+  scheme, known token shapes, URL credentials, absolute
+  filesystem paths, stack locations, long opaque tokens)
+  collapses closed instead of echoing: forged/internal HTTP,
+  NIF and DB errors routinely embed such text in that field.
+  All other maps, non-exception
   structs, a map whose diagnostic field is present but unsafe
   or empty, and any composite containing an unsafe leaf
   (pid/port/ref/function/map/struct) still collapse: those log
@@ -191,18 +197,41 @@ defmodule CosmoHost.SafeText do
   defp bounded_diagnostic(value) when is_atom(value) and not is_nil(value) and not is_boolean(value) do
     case value |> Atom.to_string() |> bounded_text() do
       "" -> :unsafe
-      text -> {:ok, text}
+      text -> if sensitive_diagnostic?(text), do: :unsafe, else: {:ok, text}
     end
   end
 
   defp bounded_diagnostic(value) when is_binary(value) do
     case bounded_text(value) do
       "" -> :unsafe
-      text -> {:ok, text}
+      text -> if sensitive_diagnostic?(text), do: :unsafe, else: {:ok, text}
     end
   end
 
   defp bounded_diagnostic(_value), do: :unsafe
+
+  # Fail closed on a diagnostic field that looks secret/path/stack
+  # bearing (F-2): the field is attacker/internal-error controlled
+  # and reaches unauthenticated-ish connector clients at 422, so
+  # credential assignments/schemes, known token shapes, URL
+  # credentials, absolute paths, source locations and long opaque
+  # tokens collapse to "tool error" rather than echoing. Checked
+  # on the already-bounded (<=500 char) text, so cost is trivial.
+  defp sensitive_diagnostic?(text) do
+    down = String.downcase(text)
+
+    Regex.match?(~r/(password|passwd|pwd|secret|token|api[_\-]?key|access[_\-]?key|private[_\-]?key|client[_\-]?secret|authorization|cookie|session[_\-]?id)\s*[:=]/, down) or
+      Regex.match?(~r/\b(password|passwd|secret|credentials?|api[_\-]?key|access[_\-]?key|private[_\-]?key|client[_\-]?secret)\b/, down) or
+      Regex.match?(~r/\b(bearer|basic)\s+\S{8,}/, down) or
+      Regex.match?(~r/\b(sk-[a-z0-9_\-]{8,}|ghp_[a-z0-9_]{8,}|github_pat_[a-z0-9_]{8,}|akia[a-z0-9]{12,}|xox[baprs]-[a-z0-9\-]{8,}|eyj[a-z0-9_\-]{8,}\.[a-z0-9_\-]{8,}|-----begin)/, down) or
+      Regex.match?(~r/[a-z][a-z0-9+.\-]*:\/\/[^\/\s:@]+:[^\/\s@]+@/, down) or
+      Regex.match?(~r/(^|[\s"'\(\[=:\/])\/(home|users|etc|var|root|private|opt|srv|mnt|usr)\//, down) or
+      Regex.match?(~r/(^|[\s"'\(\[=:])~?\/?[a-z0-9._\-]+\/[a-z0-9._\-]+\.[a-z]{1,5}(:\d+)?\b/, down) or
+      Regex.match?(~r/\.(ex|exs|erl|beam):\d+\b/, down) or
+      Regex.match?(~r/(^|[\s"'\(\[=:])([a-z]:\\|\\\\)/, down) or
+      Regex.match?(~r/\b(stacktrace|traceback)\b/, down) or
+      Regex.match?(~r/\b[A-Za-z0-9+\/_\-]{32,}={0,2}\b/, text)
+  end
 
   # A composite is renderable only if every leaf is a safe reason
   # (bounded, shallow, small); one unsafe leaf fails the whole
