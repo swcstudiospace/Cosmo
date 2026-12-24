@@ -346,16 +346,12 @@ defmodule Mix.Tasks.Qr.Bundle do
     text = delink_reference_links(text, normalized)
     text = delink_html_links(text, normalized)
 
-    text =
-      Regex.replace(~r/`(\.\.?\/[^`\s]+|\/[^`\s]+)`/, text, fn quoted, target ->
-        if dangling?(target, normalized), do: "'" <> target <> "'", else: quoted
-      end)
-
-    # Bare path-like mentions (no link syntax): quote dangling
-    # .md/.json paths so no resolver treats them as links. The
-    # lookbehind excludes chars that already delimit a link/quote.
-    Regex.replace(~r/(?<![\w.\/`"'\]\)\/-])(?:\.\.\/|\.\/|\/)?[\w.-]+(?:\/[\w.-]+)*\.(?:md|json)\b/i, text, fn token ->
-      if dangling?(token, normalized), do: "'" <> token <> "'", else: token
+    # Bare path-like mentions in prose (no link syntax) are carried
+    # verbatim: skills.build resolves only markdown and backticked
+    # link forms, so quoting them would diverge from the committed
+    # pack on every regeneration.
+    Regex.replace(~r/`(\.\.?\/[^`\s]+|\/[^`\s]+)`/, text, fn quoted, target ->
+      if dangling?(target, normalized), do: "'" <> target <> "'", else: quoted
     end)
   end
 
@@ -522,9 +518,18 @@ defmodule Mix.Tasks.Qr.Bundle do
         # Per-run token in the owner file: release_lock/2 removes
         # only a lock still carrying this run's token, so a run
         # whose lock was reclaimed can never delete another's.
-        token = :crypto.strong_rand_bytes(16) |> Base.encode16(case: :lower)
-        File.write!(Path.join(lock, "owner"), "#{os_pid_string()} #{System.os_time(:second)} #{token}\n")
-        token
+        # Clean up the just-created lock dir if recording the
+        # owner fails, or it would leak with no owner (blocking
+        # later runs until stale-lock reclaim).
+        try do
+          token = :crypto.strong_rand_bytes(16) |> Base.encode16(case: :lower)
+          File.write!(Path.join(lock, "owner"), "#{os_pid_string()} #{System.os_time(:second)} #{token}\n")
+          token
+        rescue
+          e ->
+            remove_tree_quiet(lock)
+            reraise e, __STACKTRACE__
+        end
 
       {:error, reason} ->
         if attempts_left > 0 and reclaim_stale_lock(lock) do

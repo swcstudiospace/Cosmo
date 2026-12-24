@@ -128,8 +128,10 @@ defmodule Mix.Tasks.Qr.BundleTest do
     refute text =~ "gone-html.json"
     assert text =~ ">html</a>" or text =~ "html"
     assert text =~ "href=\"./concepts/a.json\""
-    assert text =~ "'gone-bare.md'"
-    assert text =~ "concepts/a.json"
+    # Bare prose mentions are not links skills.build resolves, so
+    # they are carried verbatim (matching the committed pack).
+    assert text =~ "bare gone-bare.md bare concepts/a.json"
+    refute text =~ "'gone-bare.md'"
     refute text =~ "](a%00.md)"
   end
 
