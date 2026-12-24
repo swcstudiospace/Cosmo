@@ -54,7 +54,7 @@ defmodule CosmoHost.Agent.Provider.Muse do
     receive do
       {^handshake, :reserved} ->
         Process.demonitor(monitor, [:flush])
-        :ok
+        {:started, pid}
 
       {^handshake, :full} ->
         Process.demonitor(monitor, [:flush])

@@ -116,6 +116,8 @@ defmodule CosmoHostWeb.AgentController do
          {:ok, status} <- Agent.status(id) do
       assign(conn, :session, status)
     else
+      {:error, :not_found} -> conn |> error(404, "no such session") |> halt()
+      {:error, reason} -> conn |> refuse(reason) |> halt()
       _ -> conn |> error(404, "no such session") |> halt()
     end
   end

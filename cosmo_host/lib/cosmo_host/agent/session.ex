@@ -109,7 +109,7 @@ defmodule CosmoHost.Agent.Session do
     do: {:reply, {:error, :not_running}, state}
 
   def handle_call(:cancel, _from, state) do
-    state = state |> stop_tasks() |> stop_capacity_hold() |> ungate()
+    state = state |> stop_tasks() |> stop_model_task() |> stop_capacity_hold() |> ungate()
     turn = %{state.turn | cancelled: true, model_ref: nil}
     state = push(%{state | turn: turn}, {:event, "cancel", %{}})
     {:reply, :ok, state, {:continue, :drain}}
@@ -125,7 +125,7 @@ defmodule CosmoHost.Agent.Session do
   @impl true
   def handle_info({:agent_model, ref, result}, %{turn: %{model_ref: ref}} = state)
       when is_reference(ref) do
-    state = %{state | turn: %{state.turn | model_ref: nil}}
+    state = %{state | turn: %{state.turn | model_ref: nil, model_pid: nil}}
 
     state =
       case result do
@@ -158,7 +158,7 @@ defmodule CosmoHost.Agent.Session do
 
   def handle_info({:capacity_retry, n}, %{turn: %{n: n, capacity_timer: timer}} = state)
       when timer != nil do
-    state = %{state | turn: %{state.turn | capacity_timer: nil}}
+    state = %{state | turn: %{state.turn | capacity_timer: nil, capacity_held: false}}
     on_node(state, :resume, [])
     {:noreply, state |> ask_model(state.turn.nudge) |> drain()}
   end
@@ -409,7 +409,7 @@ defmodule CosmoHost.Agent.Session do
   end
 
   defp act({:close_turn, reason, completed}, %{turn: %{}} = state) do
-    state = state |> stop_tasks() |> stop_capacity_hold() |> ungate()
+    state = state |> stop_tasks() |> stop_model_task() |> stop_capacity_hold() |> ungate()
     n = state.turn.n
 
     if completed do
@@ -611,6 +611,7 @@ defmodule CosmoHost.Agent.Session do
 
     case state.provider.request(request, self(), ref) do
       :ok -> state
+      {:started, pid} -> %{state | turn: %{state.turn | model_pid: pid}}
       {:error, reason} -> model_failed(%{state | turn: %{state.turn | model_ref: nil}}, reason)
     end
   end
@@ -669,10 +670,17 @@ defmodule CosmoHost.Agent.Session do
     reason = "provider capacity: " <> Frame.cap_input(to_string(message))
     attempt = state.turn.attempt
 
-    if attempt == 0 do
-      on_node(state, :hold, [reason])
-      notify(state, "held", %{"reason" => reason})
-    end
+    # Hold on every capacity failure that follows a resume, not only the
+    # first: the retry resumes the node, so a renewed failure must hold
+    # it again or graph and session state diverge.
+    state =
+      if state.turn.capacity_held do
+        state
+      else
+        on_node(state, :hold, [reason])
+        notify(state, "held", %{"reason" => reason})
+        %{state | turn: %{state.turn | capacity_held: true}}
+      end
 
     n = state.turn.n
     timer = Process.send_after(self(), {:capacity_retry, n}, delay(state, attempt))
@@ -690,7 +698,7 @@ defmodule CosmoHost.Agent.Session do
   defp stop_capacity_hold(state) do
     Process.cancel_timer(state.turn.capacity_timer)
     on_node(state, :resume, [])
-    %{state | turn: %{state.turn | capacity_timer: nil}}
+    %{state | turn: %{state.turn | capacity_timer: nil, capacity_held: false}}
   end
 
   # ------------------------------------------------------------------
@@ -735,6 +743,15 @@ defmodule CosmoHost.Agent.Session do
   defp stop_tasks(state) do
     Enum.each(state.turn.tasks, fn {ref, task} -> stop_task(ref, task) end)
     %{state | turn: %{state.turn | tasks: %{}}}
+  end
+
+  # The provider task Muse runs (if any) is not in `tasks`; without this a
+  # cancelled turn keeps its in-flight slot and polls until the window ends.
+  defp stop_model_task(%{turn: %{model_pid: nil}} = state), do: state
+
+  defp stop_model_task(state) do
+    _ = Task.Supervisor.terminate_child(CosmoHost.Agent.TaskSupervisor, state.turn.model_pid)
+    %{state | turn: %{state.turn | model_pid: nil}}
   end
 
   # ------------------------------------------------------------------
@@ -808,6 +825,8 @@ defmodule CosmoHost.Agent.Session do
       seq: 0,
       sent: MapSet.new(),
       model_ref: nil,
+      model_pid: nil,
+      capacity_held: false,
       reply_text: "",
       nudge: false,
       capacity_timer: nil,

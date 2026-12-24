@@ -6,6 +6,24 @@ defmodule CosmoHost.Agent.SessionTest do
   alias CosmoHost.Agent.Journal
   alias CosmoHost.Agent.Provider.Scripted
 
+  defmodule HangingProvider do
+    @moduledoc false
+    @behaviour CosmoHost.Agent.Provider
+
+    @impl true
+    def request(_request, _reply_to, _ref) do
+      {:ok, pid} =
+        Task.Supervisor.start_child(CosmoHost.Agent.TaskSupervisor, fn ->
+          receive do
+            :never -> :ok
+          end
+        end)
+
+      send(Application.fetch_env!(:cosmo_host, :hanging_provider_test_pid), {:hanging_worker, pid})
+      {:started, pid}
+    end
+  end
+
   defp tool(name, class, decision, run) do
     %{
       name: name,
@@ -198,6 +216,54 @@ defmodule CosmoHost.Agent.SessionTest do
 
     assert %{"completed" => true} = turn_end(id)
     assert [%{"status" => "not_executed", "why" => "unknown_tool"}] = entries(id, "tool_result")
+  end
+
+  test "repeated capacity failures hold the node again after each resume" do
+    id =
+      start([
+        {:error, {:capacity, "busy"}},
+        {:error, {:capacity, "busy"}},
+        reply("later")
+      ])
+
+    assert %{"completed" => true} = turn_end(id)
+    assert graph_ops(id) == [:open_turn, :hold, :resume, :hold, :resume, :land]
+  end
+
+  test "cancel stops the provider task, freeing its slot" do
+    Application.put_env(:cosmo_host, :hanging_provider_test_pid, self())
+    on_exit(fn -> Application.delete_env(:cosmo_host, :hanging_provider_test_pid) end)
+
+    {:ok, id} =
+      Agent.open_session(
+        provider: HangingProvider,
+        tools: tools(),
+        journal: Journal.Memory,
+        graph: Graph.Memory
+      )
+
+    :ok = Agent.subscribe(id)
+    {:ok, _input} = Agent.submit(id, "go")
+    assert_receive {:hanging_worker, worker}, 2_000
+    monitor = Process.monitor(worker)
+
+    assert :ok = Agent.cancel(id)
+    assert_receive {:DOWN, ^monitor, :process, ^worker, _}, 2_000
+  end
+
+  test "list reports a stopped session without reviving it" do
+    id = start([reply("hi")])
+    assert %{"completed" => true} = turn_end(id)
+    :ok = GenServer.stop(Agent.whereis(id))
+
+    assert Agent.whereis(id) == nil
+    assert Enum.any?(Agent.list(), &(&1["id"] == id and &1["state"] == "idle"))
+    assert Agent.whereis(id) == nil
+  end
+
+  test "unknown sessions return :not_found instead of exiting the caller" do
+    assert {:error, :not_found} = Agent.status("agt-0000000000000000")
+    assert {:error, :not_found} = Agent.submit("agt-0000000000000000", "go")
   end
 
   test "unfinished?/1 finds turns without an end and unadmitted inputs" do

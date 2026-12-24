@@ -62,19 +62,20 @@ defmodule CosmoHost.Agent do
   @spec cancel(String.t()) :: :ok | {:error, term()}
   def cancel(session_id), do: call(session_id, :cancel)
 
-  @spec status(String.t()) :: {:ok, status()} | {:error, :not_found}
-  def status(session_id) do
-    case call(session_id, :status) do
-      {:ok, status} -> {:ok, status}
-      {:error, _} -> {:error, :not_found}
-    end
-  end
+  @spec status(String.t()) :: {:ok, status()} | {:error, term()}
+  def status(session_id), do: call(session_id, :status)
 
-  @doc "Every session that is running or in the default journal."
+  @doc """
+  Every session that is running or in the default journal. Listing is a
+  read side: a stopped session is reported from its journal and is not
+  revived (revival happens on first direct use instead).
+  """
   @spec list() :: [status()]
   def list do
+    journal = Journal.default()
+
     journalled =
-      case Journal.default().sessions() do
+      case journal.sessions() do
         {:ok, ids} -> ids
         {:error, _} -> []
       end
@@ -85,9 +86,9 @@ defmodule CosmoHost.Agent do
     |> Enum.uniq()
     |> Enum.sort()
     |> Enum.flat_map(fn id ->
-      case status(id) do
-        {:ok, status} -> [status]
-        {:error, :not_found} -> []
+      case whereis(id) do
+        nil -> stopped_status(journal, id)
+        pid -> live_status(pid)
       end
     end)
   end
@@ -121,7 +122,63 @@ defmodule CosmoHost.Agent do
   defp check_limit(_limit), do: {:error, :invalid_max_model_calls}
 
   defp call(session_id, message) do
-    with {:ok, pid} <- revive(session_id), do: GenServer.call(pid, message, @timeout)
+    with {:ok, pid} <- revive(session_id), do: call_pid(pid, message)
+  end
+
+  # A session can die (or time out) between revive and the call, or while
+  # handling it; that is an error tuple for the caller, never an exit.
+  defp call_pid(pid, message) do
+    GenServer.call(pid, message, @timeout)
+  catch
+    :exit, _reason -> {:error, :unavailable}
+  end
+
+  defp live_status(pid) do
+    case call_pid(pid, :status) do
+      {:ok, status} -> [status]
+      _ -> []
+    end
+  end
+
+  # The same shape Session.status/1 reports, derived from the journal
+  # alone so that listing never starts a process.
+  defp stopped_status(journal, id) do
+    case journal.load(id) do
+      {:ok, [_ | _] = records} -> [stopped(id, records)]
+      _other -> []
+    end
+  end
+
+  defp stopped(id, records) do
+    stored = Enum.find(records, %{}, &(&1["kind"] == "session"))
+    last_start = records |> Enum.filter(&(&1["kind"] == "turn_start")) |> List.last()
+    last_end = records |> Enum.filter(&(&1["kind"] == "turn_end")) |> List.last()
+
+    %{
+      "id" => id,
+      "title" => stored["title"] || "session " <> id,
+      "owner" => stored["owner"] || "operator",
+      "kind" => stored["kind_of"] || "primary",
+      "depth" => stored["depth"] || 0,
+      "parent" => stored["parent"],
+      "state" => if(unfinished_records?(records), do: "held", else: "idle"),
+      "turn" => if(last_start, do: last_start["turn"] || 0, else: 0),
+      "pending_approvals" => [],
+      "last_reason" => if(last_end, do: last_end["reason"]),
+      "node_id" => if(last_start, do: last_start["node_id"])
+    }
+  end
+
+  defp unfinished_records?(records) do
+    started = for %{"kind" => "turn_start", "turn" => n} <- records, into: MapSet.new(), do: n
+    ended = for %{"kind" => "turn_end", "turn" => n} <- records, into: MapSet.new(), do: n
+    admitted = for %{"kind" => "input", "id" => id} <- records, into: MapSet.new(), do: id
+
+    not MapSet.subset?(started, ended) or
+      Enum.any?(records, fn
+        %{"kind" => "queued", "id" => id} -> not MapSet.member?(admitted, id)
+        _ -> false
+      end)
   end
 
   @doc false
