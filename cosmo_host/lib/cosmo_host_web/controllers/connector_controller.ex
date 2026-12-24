@@ -8,9 +8,9 @@ defmodule CosmoHostWeb.ConnectorController do
   (the rewrite archived those tools deliberately; they do not come back
   by being asked for).
 
-  The connector token holds only `KeptTools.read_tools/0`. A tool that
-  writes, executes or reaches outside (and any promoted forged tool) is
-  a 403 unless the operator names it in `:allow_tools` of
+  The connector token holds only `KeptTools.read_tools/0`. A sensitive
+  read (`KeptTools.sensitive_tools/0`), a tool that writes, executes or
+  reaches outside, and any promoted forged tool are each a 403 unless the operator names it in `:allow_tools` of
   `CosmoHost.ConnectorSurface` (env `COSMO_CONNECTOR_ALLOW`).
   """
 
@@ -31,7 +31,7 @@ defmodule CosmoHostWeb.ConnectorController do
     case KeptTools.run_scoped(tool, params["args"] || %{}, granted()) do
       {:forbidden, name} ->
         error =
-          "#{name} is not in the connector allowlist (read-only by default); " <>
+          "#{name} is not in the connector allowlist (non-sensitive reads by default); " <>
             "the operator opts in with COSMO_CONNECTOR_ALLOW"
 
         conn |> put_status(403) |> json(%{ok: false, error: error})
