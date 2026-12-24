@@ -24,6 +24,7 @@ export function createApp(config, { host, auth, log = console.error } = {}) {
   const cosmo = host ?? createHost({ baseUrl: config.cosmoUrl, tokenPath: config.cosmoTokenPath });
   const { provider, consentRouter } = auth ?? createAuth(config);
   const resourceUrl = new URL(config.mcpUrl);
+  const gates = { running: false }; // shared by every request
 
   const app = express();
   app.disable('x-powered-by');
@@ -51,7 +52,7 @@ export function createApp(config, { host, auth, log = console.error } = {}) {
 
   app.post('/mcp', bearer, express.json({ limit: '1mb' }), async (req, res) => {
     const server = new McpServer({ name: 'cosmo', version: '1.0.0' }, { instructions: instructions(config.access) });
-    registerTools(server, { host: cosmo, soulPath: config.soulPath, access: config.access });
+    registerTools(server, { host: cosmo, soulPath: config.soulPath, access: config.access, gates });
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     res.on('close', () => {
       transport.close();

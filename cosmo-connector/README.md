@@ -27,17 +27,21 @@ Claude ── HTTPS ──> reverse proxy ──> cosmo-connector (127.0.0.1:879
 
 Never exposed, in any mode: answering a gate, `dispatch`, `forge_run`, agent
 sessions and approvals, workpools, connection probe or kill, and the raw
-continuum drive and seed-receipt routes. `repropose` is refused while a gate
-question is unanswered.
+continuum drive and seed-receipt routes. Agent-engine nodes show up in the
+continuum reads but cannot be changed. The connector refuses `repropose` while a
+gate question is unanswered; the host alone would allow hold then repropose.
 
 ## Security
 
 - Sign-in is OAuth 2.1 with PKCE. Approving needs the owner password **and** an
-  authenticator code. Five wrong tries from one address lock it out.
+  authenticator code. Five wrong tries from one address lock that address out for
+  15 minutes. Each sign-in code gets one exchange attempt.
 - Codes are only sent to `https://claude.ai/api/mcp/auth_callback`.
 - Access tokens last an hour. Refresh tokens rotate; using one twice ends the
   session. Only hashes are stored. Changing the password ends every session.
 - The server listens on loopback, and only sends the operator token to loopback.
+  Programs on the server can reach it without the proxy's address limit; they
+  still need the password and a code.
 - The proxy lets only Anthropic's addresses past the sign-in page.
 - The connector process holds the operator token, which can do more than the
   tools above. The limit is the tool list, so keep the code installed where
@@ -68,7 +72,9 @@ commands from a checkout of this repository.
    node /opt/cosmo-connector/bin/setup.mjs https://cosmo.example.com
    ```
 
-3. Start the service:
+3. Start the service. The unit file assumes the user `administrator`, Node at
+   `/usr/bin/node` and this repository at `~/src/repos/Cosmo`; edit it first if
+   yours differ:
 
    ```bash
    sudo cp /opt/cosmo-connector/deploy/cosmo-connector.service /etc/systemd/system/

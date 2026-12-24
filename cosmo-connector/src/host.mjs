@@ -1,4 +1,5 @@
 // The only door to the Cosmo host: loopback HTTP with the operator token.
+import { constants } from 'node:fs';
 import fs from 'node:fs/promises';
 
 const MAX_RESPONSE_BYTES = 2_000_000;
@@ -13,18 +14,25 @@ export class HostError extends Error {
 
 // Same rule as the host's own plug: a regular file nobody else can read.
 async function readToken(tokenPath) {
-  let stat;
+  let handle;
   try {
-    stat = await fs.lstat(tokenPath);
-  } catch {
+    handle = await fs.open(tokenPath, constants.O_RDONLY | constants.O_NOFOLLOW);
+  } catch (error) {
+    if (error.code === 'ELOOP') throw new HostError('the Cosmo operator token file must be a regular file with mode 600');
     throw new HostError('the Cosmo operator token file is missing on the server');
   }
-  if (!stat.isFile() || (stat.mode & 0o077) !== 0) {
-    throw new HostError('the Cosmo operator token file must be a regular file with mode 600');
+  try {
+    // Checked on the open file, so it cannot be swapped between check and read.
+    const stat = await handle.stat();
+    if (!stat.isFile() || (stat.mode & 0o077) !== 0) {
+      throw new HostError('the Cosmo operator token file must be a regular file with mode 600');
+    }
+    const token = (await handle.readFile('utf8')).trim();
+    if (!token) throw new HostError('the Cosmo operator token file is empty');
+    return token;
+  } finally {
+    await handle.close();
   }
-  const token = (await fs.readFile(tokenPath, 'utf8')).trim();
-  if (!token) throw new HostError('the Cosmo operator token file is empty');
-  return token;
 }
 
 async function readCapped(response) {
@@ -41,6 +49,7 @@ async function readCapped(response) {
 export function createHost({ baseUrl, tokenPath, timeoutMs = 60_000, fetchImpl = fetch }) {
   async function request(method, pathname, { query, body, auth = true, timeout = timeoutMs } = {}) {
     const url = new URL(pathname, baseUrl);
+    if (url.origin !== new URL(baseUrl).origin) throw new HostError('refusing to leave the Cosmo host');
     for (const [key, value] of Object.entries(query ?? {})) {
       if (value !== undefined && value !== '') url.searchParams.set(key, String(value));
     }

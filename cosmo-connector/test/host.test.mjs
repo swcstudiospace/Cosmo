@@ -61,7 +61,13 @@ test('a token file others can read is refused', async (t) => {
 });
 
 test('settings refuse a remote host, plain http and unknown access', () => {
-  const base = { PUBLIC_URL: 'https://cosmo.example.com', OWNER_PASSWORD_HASH: 'h', TOTP_SECRET: 's' };
+  const base = {
+    PUBLIC_URL: 'https://cosmo.example.com',
+    OWNER_PASSWORD_HASH: hashPassword('pw'),
+    TOTP_SECRET: base32Encode(Buffer.alloc(20, 1)),
+  };
+  assert.throws(() => loadConfig({ ...base, TOTP_SECRET: 'not base32!' }), /base32/);
+  assert.throws(() => loadConfig({ ...base, OWNER_PASSWORD_HASH: 'plaintext' }), /setup/);
   assert.equal(loadConfig(base).access, 'read');
   assert.throws(() => loadConfig({ ...base, COSMO_URL: 'http://10.0.0.5:4000' }), /loopback/);
   assert.throws(() => loadConfig({ ...base, PUBLIC_URL: 'http://cosmo.example.com' }), /https/);
@@ -78,4 +84,20 @@ test('password hashes and authenticator codes', () => {
   assert.equal(totpAt(secret, 1), '287082');
   assert.equal(verifyTotp(secret, '287082', 0, 59_000), 1);
   assert.equal(verifyTotp(secret, '287082', 1, 59_000), null);
+});
+
+test('a symlinked token file is refused', async (t) => {
+  const { seen } = await fixture(t, (_req, res) => json(res, 200, {}));
+  const dir = tempDir();
+  fs.writeFileSync(path.join(dir, 'real'), 'x', { mode: 0o600 });
+  fs.symlinkSync(path.join(dir, 'real'), path.join(dir, 'link'));
+  const host = createHost({ baseUrl: 'http://127.0.0.1:9', tokenPath: path.join(dir, 'link') });
+  await assert.rejects(host.get('/tools'), /regular file/);
+  assert.equal(seen.length, 0);
+});
+
+test('a path cannot point the client at another host', async (t) => {
+  const { host, seen } = await fixture(t, (_req, res) => json(res, 200, {}));
+  await assert.rejects(host.get('//example.com/x'), /refusing to leave/);
+  assert.equal(seen.length, 0);
 });

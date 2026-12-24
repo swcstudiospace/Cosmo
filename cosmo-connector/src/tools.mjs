@@ -53,7 +53,10 @@ function skillPath(id) {
   return `/skills/${parts.map(encodeURIComponent).join('/')}`;
 }
 
-export function registerTools(server, { host, soulPath, access }) {
+// Which extra argument each report accepts.
+const REPORT_ARGS = { ult_status: ['session_id'], ult_session_get: ['session_id'], lead_receipt_check: ['ref'] };
+
+export function registerTools(server, { host, soulPath, access, gates = { running: false } }) {
   const tool = (name, description, inputSchema, handler, annotations = { readOnlyHint: true }) => {
     server.registerTool(
       name,
@@ -159,6 +162,8 @@ export function registerTools(server, { host, soulPath, access }) {
     },
     ({ report, session_id, ref }) => {
       const args = { ...(session_id && { session_id }), ...(ref && { ref }) };
+      const extra = Object.keys(args).find((key) => !REPORT_ARGS[report]?.includes(key));
+      if (extra) throw new Error(`${report} does not take ${extra}`);
       return host.post('/tools/run', { tool: report, args });
     },
   );
@@ -197,7 +202,7 @@ export function registerTools(server, { host, soulPath, access }) {
       if (event === 'repropose') {
         // Hold then repropose would walk around an unanswered gate.
         const { result } = await host.get('/harness/node', { query: { node_id } });
-        if (result.gate_question) {
+        if (!result || result.gate_question) {
           throw new Error('this node has an unanswered gate question; the owner answers it, then it can move on');
         }
       }
@@ -210,7 +215,16 @@ export function registerTools(server, { host, soulPath, access }) {
     'cosmo_gates_run',
     "Run the host's test gate (mix test and cargo test) on the server. Can take up to 11 minutes.",
     {},
-    () => host.post('/tools/run', { tool: 'qua_gates_run', args: {} }, { timeout: GATES_TIMEOUT_MS }),
+    async () => {
+      // One at a time: each run is a full build and test on the server.
+      if (gates.running) throw new Error('the test gate is already running; try again when it finishes');
+      gates.running = true;
+      try {
+        return await host.post('/tools/run', { tool: 'qua_gates_run', args: {} }, { timeout: GATES_TIMEOUT_MS });
+      } finally {
+        gates.running = false;
+      }
+    },
     { readOnlyHint: false, destructiveHint: false },
   );
 }

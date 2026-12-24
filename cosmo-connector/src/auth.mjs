@@ -7,6 +7,7 @@ import express from 'express';
 import {
   InvalidClientMetadataError,
   InvalidGrantError,
+  InvalidRequestError,
   InvalidTargetError,
   InvalidTokenError,
   TooManyRequestsError,
@@ -31,9 +32,15 @@ function loadState(file, passwordHash) {
     if (error.code === 'ENOENT') return empty;
     throw new Error(`cannot read ${file}: ${error.message}`);
   }
-  // A new password ends every session signed in under the old one.
-  if (saved.owner !== empty.owner) return { ...empty, clients: saved.clients ?? {} };
-  return { ...empty, ...saved };
+  const isTable = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
+  const state = isTable(saved) ? { ...empty, ...saved } : null;
+  if (!state || !['clients', 'access', 'refresh', 'used'].every((key) => isTable(state[key]))) {
+    throw new Error(`${file} is not a sign-in state file; move it away to start clean`);
+  }
+  // A new password ends every session signed in under the old one. Used
+  // authenticator codes stay used.
+  if (saved.owner !== empty.owner) return { ...empty, clients: state.clients, lastTotpStep: state.lastTotpStep };
+  return state;
 }
 
 export function createAuth(config, { now = Date.now, log = console.log } = {}) {
@@ -48,7 +55,14 @@ export function createAuth(config, { now = Date.now, log = console.log } = {}) {
     for (const table of [state.access, state.refresh, state.used]) {
       for (const [key, record] of Object.entries(table)) if (record.expiresAt <= now()) delete table[key];
     }
-    fs.writeFileSync(`${file}.tmp`, JSON.stringify(state), { mode: 0o600 });
+    // Flushed before the rename, so a crash cannot bring back a used code.
+    const handle = fs.openSync(`${file}.tmp`, 'w', 0o600);
+    try {
+      fs.writeFileSync(handle, JSON.stringify(state));
+      fs.fsyncSync(handle);
+    } finally {
+      fs.closeSync(handle);
+    }
     fs.renameSync(`${file}.tmp`, file);
   }
 
@@ -56,8 +70,7 @@ export function createAuth(config, { now = Date.now, log = console.log } = {}) {
 
   function sameResource(resource) {
     if (!resource) return true;
-    const value = String(resource).replace(/\/$/, '');
-    return value === config.mcpUrl || value === config.origin;
+    return String(resource).replace(/\/$/, '') === config.mcpUrl;
   }
 
   function revokeFamily(family) {
@@ -139,10 +152,11 @@ export function createAuth(config, { now = Date.now, log = console.log } = {}) {
     );
   }
 
+  // Per address only: a shared limit would let a stranger lock the owner out,
+  // and the password is too long to guess from many addresses.
   function lockedOut(ip) {
-    while (failures.length && failures[0].at < now() - 60 * 60_000) failures.shift();
-    const recent = failures.filter((f) => f.ip === ip && f.at > now() - 15 * 60_000);
-    return recent.length >= 5 || failures.length >= 30;
+    while (failures.length && (failures[0].at < now() - 15 * 60_000 || failures.length > 1000)) failures.shift();
+    return failures.filter((f) => f.ip === ip).length >= 5;
   }
 
   function redirectBack(res, redirectUri, params) {
@@ -195,6 +209,9 @@ export function createAuth(config, { now = Date.now, log = console.log } = {}) {
   const provider = {
     clientsStore,
     async authorize(client, params, res) {
+      // The SDK checks this against the registration; checked again here so the
+      // code can only ever go to Claude, whatever the state file says.
+      if (!config.redirectUris.includes(params.redirectUri)) throw new InvalidRequestError('redirect_uri not allowed');
       if (!sameResource(params.resource)) throw new InvalidTargetError('wrong resource');
       for (const [key, value] of pending) if (value.expiresAt <= now()) pending.delete(key);
       if (pending.size >= MAX_PENDING) pending.delete(pending.keys().next().value);
@@ -209,8 +226,16 @@ export function createAuth(config, { now = Date.now, log = console.log } = {}) {
       pending.set(id, request);
       showForm(res, id, request);
     },
+    // The SDK asks for the challenge once per exchange attempt, so a code gets
+    // one try: a wrong verifier spends it.
     async challengeForAuthorizationCode(client, code) {
-      return takeGrant(client, code).codeChallenge;
+      const grant = takeGrant(client, code);
+      if (grant.tried) {
+        codes.delete(code);
+        throw new InvalidGrantError('code is invalid or expired');
+      }
+      grant.tried = true;
+      return grant.codeChallenge;
     },
     async exchangeAuthorizationCode(client, code, _verifier, redirectUri, resource) {
       const grant = takeGrant(client, code);

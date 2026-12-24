@@ -50,6 +50,8 @@ test('cosmo_report cannot be used to reach an action tool', async (t) => {
     assert.ok((await s.call('cosmo_report', { report })).isError, report);
   }
   assert.equal(s.host.calls.length, 0);
+  assert.ok((await s.call('cosmo_report', { report: 'lead_doctor', session_id: 's' })).isError);
+  assert.equal(s.host.calls.length, 0);
   await s.call('cosmo_report', { report: 'lead_receipt_check', ref: 'r-1' });
   assert.deepEqual(s.host.calls[0].body, { tool: 'lead_receipt_check', args: { ref: 'r-1' } });
 });
@@ -120,4 +122,20 @@ test('the test gate gets a long timeout', async (t) => {
   await s.call('cosmo_gates_run');
   assert.equal(s.host.calls[0].body.tool, 'qua_gates_run');
   assert.ok(s.host.calls[0].timeout > 660_000);
+});
+
+test('only one test gate runs at a time', async (t) => {
+  let release;
+  const host = fakeHost();
+  host.post = () => new Promise((resolve) => (release = () => resolve({ ok: true })));
+  const c = await startConnector(t, { host, env: { COSMO_CONNECTOR_ACCESS: 'work' } });
+  const { tokens } = await c.signIn();
+  const run = () => c.rpc(tokens.access_token, 'tools/call', { name: 'cosmo_gates_run', arguments: {} });
+  const first = run();
+  while (!release) await new Promise((resolve) => setTimeout(resolve, 10));
+  const second = (await run()).body.result;
+  assert.ok(second.isError);
+  assert.match(second.content[0].text, /already running/);
+  release();
+  assert.ok(!(await first).body.result.isError);
 });

@@ -9,7 +9,6 @@ const LOOPBACK = new Set(['127.0.0.1', 'localhost']);
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const expandHome = (p) => path.resolve(p.replace(/^~(?=$|\/)/, os.homedir()));
-const list = (v) => (v || '').split(',').map((s) => s.trim()).filter(Boolean);
 
 function required(env, name) {
   if (!env[name]) throw new Error(`Missing required setting ${name}. See deploy/env.example.`);
@@ -44,16 +43,24 @@ export function loadConfig(env = process.env) {
   const port = Number(env.PORT || 8790);
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('PORT must be a port number');
 
-  const redirectUris = list(env.ALLOWED_REDIRECT_URIS);
+  // A malformed secret should stop the service, not fail at sign-in.
+  const passwordHash = required(env, 'OWNER_PASSWORD_HASH');
+  if (!/^scrypt\$[A-Za-z0-9_-]{16,}\$[A-Za-z0-9_-]{40,}$/.test(passwordHash)) {
+    throw new Error('OWNER_PASSWORD_HASH is not a hash made by bin/setup.mjs');
+  }
+  const totpSecret = required(env, 'TOTP_SECRET');
+  if (!/^[A-Z2-7]{16,}$/.test(totpSecret)) {
+    throw new Error('TOTP_SECRET must be a base32 secret of at least 16 characters');
+  }
 
   return Object.freeze({
     origin: publicUrl.origin,
     mcpUrl: `${publicUrl.origin}/mcp`,
     port,
     stateDir: expandHome(env.STATE_DIR || '~/.local/state/cosmo-connector'),
-    passwordHash: required(env, 'OWNER_PASSWORD_HASH'),
-    totpSecret: required(env, 'TOTP_SECRET'),
-    redirectUris: redirectUris.length ? redirectUris : [CLAUDE_CALLBACK],
+    passwordHash,
+    totpSecret,
+    redirectUris: Object.freeze([CLAUDE_CALLBACK]),
     cosmoUrl: cosmoUrl.origin,
     cosmoTokenPath: expandHome(env.COSMO_TOKEN_PATH || '~/.omega-host/operator-token'),
     soulPath: env.COSMO_SOUL_PATH ? expandHome(env.COSMO_SOUL_PATH) : path.resolve(here, '../../SOUL.md'),
