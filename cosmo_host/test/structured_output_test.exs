@@ -423,4 +423,41 @@ defmodule CosmoHost.StructuredOutputTest do
     assert is_binary(why)
     assert why =~ "kept surface is closed"
   end
+
+  # F-1/F-4: charlists and float/list keys agree across JSON/XML twins.
+  test "printable charlists are strings in both twins; other int lists stay numeric" do
+    assert KeptTools.jsonable(%{"v" => ~c"hi"}) == %{"v" => "hi"}
+    assert {:ok, xml} = CosmoHost.Dispatch.xml_tool_envelope("probe", %{"v" => ~c"hi"})
+    assert xml =~ ~s(<field name="v" type="string">hi</field>)
+
+    assert KeptTools.jsonable(%{"v" => [1, 2]}) == %{"v" => [1, 2]}
+    assert {:ok, xml2} = CosmoHost.Dispatch.xml_tool_envelope("probe", %{"v" => [1, 2]})
+    assert xml2 =~ ~s(<field name="v" type="array">)
+
+    assert KeptTools.jsonable(%{~c"hi" => 1, [:a] => 2}) == %{"hi" => 1, "[:a]" => 2}
+    zeros = KeptTools.jsonable(%{0.0 => "pos", -0.0 => "neg"})
+    assert map_size(zeros) == 2
+    assert Enum.sort(Map.values(zeros)) == ["neg", "pos"]
+  end
+
+  # F-2: whitespace-split prolog declarations are refused; CDATA text is not.
+  test "prolog declarations split by whitespace are refused, CDATA lookalikes pass" do
+    assert {:error, _} = CosmoHost.Dispatch.canonicalize_result("<!\nDOCTYPE x><root/>")
+    assert {:error, _} = CosmoHost.Dispatch.canonicalize_result("<root/><!DOCTYPE x>")
+    assert {:ok, _} = CosmoHost.Dispatch.canonicalize_result("<root><![CDATA[<!ENTITY x>]]></root>")
+  end
+
+  # F-3: {:ok, _} tuples render with their tag only when all-safe; unsafe leaves fail closed.
+  test "SafeText fails closed on {:ok, pid} and {:error, map} reasons" do
+    assert CosmoHost.SafeText.reason({:ok, self()}) == "tool error"
+    assert CosmoHost.SafeText.reason({:ok, "done"}) == "ok: done"
+    assert CosmoHost.SafeText.reason({:error, %{"detail" => "boom"}}) == "tool error"
+  end
+
+  # F-5: a non-binary correlation value must not escape run/2 unshaped.
+  test "run/2 with a non-binary correlation still returns an envelope" do
+    assert {:ok, envelope} = KeptTools.run("cron_jobs_list", %{"correlation" => self()})
+    assert envelope["ok"] == true
+    assert is_binary(Jason.encode!(envelope))
+  end
 end

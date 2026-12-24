@@ -232,8 +232,12 @@ defmodule CosmoHostWeb.HarnessController do
     conn |> put_status(422) |> json(%{ok: false, error: safe_error(reason)})
   end
 
+  # Any other shape is unexpected — never wrap it as ok:true
+  # (mirrors run_tool/2 and ConnectorController): enveloped or
+  # errored, never an unshaped success.
   defp respond(conn, other) do
-    json(conn, %{ok: true, result: present(other)})
+    Logger.warning("harness: unexpected result shape: #{SafeText.bounded_inspect(other)}")
+    conn |> put_status(500) |> json(%{ok: false, error: "tool error: unexpected result shape"})
   end
 
   # Non-tool harness errors go through the same bounded/sanitized

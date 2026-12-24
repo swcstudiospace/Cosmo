@@ -864,10 +864,19 @@ defmodule CosmoHost.Dispatch do
   # expand inside xmerl), so allow_internal no longer relaxes
   # anything. Internally generated envelopes carry no DOCTYPE.
   defp check_no_external_entities(doc, _allow_internal) do
-    prolog = doc |> prolog_declarations() |> Enum.join(" ")
+    declarations = prolog_declarations(doc)
+    prolog = Enum.join(declarations, " ")
 
+    # Strict for every caller: any collected "<!…>" declaration in
+    # the prolog is refused, not only spellings the keyword regexes
+    # match — a declaration whose keyword is split by whitespace/
+    # newlines ("<!\nENTITY …>") is still collected whole by
+    # prolog_declarations/1 and must not slip past on a \b miss.
+    # DOCTYPE/ENTITY after the root element is invalid XML and
+    # :xmerl_scan rejects it; the regexes stay as belt-and-braces.
     forbidden =
-      Regex.match?(~r/<!\s*(?:DOCTYPE|ENTITY)\b/i, prolog) or
+      declarations != [] or
+        Regex.match?(~r/<!\s*(?:DOCTYPE|ENTITY)\b/i, prolog) or
         Regex.match?(~r/<!ENTITY[^>]*\b(?:SYSTEM|PUBLIC)\b/is, prolog) or
         Regex.match?(~r/<!DOCTYPE[^>\[]*\b(?:SYSTEM|PUBLIC)\b/i, prolog)
 
@@ -1184,8 +1193,12 @@ defmodule CosmoHost.Dispatch do
   end
 
   defp xml_field(name, value) when is_list(value) do
-    inner = Enum.map_join(value, "", &xml_item/1)
-    ~s(<field name="#{xattr(name)}" type="array">#{inner}</field>)
+    if charlist_string?(value) do
+      ~s(<field name="#{xattr(name)}" type="string">#{xesc(List.to_string(value))}</field>)
+    else
+      inner = Enum.map_join(value, "", &xml_item/1)
+      ~s(<field name="#{xattr(name)}" type="array">#{inner}</field>)
+    end
   end
 
   defp xml_field(name, value),
@@ -1210,8 +1223,12 @@ defmodule CosmoHost.Dispatch do
   end
 
   defp xml_item(value) when is_list(value) do
-    inner = Enum.map_join(value, "", &xml_item/1)
-    ~s(<item type="array">#{inner}</item>)
+    if charlist_string?(value) do
+      ~s(<item type="string">#{xesc(List.to_string(value))}</item>)
+    else
+      inner = Enum.map_join(value, "", &xml_item/1)
+      ~s(<item type="array">#{inner}</item>)
+    end
   end
 
   defp xml_item(value), do: ~s(<item type="string">#{xesc(to_string(value))}</item>)
@@ -1399,8 +1416,43 @@ defmodule CosmoHost.Dispatch do
   defp check_value(value, what) when is_atom(value) and not is_nil(value) and not is_boolean(value),
     do: check_representable(Atom.to_string(value), what)
 
-  defp check_value(value, what) when is_list(value),
-    do: check_list_value(value, what, 0)
+  # Huge integers would materialise unbounded decimal text in
+  # xml_field/xml_item's interpolation; refuse by magnitude by
+  # name, mirroring check_key/2 (keys) and SafeText.
+  defp check_value(value, what) when is_integer(value) do
+    if integer_over_budget?(value, 2000) do
+      {:error, "#{what} is not representable as text: #{SafeText.bounded_inspect(value)}"}
+    else
+      :ok
+    end
+  end
+
+  defp check_value(value, what) when is_list(value) do
+    if charlist_string?(value) do
+      check_representable(List.to_string(value), what)
+    else
+      check_list_value(value, what, 0)
+    end
+  end
+
+  # Printable charlists render as strings on both twins (see
+  # CosmoHost.KeptTools.jsonable/1); any other integer list —
+  # including codepoints >255, negatives, or control codes —
+  # stays a numeric array and is validated element-wise above.
+  defp charlist_string?([]), do: false
+  defp charlist_string?(value) when is_list(value), do: charlist_string?(value, 0)
+  defp charlist_string?([], _n), do: true
+
+  defp charlist_string?([c | tail], n)
+       when is_integer(c) and n < 5000 and is_list(tail),
+       do: xml_printable_char?(c) and charlist_string?(tail, n + 1)
+
+  defp charlist_string?(_other, _n), do: false
+
+  defp xml_printable_char?(c) do
+    c in [0x9, 0xA, 0xD] or (c >= 0x20 and c <= 0xD7FF) or
+      (c >= 0xE000 and c <= 0xFFFD) or (c >= 0x10000 and c <= 0x10FFFF)
+  end
 
   defp check_list_value([], _what, _i), do: :ok
 

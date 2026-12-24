@@ -446,7 +446,18 @@ defmodule CosmoHost.KeptTools do
       else: candidate
   end
 
-  def jsonable(value) when is_list(value), do: Enum.map(value, &jsonable/1)
+  # A printable charlist is a string in both twins: Dispatch's
+  # xml_field/xml_item render it type="string" via List.to_string/1,
+  # so jsonable/1 must not diverge by emitting a list of numbers.
+  # Non-printable integer lists (byte arrays, control codes) stay
+  # numeric arrays on both sides.
+  def jsonable(value) when is_list(value) do
+    if charlist_string?(value) do
+      value |> List.to_string() |> SafeText.sanitize_binary()
+    else
+      Enum.map(value, &jsonable/1)
+    end
+  end
   def jsonable(value) when is_tuple(value), do: value |> Tuple.to_list() |> jsonable()
 
   def jsonable(value) when is_atom(value) and not is_nil(value) and not is_boolean(value),
@@ -468,12 +479,47 @@ defmodule CosmoHost.KeptTools do
     if integer_over_budget?(key, 2000), do: "...", else: Integer.to_string(key)
   end
 
-  defp jsonable_key(key) when is_float(key), do: to_string(key)
+  # Non-finite floats (exp == 2047) have no to_string/1 short form;
+  # render by magnitude-inspect instead. -0.0 canonicalises to "0.0"
+  # so the zero sign does not fork the key; distinct 0.0/-0.0 map
+  # keys then collide-suffix via unique_jsonable_key/3, never drop.
+  defp jsonable_key(key) when is_float(key) do
+    cond do
+      non_finite_float?(key) -> inspect(key)
+      key == 0.0 -> "0.0"
+      true -> to_string(key)
+    end
+  end
 
-  # Tuples/lists/pids/etc.: bounded_inspect/1 slices binaries and
+  # Charlist keys take the string form their values take; other
+  # lists (e.g. [:a]) fall through to bounded_inspect/1 below.
+  defp jsonable_key(key) when is_list(key) do
+    if charlist_string?(key) do
+      key |> List.to_string() |> SafeText.sanitize_binary()
+    else
+      SafeText.bounded_inspect(key)
+    end
+  end
+
+  # Tuples/pids/etc.: bounded_inspect/1 slices binaries and
   # refuses huge integers by magnitude before rendering, so no
   # unbounded text is materialised (unlike to_string/inspect).
   defp jsonable_key(key), do: SafeText.bounded_inspect(key)
+
+  defp charlist_string?([]), do: false
+  defp charlist_string?(value) when is_list(value), do: charlist_string?(value, 0)
+  defp charlist_string?([], _n), do: true
+
+  defp charlist_string?([c | tail], n)
+       when is_integer(c) and n < 5000 and is_list(tail),
+       do: xml_printable_char?(c) and charlist_string?(tail, n + 1)
+
+  defp charlist_string?(_other, _n), do: false
+
+  defp xml_printable_char?(c) do
+    c in [0x9, 0xA, 0xD] or (c >= 0x20 and c <= 0xD7FF) or
+      (c >= 0xE000 and c <= 0xFFFD) or (c >= 0x10000 and c <= 0x10FFFF)
+  end
 
   defp integer_over_budget?(term, budget) do
     budget <= 0 or div(integer_bit_length(abs(term)) * 30103, 100_000) > budget
