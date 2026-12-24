@@ -51,8 +51,12 @@ jobs:
       - name: Clone the OpenWiki generator
         run: |
           set -euo pipefail
-          git clone https://github.com/swcstudiospace/ultrathink.git "$RUNNER_TEMP/generator"
-          git -C "$RUNNER_TEMP/generator" checkout cadc01fe66a4639ad4e84a52a565c769e1e61757
+          # Fetch the pinned commit by OID only: nothing is checked out or run
+          # until the exact pinned SHA has been fetched.
+          git init -q "$RUNNER_TEMP/generator"
+          git -C "$RUNNER_TEMP/generator" remote add origin https://github.com/swcstudiospace/ultrathink.git
+          git -C "$RUNNER_TEMP/generator" fetch -q --depth 1 origin cadc01fe66a4639ad4e84a52a565c769e1e61757
+          git -C "$RUNNER_TEMP/generator" checkout -q FETCH_HEAD
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
