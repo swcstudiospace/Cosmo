@@ -736,7 +736,7 @@ defmodule CosmoHost.Dispatch do
     try do
       with {:ok, transcoded, was_transcoded} <- transcode_to_utf8(xml_text),
            stripped = String.replace_prefix(transcoded, <<0xEF, 0xBB, 0xBF>>, ""),
-           doc0 = if was_transcoded, do: rewrite_declared_encoding(stripped), else: stripped,
+           doc0 = (if was_transcoded, do: rewrite_declared_encoding(stripped), else: stripped),
            :ok <- check_utf8_only(doc0),
            :ok <- check_no_external_entities(doc0, allow_internal) do
           doc = normalize_xml_declaration(doc0)
@@ -767,24 +767,37 @@ defmodule CosmoHost.Dispatch do
     end
   end
 
-  # Transcode BOM-marked UTF-16/32 documents to UTF-8 so valid
-  # non-UTF-8 XML (previously accepted via the charlist path for
-  # its ASCII subset) canonicalises instead of being refused for
-  # its NUL bytes; the declared encoding is then rewritten to
-  # UTF-8 by rewrite_declared_encoding/1. Unmarked input passes
-  # through (XML default encoding is UTF-8).
+  # Transcode UTF-16/32 documents to UTF-8 so valid non-UTF-8
+  # XML (previously accepted via the charlist path for its ASCII
+  # subset) canonicalises instead of being refused for its NUL
+  # bytes; the declared encoding is then rewritten to UTF-8 by
+  # rewrite_declared_encoding/1. Detection is by BOM, or — for
+  # BOM-less documents — by the XML spec's initial-markup pattern
+  # (00 3C is "<" in UTF-16BE, 3C 00 in UTF-16LE, and the 4-byte
+  # forms for UTF-32); Erlang's :utf16/:utf32 defaults are
+  # BOM-less big-endian, which is what the test vectors use.
+  # Anything else passes through (XML default encoding is UTF-8).
   defp transcode_to_utf8(<<0x00, 0x00, 0xFE, 0xFF, _::binary>> = bin), do: decode_unicode(bin, :utf32)
   defp transcode_to_utf8(<<0xFF, 0xFE, 0x00, 0x00, _::binary>> = bin), do: decode_unicode(bin, :utf32)
   defp transcode_to_utf8(<<0xFE, 0xFF, _::binary>> = bin), do: decode_unicode(bin, :utf16)
   defp transcode_to_utf8(<<0xFF, 0xFE, _::binary>> = bin), do: decode_unicode(bin, :utf16)
+  defp transcode_to_utf8(<<0x00, 0x00, 0x00, 0x3C, _::binary>> = bin), do: decode_unicode(bin, {:utf32, :big})
+  defp transcode_to_utf8(<<0x3C, 0x00, 0x00, 0x00, _::binary>> = bin), do: decode_unicode(bin, {:utf32, :little})
+  defp transcode_to_utf8(<<0x00, 0x3C, _::binary>> = bin), do: decode_unicode(bin, {:utf16, :big})
+  defp transcode_to_utf8(<<0x3C, 0x00, _::binary>> = bin), do: decode_unicode(bin, {:utf16, :little})
   defp transcode_to_utf8(bin), do: {:ok, bin, false}
 
   defp decode_unicode(bin, encoding) do
     case :unicode.characters_to_binary(bin, encoding, :utf8) do
       utf8 when is_binary(utf8) -> {:ok, utf8, true}
-      _ -> {:error, "xmerl scan failed: document is not valid #{encoding}, forbidden"}
+      _ -> {:error, "xmerl scan failed: document is not valid #{encoding_name(encoding)}, forbidden"}
     end
   end
+
+  defp encoding_name({family, _endian}), do: encoding_name(family)
+  defp encoding_name(:utf16), do: "UTF-16"
+  defp encoding_name(:utf32), do: "UTF-32"
+  defp encoding_name(other), do: inspect(other)
 
   defp rewrite_declared_encoding(doc) do
     trimmed = String.trim_leading(doc)
