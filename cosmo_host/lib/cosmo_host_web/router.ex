@@ -122,6 +122,8 @@ defmodule CosmoHostWeb.Router do
       live "/console/harness", HarnessLive
       live "/console/agents", AgentLive
       live "/console/telemetry", TelemetryLive
+      live "/console/board", BoardLive
+      live "/console/board/:id", BoardLive
     end
   end
 
