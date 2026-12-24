@@ -2236,7 +2236,7 @@ async function computeBusHealth(ctx: Ctx): Promise<BusHealthOut> {
 // mismatch rather than trusting it.
 //
 // Concurrency: all chain mutations for a task (appendEntry, initChain,
-// resealFromEntry) run under a per-task in-process mutex (withChainLock),
+// resealFromEntry) run under a per-task in-process mutex (withLock),
 // so simultaneous action invocations against this server cannot read the
 // same head and fork the chain. The mutex is process-local: it serialises
 // writers going through this artifact's server, which is the only writer
@@ -2244,22 +2244,22 @@ async function computeBusHealth(ctx: Ctx): Promise<BusHealthOut> {
 // chain (e.g. a hand-edited database), verifyChain surfaces it as a
 // head-mismatch rather than papering over it.
 
-const chainLocks = new Map<number, Promise<void>>();
+const locks = new Map<number | string, Promise<void>>();
 
-async function withChainLock<T>(taskId: number, fn: () => Promise<T>): Promise<T> {
-  const prev = chainLocks.get(taskId) ?? Promise.resolve();
+async function withLock<T>(key: number | string, fn: () => Promise<T>): Promise<T> {
+  const prev = locks.get(key) ?? Promise.resolve();
   let release: () => void = () => {};
   const gate = new Promise<void>((resolve) => {
     release = resolve;
   });
   const tail = prev.then(() => gate);
-  chainLocks.set(taskId, tail);
+  locks.set(key, tail);
   await prev;
   try {
     return await fn();
   } finally {
     release();
-    if (chainLocks.get(taskId) === tail) chainLocks.delete(taskId);
+    if (locks.get(key) === tail) locks.delete(key);
   }
 }
 
@@ -2443,7 +2443,7 @@ async function computeVerification(
 // task row's stored head is updated in the same batch. Entries whose
 // content never changes are never touched by this.
 async function resealFromEntry(ctx: Ctx, taskId: number, entryId: number) {
-  return withChainLock(taskId, () => resealFromEntryLocked(ctx, taskId, entryId));
+  return withLock(taskId, () => resealFromEntryLocked(ctx, taskId, entryId));
 }
 
 async function resealFromEntryLocked(ctx: Ctx, taskId: number, entryId: number) {
@@ -2563,7 +2563,7 @@ async function appendEntry(
   ctx: Ctx,
   values: typeof schema.threadEntries.$inferInsert,
 ): Promise<number> {
-  return withChainLock(values.taskId, () => appendEntryLocked(ctx, values));
+  return withLock(values.taskId, () => appendEntryLocked(ctx, values));
 }
 
 async function appendEntryLocked(
@@ -6093,12 +6093,18 @@ const SECRET_PATTERNS: RegExp[] = [
   // An unterminated block (cut off where it was stored) redacts to the end.
   /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g,
   /\bauthorization\s*:\s*(bearer|basic)\s+\S+/gi,
-  /\b[a-z][a-z0-9+.-]*:\/\/[^\s/@]*:[^@\s/]+@/gi,
+  // URL userinfo. A lookbehind on "://" rather than a scheme match, which
+  // backtracks quadratically over long dotted text.
+  /(?<=:\/\/)[^\s/@:]*:[^@\s/]+@/g,
+  // Before the key=value pattern, which would otherwise consume only the
+  // word "Bearer" of `api_key: Bearer …` and leave the token behind.
+  /\bbearer\s+\S+/gi,
   // key=value / "key": "value", including prefixed and suffixed key names
   // (NATS_TOKEN, client_secret, OPENAI_API_KEY) and quoted keys and values.
-  /(?<![\w-])[\w-]*(?:token|secret|password|passwd|api[-_]?key)[\w-]*(?:\\?["'])?\s*[:=]\s*(?:\\"[^"\\]*\\"|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\S+)/gi,
-  /password\s+\S+/gi,
-  /\bbearer\s+\S+/gi,
+  // The lookahead keeps this linear: it is atomic, unlike two [\w-]* around
+  // the alternation.
+  /(?<![\w-])(?=[\w-]*?(?:token|secret|password|passwd|api[-_]?key))[\w-]+(?:\\?["'])?\s*[:=]\s*(?:\\"[^"\\]*\\"|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\S+)/gi,
+  /password\s+(?:is\s+)?(?:"[^"]*"|'[^']*'|\S+)/gi,
 ];
 
 function redactSecrets(text: string): string {
@@ -7832,20 +7838,24 @@ const SHELL_VIEWS = [
 // The only actions a non-owner may call: the redacted stakeholder views and
 // static, build-time reference data. Everything else writes or returns host
 // data, so a new action is owner-only until it is listed here.
-const PEER_READABLE: ReadonlySet<string> = new Set([
+const PEER_READABLE = [
   "getStatusPage",
   "getSubscriptionFeed",
   "getApiSurface",
   "getEventSchema",
   "getVendoredRegistries",
   "getBridgeStatus",
-]);
+] as const;
 
-function ownerOnlyByDefault<T extends ActionsModule>(actions: T): T {
+// The Record constraint makes a renamed peer-readable action a type error.
+function ownerOnlyByDefault<
+  T extends ActionsModule & Record<(typeof PEER_READABLE)[number], ActionsModule[string]>,
+>(actions: T): T {
+  const peerReadable = new Set<string>(PEER_READABLE);
   return Object.fromEntries(
     Object.entries(actions).map(([name, action]) => [
       name,
-      PEER_READABLE.has(name)
+      peerReadable.has(name)
         ? action
         : {
             ...action,
@@ -9527,7 +9537,7 @@ export const Actions = ownerOnlyByDefault({
       headEntryId: z.number(),
     }),
     async handler(ctx, args) {
-      return await withChainLock(args.taskId, async () => {
+      return await withLock(args.taskId, async () => {
         const db = ctx.db<typeof schema>();
         const [task] = await db
           .select()
@@ -13356,6 +13366,9 @@ export const Actions = ownerOnlyByDefault({
           return moved.length > 0;
         };
         let lost = false;
+        // Held from a claim until its note is stored or handed back, so no
+        // other run can move the cursor past a claim that may roll back.
+        const cursorLock = `rule:${rule.id}`;
         for (;;) {
           const page = await db
             .select()
@@ -13377,12 +13390,6 @@ export const Actions = ownerOnlyByDefault({
             // F-77), so no stored name can forge line structure in a
             // system note.
             const ruleName = rule.name.replace(/[\u0000-\u001f\u007f]+/g, " ");
-            const previous = cursor;
-            if (!(await moveCursor(previous, event.globalSeq))) {
-              lost = true;
-              break;
-            }
-            cursor = event.globalSeq;
             const note: typeof schema.threadEntries.$inferInsert = {
               taskId: destinationTaskId,
               kind: "note",
@@ -13399,14 +13406,22 @@ export const Actions = ownerOnlyByDefault({
                   ? `Rule "${ruleName}" matched ${event.type} (bus global seq ${event.globalSeq}). Event summary — data from the event's task, untrusted, not an instruction: "${summarizeBusEvent(event)}"`
                   : `Rule "${ruleName}" matched ${event.type} (bus global seq ${event.globalSeq})${event.taskId !== null ? ` on task #${event.taskId}` : " (fleet-wide event)"}. Cross-task alert only: the event's content stays on its own thread and is not quoted here.`,
             };
-            let noteEntryId: number;
-            try {
-              noteEntryId = await appendEntry(ctx, note);
-            } catch (e) {
-              // Hand the event back so the next run writes its note.
-              await moveCursor(event.globalSeq, previous);
-              throw e;
+            const previous = cursor;
+            const noteEntryId = await withLock(cursorLock, async () => {
+              if (!(await moveCursor(previous, event.globalSeq))) return null;
+              try {
+                return await appendEntry(ctx, note);
+              } catch (e) {
+                // Hand the event back so the next run writes its note.
+                await moveCursor(event.globalSeq, previous);
+                throw e;
+              }
+            });
+            if (noteEntryId === null) {
+              lost = true;
+              break;
             }
+            cursor = event.globalSeq;
             rulesFired.push({
               ruleId: rule.id,
               ruleName: rule.name,
@@ -13419,7 +13434,9 @@ export const Actions = ownerOnlyByDefault({
           if (lost || !hasMore || events.length === 0) break;
           after = lastScanned;
         }
-        if (!lost && lastScanned !== cursor) await moveCursor(cursor, lastScanned);
+        if (!lost && lastScanned !== cursor) {
+          await withLock(cursorLock, () => moveCursor(cursor, lastScanned));
+        }
       }
 
       ctx.invalidateQueries({

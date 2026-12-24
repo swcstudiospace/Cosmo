@@ -6,6 +6,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import type { Ctx } from "@hatch/space-sdk";
 import { drizzle } from "drizzle-orm/bun-sqlite";
 import { Actions } from "./actions";
+import * as schema from "./schema";
 
 type Viewer = Ctx["viewer"];
 type Handler = (ctx: Ctx, args: unknown) => Promise<unknown>;
@@ -32,7 +33,9 @@ function space() {
     sqlite.exec(readFileSync(new URL(file, migrations), "utf8"));
   }
   const db = Object.assign(drizzle(sqlite), {
-    // bun-sqlite has no batch(); the Space runtime's is one transaction.
+    // bun-sqlite has no batch(); the Space runtime's is one transaction. The shim
+    // models that contract: atomicity in the runtime itself is batch()'s promise,
+    // which no unit test can observe.
     batch: async (statements: PromiseLike<unknown>[]) => {
       sqlite.run("BEGIN");
       try {
@@ -48,7 +51,7 @@ function space() {
     ({ viewer, db: () => db, invalidateQueries: () => {} }) as unknown as Ctx;
   const count = (table: string) =>
     (sqlite.query(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n;
-  return { sqlite, as, count };
+  return { sqlite, db, as, count };
 }
 
 const newTask = (ctx: Ctx, title = "Task") =>
@@ -59,6 +62,8 @@ const newTask = (ctx: Ctx, title = "Task") =>
   });
 
 describe("default-deny authorization", () => {
+  // Written out on purpose: importing PEER_READABLE would make this test agree
+  // with any widening of it, so opening another action must edit both.
   const peerReadable = new Set([
     "getStatusPage",
     "getSubscriptionFeed",
@@ -106,6 +111,14 @@ describe("redaction on peer-readable views", () => {
     for (const secret of secrets) expect(page).not.toContain(secret);
   });
 
+  test("hides bearer values behind a key name and passwords in prose", async () => {
+    const { as } = space();
+    const { id } = await newTask(as(owner), "api_key: Bearer tok-fff, password is pw-ggg");
+    const page = JSON.stringify(await call("getStatusPage", as(peer), { taskId: id }));
+    expect(page).not.toContain("tok-fff");
+    expect(page).not.toContain("pw-ggg");
+  });
+
   test("redacts a block note before truncating it", async () => {
     const { as } = space();
     const { id } = await newTask(as(owner));
@@ -145,6 +158,39 @@ describe("write safety", () => {
     ]);
     const notes = sqlite.query("SELECT COUNT(*) AS n FROM thread_entries WHERE kind = 'note'").get();
     expect(notes).toEqual({ n: 1 });
+  });
+
+  test("a rule note that fails while another run is active is not lost", async () => {
+    const { as, db, sqlite } = space();
+    await call("createConsumerRule", as(owner), { name: "r", eventTypePattern: "task.created" });
+    await newTask(as(owner));
+    await newTask(as(owner));
+    // The first note insert fails, but only after a second run has started.
+    const insert = db.insert.bind(db);
+    const reached = Promise.withResolvers<void>();
+    db.insert = ((table: Parameters<typeof insert>[0]) => {
+      // runConsumers also inserts its seeded consumer rows.
+      if (table !== schema.threadEntries) return insert(table);
+      db.insert = insert;
+      return {
+        values: () => ({
+          returning: async () => {
+            reached.resolve();
+            await Bun.sleep(20);
+            throw new Error("boom");
+          },
+        }),
+      };
+    }) as unknown as typeof insert;
+    const first = call("runConsumers", as(owner));
+    await reached.promise;
+    await Promise.all([
+      expect(first).rejects.toThrow("boom"),
+      call("runConsumers", as(owner)),
+    ]);
+    await call("runConsumers", as(owner));
+    const notes = sqlite.query("SELECT COUNT(*) AS n FROM thread_entries WHERE kind = 'note'").get();
+    expect(notes).toEqual({ n: 2 });
   });
 
   test("a failed restore leaves no half-restored tasks and can be rerun", async () => {
