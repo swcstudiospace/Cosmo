@@ -52,6 +52,68 @@ defmodule CosmoHost.Agent.Journal.Ledger do
   end
 
   @impl true
+  def search(query, limit) do
+    if :binary.match(query, <<0>>) == :nomatch do
+      collect(query, limit, 0, [])
+    else
+      {:error, :invalid_input}
+    end
+  end
+
+  # The SQL is only a pre-filter: page through it until `limit` exact hits
+  # are found or it is exhausted, so metadata matches cannot starve the
+  # result the way a single `limit * 3` cap could.
+  defp collect(query, limit, offset, acc) do
+    case Ledger.query(search_sql(query, limit, offset)) do
+      {:ok, rows} ->
+        needle = String.downcase(query)
+
+        hits =
+          acc ++
+            for [@correlation_prefix <> session_id, detail] <- rows,
+                hit <- [CosmoHost.Agent.Journal.hit(session_id, Jason.decode!(detail), needle)],
+                hit != nil do
+              hit
+            end
+
+        if length(hits) >= limit or length(rows) < limit * 3 do
+          {:ok, Enum.take(hits, limit)}
+        else
+          collect(query, limit, offset + length(rows), hits)
+        end
+
+      {:error, _} = error ->
+        if acc == [], do: error, else: {:ok, Enum.take(acc, limit)}
+    end
+  end
+
+  @doc false
+  # The query is matched against the entry's JSON text field (`content` for
+  # inputs, `text` otherwise), encoded the same way; `instr` has no
+  # wildcards and `esc` keeps it inside its literal. The needle must occur
+  # at or after that field's value, and the exact hit check still runs in
+  # Elixir, so matches elsewhere in the JSON never count as hits.
+  @spec search_sql(String.t(), pos_integer(), non_neg_integer()) :: String.t()
+  def search_sql(query, limit, offset \\ 0) when is_integer(limit) and is_integer(offset) do
+    needle = query |> Jason.encode!() |> String.slice(1..-2//1) |> String.downcase()
+    fields = %{"input" => "content", "assistant" => "text", "summary" => "text"}
+
+    kinds =
+      Enum.map_join(CosmoHost.Agent.Journal.searched_kinds(), " OR ", fn kind ->
+        field = fields[kind]
+        from = byte_size(field) + 3
+
+        "(instr(detail, '\"kind\":\"#{kind}\"') > 0 AND " <>
+          "instr(lower(substr(detail, instr(lower(detail), '\"#{field}\":\"') + #{from})), " <>
+          "'#{Ledger.esc(needle)}') > 0)"
+      end)
+
+    "SELECT correlation_id, detail FROM continuum_receipts " <>
+      "WHERE tool = '#{@tool}' AND (#{kinds}) ORDER BY ts DESC " <>
+      "LIMIT #{limit * 3} OFFSET #{offset}"
+  end
+
+  @impl true
   def sessions do
     with {:ok, correlations} <-
            pages(&Ledger.correlations_after(@id_prefix <> "agt-", &1, @page), & &1) do

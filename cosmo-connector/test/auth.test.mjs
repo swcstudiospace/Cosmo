@@ -233,7 +233,7 @@ test('a flood of sign-in pages cannot push the owner out, and a forged form is r
 });
 
 test('many wrong addresses do not free a locked one', async (t) => {
-  const c = await startConnector(t);
+  const c = await startConnector(t, { maxAddresses: 10 });
   const { requestId } = await c.startSignIn(c.client.client_id);
   const from = (ip, password) =>
     fetch(`${c.base}/consent`, {
@@ -243,7 +243,7 @@ test('many wrong addresses do not free a locked one', async (t) => {
       body: new URLSearchParams({ request_id: requestId, password, totp: 'nope', action: 'approve' }).toString(),
     });
   for (let i = 0; i < 5; i += 1) await from('203.0.113.7', 'guess');
-  for (let i = 0; i < 1005; i += 1) await from(`10.${i >> 8}.${i & 255}.1`, 'guess');
+  for (let i = 0; i < 25; i += 1) await from(`10.0.${i}.1`, 'guess');
   assert.equal((await from('203.0.113.7', PASSWORD)).status, 429);
 });
 

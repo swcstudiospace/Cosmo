@@ -29,8 +29,13 @@ defmodule CosmoHost.Agent.Reviver do
       |> case do
         opts ->
           case Keyword.get(opts, :tools) do
-            nil -> opts
-            tools -> if match?({:ok, _}, CosmoHost.Agent.Tools.validate(tools)), do: opts, else: Keyword.delete(opts, :tools)
+            nil ->
+              opts
+
+            tools ->
+              if match?({:ok, _}, CosmoHost.Agent.Tools.validate(tools)),
+                do: opts,
+                else: Keyword.delete(opts, :tools)
           end
       end
 
@@ -101,7 +106,8 @@ defmodule CosmoHost.Agent.Reviver do
       {:ok, records} ->
         # Spawned: Session.init synchronously watches, which would deadlock
         # against this process if it waited for the start itself.
-        if unfinished?(records), do: spawn(fn -> revive(id, []) end)
+        # A child is left stopped: after a restart no parent waits for it.
+        if unfinished?(records) and not child?(records), do: spawn(fn -> revive(id, []) end)
 
       {:error, reason} ->
         Logger.warning("agent #{id}: journal unavailable: #{inspect(reason)}")
@@ -121,6 +127,9 @@ defmodule CosmoHost.Agent.Reviver do
       do: {:noreply, %{state | crashes: Map.delete(state.crashes, id)}},
       else: {:noreply, state}
   end
+
+  defp child?(records),
+    do: match?(%{"kind_of" => "child"}, Enum.find(records, &(&1["kind"] == "session")))
 
   # The ledger may come up after the host: keep asking until it answers.
   defp boot(state, failures) do

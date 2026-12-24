@@ -50,7 +50,7 @@ function loadState(file, passwordHash) {
   return state;
 }
 
-export function createAuth(config, { now = Date.now, log = console.log } = {}) {
+export function createAuth(config, { now = Date.now, log = console.log, maxAddresses = MAX_TRACKED_ADDRESSES } = {}) {
   fs.mkdirSync(config.stateDir, { recursive: true, mode: 0o700 });
   const file = path.join(config.stateDir, 'oauth-state.json');
   const state = loadState(file, config.passwordHash);
@@ -182,7 +182,7 @@ export function createAuth(config, { now = Date.now, log = console.log } = {}) {
 
   function recordFailure(ip) {
     failures.set(ip, [...recent(failures.get(ip)), now()]);
-    if (failures.size <= MAX_TRACKED_ADDRESSES) return;
+    if (failures.size <= maxAddresses) return;
     // Make room without ever forgetting an address that is locked out.
     for (const [address, times] of failures) {
       if (recent(times).length < 5 && address !== ip) failures.delete(address);

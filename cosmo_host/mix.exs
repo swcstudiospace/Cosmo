@@ -11,6 +11,14 @@ defmodule CosmoHost.MixProject do
       aliases: aliases(),
       deps: deps(),
       compilers: [:phoenix_live_view] ++ Mix.compilers(),
+      # Mix tasks are analysed too.
+      dialyzer: [
+        plt_add_apps: [:mix, :ex_unit],
+        ignore_warnings: ".dialyzer_ignore.exs",
+        # Built PLTs are kept here so CI can cache them.
+        plt_local_path: "priv/plts",
+        plt_core_path: "priv/plts"
+      ],
       listeners: [Phoenix.CodeReloader]
     ]
   end
@@ -54,7 +62,10 @@ defmodule CosmoHost.MixProject do
       {:rustler, "~> 0.37"},
       {:gnat, "~> 1.9"},
       # Security static analysis of the web surface (CI).
-      {:sobelow, "~> 0.13", only: [:dev, :test], runtime: false}
+      {:sobelow, "~> 0.13", only: [:dev, :test], runtime: false},
+      {:credo, "~> 1.7", only: [:dev, :test], runtime: false},
+      {:dialyxir, "~> 1.4", only: [:dev, :test], runtime: false},
+      {:mix_audit, "~> 2.1", only: [:dev, :test], runtime: false}
     ]
   end
 

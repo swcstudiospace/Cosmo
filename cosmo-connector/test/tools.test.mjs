@@ -119,7 +119,7 @@ test('the test gate gets a long timeout', async (t) => {
   const s = await session(t, { access: 'work' });
   await s.call('cosmo_gates_run');
   assert.equal(s.host.calls[0].body.tool, 'qua_gates_run');
-  assert.ok(s.host.calls[0].timeout > 660_000);
+  assert.ok(s.host.calls[0].timeout > 900_000);
 });
 
 test('only one test gate runs at a time', async (t) => {

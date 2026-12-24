@@ -11,7 +11,7 @@ use serde_json::json;
 
 use crate::auth::free_port;
 use crate::config::{self, home, node24_bin, real_bin, sandbox_agent_bin, state, toolchain_root};
-use crate::paths::{pin_dir, pinned_path, unpin_dir, PathRefused, PinnedDir};
+use crate::paths::{pin_dir, pinned_path, PinnedDir};
 use crate::util::{exec_capture, launched_wait, pid_alive, rid, wait_http, ExecOpts, SpawnCfg, StdioProc};
 
 use super::types::{ExecOptsTier, SandboxTier, SpawnOptsTier, TierErr, TierUnavailable};
@@ -23,8 +23,9 @@ pub const BWRAP_ENV_FILE: &str = "/sbx/home/.omp-sandbox.env";
 /// `export K='v'` lines for a POSIX shell; names must be plain identifiers.
 pub fn env_file_text(env: &[(String, String)]) -> Result<String, String> {
     let mut out = String::new();
+    let name = regex::Regex::new(r"^[A-Za-z_][A-Za-z0-9_]*$").unwrap();
     for (k, v) in env {
-        if !regex::Regex::new(r"^[A-Za-z_][A-Za-z0-9_]*$").unwrap().is_match(k) {
+        if !name.is_match(k) {
             return Err(format!("bad env name {}", serde_json::to_string(k).unwrap()));
         }
         out.push_str(&format!("export {k}='{}'\n", v.replace('\'', "'\\''")));
@@ -62,6 +63,7 @@ pub struct BwrapTier {
     agent: Option<StdioProc>,
     agent_url: String,
     agent_token: String,
+    #[allow(dead_code)] // held, never read
     children: Vec<Arc<StdioProc>>,
     exec_pids: Arc<std::sync::Mutex<HashSet<u32>>>,
     child_pids: Arc<std::sync::Mutex<Vec<u32>>>,

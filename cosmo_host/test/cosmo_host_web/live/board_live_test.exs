@@ -77,4 +77,23 @@ defmodule CosmoHostWeb.BoardLiveTest do
     assert html =~ "Migrate the board"
     assert html =~ "first thread entry"
   end
+
+  defmodule NoTables do
+    @moduledoc false
+    def enabled?, do: true
+    def query(_sql), do: {:error, "error: \n  --> SQL:1:202\nUnknown table 'board_tasks'"}
+    def exec(_sql), do: {:error, "Unknown table 'board_tasks'"}
+    def esc(value), do: value
+  end
+
+  test "before the first import the page says so", %{conn: conn} do
+    previous = Application.get_env(:cosmo_host, CosmoHost.Board.Ledger, [])
+    Application.put_env(:cosmo_host, CosmoHost.Board.Ledger, plane: NoTables)
+    on_exit(fn -> Application.put_env(:cosmo_host, CosmoHost.Board.Ledger, previous) end)
+
+    {:ok, _view, html} = live(conn, "/console/board")
+
+    assert html =~ "nothing imported yet"
+    refute html =~ "SQL:1:202"
+  end
 end

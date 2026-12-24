@@ -43,6 +43,7 @@ pub struct ExecResult {
     pub stderr: String,
 }
 
+#[derive(Default)]
 pub struct ExecOpts {
     pub cwd: Option<String>,
     pub env: Option<Vec<(String, String)>>,
@@ -58,11 +59,6 @@ pub struct ExecOpts {
     pub detached: bool,
 }
 
-impl Default for ExecOpts {
-    fn default() -> Self {
-        ExecOpts { cwd: None, env: None, env_full: false, timeout_ms: None, input: None, kill_group: false, on_spawn: None, extra_fds: Vec::new(), detached: false }
-    }
-}
 
 pub fn build_command(cmd: &str, args: &[String], opts: &ExecOpts) -> Command {
     let mut c = Command::new(cmd);
@@ -360,6 +356,7 @@ pub fn launched_wait(child: &StdioProc, what: &str, ready: std::sync::Arc<dyn Fn
 
 pub struct StdioProc {
     pub pid: Option<u32>,
+    #[allow(dead_code)] // held, never read
     child: Arc<Mutex<Option<Child>>>,
     stdin: Arc<Mutex<Option<std::process::ChildStdin>>>,
     stdout_rx: std::sync::Mutex<Option<std::sync::mpsc::Receiver<String>>>,
@@ -371,6 +368,7 @@ pub struct StdioProc {
     pub input_error: Arc<Mutex<Option<String>>>,
 }
 
+#[derive(Default)]
 pub struct SpawnCfg {
     pub cwd: Option<String>,
     pub env: Option<Vec<(String, String)>>,
@@ -379,11 +377,6 @@ pub struct SpawnCfg {
     pub extra_fds: Vec<i32>,
 }
 
-impl Default for SpawnCfg {
-    fn default() -> Self {
-        SpawnCfg { cwd: None, env: None, env_full: false, detached: false, extra_fds: Vec::new() }
-    }
-}
 
 impl StdioProc {
     pub fn spawn(cmd: &str, args: &[String], cfg: SpawnCfg) -> std::io::Result<StdioProc> {

@@ -21,7 +21,8 @@ defmodule CosmoHost.DataMesh.ConformanceTest do
   @node "data-mesh/orders/release-events-v1"
   @at "2026-12-24T00:00:00.000Z"
 
-  defp fresh(node \\ @node), do: Machine.new(node, "release: release-events-v1", "mesh-conformance")
+  defp fresh(node \\ @node),
+    do: Machine.new(node, "release: release-events-v1", "mesh-conformance")
 
   defp send!(machine, event) do
     {:ok, machine, record} = Machine.send(machine, Map.put_new(event, "at", @at))
@@ -34,7 +35,9 @@ defmodule CosmoHost.DataMesh.ConformanceTest do
   end
 
   defp landed(node \\ @node) do
-    {m, _} = send!(active(node), %{"type" => "LAND", "evidenceRef" => "ledger://receipts/mesh-cert-k"})
+    {m, _} =
+      send!(active(node), %{"type" => "LAND", "evidenceRef" => "ledger://receipts/mesh-cert-k"})
+
     m
   end
 
@@ -52,7 +55,9 @@ defmodule CosmoHost.DataMesh.ConformanceTest do
       %{"type" => "LAND", "evidenceRef" => "ledger://receipts/mesh-cert-k"}
     ]
 
-    {:ok, machine, records} = DataMesh.drive_machine(@node, "release: release-events-v1", "mesh-conformance", events)
+    {:ok, machine, records} =
+      DataMesh.drive_machine(@node, "release: release-events-v1", "mesh-conformance", events)
+
     {machine, records}
   end
 
@@ -103,7 +108,9 @@ defmodule CosmoHost.DataMesh.ConformanceTest do
     assert {:refused, "empty evidence ref", ^m} = Certifier.land(m, nil, resolving)
 
     assert {:refused, "evidence ref does not resolve", ^m} =
-             Certifier.land(m, "ledger://receipts/fabricated", resolve_fun: fn _ -> :unresolvable end)
+             Certifier.land(m, "ledger://receipts/fabricated",
+               resolve_fun: fn _ -> :unresolvable end
+             )
 
     # F-1: a bare resolving receipt with no bound outcome refuses on
     # a mesh release even when the graph policy is nil.
@@ -180,9 +187,14 @@ defmodule CosmoHost.DataMesh.ConformanceTest do
     for event <- Machine.events() do
       payload =
         %{"type" => event, "at" => @at}
-        |> Map.merge(%{"evidenceRef" => "ledger://receipts/other", "reason" => "x", "question" => "x"})
+        |> Map.merge(%{
+          "evidenceRef" => "ledger://receipts/other",
+          "reason" => "x",
+          "question" => "x"
+        })
 
-      assert :refused = Machine.send(m, payload), "expected #{event} to be refused on a landed node"
+      assert :refused = Machine.send(m, payload),
+             "expected #{event} to be refused on a landed node"
     end
 
     assert Machine.history(m) == history
@@ -198,7 +210,14 @@ defmodule CosmoHost.DataMesh.ConformanceTest do
 
     assert snapshot["status"] == "active"
     assert snapshot["value"] == "gated"
-    assert Enum.sort(Map.keys(snapshot)) == ["children", "context", "historyValue", "status", "value"]
+
+    assert Enum.sort(Map.keys(snapshot)) == [
+             "children",
+             "context",
+             "historyValue",
+             "status",
+             "value"
+           ]
 
     restored = Machine.from_persisted_snapshot(snapshot)
     assert restored == g
@@ -227,16 +246,30 @@ defmodule CosmoHost.DataMesh.ConformanceTest do
         base = %{"type" => record["event"], "at" => record["at"]}
 
         cond do
-          record["event"] == "LAND" -> Map.put(base, "evidenceRef", record["note"])
-          record["event"] == "GATE" -> Map.put(base, "question", record["note"])
-          record["event"] in ["HOLD", "BLOCK", "GATE_REJECT"] -> Map.put(base, "reason", record["note"])
-          record["event"] in ["GATE_APPROVE", "REPROPOSE"] -> Map.put(base, "note", record["note"])
-          true -> base
+          record["event"] == "LAND" ->
+            Map.put(base, "evidenceRef", record["note"])
+
+          record["event"] == "GATE" ->
+            Map.put(base, "question", record["note"])
+
+          record["event"] in ["HOLD", "BLOCK", "GATE_REJECT"] ->
+            Map.put(base, "reason", record["note"])
+
+          record["event"] in ["GATE_APPROVE", "REPROPOSE"] ->
+            Map.put(base, "note", record["note"])
+
+          true ->
+            base
         end
       end)
 
     assert {:ok, replayed, replayed_records} =
-             DataMesh.drive_machine(@node, "release: release-events-v1", "mesh-conformance", events)
+             DataMesh.drive_machine(
+               @node,
+               "release: release-events-v1",
+               "mesh-conformance",
+               events
+             )
 
     assert Machine.state(replayed) == Machine.state(machine)
     assert replayed_records == records

@@ -8,7 +8,7 @@ import fs from 'node:fs/promises';
 import { z } from 'zod';
 
 const MAX_TEXT = 100_000;
-const GATES_TIMEOUT_MS = 720_000; // host runs mix test (420 s) then cargo test (240 s)
+const GATES_TIMEOUT_MS = 960_000; // host runs mix test (420 s) then two cargo test suites (240 s each)
 
 export const READ_REPORTS = [
   'lead_roster_status',
@@ -241,7 +241,7 @@ export function registerTools(server, { host, soulPath, access, gates = gateStat
 
   tool(
     'cosmo_gates_run',
-    "Run the host's test gate (mix test and cargo test) on the server. Can take up to 11 minutes. " +
+    "Run the host's test gate (mix test and cargo test) on the server. Can take up to 15 minutes. " +
       'Give node_id to record the run against that node; a passing run then returns evidence_ref for landing it.',
     { node_id: shortText.optional() },
     async ({ node_id }) => {

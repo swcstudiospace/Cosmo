@@ -154,7 +154,7 @@ impl UpOpts {
             tiers,
             seed,
             workspace_host_path,
-            seed_repo: a.get("seed_repo").map(|x| SeedRepo::from_json(x)),
+            seed_repo: a.get("seed_repo").map(SeedRepo::from_json),
             py_deps,
             stage,
             invalid,
@@ -635,7 +635,7 @@ impl Core {
         let dest = sandbox_path(&sandbox_root, to).map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
         let seeds = config::state().join("seeds");
         std::fs::create_dir_all(&seeds)?;
-        let tgz = seeds.join(format!("{tier_id}-stage-{}.tgz", to.split('/').last().unwrap_or("")));
+        let tgz = seeds.join(format!("{tier_id}-stage-{}.tgz", to.split('/').next_back().unwrap_or("")));
         let tar = exec_capture("tar", &["-C".into(), from.into(), "-czf".into(), tgz.to_string_lossy().into_owned(), ".".into()], ExecOpts { timeout_ms: Some(300_000), ..Default::default() });
         if tar.code != Some(0) {
             return Err(format!("stage tar failed: {}", tail(&tar.stderr, 300)).into());
@@ -785,7 +785,7 @@ impl Core {
         let rest: &[String] = if lines.len() > 1 { &lines[1..] } else { &[] };
         let sep = rest.iter().position(|x| x == "--").unwrap_or(rest.len());
         let commits: Vec<String> = rest[..sep].to_vec();
-        let dirty: Vec<String> = if sep + 1 <= rest.len() { rest[sep + 1..].iter().filter(|s| !s.is_empty()).cloned().collect() } else { Vec::new() };
+        let dirty: Vec<String> = if sep < rest.len() { rest[sep + 1..].iter().filter(|s| !s.is_empty()).cloned().collect() } else { Vec::new() };
         if commits.is_empty() {
             return Ok(json!({"head": head, "base": base, "commits": [], "dirty": dirty, "dirtyCommitted": dirty_committed, "movedFrom": moved_from, "bundle": null}));
         }
@@ -829,7 +829,7 @@ impl Core {
             Some(Err(e)) => return Err(format!("{kind} download failed: {e}").into()),
             None => return Err(format!("{kind} download failed: tier has no download").into()),
         }
-        let name = remote.split('/').last().unwrap_or("");
+        let name = remote.split('/').next_back().unwrap_or("");
         let joined = dir.join(name);
         let out = if joined.exists() {
             joined
@@ -1321,9 +1321,8 @@ fn drive_with(core: &Arc<Mutex<Core>>, c: &Arc<OmpRpcClient>, rec: &Arc<Mutex<St
                         let g = core.lock().unwrap();
                         g.tier_arc().ok_or("not up")?
                     };
-                    settle_with_tier(&tier, c).map_err(|e| {
-                        note_unsettled(core, rec, &e);
-                        e
+                    settle_with_tier(&tier, c).inspect_err(|e| {
+                        note_unsettled(core, rec, e);
                     })?;
                 }
                 let reason = r

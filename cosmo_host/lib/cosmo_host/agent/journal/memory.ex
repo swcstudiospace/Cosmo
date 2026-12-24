@@ -28,4 +28,22 @@ defmodule CosmoHost.Agent.Journal.Memory do
 
   @impl true
   def sessions, do: {:ok, Agent.get(__MODULE__, &Map.keys/1)}
+
+  # Filtered inside the agent, so that only the hits are copied out.
+  @impl true
+  def search(query, limit) do
+    needle = String.downcase(query)
+
+    hits =
+      Agent.get(__MODULE__, fn sessions ->
+        for {session_id, by_seq} <- sessions,
+            {_seq, entry} <- by_seq,
+            hit <- [CosmoHost.Agent.Journal.hit(session_id, entry, needle)],
+            hit != nil do
+          hit
+        end
+      end)
+
+    {:ok, hits |> Enum.sort_by(&{&1["at"], &1["seq"]}, :desc) |> Enum.take(limit)}
+  end
 end

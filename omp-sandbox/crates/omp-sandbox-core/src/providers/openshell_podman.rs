@@ -23,7 +23,7 @@ use std::time::Duration;
 use serde_json::json;
 
 use crate::config::{self, openshell_gateway_bin, openshell_gateway_port, openshell_mount_gateway_port, openshell_tls, podman_bin, podman_image, root, sandbox_agent_bin, state};
-use crate::paths::{pin_dir, pin_still_named, pinned_path, PathRefused, PinnedDir};
+use crate::paths::{pin_dir, pin_still_named, pinned_path, PinnedDir};
 use crate::util::{exec_capture, launched_wait, pid_alive, rid, wait_http, ExecOpts, SpawnCfg, StdioProc};
 
 use super::broker_relay::{BrokerRelay, SANDBOX_RELAY_JS};
@@ -207,7 +207,7 @@ pub fn read_services(file: &Path) -> SharedServices {
 /// Whether a lock record (`pid startTicks nonce`) still names a running holder. The kernel start time guards against
 /// pid reuse. A record with no start time falls back to the pid alone; one with no pid at all is only trusted while fresh.
 pub fn lock_holder_alive(rec: &str, age_ms: u64, proc_dir: &str) -> bool {
-    let parts: Vec<&str> = rec.trim().split_whitespace().collect();
+    let parts: Vec<&str> = rec.split_whitespace().collect();
     let pid: Option<u32> = parts.first().and_then(|s| s.parse().ok());
     let ticks: Option<u64> = parts.get(1).and_then(|s| s.parse().ok());
     match pid {
@@ -285,7 +285,7 @@ pub fn with_services_lock<T>(file: &Path, fn_: &dyn Fn() -> T, timeout_ms: u64) 
                 };
                 if lock_holder_alive(&seen, age_ms, "/proc") {
                     if std::time::Instant::now() > until {
-                        return Err(format!("timed out waiting for {} (held by pid {})", dir.display(), seen.trim().split_whitespace().next().unwrap_or("?")));
+                        return Err(format!("timed out waiting for {} (held by pid {})", dir.display(), seen.split_whitespace().next().unwrap_or("?")));
                     }
                     std::thread::sleep(Duration::from_millis(25));
                     continue;
@@ -445,7 +445,7 @@ pub fn kill_session_script(tag: &str) -> String {
 pub fn listed_sandboxes(stdout: &str, self_id: &str) -> Vec<String> {
     stdout
         .lines()
-        .map(|x| x.trim().split_whitespace().next().unwrap_or("").to_string())
+        .map(|x| x.split_whitespace().next().unwrap_or("").to_string())
         .filter(|n| !n.is_empty() && n != self_id && !regex::Regex::new(r"(?i)^(NAME|No)$").unwrap().is_match(n))
         .collect()
 }
@@ -783,6 +783,7 @@ impl OpenShellPodmanTier {
         self.raw(&cmd, opts.cwd.as_deref().unwrap_or("/sandbox/work"), &extra)
     }
 
+    #[allow(dead_code)]
     fn kill_session(&self, tag: &str) -> crate::util::ExecResult {
         self.os(&self.raw(&["sh".into(), "-c".into(), kill_session_script(tag)], "/sandbox", &[]), Some(60_000), None)
     }
@@ -950,7 +951,7 @@ impl SandboxTier for OpenShellPodmanTier {
             let mut buf = String::new();
             let re = regex::Regex::new(r"Forwarding 127\.0\.0\.1:(\d+)").unwrap();
             let deadline = std::time::Instant::now() + Duration::from_secs(60);
-            let mut rxs = vec![fwd_rx.take(), fwd_err_rx.take()];
+            let mut rxs = [fwd_rx.take(), fwd_err_rx.take()];
             loop {
                 let mut progressed = false;
                 for rx in rxs.iter_mut().flatten() {

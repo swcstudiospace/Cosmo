@@ -9,12 +9,12 @@ defmodule CosmoHost.Agent.Session do
 
   The journal holds the transcript entries and, beside them, the records a
   restart needs: `session`, `queued`, `turn_start`, `started`, `approval` and
-  `outcome`.
+  `outcome`, and the `summary` records of compaction.
   """
 
   use GenServer, restart: :temporary
 
-  alias CosmoHost.Agent.{Frame, Tools}
+  alias CosmoHost.Agent.{Compaction, Frame, Tools}
   alias CosmoHost.Native
 
   require Logger
@@ -25,6 +25,9 @@ defmodule CosmoHost.Agent.Session do
   @public ["input", "assistant", "tool_result", "note", "turn_end", "event"]
   @history ["input", "assistant", "tool_result", "note"]
   @stops ["end", "tool_use", "length", "other"]
+  @compaction_window_ms 35 * 60 * 1_000
+  # A session with nothing to do stops; any call revives it from its journal.
+  @idle_stop_ms 10 * 60 * 1_000
 
   @spec start_link({String.t(), keyword()}) :: GenServer.on_start()
   def start_link({session_id, opts}) do
@@ -38,6 +41,7 @@ defmodule CosmoHost.Agent.Session do
   @impl true
   def init({id, opts}) do
     CosmoHost.Agent.Reviver.watch(id, opts)
+    Process.send_after(self(), :idle_check, idle_stop_ms())
 
     case safe_journal_load(Keyword.fetch!(opts, :journal), id) do
       {:ok, records} ->
@@ -65,7 +69,7 @@ defmodule CosmoHost.Agent.Session do
 
   # While a stamped persist is stalled, allocating seqs for new entries
   # would let them collide with the held ones when the stall retries.
-  def handle_call({:submit, _content, _lane, _source}, _from, %{stall: %{} } = state) do
+  def handle_call({:submit, _content, _lane, _source}, _from, %{stall: %{}} = state) do
     {:reply, {:error, :journal_unavailable}, state}
   end
 
@@ -159,6 +163,14 @@ defmodule CosmoHost.Agent.Session do
     {:noreply, drain(state)}
   end
 
+  def handle_info({:agent_model, ref, result}, %{compaction: %{ref: ref} = compaction} = state) do
+    Process.cancel_timer(compaction.timer)
+    {:noreply, compacted(%{state | compaction: nil}, compaction.plan, result)}
+  end
+
+  def handle_info({:compaction_timeout, ref}, %{compaction: %{ref: ref} = compaction} = state),
+    do: {:noreply, %{state | compaction: nil, compact_floor: grown(compaction.plan)}}
+
   def handle_info({ref, {ok, content}}, %{turn: %{tasks: tasks}} = state)
       when is_map_key(tasks, ref) do
     Process.demonitor(ref, [:flush])
@@ -186,7 +198,52 @@ defmodule CosmoHost.Agent.Session do
     {:noreply, state |> ask_model(state.turn.nudge) |> drain()}
   end
 
+  def handle_info(:idle_check, state) do
+    idle_ms = idle_stop_ms()
+
+    if idle?(state) and monotonic() - state.active_at >= idle_ms do
+      {:stop, :normal, state}
+    else
+      Process.send_after(self(), :idle_check, idle_ms)
+      {:noreply, state}
+    end
+  end
+
   def handle_info(_stale, state), do: {:noreply, state}
+
+  defp idle?(state) do
+    state.turn == nil and state.queue == [] and state.stall == nil and
+      state.compaction == nil and :queue.is_empty(state.actions)
+  end
+
+  defp idle_stop_ms, do: Application.get_env(:cosmo_host, :agent_idle_stop_ms, @idle_stop_ms)
+
+  defp monotonic, do: System.monotonic_time(:millisecond)
+
+  # ------------------------------------------------------------------
+  # Stopped sessions
+
+  @doc "The status of a stopped session, read from its journal (oldest first)."
+  @spec summary(String.t(), [map()]) :: map()
+  def summary(id, records) do
+    session = Enum.find(records, %{}, &(&1["kind"] == "session"))
+    started = records |> Enum.filter(&(&1["kind"] == "turn_start")) |> List.last()
+    ended = records |> Enum.filter(&(&1["kind"] == "turn_end")) |> List.last()
+
+    %{
+      "id" => id,
+      "title" => session["title"] || "session " <> id,
+      "owner" => session["owner"] || "operator",
+      "kind" => session["kind_of"] || "primary",
+      "depth" => session["depth"] || 0,
+      "parent" => session["parent"],
+      "state" => if(CosmoHost.Agent.Reviver.unfinished?(records), do: "held", else: "idle"),
+      "turn" => (started && started["turn"]) || 0,
+      "pending_approvals" => [],
+      "last_reason" => ended && ended["reason"],
+      "node_id" => started && started["node_id"]
+    }
+  end
 
   # ------------------------------------------------------------------
   # Start and restart
@@ -219,7 +276,10 @@ defmodule CosmoHost.Agent.Session do
       node_id: nil,
       last_reason: nil,
       actions: :queue.new(),
-      stall: nil
+      stall: nil,
+      compaction: nil,
+      compact_floor: 0,
+      active_at: monotonic()
     }
   end
 
@@ -286,6 +346,7 @@ defmodule CosmoHost.Agent.Session do
           ended ->
             state = %{state | last_reason: ended["reason"]}
             state = land_or_hold(state, n, node_id, turn_records, ended)
+
             if ended["completed"] or starts_next?(state, ended["reason"]),
               do: push(state, :maybe_start),
               else: state
@@ -381,7 +442,7 @@ defmodule CosmoHost.Agent.Session do
 
   defp drain(state) do
     case :queue.out(state.actions) do
-      {:empty, _} -> state
+      {:empty, _} -> %{state | active_at: monotonic()}
       {{:value, action}, rest} -> drain(act(action, %{state | actions: rest}))
     end
   end
@@ -453,7 +514,11 @@ defmodule CosmoHost.Agent.Session do
 
       feed(%{state | turn: turn}, "open", body)
     else
-      stall(state, {:open_kernel, unfinished, resume}, "the kernel refused to open: native_unavailable")
+      stall(
+        state,
+        {:open_kernel, unfinished, resume},
+        "the kernel refused to open: native_unavailable"
+      )
     end
   end
 
@@ -500,7 +565,7 @@ defmodule CosmoHost.Agent.Session do
     end
 
     announce(state, n, reason, completed)
-    state = %{state | turn: nil, last_reason: reason, outcomes: %{}}
+    state = compact(%{state | turn: nil, last_reason: reason, outcomes: %{}})
     if starts_next?(state, reason), do: push(state, :maybe_start), else: state
   end
 
@@ -545,7 +610,6 @@ defmodule CosmoHost.Agent.Session do
     case Native.turn_frame(kernel, payload) do
       {:fatal, frames} -> {:fatal, frames}
       {_tag, frames} -> {:ok, frames}
-      other -> other
     end
   rescue
     _ -> {:error, :native_unavailable}
@@ -707,7 +771,7 @@ defmodule CosmoHost.Agent.Session do
     request = %{
       session_id: state.id,
       turn: state.turn.n,
-      messages: state.records |> Enum.reverse() |> Enum.flat_map(&message/1),
+      messages: state.records |> Enum.reverse() |> Compaction.messages(),
       tools: state.tools,
       nudge: nudge
     }
@@ -731,28 +795,62 @@ defmodule CosmoHost.Agent.Session do
     end
   end
 
-  defp message(%{"kind" => "input", "content" => content}),
-    do: [%{role: "user", content: content}]
+  # One request, beside the turns: the next one does not wait for it, and the
+  # summary covers only the records up to its `through`.
+  defp compact(%{compaction: nil} = state) do
+    records = Enum.reverse(state.records)
 
-  defp message(%{"kind" => "assistant"} = entry) do
-    calls = entry["calls"] || []
-    calls = if is_list(calls), do: Enum.map(calls, &%{id: &1["id"], name: &1["name"], args: &1["args"]}), else: []
-    [%{role: "assistant", content: entry["text"], calls: calls}]
+    case Compaction.plan(records, Compaction.threshold(), state.compact_floor) do
+      nil ->
+        state
+
+      plan ->
+        ref = make_ref()
+
+        request = %{
+          session_id: state.id,
+          turn: state.turn_no,
+          messages: [%{role: "user", content: plan.prompt}],
+          tools: [],
+          nudge: false,
+          purpose: :summary
+        }
+
+        case state.provider.request(request, self(), ref) do
+          {:error, reason} ->
+            Logger.debug("agent #{state.id}: not compacted: #{describe(reason)}")
+            state
+
+          accepted when accepted == :ok or elem(accepted, 0) == :started ->
+            timer =
+              Process.send_after(self(), {:compaction_timeout, ref}, @compaction_window_ms)
+
+            %{state | compaction: %{ref: ref, plan: plan, timer: timer}}
+        end
+    end
   end
 
-  defp message(%{"kind" => "tool_result"} = entry) do
-    [
-      %{
-        role: "tool",
-        content: entry["content"],
-        call_id: entry["id"],
-        name: entry["name"],
-        ok: entry["status"] == "ok"
-      }
-    ]
+  defp compact(state), do: state
+
+  # A lost summary costs nothing but the next attempt; it never holds the session.
+  defp compacted(state, plan, {:ok, %{text: text}}) when is_binary(text) and text != "" do
+    {stamped, next} = stamp(state, [Compaction.record(plan, text)])
+
+    case state.journal.append(state.id, stamped) do
+      :ok ->
+        commit(%{next | compact_floor: 0}, stamped)
+
+      {:error, reason} ->
+        Logger.warning("agent #{state.id}: summary not stored: #{describe(reason)}")
+        state
+    end
   end
 
-  defp message(_record), do: []
+  # Capacity is "try later"; anything else waits until the transcript has grown.
+  defp compacted(state, _plan, {:error, {:capacity, _}}), do: state
+  defp compacted(state, plan, _result), do: %{state | compact_floor: grown(plan)}
+
+  defp grown(plan), do: plan.bytes + div(Compaction.threshold(), 4)
 
   defp model_replied(state, response) do
     text = if is_binary(response.text), do: Frame.cap_input(response.text), else: ""
@@ -769,8 +867,11 @@ defmodule CosmoHost.Agent.Session do
       |> Enum.map_reduce(used, fn {call, at}, used ->
         id = unique_id(Frame.name(call.id, "call-#{at}"), state.seq, used)
 
-        {%{"id" => id, "name" => Frame.name(call.name, "unknown"), "args" => Frame.cap_args(call.args)},
-         MapSet.put(used, id)}
+        {%{
+           "id" => id,
+           "name" => Frame.name(call.name, "unknown"),
+           "args" => Frame.cap_args(call.args)
+         }, MapSet.put(used, id)}
       end)
 
     stop = if response.stop in @stops, do: response.stop, else: "other"
@@ -843,7 +944,7 @@ defmodule CosmoHost.Agent.Session do
       principal: state.owner,
       kind: state.kind,
       depth: state.depth,
-      tools: Enum.map(state.tools, & &1.name)
+      tools: state.tools
     }
 
     task =
@@ -1043,6 +1144,7 @@ defmodule CosmoHost.Agent.Session do
       "turn" => state.turn_no,
       "pending_approvals" =>
         if(turn, do: Enum.map(turn.pending, &Map.take(&1, ["id", "name", "args"])), else: []),
+      "queued" => length(state.queue),
       "last_reason" => state.last_reason,
       "node_id" => state.node_id
     }

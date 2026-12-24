@@ -25,7 +25,8 @@ defmodule CosmoHost.EventCurrents.ConformanceTest do
   @node "event-currents/orders/epoch-billing-1"
   @at "2026-12-24T00:00:00.000Z"
 
-  defp fresh(node \\ @node), do: Machine.new(node, "epoch: epoch-billing-1", "currents-conformance")
+  defp fresh(node \\ @node),
+    do: Machine.new(node, "epoch: epoch-billing-1", "currents-conformance")
 
   defp send!(machine, event) do
     {:ok, machine, record} = Machine.send(machine, Map.put_new(event, "at", @at))
@@ -38,7 +39,12 @@ defmodule CosmoHost.EventCurrents.ConformanceTest do
   end
 
   defp landed(node \\ @node) do
-    {m, _} = send!(active(node), %{"type" => "LAND", "evidenceRef" => "ledger://receipts/currents-ckpt-k"})
+    {m, _} =
+      send!(active(node), %{
+        "type" => "LAND",
+        "evidenceRef" => "ledger://receipts/currents-ckpt-k"
+      })
+
     m
   end
 
@@ -102,7 +108,15 @@ defmodule CosmoHost.EventCurrents.ConformanceTest do
       %{"type" => "LAND", "evidenceRef" => "ledger://receipts/currents-ckpt-k"}
     ]
 
-    {:ok, machine, records} = EventCurrents.drive_machine(@node, "epoch: epoch-billing-1", "currents-conformance", events, land_opts("currents-ckpt-k", @node))
+    {:ok, machine, records} =
+      EventCurrents.drive_machine(
+        @node,
+        "epoch: epoch-billing-1",
+        "currents-conformance",
+        events,
+        land_opts("currents-ckpt-k", @node)
+      )
+
     {machine, records}
   end
 
@@ -147,19 +161,59 @@ defmodule CosmoHost.EventCurrents.ConformanceTest do
 
   test "K3: no-ref refused, fabricated-ref refused, real-ref lands" do
     m = active()
-    bound_outcome = %{"verdict" => "pass", "scorer_kind" => "verifier", "node_id" => @node, "episode_id" => @node, "artefact_ref" => @node, "evidence_refs" => ["checkpoint:#{@node}@consumer_seq=100"]}
-    row = %{"epoch_node_id" => @node, "subscription" => "event-currents/orders/sub-billing", "stream_seq" => 500, "consumer_seq" => 100, "receipt_id" => "currents-ckpt-k"}
-    detail = %{"epoch_node_id" => @node, "observed_stream_seq" => 500, "observed_consumer_seq" => 100, "window_start" => 0, "window_end" => 100, "checks" => [%{"name" => "window-complete", "result" => "pass"}]}
-    receipt_row = %{"tool" => "event-currents.checkpoint", "outcome" => "pass", "correlation_id" => @node, "detail" => detail}
-    resolving = [resolve_fun: fn _ref -> {:ok, "currents-ckpt-k"} end, policy_fun: fn _ -> nil end, outcome_fun: fn _id -> {:ok, bound_outcome} end, checkpoint_fun: fn _n -> {:ok, row} end, receipt_fun: fn _id -> {:ok, receipt_row} end]
+
+    bound_outcome = %{
+      "verdict" => "pass",
+      "scorer_kind" => "verifier",
+      "node_id" => @node,
+      "episode_id" => @node,
+      "artefact_ref" => @node,
+      "evidence_refs" => ["checkpoint:#{@node}@consumer_seq=100"]
+    }
+
+    row = %{
+      "epoch_node_id" => @node,
+      "subscription" => "event-currents/orders/sub-billing",
+      "stream_seq" => 500,
+      "consumer_seq" => 100,
+      "receipt_id" => "currents-ckpt-k"
+    }
+
+    detail = %{
+      "epoch_node_id" => @node,
+      "observed_stream_seq" => 500,
+      "observed_consumer_seq" => 100,
+      "window_start" => 0,
+      "window_end" => 100,
+      "checks" => [%{"name" => "window-complete", "result" => "pass"}]
+    }
+
+    receipt_row = %{
+      "tool" => "event-currents.checkpoint",
+      "outcome" => "pass",
+      "correlation_id" => @node,
+      "detail" => detail
+    }
+
+    resolving = [
+      resolve_fun: fn _ref -> {:ok, "currents-ckpt-k"} end,
+      policy_fun: fn _ -> nil end,
+      outcome_fun: fn _id -> {:ok, bound_outcome} end,
+      checkpoint_fun: fn _n -> {:ok, row} end,
+      receipt_fun: fn _id -> {:ok, receipt_row} end
+    ]
 
     assert {:refused, "empty evidence ref", ^m} = Checkpoint.land(m, "", resolving)
     assert {:refused, "empty evidence ref", ^m} = Checkpoint.land(m, nil, resolving)
 
     assert {:refused, "evidence ref does not resolve", ^m} =
-             Checkpoint.land(m, "ledger://receipts/fabricated", resolve_fun: fn _ -> :unresolvable end)
+             Checkpoint.land(m, "ledger://receipts/fabricated",
+               resolve_fun: fn _ -> :unresolvable end
+             )
 
-    assert {:ok, landed_machine, record} = Checkpoint.land(m, "ledger://receipts/currents-ckpt-k", resolving)
+    assert {:ok, landed_machine, record} =
+             Checkpoint.land(m, "ledger://receipts/currents-ckpt-k", resolving)
+
     assert Machine.state(landed_machine) == "landed"
     assert record["event"] == "LAND"
   end
@@ -168,7 +222,9 @@ defmodule CosmoHost.EventCurrents.ConformanceTest do
   # K4 — hold origin + resume
 
   test "K4: RESUME returns to the recorded origin only — active, or back to the open gate" do
-    {m, _} = send!(active(), %{"type" => "HOLD", "reason" => "consumer lag; checkpoint consumer_seq=40"})
+    {m, _} =
+      send!(active(), %{"type" => "HOLD", "reason" => "consumer lag; checkpoint consumer_seq=40"})
+
     assert m["context"]["holdOrigin"] == "active"
     {m, _} = send!(m, %{"type" => "RESUME"})
     assert Machine.state(m) == "active"
@@ -231,9 +287,14 @@ defmodule CosmoHost.EventCurrents.ConformanceTest do
     for event <- Machine.events() do
       payload =
         %{"type" => event, "at" => @at}
-        |> Map.merge(%{"evidenceRef" => "ledger://receipts/other", "reason" => "x", "question" => "x"})
+        |> Map.merge(%{
+          "evidenceRef" => "ledger://receipts/other",
+          "reason" => "x",
+          "question" => "x"
+        })
 
-      assert :refused = Machine.send(m, payload), "expected #{event} to be refused on a landed node"
+      assert :refused = Machine.send(m, payload),
+             "expected #{event} to be refused on a landed node"
     end
 
     assert Machine.history(m) == history
@@ -249,7 +310,14 @@ defmodule CosmoHost.EventCurrents.ConformanceTest do
 
     assert snapshot["status"] == "active"
     assert snapshot["value"] == "gated"
-    assert Enum.sort(Map.keys(snapshot)) == ["children", "context", "historyValue", "status", "value"]
+
+    assert Enum.sort(Map.keys(snapshot)) == [
+             "children",
+             "context",
+             "historyValue",
+             "status",
+             "value"
+           ]
 
     restored = Machine.from_persisted_snapshot(snapshot)
     assert restored == g
@@ -278,16 +346,31 @@ defmodule CosmoHost.EventCurrents.ConformanceTest do
         base = %{"type" => record["event"], "at" => record["at"]}
 
         cond do
-          record["event"] == "LAND" -> Map.put(base, "evidenceRef", record["note"])
-          record["event"] == "GATE" -> Map.put(base, "question", record["note"])
-          record["event"] in ["HOLD", "BLOCK", "GATE_REJECT"] -> Map.put(base, "reason", record["note"])
-          record["event"] in ["GATE_APPROVE", "REPROPOSE"] -> Map.put(base, "note", record["note"])
-          true -> base
+          record["event"] == "LAND" ->
+            Map.put(base, "evidenceRef", record["note"])
+
+          record["event"] == "GATE" ->
+            Map.put(base, "question", record["note"])
+
+          record["event"] in ["HOLD", "BLOCK", "GATE_REJECT"] ->
+            Map.put(base, "reason", record["note"])
+
+          record["event"] in ["GATE_APPROVE", "REPROPOSE"] ->
+            Map.put(base, "note", record["note"])
+
+          true ->
+            base
         end
       end)
 
     assert {:ok, replayed, replayed_records} =
-             EventCurrents.drive_machine(@node, "epoch: epoch-billing-1", "currents-conformance", events, land_opts("currents-ckpt-k", @node))
+             EventCurrents.drive_machine(
+               @node,
+               "epoch: epoch-billing-1",
+               "currents-conformance",
+               events,
+               land_opts("currents-ckpt-k", @node)
+             )
 
     assert Machine.state(replayed) == Machine.state(machine)
     assert replayed_records == records

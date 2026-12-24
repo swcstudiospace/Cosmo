@@ -24,7 +24,11 @@ defmodule CosmoHost.DataMesh.EnabledPlaneTest do
       seams: Application.get_env(:cosmo_host, :data_mesh_allow_test_seams)
     }
 
-    Application.put_env(:cosmo_host, CosmoHost.Continuum.Ledger, enabled: true, url: "http://127.0.0.1:1")
+    Application.put_env(:cosmo_host, CosmoHost.Continuum.Ledger,
+      enabled: true,
+      url: "http://127.0.0.1:1"
+    )
+
     Application.put_env(:cosmo_host, :data_mesh_registrar_token, "enabled-test-registrar")
     Application.put_env(:cosmo_host, :data_mesh_land_token, "enabled-test-land")
     Application.delete_env(:cosmo_host, :data_mesh_allow_test_seams)
@@ -51,30 +55,56 @@ defmodule CosmoHost.DataMesh.EnabledPlaneTest do
 
   test "Registry SQL inserts run on the enabled plane and fail closed" do
     product = Registry.product_row(%{"product_id" => "orders", "owner" => "data-team"})
-    assert {:error, _} = Registry.insert_product(product, registrar_token: "enabled-test-registrar")
+
+    assert {:error, _} =
+             Registry.insert_product(product, registrar_token: "enabled-test-registrar")
 
     contract =
       Registry.contract_row(%{
-        "contract_id" => "c-1", "product_id" => "orders", "dataset" => "events", "version" => 1,
-        "contract_path" => "contracts/c.json", "contract_sha256" => String.duplicate("a", 64)
+        "contract_id" => "c-1",
+        "product_id" => "orders",
+        "dataset" => "events",
+        "version" => 1,
+        "contract_path" => "contracts/c.json",
+        "contract_sha256" => String.duplicate("a", 64)
       })
 
     # F-2: ensure_tables/0 now runs before the fetch path, so on an
     # unreachable plane the error is the table-creation failure, not
     # a misreported "not registered".
-    assert {:error, _} = Registry.insert_contract(contract, registrar_token: "enabled-test-registrar")
+    assert {:error, _} =
+             Registry.insert_contract(contract, registrar_token: "enabled-test-registrar")
   end
 
   test "seed_evidence/3 with non-JSON-encodable detail values fails closed instead of raising (F-1)" do
     forged = %{
-      "tool" => "data-mesh.certify", "outcome" => "pass", "verdict" => "pass", "failing" => [],
-      "checks" => [%{"name" => "contract-registered", "result" => "pass", "measured" => {:not, :json}}],
+      "tool" => "data-mesh.certify",
+      "outcome" => "pass",
+      "verdict" => "pass",
+      "failing" => [],
+      "checks" => [
+        %{"name" => "contract-registered", "result" => "pass", "measured" => {:not, :json}}
+      ],
       "at" => CosmoHost.Continuum.iso_now(),
       "detail" => %{
-        "contract_verified" => true, "contract_id" => "c-1", "contract_version" => 1,
-        "contract_sha256" => {:not, :a, :hash}, "contract_ref" => {:not, :a, :ref},
-        "schema" => {:not, :json}, "node_id" => @node, "product_id" => "orders", "dataset" => "events",
-        "checks" => [%{"name" => "x", "metric" => {:m}, "op" => {:o}, "threshold" => {:t}, "measured" => {:v}}]
+        "contract_verified" => true,
+        "contract_id" => "c-1",
+        "contract_version" => 1,
+        "contract_sha256" => {:not, :a, :hash},
+        "contract_ref" => {:not, :a, :ref},
+        "schema" => {:not, :json},
+        "node_id" => @node,
+        "product_id" => "orders",
+        "dataset" => "events",
+        "checks" => [
+          %{
+            "name" => "x",
+            "metric" => {:m},
+            "op" => {:o},
+            "threshold" => {:t},
+            "measured" => {:v}
+          }
+        ]
       }
     }
 
@@ -83,13 +113,21 @@ defmodule CosmoHost.DataMesh.EnabledPlaneTest do
 
   test "seed_evidence/3 on the enabled plane recomputes, downgrades and fails closed" do
     forged = %{
-      "tool" => "data-mesh.certify", "outcome" => "pass", "verdict" => "pass", "failing" => [],
+      "tool" => "data-mesh.certify",
+      "outcome" => "pass",
+      "verdict" => "pass",
+      "failing" => [],
       "checks" => [%{"name" => "contract-registered", "result" => "pass"}],
       "at" => CosmoHost.Continuum.iso_now(),
       "detail" => %{
-        "contract_verified" => true, "contract_id" => "c-1", "contract_version" => 1,
-        "contract_sha256" => @hash, "contract_ref" => "contracts/c.json " <> @hash,
-        "node_id" => @node, "product_id" => "orders", "dataset" => "events"
+        "contract_verified" => true,
+        "contract_id" => "c-1",
+        "contract_version" => 1,
+        "contract_sha256" => @hash,
+        "contract_ref" => "contracts/c.json " <> @hash,
+        "node_id" => @node,
+        "product_id" => "orders",
+        "dataset" => "events"
       }
     }
 
@@ -99,12 +137,20 @@ defmodule CosmoHost.DataMesh.EnabledPlaneTest do
   test "live land/3 and certify_and_land/3 refuse at the registered-product gate" do
     assert {:refused, why} =
              DataMesh.land(@node, "ledger://receipts/mesh-cert-x",
-               land_token: "enabled-test-land", expected_data_hash: @hash,
-               expected_schema_hash: @hash, data_content: "data", schema_content: "schema")
+               land_token: "enabled-test-land",
+               expected_data_hash: @hash,
+               expected_schema_hash: @hash,
+               data_content: "data",
+               schema_content: "schema"
+             )
 
     assert why =~ "not registered"
 
-    assert {:refused, why2} = DataMesh.certify_and_land(@node, %{"data_content" => "data"}, land_token: "enabled-test-land")
+    assert {:refused, why2} =
+             DataMesh.certify_and_land(@node, %{"data_content" => "data"},
+               land_token: "enabled-test-land"
+             )
+
     assert why2 =~ "not registered"
   end
 
@@ -113,7 +159,9 @@ defmodule CosmoHost.DataMesh.EnabledPlaneTest do
     System.put_env("OMEGA_DATABEND_PASSWORD_PATH", "/nonexistent/databend-omega.pass")
 
     on_exit(fn ->
-      if prior, do: System.put_env("OMEGA_DATABEND_PASSWORD_PATH", prior), else: System.delete_env("OMEGA_DATABEND_PASSWORD_PATH")
+      if prior,
+        do: System.put_env("OMEGA_DATABEND_PASSWORD_PATH", prior),
+        else: System.delete_env("OMEGA_DATABEND_PASSWORD_PATH")
     end)
 
     assert {:error, {:password_read_failed, _, _}} = CosmoHost.Continuum.Ledger.query("SELECT 1")
