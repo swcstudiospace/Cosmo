@@ -24,13 +24,17 @@
 //! - [`governor`]: the risk governor (W3) — the §6 standing limits as
 //!   a pre-trade + on-tick layer over the broker, and the only minter
 //!   of the broker's execution permits (F-1 full disposition).
+//! - learning: the Learning Continuum Bridge (W4) - lesson schema, capture from governor halt receipts, and the recall/apply examination harness. Lesson ids are keyed (HMAC) under a provisioned keyring, and the apply gate verifies against ledger-retained evidence (W4 remainder).
 //! - [`ledger`]: the double-entry-style paper PnL ledger (W2) that every
 //!   fill posts a balanced transaction to.
 //! - `iceberg_archive`: the Iceberg archive-tier read path (feature
 //!   `iceberg-replay`) - load a dataset by Iceberg snapshot ID from
 //!   the archive.trading_events table and feed it to the same replay API.
 //!
-//! Paper only. This crate holds no keys and, in its default build,
+//! Paper only. This crate holds no production keys - the learning
+//! module's lesson keyring is provisioned by the host (W5); until
+//! then it runs under a publicly known development key (see
+//! `learning::LessonKeyring`) - and, in its default build,
 //! performs no network IO except in the `build_sample` binary, which
 //! shells out to `curl` against the egress-allowlisted data sources
 //! (see `docs/trading/CHARTER-AND-SAFETY-SPEC.md`). When the
@@ -48,6 +52,7 @@ pub mod event;
 pub mod governor;
 #[cfg(feature = "iceberg-replay")]
 pub mod iceberg_archive;
+pub mod learning;
 pub mod ledger;
 pub mod money;
 pub mod quality;
