@@ -80,8 +80,14 @@ fn inner_node(left: &[u8; 32], right: &[u8; 32]) -> [u8; 32] {
 
 /// Largest power of two strictly below n (n >= 2).
 fn split_point(n: usize) -> usize {
+    // Overflow-safe form of `while k * 2 < n`: whenever k <= n (the
+    // loop invariant), k < n - k is the same test and neither side can
+    // overflow. With n near usize::MAX — reachable through a crafted
+    // InclusionProof leaf_count fed to verify_inclusion — the naive
+    // form panics in debug builds and spins forever in release
+    // (PR #271 F-17).
     let mut k = 1;
-    while k * 2 < n {
+    while k < n - k {
         k *= 2;
     }
     k
@@ -290,7 +296,16 @@ fn iso_to_ms(iso: &str) -> Option<u64> {
     if b[4] != b'-' || b[7] != b'-' || b[10] != b'T' || b[13] != b':' || &iso[16..] != ":00.000Z" {
         return None;
     }
-    let num = |a: usize, n: usize| -> Option<i64> { iso[a..a + n].parse().ok() };
+    // Fields are digits only: a signed value ("-1" in the hour field)
+    // must not parse — it slipped past the range checks below and
+    // overflowed the millisecond arithmetic (PR #271 F-9).
+    let num = |a: usize, n: usize| -> Option<i64> {
+        let s = &iso[a..a + n];
+        if !s.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        s.parse().ok()
+    };
     let year = num(0, 4)?;
     let month = num(5, 2)?;
     let day = num(8, 2)?;
@@ -396,18 +411,60 @@ pub const DEVNET_GENESIS_HASH: &str = "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkr
 /// (W6-RECEIPT §S1 census, 2026-12-25).
 pub const SOON_GENESIS_HASH: &str = "7n1t7w5w44YAJTWFqrGZmnw3mt4hFYYsEN4pXe5ncxPt";
 
+/// Parse an RPC URL into (scheme, host, port), or `None` when the
+/// shape is not `http(s)://[userinfo@]host[:port][...]`. The host is
+/// read only after userinfo is stripped, so a lookalike URL
+/// (`https://api.devnet.solana.com@evil.example`, a devnet-looking
+/// subdomain, a port-prefixed host) cannot claim a known endpoint's
+/// identity (PR #271 F-15). Default ports: 443 for https, 80 for http.
+fn rpc_scheme_host_port(rpc_url: &str) -> Option<(&str, &str, u16)> {
+    let (scheme, rest) = rpc_url.split_once("://")?;
+    if scheme != "http" && scheme != "https" {
+        return None;
+    }
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let hostport = authority.rsplit_once('@').map_or(authority, |(_, hp)| hp);
+    let (host, port) = match hostport.split_once(':') {
+        Some((h, p)) => {
+            if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            (h, p.parse().ok()?)
+        }
+        None => (hostport, if scheme == "https" { 443 } else { 80 }),
+    };
+    if host.is_empty() {
+        return None;
+    }
+    Some((scheme, host, port))
+}
+
 /// The pinned genesis hash for a known RPC endpoint, or `None` for an
 /// endpoint this build does not know. Verification must not trust
 /// whatever chain a caller-supplied RPC happens to reach (PR #271
 /// F-6): a known endpoint is always checked against its pin, and an
-/// unknown one can be pinned explicitly by the caller.
+/// unknown one can be pinned explicitly by the caller. The endpoint
+/// is identified by its parsed host (and, for loopback, its port) —
+/// never by substring matching (F-15).
 pub fn expected_genesis_for_rpc(rpc_url: &str) -> Option<&'static str> {
-    if rpc_url.contains("api.devnet.solana.com") {
+    let (_, host, port) = rpc_scheme_host_port(rpc_url)?;
+    if host == "api.devnet.solana.com" {
         Some(DEVNET_GENESIS_HASH)
-    } else if rpc_url.contains("127.0.0.1:8899") || rpc_url.contains("localhost:8899") {
+    } else if (host == "127.0.0.1" || host == "localhost") && port == 8899 {
         Some(SOON_GENESIS_HASH)
     } else {
         None
+    }
+}
+
+/// The origin of an RPC URL — scheme, host and port, nothing else.
+/// Receipts echo this, never the caller's full URL: provider RPC URLs
+/// commonly embed credentials in userinfo, path segments or query
+/// parameters (PR #271 F-18).
+pub fn rpc_origin(rpc_url: &str) -> String {
+    match rpc_scheme_host_port(rpc_url) {
+        Some((scheme, host, port)) => format!("{scheme}://{host}:{port}"),
+        None => "[unparseable rpc url]".to_string(),
     }
 }
 
@@ -909,6 +966,73 @@ mod tests {
         // Both pins are real 32-byte hashes.
         assert!(base58_decode_32(DEVNET_GENESIS_HASH).is_ok());
         assert!(base58_decode_32(SOON_GENESIS_HASH).is_ok());
+        // Lookalikes must not claim a pin (PR #271 F-15): the pin is
+        // selected by the parsed host, never by substring.
+        assert_eq!(
+            expected_genesis_for_rpc("https://api.devnet.solana.com.evil.example"),
+            None
+        );
+        assert_eq!(
+            expected_genesis_for_rpc("https://api.devnet.solana.com@evil.example"),
+            None
+        );
+        assert_eq!(
+            expected_genesis_for_rpc("http://127.0.0.1:8899.evil.example"),
+            None
+        );
+        assert_eq!(expected_genesis_for_rpc("http://127.0.0.1:8900"), None);
+        // The genuine host behind userinfo still pins.
+        assert_eq!(
+            expected_genesis_for_rpc("https://user:pass@api.devnet.solana.com"),
+            Some(DEVNET_GENESIS_HASH)
+        );
+        assert_eq!(
+            expected_genesis_for_rpc("http://localhost:8899"),
+            Some(SOON_GENESIS_HASH)
+        );
+    }
+
+    #[test]
+    fn rpc_origin_strips_credentials_paths_and_queries() {
+        // PR #271 F-18.
+        assert_eq!(
+            rpc_origin("https://api.devnet.solana.com"),
+            "https://api.devnet.solana.com:443"
+        );
+        assert_eq!(rpc_origin("http://127.0.0.1:8899"), "http://127.0.0.1:8899");
+        assert_eq!(
+            rpc_origin("https://user:secret@rpc.example.com/KEY123/?api-key=zzz"),
+            "https://rpc.example.com:443"
+        );
+        assert_eq!(rpc_origin("not a url"), "[unparseable rpc url]");
+    }
+
+    #[test]
+    fn iso_to_ms_rejects_signed_fields() {
+        // "-1" in the hour field parsed as -1, slipped the range check
+        // and overflowed the millisecond arithmetic (PR #271 F-9).
+        assert_eq!(iso_to_ms("2026-12-25T-1:00:00.000Z"), None);
+        let memo = format!(
+            "substrate:v1:2026-12-25T-1:00:00.000Z:{}:3",
+            "ab".repeat(32)
+        );
+        assert_eq!(parse_memo(&memo), None);
+    }
+
+    #[test]
+    fn verify_inclusion_survives_crafted_huge_leaf_count() {
+        // A deserialized proof can claim any leaf_count; split_point
+        // must neither overflow nor spin on it (PR #271 F-17).
+        let leaf = vec![1u8; 32];
+        let root = [0u8; 32];
+        for count in [usize::MAX, (1usize << 63) + 1, 1usize << 63] {
+            let proof = InclusionProof {
+                leaf_index: 0,
+                leaf_count: count,
+                path: vec![[9u8; 32]],
+            };
+            assert!(!verify_inclusion(&leaf, &proof, &root), "count={count}");
+        }
     }
 
     #[test]

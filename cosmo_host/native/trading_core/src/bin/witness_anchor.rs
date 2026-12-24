@@ -20,11 +20,13 @@
 //!
 //! The chain is pinned before anything is sent: endpoints this build
 //! knows (Solana devnet, the estate SOON deployment) are checked
-//! against their recorded genesis hashes, and any endpoint can be
-//! pinned explicitly with --expected-genesis (PR #271 F-6). The
-//! fetched anchor transaction must also have been paid for by this
-//! keypair's account — a well-formed memo from anyone else is not an
-//! anchor by this witness (PR #271 F-7).
+//! against their recorded genesis hashes, and any other endpoint must
+//! be pinned explicitly with --expected-genesis — there is no unpinned
+//! mode (PR #271 F-6, F-16). The receipt echoes only the endpoint's
+//! origin, never the caller's full URL, which may carry credentials
+//! (F-18). The fetched anchor transaction must also have been paid
+//! for by this keypair's account — a well-formed memo from anyone
+//! else is not an anchor by this witness (PR #271 F-7).
 
 use std::process::Command;
 use trading_core::ledger::{Account, Ledger, Posting};
@@ -32,8 +34,8 @@ use trading_core::money::Decimal;
 use trading_core::witness::{
     anchor_tx_payer, attestation_leaf_hash, base58_decode, base58_decode_32,
     build_signed_anchor_tx_for_program, confirmation_error, confirmation_finalized,
-    expected_genesis_for_rpc, inclusion_proof, ledger_leaf_hashes, parse_memo, verify_inclusion,
-    Anchor, WitnessSigner, MEMO_PROGRAM_ID,
+    expected_genesis_for_rpc, inclusion_proof, ledger_leaf_hashes, parse_memo, rpc_origin,
+    verify_inclusion, Anchor, WitnessSigner, MEMO_PROGRAM_ID,
 };
 
 fn rpc(url: &str, method: &str, params: serde_json::Value) -> Result<serde_json::Value, String> {
@@ -167,7 +169,14 @@ fn run() -> Result<bool, String> {
                 i += 2;
             }
             "--airdrop-lamports" => {
-                airdrop_lamports = args.get(i + 1).and_then(|v| v.parse().ok()).unwrap_or(0);
+                // A mistyped amount is an error, never a silent 0
+                // (PR #271 F-20).
+                let v = args
+                    .get(i + 1)
+                    .ok_or("--airdrop-lamports requires a value")?;
+                airdrop_lamports = v
+                    .parse()
+                    .map_err(|_| format!("--airdrop-lamports: not a valid lamport count: {v}"))?;
                 i += 2;
             }
             "--expected-genesis" => {
@@ -187,22 +196,32 @@ fn run() -> Result<bool, String> {
     let signer = WitnessSigner::from_keypair_bytes(&kp_arr)?;
     let payer = signer.pubkey();
 
+    // Resolve the genesis pin before any RPC traffic (PR #271 F-16):
+    // a known endpoint carries its recorded pin; any other endpoint
+    // must be pinned explicitly with --expected-genesis. There is no
+    // unpinned mode — an attestation this binary cannot tie to a
+    // known chain is not issued at all.
+    let expected_genesis = match expected_genesis_arg
+        .or_else(|| expected_genesis_for_rpc(&rpc_url).map(str::to_string))
+    {
+        Some(pin) => pin,
+        None => {
+            return Err(format!(
+            "no genesis pin for endpoint {} — pass --expected-genesis <hash> to pin it explicitly",
+            rpc_origin(&rpc_url)
+        ))
+        }
+    };
     let genesis = rpc(&rpc_url, "getGenesisHash", serde_json::json!([]))?;
     let genesis_hash = genesis
         .as_str()
         .ok_or("getGenesisHash: no genesis hash in result")?;
-    // Pin the chain before anything is sent (F-6): an explicit
-    // --expected-genesis wins; otherwise a known endpoint is checked
-    // against its recorded genesis. A mismatch means the RPC does not
-    // reach the chain the caller believes it does — refuse to anchor.
-    let expected_genesis =
-        expected_genesis_arg.or_else(|| expected_genesis_for_rpc(&rpc_url).map(str::to_string));
-    if let Some(expected) = &expected_genesis {
-        if genesis_hash != expected {
-            return Err(format!(
-                "genesis mismatch: expected {expected}, RPC reports {genesis_hash} — refusing to anchor to an unpinned chain"
-            ));
-        }
+    // A mismatch means the RPC does not reach the chain the caller
+    // believes it does — refuse to anchor (F-6).
+    if genesis_hash != expected_genesis {
+        return Err(format!(
+            "genesis mismatch: expected {expected_genesis}, RPC reports {genesis_hash} — refusing to anchor to an unpinned chain"
+        ));
     }
     let slot_before = rpc(&rpc_url, "getSlot", serde_json::json!([]))?;
 
@@ -211,13 +230,17 @@ fn run() -> Result<bool, String> {
             .as_u64()
             .unwrap_or(0);
         if bal < airdrop_lamports / 2 {
-            let _ = rpc(
+            // A refused airdrop (e.g. the closed devnet RPC faucet) is
+            // this run's real error: surface it here instead of
+            // discarding it and failing later, misleadingly, on the
+            // still-empty balance (PR #271 F-19).
+            rpc(
                 &rpc_url,
                 "requestAirdrop",
                 serde_json::json!([payer, airdrop_lamports]),
-            );
-            // Give the faucet a moment; the send path will surface a
-            // still-empty balance as an RPC error if it did not land.
+            )
+            .map_err(|e| format!("requestAirdrop refused: {e}"))?;
+            // Give the faucet a moment to land before the send path.
             std::thread::sleep(std::time::Duration::from_secs(5));
         }
     }
@@ -361,10 +384,10 @@ fn run() -> Result<bool, String> {
     let proof = inclusion_proof(&leaf_bytes, proof_index)?;
     let proof_ok = verify_inclusion(&leaf_bytes[proof_index], &proof, &anchor.root);
 
-    let genesis_matches = expected_genesis.as_ref().map(|e| e == genesis_hash);
+    let genesis_matches = genesis_hash == expected_genesis;
     let receipt = serde_json::json!({
-        "ok": memo_matches && root_matches && proof_ok && payer_matches,
-        "rpc_url": rpc_url,
+        "ok": memo_matches && root_matches && proof_ok && payer_matches && genesis_matches,
+        "rpc_url": rpc_origin(&rpc_url),
         "anchor_program": program_id,
         "genesis_hash": genesis,
         "expected_genesis": expected_genesis,
