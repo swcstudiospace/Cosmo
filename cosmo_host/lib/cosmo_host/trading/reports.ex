@@ -30,6 +30,9 @@ defmodule CosmoHost.Trading.Reports do
     backtest_results: "trading_backtest_results",
     lessons_list: "trading_lessons_list"
   }
+  @key_sources ~w(dev_default secret_file secret_env)
+  @gate_policies ~w(paper_only trust_all undecided)
+  @evidence_origins ~w(backtest paper_run archive_replay)
 
   @doc """
   Component status: mode, key posture, live gate policy state,
@@ -37,15 +40,12 @@ defmodule CosmoHost.Trading.Reports do
   """
   def component_status(snapshot) when is_map(snapshot) do
     status = map_field(snapshot, :status)
+    posture = posture_fields(status)
 
     envelop(:component_status, %{
       "surface" => "component_status",
       "mode" => "paper",
-      "key_posture" => %{
-        "source" => source_field(status),
-        "fingerprint" => fingerprint_field(status),
-        "is_dev_default" => boolean_field(status, :key_is_dev_default, true)
-      },
+      "key_posture" => posture,
       "live_gate_policy" => policy_field(status),
       "lessons" => integer_field(status, :lessons, 0),
       "halts_active" => integer_field(status, :halts_active, 0)
@@ -123,6 +123,11 @@ defmodule CosmoHost.Trading.Reports do
         }
       end)
       |> Enum.reject(fn lesson -> lesson["lesson_id"] == "" or lesson["run_id"] == "" end)
+      # Origins render from the evidence-origin allowlist
+      # (review round 3, F-17): an entry claiming any other
+      # origin string is not a lesson this component can have
+      # learned, and is dropped like an evidence-less entry.
+      |> Enum.filter(fn lesson -> lesson["origin"] in @evidence_origins end)
 
     envelop(:lessons_list, %{
       "surface" => "lessons_list",
@@ -188,8 +193,28 @@ defmodule CosmoHost.Trading.Reports do
   # an unknown policy reports as the ruled default, and a
   # fingerprint renders only in its true shape (16 lowercase
   # hex chars) or not at all.
-  @key_sources ~w(dev_default secret_file secret_env)
-  @gate_policies ~w(paper_only trust_all undecided)
+
+  # The key posture is validated JOINTLY (review round 3,
+  # F-16/F-22): a snapshot claiming a provisioned posture
+  # (is_dev_default false) without a fingerprint to stand
+  # behind it is inconsistent, and renders in the safe
+  # direction — dev source, dev flag — rather than letting
+  # the three fields be assembled into a production claim
+  # none of them individually earned.
+  defp posture_fields(status) do
+    fingerprint = fingerprint_field(status)
+    dev_default = boolean_field(status, :key_is_dev_default, true)
+
+    if dev_default == false and fingerprint == "" do
+      %{"source" => "dev_default", "fingerprint" => "", "is_dev_default" => true}
+    else
+      %{
+        "source" => source_field(status),
+        "fingerprint" => fingerprint,
+        "is_dev_default" => dev_default
+      }
+    end
+  end
 
   defp source_field(status) do
     case Map.get(status, :key_source) do

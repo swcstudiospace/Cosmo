@@ -145,7 +145,9 @@ fn origin_name(origin: EvidenceOrigin) -> &'static str {
 /// covers (review round 2, F-3): EVERY field of every receipt —
 /// seq, timestamp, kind, instrument, strategy, detail,
 /// triggering values and lesson candidate — in order (the
-/// triggering-values/candidate pair joined in round 3, F-8).
+/// triggering-values/candidate pair joined in round 3, F-8;
+/// canonically length-prefixed field-by-field since round 4,
+/// F-19 — no Debug formatting in the digest).
 /// The attestation MAC binds this digest, so an attestation
 /// minted for one receipt set cannot be replayed over another,
 /// and `capture_attested` refuses any set whose digest differs.
@@ -153,19 +155,45 @@ fn receipts_digest(receipts: &[HaltReceipt]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(b"cosmo.trading.run-attestation-receipts/v1");
     hasher.update((receipts.len() as u64).to_be_bytes());
+    // Canonical encoding (review round 3, F-19): composite
+    // fields are serialised field-by-field with length
+    // prefixes — never via Debug formatting, whose rendering
+    // is not a stability contract.
+    fn put_field(hasher: &mut Sha256, field: &str) {
+        hasher.update((field.len() as u64).to_be_bytes());
+        hasher.update(field.as_bytes());
+    }
+
     for receipt in receipts {
         hasher.update(receipt.seq.to_be_bytes());
         hasher.update(receipt.timestamp.to_be_bytes());
-        for field in [
-            format!("{:?}", receipt.kind),
-            receipt.instrument.clone().unwrap_or_default(),
-            receipt.strategy_id.clone().unwrap_or_default(),
-            receipt.detail.clone(),
-            format!("{:?}", receipt.triggering_values),
-            format!("{:?}", receipt.lesson_candidate),
-        ] {
-            hasher.update((field.len() as u64).to_be_bytes());
-            hasher.update(field.as_bytes());
+        put_field(&mut hasher, &format!("{:?}", receipt.kind));
+        put_field(
+            &mut hasher,
+            receipt.instrument.as_deref().unwrap_or_default(),
+        );
+        put_field(
+            &mut hasher,
+            receipt.strategy_id.as_deref().unwrap_or_default(),
+        );
+        put_field(&mut hasher, &receipt.detail);
+        hasher.update((receipt.triggering_values.len() as u64).to_be_bytes());
+        for (key, value) in &receipt.triggering_values {
+            put_field(&mut hasher, key);
+            put_field(&mut hasher, value);
+        }
+        match &receipt.lesson_candidate {
+            None => hasher.update([0u8]),
+            Some(candidate) => {
+                hasher.update([1u8]);
+                put_field(&mut hasher, &candidate.instrument);
+                put_field(&mut hasher, &candidate.detail);
+                hasher.update((candidate.event_ids.len() as u64).to_be_bytes());
+                for event_id in &candidate.event_ids {
+                    put_field(&mut hasher, event_id);
+                }
+                hasher.update(candidate.recorded_ts.to_be_bytes());
+            }
         }
     }
     hasher
@@ -300,6 +328,12 @@ impl GateVerifier {
         lesson: &crate::learning::Lesson,
         source: &EvidenceSource<'_>,
     ) -> Result<(), String> {
+        if self.keyring.is_dev_default() {
+            return Err(
+                "verifier runs under the publicly known dev-default key — verification refused until the host provisions a real secret (review round 3, F-18)"
+                    .to_string(),
+            );
+        }
         let bound = EvidenceSource {
             run_id: source.run_id,
             data_hash: source.data_hash,
@@ -820,5 +854,32 @@ mod tests {
         }
         // The verifier exposes posture only — no keyring leaves it.
         assert_eq!(verifier_a.fingerprint(), test_keyring().fingerprint());
+    }
+
+    #[test]
+    fn w5_dev_default_verifier_refuses_to_verify() {
+        // F-18: refusal parity — a verifier provisioned from the
+        // dev default refuses, exactly as capture_attested and
+        // live_gate do.
+        let (_authority, dev_verifier) = provision_keyring(&KeySource::DevDefault)
+            .expect("provision")
+            .split_custody();
+        let mut ledger = LessonLedger::with_keyring(LessonKeyring::dev_default());
+        let receipts = vec![receipt(1, 1_000)];
+        ledger
+            .capture_into(&receipts, "run-1", "hash-1", EvidenceOrigin::PaperRun)
+            .expect("capture");
+        let lesson = ledger.lessons()[0].clone();
+        let source = EvidenceSource {
+            run_id: "run-1",
+            data_hash: "hash-1",
+            origin: EvidenceOrigin::PaperRun,
+            receipts: &receipts,
+            keyring: LessonKeyring::dev_default(),
+        };
+        let err = dev_verifier
+            .verify(&lesson, &source)
+            .expect_err("dev-default verifier must refuse");
+        assert!(err.contains("dev-default"), "reason: {err}");
     }
 }

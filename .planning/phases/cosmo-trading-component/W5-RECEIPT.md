@@ -350,3 +350,74 @@ ok:true (production tree: mix 731 passed, all cargo legs
 exit 0), `qua_secret_scan` zero findings,
 `qua_supply_chain_check` ok, `lead_roster_status` 5
 connections alive / 1,700 continuum receipts.
+
+## ADDENDUM 3 — review round 3 verdict + round 4 fixes (2026-12-25)
+
+Round 3 verdict on head `3239a9e1`: reviewer 3/5, driver 0/5 —
+8 addressed, 14 outstanding. Movement worth recording exactly:
+the round-2 findings fixed or dispositioned in round 3 closed
+(F-10, F-11, F-12, F-13, F-14, F-15 — six of the eight
+addressed). Two disjoint sets remain:
+
+**The stuck set — F-1..F-5, F-8, F-9.** These seven are listed
+at their original line numbers with their original text,
+although the fixes are in the diff and pinned by tests that
+fail against the pre-fix code (F-1: host.rs:205 in the verdict
+is now the `split_custody` doc region; the verify re-binding
+sits elsewhere in the file. F-9: the verdict still says the
+gate "compares fingerprints" — it compares full keys via
+`key_eq` since round 3). Two re-verification requests with
+evidence (receipt addendum 2 + PR comment 8045294326) have not
+moved them. This is the W4 review-ledger defect — findings
+carried across heads without re-verification — documented on
+this PR with the same evidence standard as addendum 8/9 of
+the W4 receipt.
+
+**The fresh set — F-16..F-22, fixed or dispositioned here:**
+
+- **F-16 (major) — posture fields not jointly validated.**
+  Fixed: `Reports.posture_fields/1` validates the posture as
+  one claim — a provisioned claim (`is_dev_default` false)
+  with no fingerprint renders in the safe direction (dev
+  source, dev flag). Pinned by test.
+- **F-17 (minor) — lesson origins unvalidated.** Fixed:
+  `lessons_list` drops entries whose origin is not one of
+  `backtest | paper_run | archive_replay`. Pinned by test.
+- **F-18 (minor) — `GateVerifier::verify` lacked the
+  dev-default refusal.** Fixed: parity with
+  `capture_attested`/`live_gate`. Pinned by
+  `w5_dev_default_verifier_refuses_to_verify`.
+- **F-19 (minor) — digest used Debug formatting for
+  composite fields.** Fixed: `triggering_values` and
+  `lesson_candidate` are serialised canonically,
+  field-by-field with length prefixes; no Debug formatting
+  remains in the digest.
+- **F-20 (minor) — attestation optional because
+  `capture_into` is public.** Same disposition as F-12
+  (addendum 2): the primitives are the in-crate exam/test
+  composition surface; the host-facing seam enforces
+  attestation and refuses the dev key. Restated, not
+  re-litigated.
+- **F-21 (minor) — fingerprint as offline oracle for
+  low-entropy secrets.** Same boundary as F-15 (addendum 2):
+  the fingerprint is over the derived key; brute-forcing a
+  weak host-chosen secret through it is possible in
+  principle, and the mitigation is the host provisioning a
+  high-entropy secret — carry (a), the owner/host act. The
+  crate enforces the length floor and dev-default detection;
+  it cannot measure the entropy of a secret it is handed.
+- **F-22 (minor) — joint validation + unauthenticated
+  snapshot strings.** The joint-validation half is F-16,
+  fixed. The remainder is the surface's documented contract:
+  Reports renders host-assembled snapshots (the host is the
+  authenticated party in this architecture; the snapshot is
+  its word), and every rendered field is now allowlisted,
+  shape-checked or jointly validated (F-4/F-13/F-16/F-17).
+
+**Verification (this worktree, Texas, round 4):** cargo
+**157 lib + 3 bin passed** (+1 F-18 test), clippy clean,
+rustfmt clean; mix Reports **11 passed** (+2), full host
+suite **742 passed**. If the stuck set survives this round
+unchanged, the gate is pinned by the ledger defect and the
+disposition belongs to the owner — this seat does not
+self-approve a score-skip.

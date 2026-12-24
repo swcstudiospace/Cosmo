@@ -89,6 +89,57 @@ defmodule CosmoHost.Trading.ReportsTest do
     assert envelope["result"]["live_gate_policy"] == "undecided"
   end
 
+  test "a provisioned claim without a fingerprint renders as dev posture" do
+    envelope =
+      Reports.component_status(%{
+        status: %{key_source: "secret_file", key_is_dev_default: false, key_fingerprint: ""}
+      })
+
+    assert_envelope(envelope, "trading_component_status")
+    assert envelope["result"]["key_posture"]["source"] == "dev_default"
+    assert envelope["result"]["key_posture"]["is_dev_default"] == true
+
+    # With its fingerprint present, the provisioned claim stands.
+    envelope =
+      Reports.component_status(%{
+        status: %{
+          key_source: "secret_file",
+          key_is_dev_default: false,
+          key_fingerprint: "0123456789abcdef"
+        }
+      })
+
+    assert envelope["result"]["key_posture"]["source"] == "secret_file"
+    assert envelope["result"]["key_posture"]["is_dev_default"] == false
+  end
+
+  test "lessons_list drops entries with a non-evidence origin" do
+    snapshot = %{
+      lessons: [
+        %{
+          lesson_id: "l1",
+          instrument: "PLUME",
+          regime: "source_disagreement",
+          origin: "paper_run",
+          confidence_bps: 7500,
+          run_id: "run-1"
+        },
+        %{
+          lesson_id: "l2",
+          instrument: "PLUME",
+          regime: "source_disagreement",
+          origin: "live",
+          confidence_bps: 7500,
+          run_id: "run-2"
+        }
+      ]
+    }
+
+    envelope = Reports.lessons_list(snapshot)
+    assert_envelope(envelope, "trading_lessons_list")
+    assert [%{"lesson_id" => "l1"}] = envelope["result"]["lessons"]
+  end
+
   test "risk_report drops malformed receipt-kind keys instead of raising" do
     snapshot = %{risk: %{receipts_by_kind: %{{:tuple, 1} => 9, "source_disagreement" => 4}}}
 
