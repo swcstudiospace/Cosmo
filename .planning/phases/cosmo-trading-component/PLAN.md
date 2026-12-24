@@ -1,7 +1,7 @@
 # Cosmo Trading Component — Phase Plan
 
 **Programme:** Cosmo Trading Component
-**Status:** W0 + W1 landed; W2 in progress (2026-12-24)
+**Status:** W0 + W1 + W2 landed; W3 built on its branch, awaiting gate (2026-12-25)
 **Spec:** `COSMO-TRADING-COMPONENT-BUILD-PLAN.md` (programme build plan, 2026-12-24) — §§1, 2, 6, 9, 12 are normative for this record.
 **Normative safety spec:** `docs/trading/CHARTER-AND-SAFETY-SPEC.md`
 **Machine-readable limits:** `cosmo_host/priv/trading/risk_limits.json`, `cosmo_host/priv/trading/egress_allowlist.json`
@@ -58,9 +58,12 @@ It is deliberately two things at once:
 
 - **W0 — Charter & safety spec: DONE** (2026-12-24). PR #245 merged at `ba29f223` with a genuine 5/5. Charter & safety spec, fixed §6 risk limits, egress allowlist, no-keys attestation, machine-readable config (`risk_limits.json`, `egress_allowlist.json`).
 - **W1 — Data foundation: DONE** (2026-12-24). PR #246 merged at `763974b5` under the owner's score-skip ruling on fully green CI (ruling comment 8033445173, 2026-12-24 23:49 AEDT). **No 5/5 is claimed for W1.** Receipt: `W1-RECEIPT.md`; gate record: the programme's `w1-gate-escalation.md`.
-- **W2 — Backtest & paper broker: IN PROGRESS** (2026-12-24, continuation coordinator). Rust `backtest` / `broker` / `ledger` / `money` modules in `trading_core`; receipt lands as `W2-RECEIPT.md` with the wave's PR.
-- W3–W7, WZ: not started.
+- **W2 — Backtest & paper broker: DONE** (2026-12-25). PR #247 merged at `aaa31572` under the owner's score-skip ruling on fully green CI (ruling comment 8036340395, 2026-12-25 01:32 AEDT). **No 5/5 is claimed for W2.** Receipt: `W2-RECEIPT.md` (incl. gate disposition); gate record: the programme's `w2-gate-escalation.md`.
+- **W3 — Risk governor: BUILT, awaiting gate** (2026-12-25). Governor module with all §6 limits, kill switches and halt receipts; F-1 fully disposed — ExecutionPermit issuance moved to the governor and the backtest engine runs as a governed session (no governor bypass remains). Receipt: W3-RECEIPT.md (incl. the leverage-pass host outage note).
+- W4–W7, WZ: not started.
 
 ## Registered remainders
 
+- **W3-CARRY-F1** — PR #247 finding **F-1** (paper broker is a public unrestricted execution API with no risk governor) carries whole to **W3 — Risk governor** under the owner's 2026-12-25 score-skip ruling for PR #247: W3 delivers the risk governor and ExecutionPermit issuance. The W2 interim mitigation (crate-internal ExecutionPermit, backtest-only minting) stays in force until W3 lands.
+- **W7-HARDENING-F2-F5** — PR #247 findings **F-2 residual** (fixed-point truncation semantics of the Decimal type; charge paths already round conservatively) and **F-5** (backtest_demo working-set bounds family, successor to the addressed F-3/F-4) are registered as a hardening remainder owned by **W7 — Hardening & evaluation**, alongside W7-HARDENING-F26-F36. Registered under the owner's 2026-12-25 01:32 AEDT score-skip ruling for PR #247. Evidence: the programme's `w2-gate-escalation.md`.
 - **W7-HARDENING-F26-F36** — PR #246 review findings **F-26..F-36** are registered as a hardening remainder owned by **W7 — Hardening & evaluation**, as a mirror-parity hardening pass on the Elixir `CosmoHost.Trading.Manifest` mirror and the sample builder surface they concern. Registered under the owner's 2026-12-24 23:49 AEDT score-skip ruling for PR #246. Evidence: the programme's `w1-gate-escalation.md` (round-by-round ledger, rebuttal comment 8032973003 for the stale carries F-1/F-2/F-3/F-7/F-8).

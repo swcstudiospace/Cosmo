@@ -1,4 +1,4 @@
-//! Trading core: the Cosmo Trading Component's Rust heart (W1–W2).
+//! Trading core: the Cosmo Trading Component's Rust heart (W1–W3).
 //!
 //! This crate is the **normative source** of the normalised market-event
 //! schema. The Elixir mirror (`CosmoHost.Trading.MarketEvent`) copies its
@@ -20,7 +20,10 @@
 //!   every run.
 //! - [`broker`]: the paper broker (W2) — order intent → simulated fill
 //!   under fee/slippage models; positions and cash; arithmetic reality
-//!   only (risk governance is W3's governor, not this module).
+//!   only (risk governance is the governor's, not this module's).
+//! - [`governor`]: the risk governor (W3) — the §6 standing limits as
+//!   a pre-trade + on-tick layer over the broker, and the only minter
+//!   of the broker's execution permits (F-1 full disposition).
 //! - [`ledger`]: the double-entry-style paper PnL ledger (W2) that every
 //!   fill posts a balanced transaction to.
 //! - `iceberg_archive`: the Iceberg archive-tier read path (feature
@@ -42,6 +45,7 @@ pub mod archive;
 pub mod backtest;
 pub mod broker;
 pub mod event;
+pub mod governor;
 #[cfg(feature = "iceberg-replay")]
 pub mod iceberg_archive;
 pub mod ledger;

@@ -75,3 +75,17 @@ All in the Rust crate `cosmo_host/native/trading_core/`:
     once (one ordered copy serves the input hash and the ticks).
 - After the fixes: cargo 78 lib + 3 bin (see F-11 recount above); sample-archive run
   unchanged — input 4b9ec16c...8146, run hash 779341a7..., reproducible.
+
+## Gate disposition — owner-ruled score-skip merge (2026-12-25)
+
+PR #247 merged at **aaa315729f9965fb19b6b89e93ee922dca79dd4f** (2026-12-24T14:33:03Z)
+under the owner's score-skip ruling (Ove, main chat, 2026-12-25 01:32 AEDT via HITL
+card; ruling comment 8036340395 on the PR). At the merged head c84a7020: Bazel SUCCESS,
+host SUCCESS; reviewer self-assessed 5/5; driver 3.5/5 from three ai-security shadow
+minors (0 blocker, 0 major). **No 5/5 is claimed for W2** — same shape as the W1 ruling
+for PR #246. Carries under the ruling:
+- **F-1 → W3** (full disposition): risk governor + ExecutionPermit issuance. W3 owns the
+  governor by the sequencing law and gates W4.
+- **F-2 residual → W7** hardening register (alongside W7-HARDENING-F26-F36).
+- **F-5 → W7** hardening register (demo working-set bounds family F-3/F-4/F-5).
+Evidence: the programme's w2-gate-escalation.md and w2-gate-progress.md.

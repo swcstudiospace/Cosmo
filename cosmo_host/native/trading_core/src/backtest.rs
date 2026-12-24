@@ -13,8 +13,13 @@
 //!   that is W2's acceptance test, and it is in the test suite below.
 //!
 //! Costs are the broker's: fee and slippage models from `BrokerConfig`.
-//! Risk governance is not applied here — W3's governor will sit between
-//! intent and broker; W2 proves the engine and the broker first.
+//! Risk governance is the governor's (W3): the engine runs as a
+//! governed session — every tick is fed through the governor's
+//! staleness and source-disagreement checks (over the latest tick
+//! per feed; a data halt clears, receipted, when a later tick
+//! evaluates clean), and every execution goes through
+//! `crate::governor::Governor`, which applies the §6 limits and
+//! issues the broker's execution permits.
 
 use crate::archive::sha256_hex;
 use crate::broker::{
@@ -22,24 +27,9 @@ use crate::broker::{
 };
 use crate::event::{EventKind, MarketEvent};
 use crate::money::Decimal;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-
-/// Unforgeable capability minted only in this module (F-7): its
-/// constructor is private, so only `crate::backtest` can create one
-/// and thus mint an `ExecutionPermit`.
-pub(crate) struct BacktestToken(());
-impl BacktestToken {
-    // Private: only this module (crate::backtest) can call it.
-    fn mint() -> Self {
-        Self(())
-    }
-    #[cfg(test)]
-    pub(crate) fn mint_for_tests() -> Self {
-        Self(())
-    }
-}
 
 /// Documented cap on moving-average windows (F-5). A window larger
 /// than the replay has no trades to compute; rejecting oversized
@@ -48,7 +38,18 @@ impl BacktestToken {
 pub const MAX_MOVING_AVERAGE_WINDOW: usize = 1_000_000;
 
 /// A moving-average crossover strategy specification.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+///
+/// `Deserialize` is hand-written (below) so a legacy spec persisted
+/// before `slippage_tolerance_bps` existed migrates its absent
+/// tolerance to the modelled `slippage_bps`, flagged via
+/// `legacy_slippage_tolerance_defaulted` (F-5) — stored specs keep
+/// running instead of failing validation outright. An explicitly
+/// present tolerance (including `0`) is honoured as written and
+/// still fails closed in `validate`. NOTE (F-9): `Serialize` always emits the tolerance and
+/// the canonical run hash also includes `halt_receipts`, so
+/// `run_hash` differs from pre-governor specs — fills may match,
+/// the hash does not, and no receipt may claim it unchanged.
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct BacktestSpec {
     pub strategy_id: String,
     pub instrument: String,
@@ -58,9 +59,102 @@ pub struct BacktestSpec {
     pub order_quantity: Decimal,
     pub initial_cash: Decimal,
     pub fee_bps: u32,
+    /// Broker-modelled slippage (also the governor's modelled slippage).
     pub slippage_bps: u32,
+    /// The strategy's stated slippage tolerance for the governor's
+    /// liquidity floor — independent of `slippage_bps` (F-8), so the
+    /// floor can reject when modelled slippage exceeds it. When
+    /// absent from persisted JSON it migrates to `slippage_bps`
+    /// (see the hand-written `Deserialize` impl), flagged via
+    /// `legacy_slippage_tolerance_defaulted`, so a legacy spec with
+    /// `slippage_bps > 0` and no stated tolerance validates and runs
+    /// as before. An explicitly stated tolerance (including `0`) is
+    /// honoured as written and fails closed in `validate` when below
+    /// `slippage_bps`.
+    pub slippage_tolerance_bps: u32,
+    /// True only when this spec was deserialized from a legacy
+    /// (pre-tolerance) persisted spec and the tolerance was migrated
+    /// to `slippage_bps` at the boundary (F-5). Not serialized: a
+    /// migrated spec re-serializes with its explicit tolerance and
+    /// hashes identically to the equivalent explicit spec.
+    #[serde(skip)]
+    pub legacy_slippage_tolerance_defaulted: bool,
     /// Ticks between signal and execution. Must be ≥ 1 (no lookahead).
     pub latency_events: usize,
+}
+
+/// Construction contract for pre-tolerance callers: struct literals
+/// written before `slippage_tolerance_bps` existed keep compiling via
+/// `..Default::default()`. The default tolerance is `0`, matching
+/// the default modelled slippage of `0`: fail-closed (F-1), so a
+/// `..Default` literal that raises `slippage_bps` without stating a
+/// tolerance is rejected by the liquidity floor, never silently
+/// admitted. Callers who want fills state an explicit tolerance.
+impl Default for BacktestSpec {
+    fn default() -> Self {
+        BacktestSpec {
+            strategy_id: String::new(),
+            instrument: String::new(),
+            short_window: 2,
+            long_window: 3,
+            order_quantity: Decimal::ZERO,
+            initial_cash: Decimal::ZERO,
+            fee_bps: 0,
+            slippage_bps: 0,
+            slippage_tolerance_bps: 0,
+            legacy_slippage_tolerance_defaulted: false,
+            latency_events: 1,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for BacktestSpec {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Helper {
+            strategy_id: String,
+            instrument: String,
+            short_window: usize,
+            long_window: usize,
+            order_quantity: Decimal,
+            initial_cash: Decimal,
+            fee_bps: u32,
+            slippage_bps: u32,
+            // `Option` distinguishes "absent" (legacy W2 specs) from
+            // an explicitly stated tolerance, including `0`.
+            #[serde(default)]
+            slippage_tolerance_bps: Option<u32>,
+            latency_events: usize,
+        }
+        let helper = Helper::deserialize(deserializer)?;
+        Ok(BacktestSpec {
+            strategy_id: helper.strategy_id,
+            instrument: helper.instrument,
+            short_window: helper.short_window,
+            long_window: helper.long_window,
+            order_quantity: helper.order_quantity,
+            initial_cash: helper.initial_cash,
+            fee_bps: helper.fee_bps,
+            slippage_bps: helper.slippage_bps,
+            // Absent (legacy) tolerance migrates to `slippage_bps`
+            // (F-5): pre-W3 persisted specs carried no tolerance and
+            // ran under the modelled slippage as the de-facto floor,
+            // so defaulting to 0 would break every stored spec with
+            // slippage > 0 at validation. The migration is explicit:
+            // `legacy_slippage_tolerance_defaulted` records it, and
+            // an explicitly stated tolerance (including 0) is honoured
+            // exactly as written and still fails closed in `validate`.
+            slippage_tolerance_bps: helper
+                .slippage_tolerance_bps
+                .unwrap_or(helper.slippage_bps),
+            legacy_slippage_tolerance_defaulted: helper.slippage_tolerance_bps.is_none(),
+            latency_events: helper.latency_events,
+        })
+    }
 }
 
 impl BacktestSpec {
@@ -95,6 +189,25 @@ impl BacktestSpec {
                 "latency_events must be at least 1: execution is next-tick at the earliest"
                     .to_string(),
             );
+        }
+        if self.slippage_tolerance_bps > 10_000 {
+            return Err("slippage_tolerance_bps cannot exceed 10000".to_string());
+        }
+        // Fail at validation, not as a vacuous run of per-order
+        // governor_slippage_floor rejections (F-6): a tolerance below
+        // the modelled slippage can never fill. Legacy persisted
+        // specs are exempt by migration, not by this check: their
+        // absent tolerance was defaulted to `slippage_bps` (flagged
+        // via `legacy_slippage_tolerance_defaulted`, F-5) at
+        // deserialization, so they validate and run as before.
+        // Programmatic specs (including `..Default::default()`
+        // literals that raise slippage_bps) must state an explicit
+        // tolerance >= slippage_bps.
+        if self.slippage_tolerance_bps < self.slippage_bps {
+            return Err(format!(
+                "slippage_tolerance_bps {} is below slippage_bps {}: the liquidity floor would reject every order; state a tolerance at least the modelled slippage",
+                self.slippage_tolerance_bps, self.slippage_bps
+            ));
         }
         BrokerConfig {
             fee_bps: self.fee_bps,
@@ -145,6 +258,9 @@ pub struct BacktestResult {
     pub fills: Vec<Fill>,
     pub final_report: PortfolioReport,
     pub equity_curve: Vec<EquityPoint>,
+    /// Every governor halt receipt fired during the session (F-4):
+    /// halt-as-report propagates to backtest callers and the run hash.
+    pub halt_receipts: Vec<crate::governor::HaltReceipt>,
     /// SHA-256 over the canonical serialisation of spec + input hash +
     /// outcomes + fills + final report + equity curve.
     pub run_hash: String,
@@ -183,7 +299,9 @@ pub fn run_backtest(events: &[MarketEvent], spec: &BacktestSpec) -> Result<Backt
     };
 
     // Extract this instrument's price ticks in canonical event order.
-    let mut ticks: Vec<&MarketEvent> = Vec::new();
+    // Prices are parsed once here (F-8) and carried with the tick:
+    // the replay loop never re-parses and never `expect`s a price.
+    let mut ticks: Vec<(&MarketEvent, Decimal)> = Vec::new();
     for &i in &indices {
         let event = &events[i];
         if event.kind != EventKind::PriceTick || event.instrument != spec.instrument {
@@ -206,10 +324,16 @@ pub fn run_backtest(events: &[MarketEvent], spec: &BacktestSpec) -> Result<Backt
                 event.event_id
             ));
         }
-        ticks.push(event);
+        ticks.push((event, parsed));
     }
 
-    let permit = crate::broker::ExecutionPermit::from_backtest_token(BacktestToken::mint());
+    // Governed session (W3, F-1): the governor is created from the
+    // §6 config, sees every tick's marked equity, every tick's
+    // staleness/disagreement evaluation (step 0b below), and is the
+    // only path to the broker. The strategy's stated slippage
+    // tolerance for the liquidity floor is the spec's own slippage
+    // model.
+    let mut governor = crate::governor::Governor::from_embedded_config(spec.slippage_bps)?;
     let mut broker = PaperBroker::new(
         BrokerConfig {
             fee_bps: spec.fee_bps,
@@ -218,6 +342,16 @@ pub fn run_backtest(events: &[MarketEvent], spec: &BacktestSpec) -> Result<Backt
         spec.initial_cash,
     )?;
 
+    let mut last_marked_equity: Option<Decimal> = None;
+    // Step-0b data-quality state (F-1): the latest tick per source
+    // for this instrument, and which data halts are currently
+    // active. A marking-overflow halt is tracked separately: data
+    // recovery must never clear it (it latches for the session, as
+    // before).
+    let mut latest_by_source: BTreeMap<String, &MarketEvent> = BTreeMap::new();
+    let mut data_halt_active = false;
+    let mut stale_active = false;
+    let mut marking_overflow_active = false;
     let mut prices: Vec<Decimal> = Vec::new();
     let mut latest_prices: BTreeMap<String, Decimal> = BTreeMap::new();
     let mut outcomes: Vec<Option<OrderOutcome>> = Vec::new();
@@ -227,12 +361,90 @@ pub fn run_backtest(events: &[MarketEvent], spec: &BacktestSpec) -> Result<Backt
     let mut previous_diff: Option<Decimal> = None;
     let mut order_seq = 0u64;
 
-    for (index, tick) in ticks.iter().enumerate() {
+    for (index, (tick, tick_price)) in ticks.iter().enumerate() {
+        let tick_price = *tick_price;
+        // 0. On-tick risk evaluation on EVERY tick (F-5), marked at
+        // this tick's price, before any execution priced from it —
+        // so day rollover / daily-loss / drawdown halts fire on the
+        // tick they first trip, not only on execution ticks.
+        // Marked equity without a per-tick full report (F-8): cash +
+        // held quantity × this tick's price (single-instrument book).
+        // F-6: a marking overflow (price spike on a held position)
+        // halts + receipts the instrument instead of aborting the
+        // whole run — pending orders due this tick are then rejected
+        // through the governor gate, and prior fills/equity survive.
+        let marked_equity = broker
+            .position_quantity(&spec.instrument)
+            .checked_mul(tick_price)
+            .and_then(|v| broker.cash().checked_add(v));
+        match marked_equity {
+            Ok(equity) => {
+                latest_prices.insert(spec.instrument.clone(), tick_price);
+                last_marked_equity = Some(equity);
+                governor.on_tick(tick.event_ts, equity);
+            }
+            Err(e) => {
+                if governor
+                    .record_marking_overflow(&spec.instrument, tick.event_ts, e)
+                    .is_some()
+                {
+                    marking_overflow_active = true;
+                }
+            }
+        }
+
+        // 0b. Data-quality halts on EVERY tick (F-1): staleness over
+        // the latest tick per feed *before* this tick updates it (a
+        // feed silent past its bound at this tick's timestamp —
+        // a gap tick included — is stale), disagreement over the
+        // latest tick per feed including this one. Both receipt
+        // through the governor and block executions priced from
+        // this tick. A data halt from an earlier tick clears here,
+        // receipted by the governor, once a tick leaves both
+        // evaluations clean; a halt firing on *this* tick clears no
+        // earlier than the next clean tick, and data recovery never
+        // clears a marking-overflow halt.
+        {
+            let was_data_halted = data_halt_active;
+            let mut stale_fired = false;
+            if !stale_active && !latest_by_source.is_empty() {
+                let before: Vec<MarketEvent> =
+                    latest_by_source.values().map(|e| (*e).clone()).collect();
+                stale_fired = !governor.check_stale(&before, tick.event_ts).is_empty();
+            }
+            latest_by_source.insert(tick.source.clone(), *tick);
+            let after: Vec<MarketEvent> =
+                latest_by_source.values().map(|e| (*e).clone()).collect();
+            let disagreement_fired = !governor.check_disagreement(&after).is_empty();
+            let limits = governor.limits();
+            let stale_now =
+                !crate::quality::check_staleness(&after, tick.event_ts).is_empty();
+            let disagree_now = !crate::quality::check_price_disagreement(
+                &after,
+                limits.disagreement_tolerance_bps(),
+                limits.disagreement_window_secs(),
+            )
+            .is_empty();
+            stale_active = stale_fired || stale_now;
+            let clean = !stale_fired && !stale_now && !disagree_now;
+            if was_data_halted && clean && !marking_overflow_active {
+                governor.clear_instrument_halt(&spec.instrument, tick.event_ts);
+                data_halt_active = false;
+            } else if stale_fired || disagreement_fired || stale_now || disagree_now {
+                data_halt_active = true;
+            }
+        }
+
         // 1. Execute everything scheduled for this tick, priced from it.
         let mut still_pending = Vec::new();
         for item in pending.drain(..) {
             if item.execute_at == index {
-                match broker.execute(&permit, &item.intent, tick) {
+                match governor.execute(
+                    &mut broker,
+                    &item.intent,
+                    tick,
+                    spec.slippage_tolerance_bps,
+                ) {
                     Ok(fill) => {
                         fills.push(fill.clone());
                         outcomes[item.outcome_index] = Some(OrderOutcome {
@@ -260,9 +472,7 @@ pub fn run_backtest(events: &[MarketEvent], spec: &BacktestSpec) -> Result<Backt
         pending = still_pending;
 
         // 2. Observe the price and evaluate the crossover signal.
-        let price = Decimal::parse(&tick.price.as_ref().expect("validated above").price)?;
-        prices.push(price);
-        latest_prices.insert(spec.instrument.clone(), price);
+        prices.push(tick_price);
 
         if prices.len() >= spec.long_window {
             let short = average(&prices[prices.len() - spec.short_window..]).map_err(|e| {
@@ -308,13 +518,34 @@ pub fn run_backtest(events: &[MarketEvent], spec: &BacktestSpec) -> Result<Backt
             previous_diff = Some(diff);
         }
 
-        // 3. Mark to market at this tick.
-        let report = broker.report(&latest_prices)?;
+        // 3. Mark to market at this tick. Overflow here takes the
+        // same F-6 halt path (already receipted at step 0 when the
+        // position is unchanged) and carries the last good mark, so
+        // the curve and the session survive the spike tick.
+        let marked_equity = broker
+            .position_quantity(&spec.instrument)
+            .checked_mul(tick_price)
+            .and_then(|v| broker.cash().checked_add(v));
+        let equity = match marked_equity {
+            Ok(equity) => {
+                last_marked_equity = Some(equity);
+                equity
+            }
+            Err(e) => {
+                if governor
+                    .record_marking_overflow(&spec.instrument, tick.event_ts, e)
+                    .is_some()
+                {
+                    marking_overflow_active = true;
+                }
+                last_marked_equity.unwrap_or_else(|| broker.cash())
+            }
+        };
         equity_curve.push(EquityPoint {
             event_id: tick.event_id.clone(),
             event_ts: tick.event_ts,
-            cash: report.cash,
-            equity: report.equity,
+            cash: broker.cash(),
+            equity,
         });
     }
 
@@ -337,6 +568,7 @@ pub fn run_backtest(events: &[MarketEvent], spec: &BacktestSpec) -> Result<Backt
 
     let final_report = broker.report(&latest_prices)?;
 
+    let halt_receipts = governor.receipts().to_vec();
     let canonical = serde_json::json!({
         "spec": spec,
         "input_archive_sha256": input_archive_sha256,
@@ -345,6 +577,7 @@ pub fn run_backtest(events: &[MarketEvent], spec: &BacktestSpec) -> Result<Backt
         "fills": fills,
         "final_report": final_report,
         "equity_curve": equity_curve,
+        "halt_receipts": halt_receipts,
     });
     let run_hash =
         sha256_hex(&serde_json::to_string(&canonical).expect("result serialisation is infallible"));
@@ -358,6 +591,7 @@ pub fn run_backtest(events: &[MarketEvent], spec: &BacktestSpec) -> Result<Backt
         fills,
         final_report,
         equity_curve,
+        halt_receipts,
         run_hash,
     })
 }
@@ -394,6 +628,8 @@ mod tests {
             initial_cash: Decimal::parse("100000").unwrap(),
             fee_bps: 10,
             slippage_bps: 0,
+            slippage_tolerance_bps: 0,
+            legacy_slippage_tolerance_defaulted: false,
             latency_events: 1,
         }
     }
@@ -546,5 +782,148 @@ mod tests {
             .iter()
             .all(|o| o.status == OrderStatus::Expired));
         assert!(result.fills.is_empty());
+    }
+
+    #[test]
+    fn f5_legacy_spec_without_tolerance_migrates_and_runs() {
+        let legacy = r#"{"strategy_id":"sma-demo","instrument":"PLUME","short_window":2,"long_window":3,"order_quantity":"100","initial_cash":"100000","fee_bps":0,"slippage_bps":50,"latency_events":1}"#;
+        let spec: BacktestSpec = serde_json::from_str(legacy).unwrap();
+        assert_eq!(spec.slippage_tolerance_bps, 50);
+        assert!(spec.legacy_slippage_tolerance_defaulted);
+        spec.validate().unwrap();
+        let result = run_backtest(&worked_example_events(), &spec).unwrap();
+        assert_eq!(result.fills.len(), 2, "outcomes: {:?}", result.outcomes);
+        let explicit: BacktestSpec = serde_json::from_str(
+            &legacy.replace("\"latency_events\"", "\"slippage_tolerance_bps\":50,\"latency_events\""),
+        )
+        .unwrap();
+        assert!(!explicit.legacy_slippage_tolerance_defaulted);
+    }
+
+    #[test]
+    fn f6_marking_overflow_on_spike_tick_halts_instead_of_aborting() {
+        let mut events = worked_example_events();
+        events.last_mut().unwrap().price.as_mut().unwrap().price =
+            "10000000000000000000".to_string();
+        let result = run_backtest(&events, &spec()).unwrap();
+        assert_eq!(result.fills.len(), 1, "outcomes: {:?}", result.outcomes);
+        assert_eq!(result.outcomes[1].status, OrderStatus::Rejected);
+        assert_eq!(
+            result.outcomes[1].rejection.as_ref().unwrap().code,
+            "governor_instrument_halt"
+        );
+        assert!(result
+            .halt_receipts
+            .iter()
+            .any(|r| r.kind == crate::governor::HaltKind::MarkingOverflow));
+    }
+
+    #[test]
+    fn f8_slippage_floor_can_reject_in_backtest() {
+        // F-6: tolerance below modelled slippage (including the
+        // legacy absent-tolerance default of 0) is a validation
+        // error, not a vacuous run of per-order floor rejections.
+        let mut s = spec();
+        s.slippage_bps = 50;
+        s.slippage_tolerance_bps = 10;
+        let err = s.validate().unwrap_err();
+        assert!(err.contains("slippage_tolerance_bps"), "got: {err}");
+        assert!(run_backtest(&worked_example_events(), &s).is_err());
+        let mut s = spec();
+        s.slippage_bps = 50;
+        s.slippage_tolerance_bps = 0;
+        assert!(s.validate().is_err());
+    }
+
+    fn tick_src(source: &str, price: &str, ts: i64) -> MarketEvent {
+        MarketEvent::price_tick(
+            source,
+            "ethereum",
+            "PLUME",
+            ts,
+            10_000,
+            PriceData {
+                price: price.to_string(),
+                quote: "USD".to_string(),
+                expo: None,
+                volume_24h: None,
+            },
+            ts,
+        )
+    }
+
+    #[test]
+    fn f1_disagreement_halts_backtest_execution_and_resolving_tick_clears() {
+        // Buy fills @14, then a CMC tick at 30 disagrees with the
+        // latest DIA tick (2): the sell priced from the disagreeing
+        // tick is rejected governor_instrument_halt, receipted with
+        // a lesson candidate. A CMC tick back at 2.1 (5% spread, not
+        // beyond tolerance) evaluates clean, clears the halt, and
+        // the pending buy priced from that tick fills.
+        let events = vec![
+            tick_src("dia", "10", 1000),
+            tick_src("dia", "9", 1010),
+            tick_src("dia", "8", 1020),
+            tick_src("dia", "12", 1030),
+            tick_src("dia", "14", 1040),
+            tick_src("dia", "2", 1050),
+            tick_src("coinmarketcap", "30", 1060),
+            tick_src("coinmarketcap", "2.1", 1070),
+        ];
+        let result = run_backtest(&events, &spec()).unwrap();
+        assert!(result
+            .halt_receipts
+            .iter()
+            .any(|r| r.kind == crate::governor::HaltKind::SourceDisagreement
+                && r.lesson_candidate.is_some()));
+        assert!(result.halt_receipts.iter().any(|r| {
+            r.kind == crate::governor::HaltKind::InstrumentHaltCleared
+        }));
+        assert!(result.outcomes.iter().any(|o| {
+            o.status == OrderStatus::Rejected
+                && o.rejection.as_ref().unwrap().code == "governor_instrument_halt"
+        }));
+        assert_eq!(result.fills.len(), 2, "outcomes: {:?}", result.outcomes);
+        assert_eq!(result.fills[1].execution_ts, 1070);
+    }
+
+    #[test]
+    fn f1_stale_gap_halts_backtest_execution_then_fresh_ticks_clear() {
+        // DIA bound is 900s: the tick at 3000 arrives 1950s after
+        // the previous DIA tick, so the sell priced from it is
+        // rejected governor_instrument_halt with a StaleData
+        // receipt. Timely ticks after it clear the halt and a later
+        // sell fills.
+        let events = vec![
+            tick("10", 1000),
+            tick("9", 1010),
+            tick("8", 1020),
+            tick("12", 1030),
+            tick("14", 1040),
+            tick("2", 1050),
+            tick("3", 3000),
+            tick("1", 3010),
+            tick("0.5", 3020),
+            tick("0.4", 3030),
+        ];
+        let result = run_backtest(&events, &spec()).unwrap();
+        assert_eq!(
+            result
+                .halt_receipts
+                .iter()
+                .filter(|r| r.kind == crate::governor::HaltKind::StaleData)
+                .count(),
+            1
+        );
+        assert!(result.halt_receipts.iter().any(|r| {
+            r.kind == crate::governor::HaltKind::InstrumentHaltCleared
+        }));
+        assert!(result.outcomes.iter().any(|o| {
+            o.status == OrderStatus::Rejected
+                && o.rejection.as_ref().unwrap().code == "governor_instrument_halt"
+        }));
+        assert_eq!(result.fills.len(), 2, "outcomes: {:?}", result.outcomes);
+        assert_eq!(result.fills[1].side, Side::Sell);
+        assert_eq!(result.fills[1].execution_ts, 3030);
     }
 }
