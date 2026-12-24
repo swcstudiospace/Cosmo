@@ -504,3 +504,58 @@ policy questions above.
 
 State: PR #255 OPEN at this docs head; branch
 `feat/trading-w4-learning-continuum`; paper-first throughout.
+
+## Gate-fix addendum 9 — OWNER RULING: score-skip merge; W4 landed; named W5 carry list (2026-12-25)
+
+**Owner ruling.** On 2026-12-25 06:13 AEDT, via HITL card
+`widget-790e8960-af65-4e83-8816-83b09340391a`, the owner ruled:
+**score-skip — merge PR #255 on green CI + reviewer 3/5, and carry
+the dev-key, live-policy and trust-boundary items to W5 by name.**
+This merge is an owner-ruled score-skip on fully green CI. **No 5/5
+is claimed anywhere for this merge.**
+
+**Gate state at the ruling.** PR #255 head `77aad24b` (code
+`f905de06` + receipt addenda 7–8). CI: host PASS, Bazel PASS —
+fully green. Reviewer 3/5. Driver 0/5, pinned on: findings carried
+with pre-fix text that is false about this head (F-33/F-34/F-35 —
+the verdict's own F-43 concedes the origin check exists), one
+exploit claim that does not reproduce (F-43 multi-cite), findings
+that negate themselves (F-42, F-46), the owner's own commissioned
+dev-key posture (F-32/F-41), the trust-boundary class (host-side
+custody — W5), and the §7 design-policy class (live-policy choice —
+W5). The findings ledger carried findings across heads without
+re-verifying them; that stale-ledger behaviour is stated plainly
+here as the proximate cause of the final pin.
+
+**Merge.** PR #255 squash-merged to `main` under this ruling
+(merge commit recorded in the programme state file and the W4
+board tick; this addendum rides the PR branch so the receipt
+lands on main with the merge).
+
+**Named W5 carry list** — these items are W5's opening scope,
+by name, not by implication:
+
+- (a) **Dev-key posture for the paper crate (F-32/F-41)** —
+  production key provisioning for the `LessonKeyring` is a W5
+  host act; the labelled, detectable dev default stays until
+  the host provisions a real key.
+- (b) **Live gate policy choice: `trust_all` vs `paper_only`
+  (F-53/F-44)** — a named W5 owner item; W5 builds the decision
+  surface, the owner picks the live policy.
+- (c) **Trust-boundary class (F-38/F-50/F-51/F-52)** — closing
+  this class needs host-side key custody and run attestation;
+  W5 host integration work.
+- (d) **Capture-path origin attestation completion (F-33
+  residue)** — retained-origin attestation landed in-crate in
+  round 2; capture-path attestation is a W5 host act.
+- (e) **F-19/F-22** — carried with their analyses from addenda
+  6–8; disposition in W5.
+- (f) **F-47** — docs wording on the key seam; W5 docs pass.
+
+**W4 verdict.** The §7 learning-continuum examination's W4 scope
+is landed: keyed (HMAC-SHA256 v3) lesson ids, gate-side evidence
+verification with fail-closed refusal, provenance typing, and
+the exam composition as built. Local verification on the merged
+head: cargo 145 lib + 3 bin passed, clippy `--all-targets
+-D warnings` clean. Paper-first throughout: no live trading, no
+real funds, no strategy promotion.
