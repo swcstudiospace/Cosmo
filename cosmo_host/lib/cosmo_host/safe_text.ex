@@ -203,8 +203,31 @@ defmodule CosmoHost.SafeText do
     |> sanitize_binary()
   end
 
-  defp sensitive_bounded?(value) when is_binary(value),
-    do: sensitive_diagnostic?(bounded_prefix(value))
+  # Boundary-consistent (F-11): check exactly what renders (the
+  # first @max_len chars) extended only to the end of a token
+  # straddling that cut — a secret wholly after the truncation
+  # point is not shipped and must not collapse benign text, and
+  # a straddling token is judged whole (not by its <32-char
+  # visible prefix, nor by a mid-token byte slice at @max_bytes).
+  # The wide prefix reaches past @max_bytes so a token crossing
+  # the 500-char bound that also crosses the byte bound is still
+  # seen (a truncated benign dsp-/uuid token still matches its
+  # benign pattern; a truncated secret still trips opaque).
+  defp sensitive_bounded?(value) when is_binary(value) do
+    wide =
+      value
+      |> binary_part(0, min(byte_size(value), @max_bytes + 4096))
+      |> sanitize_binary()
+
+    {rendered, rest} = String.split_at(wide, @max_len)
+
+    check =
+      if rest == "",
+        do: wide,
+        else: rendered <> (rest |> String.split(~r/\s/, parts: 2) |> hd())
+
+    sensitive_diagnostic?(check)
+  end
 
   @doc """
   Bounded, UTF-8-safe rendering of an error `reason`: binaries,
@@ -496,7 +519,7 @@ defmodule CosmoHost.SafeText do
     prefix = bounded_prefix(source)
     text = String.slice(prefix, 0, @max_len)
     size = byte_size(text)
-    if size > budget or sensitive_diagnostic?(prefix), do: :unsafe, else: {:ok, text, budget - size}
+    if size > budget or sensitive_bounded?(source), do: :unsafe, else: {:ok, text, budget - size}
   end
 
   # Decimal digits are ~bits * log10(2): reject by that estimate

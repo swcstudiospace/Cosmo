@@ -64,7 +64,8 @@ defmodule CosmoHostWeb.ConnectorController do
 
   defp envelope_shaped?(%{"tool" => tool, "ok" => true, "result" => result, "xml" => xml} = e)
        when is_binary(tool) and is_binary(xml) and is_map(result) do
-    map_size(e) == 4 and event_xml_for_tool?(xml, tool)
+    map_size(e) == 4 and
+      CosmoHost.Dispatch.tool_envelope_xml?(xml, tool, Map.delete(e, "xml"))
   end
 
   defp envelope_shaped?(_other), do: false

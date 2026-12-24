@@ -710,6 +710,81 @@ defmodule CosmoHost.Dispatch do
     end
   end
 
+  @doc "True only when `xml` is exactly the document `xml_tool_envelope/2` renders for `payload` (or its documented note-fallback), opening tag included (F-9)."
+  def tool_envelope_xml?(xml, tool, payload) when is_binary(xml) and is_binary(tool) and is_map(payload) do
+    try do
+      case event_inner(xml, tool) do
+        {:ok, inner} -> full_render?(inner, payload) or fallback_note_inner?(inner, payload)
+        :error -> false
+      end
+    rescue
+      _ -> false
+    catch
+      _, _ -> false
+    end
+  end
+
+  def tool_envelope_xml?(_xml, _tool, _payload), do: false
+
+  defp full_render?(inner, payload) do
+    case tool_payload_body(payload) do
+      {:ok, body} ->
+        check_envelope_budget(body, "tool payload") == :ok and
+          check_value(body, "tool payload") == :ok and inner == rendered_inner(body)
+
+      _ ->
+        false
+    end
+  end
+
+  defp rendered_inner(body) do
+    body
+    |> Map.keys()
+    |> Enum.sort_by(&field_name/1)
+    |> Enum.map_join("", fn k -> xml_field(field_name(k), body[k]) end)
+  end
+
+  defp event_inner(xml, tool) do
+    re = ~r/\A<event class="#{Regex.escape(xattr(tool))}" dispatch_id="tool-[0-9a-f]{16}" seq="[1-9][0-9]*" author="omega-host" ts="[^"]+">/
+    suffix = "</event>"
+
+    case Regex.run(re, xml) do
+      [prefix] ->
+        if String.ends_with?(xml, suffix) and byte_size(xml) >= byte_size(prefix) + byte_size(suffix) do
+          {:ok, binary_part(xml, byte_size(prefix), byte_size(xml) - byte_size(prefix) - byte_size(suffix))}
+        else
+          :error
+        end
+
+      _ ->
+        :error
+    end
+  end
+
+  defp fallback_note_inner?(inner, payload) do
+    case Regex.run(~r/<field name="note" type="string">(.*?)<\/field>/s, inner) do
+      [_, esc] ->
+        note =
+          esc
+          |> String.replace("&lt;", "<")
+          |> String.replace("&gt;", ">")
+          |> String.replace("&quot;", "\"")
+          |> String.replace("&apos;", "'")
+          |> String.replace("&amp;", "&")
+
+        if String.starts_with?(note, "tool output could not be XML-rendered in full: ") and
+             is_boolean(payload["ok"]) do
+          inner == rendered_inner(%{"tool" => payload["tool"], "ok" => payload["ok"], "note" => note}) or
+            inner == rendered_inner(%{"ok" => payload["ok"], "note" => note})
+        else
+          false
+        end
+
+      _ ->
+        false
+    end
+  end
+
   defp tool_payload_body(payload) when is_map(payload) do
     case top_level_plain(payload) do
       {:ok, plain} -> {:ok, strip_top_xml_keys(plain)}
@@ -818,10 +893,16 @@ defmodule CosmoHost.Dispatch do
   # forms for UTF-32); Erlang's :utf16/:utf32 defaults are
   # BOM-less big-endian, which is what the test vectors use.
   # Anything else passes through (XML default encoding is UTF-8).
-  defp transcode_to_utf8(<<0x00, 0x00, 0xFE, 0xFF, _::binary>> = bin), do: decode_unicode(bin, :utf32)
-  defp transcode_to_utf8(<<0xFF, 0xFE, 0x00, 0x00, _::binary>> = bin), do: decode_unicode(bin, :utf32)
-  defp transcode_to_utf8(<<0xFE, 0xFF, _::binary>> = bin), do: decode_unicode(bin, :utf16)
-  defp transcode_to_utf8(<<0xFF, 0xFE, _::binary>> = bin), do: decode_unicode(bin, :utf16)
+  # BOM forms: strip the BOM bytes and decode with the BOM's own
+  # endianness. Passing the whole BOM'd binary to :utf32/:utf16
+  # (big-endian defaults) can leave a leading U+FEFF (or mis-decode
+  # the LE BOM), which String.trim_leading/1 does not strip, so
+  # normalize_xml_declaration/1 would treat the doc as
+  # declaration-less and prepend a declaration before the BOM char.
+  defp transcode_to_utf8(<<0x00, 0x00, 0xFE, 0xFF, rest::binary>>), do: decode_unicode(rest, {:utf32, :big})
+  defp transcode_to_utf8(<<0xFF, 0xFE, 0x00, 0x00, rest::binary>>), do: decode_unicode(rest, {:utf32, :little})
+  defp transcode_to_utf8(<<0xFE, 0xFF, rest::binary>>), do: decode_unicode(rest, {:utf16, :big})
+  defp transcode_to_utf8(<<0xFF, 0xFE, rest::binary>>), do: decode_unicode(rest, {:utf16, :little})
   defp transcode_to_utf8(<<0x00, 0x00, 0x00, 0x3C, _::binary>> = bin), do: decode_unicode(bin, {:utf32, :big})
   defp transcode_to_utf8(<<0x3C, 0x00, 0x00, 0x00, _::binary>> = bin), do: decode_unicode(bin, {:utf32, :little})
   defp transcode_to_utf8(<<0x00, 0x3C, _::binary>> = bin), do: decode_unicode(bin, {:utf16, :big})
@@ -830,7 +911,8 @@ defmodule CosmoHost.Dispatch do
 
   defp decode_unicode(bin, encoding) do
     case :unicode.characters_to_binary(bin, encoding, :utf8) do
-      utf8 when is_binary(utf8) -> {:ok, utf8, true}
+      # Belt-and-braces: never hand downstream a leading U+FEFF.
+      utf8 when is_binary(utf8) -> {:ok, String.replace_prefix(utf8, <<0xEF, 0xBB, 0xBF>>, ""), true}
       _ -> {:error, "xmerl scan failed: document is not valid #{encoding_name(encoding)}, forbidden"}
     end
   end
@@ -1933,21 +2015,36 @@ defmodule CosmoHost.Dispatch do
     if 2_500 > bytes, do: byte_budget_error(what), else: {:ok, {nodes - 1, bytes - 2_500}}
   end
 
-  defp count_envelope_list([], _what, _depth, remaining), do: {:ok, remaining}
+  defp count_envelope_list([], what, _depth, {_nodes, bytes} = remaining) do
+    # An exhausted/negative byte remainder is a refusal, not ok:
+    # unchecked -32 reserves below could otherwise return ok with
+    # a negative remainder out of an empty container.
+    if bytes < 0, do: byte_budget_error(what), else: {:ok, remaining}
+  end
 
   defp count_envelope_list([head | tail], what, depth, {nodes, bytes}) when is_list(tail) do
-    if nodes <= 0 do
-      node_budget_error(what)
-    else
-      # -32 reserves the <item type="…">…</item> markup (F-6).
-      case count_envelope_nodes(head, what, depth + 1, {nodes - 1, bytes - 32}) do
-        {:ok, rem} -> count_envelope_list(tail, what, depth, rem)
-        {:error, _} = error -> error
-      end
+    cond do
+      nodes <= 0 ->
+        node_budget_error(what)
+
+      # The -32 <item> markup reserve must fit before it is charged.
+      bytes < 32 ->
+        byte_budget_error(what)
+
+      true ->
+        # -32 reserves the <item type="…">…</item> markup (F-6).
+        case count_envelope_nodes(head, what, depth + 1, {nodes - 1, bytes - 32}) do
+          {:ok, rem} -> count_envelope_list(tail, what, depth, rem)
+          {:error, _} = error -> error
+        end
     end
   end
 
-  defp count_envelope_list(_improper, _what, _depth, remaining), do: {:ok, remaining}
+  # An improper tail is refused here (check_value/2 also refuses
+  # it): returning ok charged nothing for the tail, so a
+  # shared-DAG payload built from improper tails escaped the
+  # budget pre-pass that claims to bound traversal (F-7).
+  defp count_envelope_list(_improper, what, _depth, _remaining), do: byte_budget_error(what)
 
   # Keys render inside name="…" attributes via xattr/1, so they
   # charge the attribute escaping (including "), not text escaping.

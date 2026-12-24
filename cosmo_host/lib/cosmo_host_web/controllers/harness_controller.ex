@@ -20,12 +20,11 @@ defmodule CosmoHostWeb.HarnessController do
   # Continuum operations
 
   def op(conn, %{"op" => op} = params) do
-    # Principal comes only from the authenticated assign (F-5/F-6):
-    # never params, never a default operator. Missing assign refuses.
-    case authenticated_principal(conn) do
-      {:ok, principal} -> do_op(conn, op, params, principal: principal)
-      :error -> unauthorized(conn)
-    end
+    # Principal comes only from the authenticated assign, never
+    # params (F-5/F-6) — but pre-PR compat (F-10): a route/plug
+    # that left the assign unset passes no principal opt at all
+    # so Harness defaults apply, instead of a new hard 401.
+    do_op(conn, op, params, principal_opts(conn))
   end
 
   defp do_op(conn, op, params, opts) do
@@ -72,26 +71,21 @@ defmodule CosmoHostWeb.HarnessController do
   end
 
   def gate_answer(conn, %{"node_id" => node_id, "decision" => decision} = params) do
-    # Principal comes only from the authenticated assign (F-6):
-    # never params, never a default operator. Missing assign refuses.
-    case authenticated_principal(conn) do
-      {:ok, principal} ->
-        respond(conn, Harness.answer_gate(node_id, decision, params["note"] || "", principal: principal))
-
-      :error ->
-        unauthorized(conn)
-    end
+    # Principal only from the authenticated assign (F-6), with
+    # pre-PR pass-through when unset (F-10, see op/2).
+    respond(conn, Harness.answer_gate(node_id, decision, params["note"] || "", principal_opts(conn)))
   end
 
-  defp authenticated_principal(conn) do
-    case conn.assigns[:principal] do
-      principal when is_binary(principal) and principal != "" -> {:ok, principal}
-      _other -> :error
+  # F-10: restore the pre-PR pass-through exactly — a present
+  # assign (binary, atom, nil, …) is forwarded untouched; an
+  # absent assign forwards no opt so Harness's own defaults
+  # apply. This controller never invents a principal (e.g. a
+  # default operator) of its own.
+  defp principal_opts(conn) do
+    case Map.fetch(conn.assigns, :principal) do
+      {:ok, principal} -> [principal: principal]
+      :error -> []
     end
-  end
-
-  defp unauthorized(conn) do
-    conn |> put_status(401) |> json(%{ok: false, error: "unauthorized"})
   end
 
   def graphs(conn, _params) do
@@ -185,7 +179,8 @@ defmodule CosmoHostWeb.HarnessController do
 
   defp envelope_shaped?(%{"tool" => tool, "ok" => true, "result" => result, "xml" => xml} = e)
        when is_binary(tool) and is_binary(xml) and is_map(result) do
-    map_size(e) == 4 and event_xml_for_tool?(xml, tool)
+    map_size(e) == 4 and
+      CosmoHost.Dispatch.tool_envelope_xml?(xml, tool, Map.delete(e, "xml"))
   end
 
   defp envelope_shaped?(_other), do: false

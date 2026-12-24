@@ -235,17 +235,55 @@ defmodule CosmoHost.Agent.Tools.Builtin do
   # connector/harness wire shape, while the agent surface consumes
   # the carried result/error itself, so unwrap it here. A value
   # that is not an exact envelope passes through unchanged.
+  # F-5: a genuine near-budget envelope (result walked and xml
+  # rendered under separate 16M budgets) can fail strict
+  # ok_envelope?/1 combined accounting while still being a real
+  # Dispatch render — mirror the controllers' walked fallback
+  # and unwrap the walked result instead of shipping the whole
+  # envelope (xml twin included) to the agent surface.
   defp unwrap_ok(%{"ok" => true, "result" => result} = envelope) do
-    if KeptTools.ok_envelope?(envelope), do: result, else: envelope
+    cond do
+      KeptTools.ok_envelope?(envelope) ->
+        result
+
+      genuine_envelope?(envelope) ->
+        case KeptTools.jsonable(envelope) do
+          %{"ok" => true, "result" => walked} when is_map(walked) -> walked
+          _ -> envelope
+        end
+
+      true ->
+        envelope
+    end
   end
 
   defp unwrap_ok(other), do: other
 
   defp unwrap_error(%{"ok" => false, "error" => error} = envelope) do
-    if KeptTools.error_envelope?(envelope), do: error, else: envelope
+    cond do
+      KeptTools.error_envelope?(envelope) ->
+        error
+
+      genuine_envelope?(envelope) ->
+        case KeptTools.jsonable(envelope) do
+          %{"ok" => false, "error" => walked} when is_binary(walked) -> walked
+          _ -> envelope
+        end
+
+      true ->
+        envelope
+    end
   end
 
   defp unwrap_error(other), do: other
+
+  defp genuine_envelope?(%{"tool" => tool, "xml" => xml} = envelope)
+       when is_binary(tool) and is_binary(xml) do
+    map_size(envelope) == 4 and
+      CosmoHost.Dispatch.tool_envelope_xml?(xml, tool, Map.delete(envelope, "xml"))
+  end
+
+  defp genuine_envelope?(_other), do: false
 
   defp output(value) when is_binary(value),
     do: value |> String.replace_invalid() |> Prompt.truncate(@max_output)

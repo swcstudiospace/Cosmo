@@ -92,7 +92,8 @@ defmodule CosmoHost.KeptTools do
       when is_binary(tool) and is_binary(xml) and is_map(result) do
     map_size(envelope) == 4 and SafeText.json_safe_binary?(tool) and
       SafeText.json_safe_binary?(xml) and
-      envelope_xml?(xml, tool) and ok_result_within_bytes?(tool, xml, result)
+      envelope_xml?(xml, tool, %{"tool" => tool, "ok" => true, "result" => result}) and
+        ok_result_within_bytes?(tool, xml, result)
   end
 
   def ok_envelope?(_other), do: false
@@ -105,7 +106,12 @@ defmodule CosmoHost.KeptTools do
   # wrong-class <event>, … — is not recognised, so a forged
   # envelope falls through to the bounded walker instead of
   # shipping verbatim via the shortcut.
-  defp envelope_xml?(xml, tool), do: event_xml_for_tool?(xml, tool)
+  # F-9: the opening class alone proves nothing — the whole
+  # document must be the envelope Dispatch renders from this
+  # exact payload, so a forged <event class="tool"> twin carrying
+  # arbitrary script/markup falls through to the bounded walker.
+  defp envelope_xml?(xml, tool, payload),
+    do: CosmoHost.Dispatch.tool_envelope_xml?(xml, tool, payload)
 
   defp event_xml_for_tool?(xml, tool) do
     # Match against the opening tag only: running the class regex
@@ -151,7 +157,10 @@ defmodule CosmoHost.KeptTools do
   defp ok_result_within_bytes?(tool, xml, result) do
     case strict_json_value?(result, 0) do
       {:ok, bytes_left} ->
-        byte_size(tool) + byte_size(xml) <= bytes_left
+        # F-8: charge the envelope keys ("tool"+"ok"+"result"+"xml"
+        # = 15) and the boolean (4) too — leaf content alone at the
+        # cap plus keys must not pass as within-budget.
+        byte_size(tool) + byte_size(xml) + 19 <= bytes_left
 
       :error ->
         false
@@ -164,8 +173,10 @@ defmodule CosmoHost.KeptTools do
       do:
         map_size(envelope) == 4 and SafeText.json_safe_binary?(tool) and
           SafeText.json_safe_binary?(error) and
-          SafeText.json_safe_binary?(xml) and envelope_xml?(xml, tool) and
-          byte_size(tool) + byte_size(error) + byte_size(xml) <= @jsonable_max_bytes
+          SafeText.json_safe_binary?(xml) and
+          envelope_xml?(xml, tool, %{"tool" => tool, "ok" => false, "error" => error}) and
+          # F-8: keys ("tool"+"ok"+"error"+"xml" = 14) + false (5).
+          byte_size(tool) + byte_size(error) + byte_size(xml) + 19 <= @jsonable_max_bytes
 
   def error_envelope?(_other), do: false
 
