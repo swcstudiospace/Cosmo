@@ -327,7 +327,7 @@ defmodule CosmoHost.Workpool do
   end
 
   defp require_verdict(correlation, verdict) do
-    if is_binary(verdict) and String.contains?(verdict, "proof verdict for " <> correlation) do
+    if String.contains?(verdict, "proof verdict for " <> correlation) do
       :ok
     else
       {:error, "no X6 proof verdict present for #{correlation} — the unit does not land"}

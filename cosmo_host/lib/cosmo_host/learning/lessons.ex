@@ -129,15 +129,16 @@ defmodule CosmoHost.Learning.Lessons do
   @doc "Follow a supersedes chain over an in-memory lesson list (pure): newest first, cycle-safe."
   def chain_over(lessons, lesson_id) do
     by_id = Map.new(lessons, &{&1["lesson_id"], &1})
-    walk_chain(by_id, lesson_id, MapSet.new())
+    walk_chain(by_id, lesson_id)
   end
 
-  defp walk_chain(by_id, id, seen) do
-    cond do
-      id == nil -> []
-      MapSet.member?(seen, id) -> []
-      not Map.has_key?(by_id, id) -> []
-      true -> [by_id[id] | walk_chain(by_id, by_id[id]["supersedes"], MapSet.put(seen, id))]
+  # Each visited lesson leaves the map, so a cycle ends the walk.
+  defp walk_chain(_unvisited, nil), do: []
+
+  defp walk_chain(unvisited, id) do
+    case Map.pop(unvisited, id) do
+      {nil, _} -> []
+      {lesson, rest} -> [lesson | walk_chain(rest, lesson["supersedes"])]
     end
   end
 

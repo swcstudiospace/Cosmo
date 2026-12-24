@@ -636,11 +636,7 @@ defmodule CosmoHost.DataMesh do
   end
 
   defp revoke_checked(receipt_id) do
-    case Certifier.revoke_evidence(receipt_id) do
-      :ok -> :ok
-      {:error, _} = e -> e
-      _ -> {:error, :revoke_failed}
-    end
+    Certifier.revoke_evidence(receipt_id)
   rescue
     _ -> {:error, :revoke_failed}
   end
