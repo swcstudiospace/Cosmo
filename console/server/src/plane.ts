@@ -63,7 +63,9 @@ async function bendsql(sqlText: string): Promise<PlaneResult<unknown[][]>> {
   }
 }
 
-const esc = (v: string) => v.replace(/'/g, "''");
+// Databend reads backslash as an escape inside string literals, so it must be
+// escaped first or a trailing one swallows the closing quote.
+const esc = (v: string) => v.replace(/\\/g, "\\\\").replace(/'/g, "''");
 
 export async function planeGetShellPrefs(actor: string): Promise<PlaneResult<ShellPrefsRecord | null>> {
   const r = await bendsql(
@@ -110,49 +112,65 @@ export async function planeSaveShellPrefs(
 }
 
 // Minimal JetStream publish over the core NATS protocol (no new runtime
-// dependency): CONNECT, PUB with a JetStream API ack wait via an inbox
-// subscription on $JS.API.PUBLISH is not part of core PUB, so this uses a
-// plain core publish and then confirms stream storage by requesting
-// stream info is out of scope here — the smoke script
-// (console/scripts/plane-smoke.ts) proves storage with a real consumer.
-// This function fails closed: any socket/protocol error is plane "down".
+// dependency): the message is published with a reply inbox and counts as
+// live only when JetStream answers with a PubAck naming the stream that
+// stored it. Fails closed: a socket or protocol error, a close, a missing
+// stream or no ack within the deadline is plane "down".
 export async function planePublish(subject: string, payload: unknown): Promise<PlaneResult<true>> {
   const { connect } = await import("net");
   const url = new URL(process.env.NATS_URL ?? "nats://127.0.0.1:4222");
   const host = url.hostname;
   const port = Number(url.port || 4222);
   const token = process.env.NATS_TOKEN;
+  const inbox = `_INBOX.${crypto.randomUUID()}`;
   return await new Promise<PlaneResult<true>>((resolve) => {
     const socket = connect(port, host);
     let buf = Buffer.alloc(0);
-    let stage = 0;
-    const fail = (error: string) => {
+    let published = false;
+    // Byte length of the reply payload announced by the last MSG line.
+    let replyBytes: number | null = null;
+    const finish = (result: PlaneResult<true>) => {
+      clearTimeout(deadline);
       socket.destroy();
-      resolve({ plane: "down", error });
+      resolve(result);
     };
-    socket.setTimeout(5000, () => fail("nats timeout"));
+    const fail = (error: string) => finish({ plane: "down", error });
+    // Absolute, not idle: a server that keeps talking cannot extend it.
+    const deadline = setTimeout(() => fail("nats timeout"), 5000);
     socket.on("error", (e) => fail(e.message));
+    socket.on("close", () => fail("nats connection closed before the publish was acknowledged"));
     socket.on("data", (chunk: Buffer) => {
       buf = Buffer.concat([buf, chunk]);
       for (;;) {
+        if (replyBytes !== null) {
+          if (buf.length < replyBytes + 2) return;
+          const reply = buf.subarray(0, replyBytes).toString();
+          try {
+            const ack = JSON.parse(reply) as { stream?: string; error?: unknown };
+            if (ack.stream && !ack.error) finish({ plane: "live", value: true });
+            else fail(`jetstream refused the publish: ${reply}`);
+          } catch {
+            fail("jetstream sent an unreadable publish ack");
+          }
+          return;
+        }
         const idx = buf.indexOf("\r\n");
         if (idx < 0) return;
         const line = buf.subarray(0, idx).toString();
         buf = buf.subarray(idx + 2);
-        if (stage === 0 && line.startsWith("INFO")) {
+        if (line.startsWith("INFO")) {
           const auth = token ? `, "auth_token": ${JSON.stringify(token)}` : "";
           socket.write(`CONNECT {"verbose": false, "pedantic": false, "name": "omega-console-plane"${auth}}\r\nPING\r\n`);
-          stage = 1;
-        } else if (stage === 1 && line === "PONG") {
+        } else if (line === "PONG" && !published) {
+          published = true;
           const body = Buffer.from(JSON.stringify(payload));
-          socket.write(`PUB ${subject} ${body.length}\r\n`);
+          socket.write(`SUB ${inbox} 1\r\nPUB ${subject} ${inbox} ${body.length}\r\n`);
           socket.write(body);
-          socket.write("\r\nPING\r\n");
-          stage = 2;
-        } else if (stage === 2 && line === "PONG") {
-          socket.end();
-          resolve({ plane: "live", value: true });
-          return;
+          socket.write("\r\n");
+        } else if (line === "PING") {
+          socket.write("PONG\r\n");
+        } else if (line.startsWith("MSG ")) {
+          replyBytes = Number(line.slice(line.lastIndexOf(" ") + 1));
         } else if (line.startsWith("-ERR")) {
           fail(line);
           return;
