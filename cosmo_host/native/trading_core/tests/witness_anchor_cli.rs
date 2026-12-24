@@ -23,18 +23,41 @@ fn single_json(stdout: &str) -> serde_json::Value {
     serde_json::from_str(stdout.trim()).expect("stdout must be exactly one JSON object")
 }
 
-/// Write a valid throwaway keypair file and return its path.
-fn write_keypair() -> std::path::PathBuf {
+/// Write a valid throwaway keypair file and return its path. The
+/// path is unique per call (test tag + pid + nanosecond stamp), so
+/// parallel tests never race on one shared file (PR #271 F-26), and
+/// it is opened with `create_new`, which refuses to follow a symlink
+/// planted at the path — a known-seed keypair must never be written
+/// through a link into a victim file (F-29).
+fn write_keypair(tag: &str) -> std::path::PathBuf {
     let signer = trading_core::witness::WitnessSigner::from_seed(&[7u8; 32]);
     let mut kp = Vec::new();
     kp.extend_from_slice(&[7u8; 32]);
     kp.extend_from_slice(&signer.pubkey_bytes());
     let kp_json = serde_json::to_string(&kp).unwrap();
-    let path = std::env::temp_dir().join("witness-anchor-cli-test-keypair.json");
-    let mut f = std::fs::File::create(&path).unwrap();
-    f.write_all(kp_json.as_bytes()).unwrap();
-    drop(f);
-    path
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    for attempt in 0..100u32 {
+        let path = std::env::temp_dir().join(format!(
+            "witness-anchor-cli-{tag}-{}-{stamp}-{attempt}.json",
+            std::process::id()
+        ));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(mut f) => {
+                f.write_all(kp_json.as_bytes()).unwrap();
+                return path;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => panic!("create keypair file {}: {e}", path.display()),
+        }
+    }
+    panic!("no unique keypair path available for test {tag}");
 }
 
 #[test]
@@ -60,7 +83,7 @@ fn unreachable_rpc_prints_exactly_one_error_object() {
     // the run must fail with the single error object, not a receipt
     // plus an error. Port 1 is the SOON host shape on an unpinned
     // port, so pin it explicitly to reach the RPC failure itself.
-    let path = write_keypair();
+    let path = write_keypair("unreachable");
     let (stdout, success) = run_cli(&[
         "--rpc-url",
         "http://127.0.0.1:1",
@@ -76,11 +99,96 @@ fn unreachable_rpc_prints_exactly_one_error_object() {
 }
 
 #[test]
+fn hostile_dash_url_is_never_a_curl_option() {
+    // PR #271 F-22: a "URL" that is really a curl flag must be
+    // refused as a non-http(s) endpoint with the single error
+    // object — and curl must not act on it (no output file written).
+    let path = write_keypair("dash-url");
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let pwn =
+        std::env::temp_dir().join(format!("witness-anchor-pwn-{}-{stamp}", std::process::id()));
+    let dash_url = format!("-o{}", pwn.display());
+    let (stdout, success) = run_cli(&[
+        "--rpc-url",
+        &dash_url,
+        "--keypair",
+        path.to_str().unwrap(),
+        "--expected-genesis",
+        trading_core::witness::SOON_GENESIS_HASH,
+    ]);
+    let _ = std::fs::remove_file(&path);
+    assert!(!success);
+    let v = single_json(&stdout);
+    assert_eq!(v["ok"], serde_json::json!(false));
+    assert!(
+        v["error"].as_str().unwrap().contains("http"),
+        "unexpected error: {}",
+        v["error"]
+    );
+    assert!(
+        !pwn.exists(),
+        "curl wrote an output file: argument injection"
+    );
+}
+
+#[test]
+fn conflicting_explicit_pin_on_a_known_endpoint_is_an_error() {
+    // PR #271 F-23: devnet's recorded pin governs; an explicit pin
+    // naming a different chain is refused before any RPC traffic
+    // (this assertion cannot pass by reaching the real devnet —
+    // the conflict error precedes the first call).
+    let path = write_keypair("pin-conflict");
+    let (stdout, success) = run_cli(&[
+        "--rpc-url",
+        "https://api.devnet.solana.com",
+        "--keypair",
+        path.to_str().unwrap(),
+        "--expected-genesis",
+        trading_core::witness::SOON_GENESIS_HASH,
+    ]);
+    let _ = std::fs::remove_file(&path);
+    assert!(!success);
+    let v = single_json(&stdout);
+    assert_eq!(v["ok"], serde_json::json!(false));
+    assert!(
+        v["error"].as_str().unwrap().contains("conflicts"),
+        "unexpected error: {}",
+        v["error"]
+    );
+}
+
+#[test]
+fn missing_flag_values_are_errors_not_silent_defaults() {
+    // PR #271 F-27: --program-id and --expected-genesis used to
+    // default silently on a missing value; every value-taking flag
+    // now errors, in the single error object.
+    for flag in [
+        "--program-id",
+        "--expected-genesis",
+        "--rpc-url",
+        "--keypair",
+    ] {
+        let (stdout, success) = run_cli(&[flag]);
+        assert!(!success, "{flag} with no value must fail");
+        let v = single_json(&stdout);
+        assert_eq!(v["ok"], serde_json::json!(false));
+        assert!(
+            v["error"].as_str().unwrap().contains("requires a value"),
+            "{flag}: unexpected error: {}",
+            v["error"]
+        );
+    }
+}
+
+#[test]
 fn unpinned_endpoint_is_refused_before_any_rpc() {
     // PR #271 F-16: an endpoint with no recorded pin and no explicit
     // --expected-genesis is refused, with the single error object
     // naming the switch that pins it.
-    let path = write_keypair();
+    let path = write_keypair("unpinned");
     let (stdout, success) = run_cli(&[
         "--rpc-url",
         "http://127.0.0.1:8901",

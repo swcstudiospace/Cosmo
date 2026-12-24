@@ -182,9 +182,21 @@ fn verify_node(leaf: &[u8], index: usize, count: usize, path: &[[u8; 32]]) -> Op
     }
 }
 
+/// The longest audit path a genuine RFC 6962 inclusion proof can
+/// carry: one sibling per tree level, and a tree of 2^64 leaves is
+/// deeper than any ledger that can exist. A deserialized proof
+/// claiming a longer path is crafted, not deep (PR #271 F-24).
+pub const MAX_AUDIT_PATH_LEN: usize = 64;
+
 /// Verify `proof` for `leaf` against `root`.
 pub fn verify_inclusion(leaf: &[u8], proof: &InclusionProof, root: &[u8; 32]) -> bool {
     if proof.leaf_count == 0 || proof.leaf_index >= proof.leaf_count {
+        return false;
+    }
+    // Bound the recursion before it starts: `verify_node` descends
+    // one level per path element, so an unbounded path is an
+    // unbounded stack (F-24).
+    if proof.path.len() > MAX_AUDIT_PATH_LEN {
         return false;
     }
     match verify_node(leaf, proof.leaf_index, proof.leaf_count, &proof.path) {
@@ -444,11 +456,14 @@ fn rpc_scheme_host_port(rpc_url: &str) -> Option<(&str, &str, u16)> {
 /// whatever chain a caller-supplied RPC happens to reach (PR #271
 /// F-6): a known endpoint is always checked against its pin, and an
 /// unknown one can be pinned explicitly by the caller. The endpoint
-/// is identified by its parsed host (and, for loopback, its port) —
-/// never by substring matching (F-15).
+/// is identified by its parsed scheme, host and port — never by
+/// substring matching (F-15) — and the devnet pin applies only to the
+/// canonical endpoint shape, https on port 443: the same host over
+/// plain http or on a side port is a different endpoint and earns no
+/// pin (F-28).
 pub fn expected_genesis_for_rpc(rpc_url: &str) -> Option<&'static str> {
-    let (_, host, port) = rpc_scheme_host_port(rpc_url)?;
-    if host == "api.devnet.solana.com" {
+    let (scheme, host, port) = rpc_scheme_host_port(rpc_url)?;
+    if host == "api.devnet.solana.com" && scheme == "https" && port == 443 {
         Some(DEVNET_GENESIS_HASH)
     } else if (host == "127.0.0.1" || host == "localhost") && port == 8899 {
         Some(SOON_GENESIS_HASH)
@@ -990,6 +1005,21 @@ mod tests {
             expected_genesis_for_rpc("http://localhost:8899"),
             Some(SOON_GENESIS_HASH)
         );
+        // The devnet pin binds the canonical endpoint shape only —
+        // https on port 443 (PR #271 F-28). Plain http or a side
+        // port on the same host is a different endpoint.
+        assert_eq!(
+            expected_genesis_for_rpc("https://api.devnet.solana.com:443"),
+            Some(DEVNET_GENESIS_HASH)
+        );
+        assert_eq!(
+            expected_genesis_for_rpc("http://api.devnet.solana.com"),
+            None
+        );
+        assert_eq!(
+            expected_genesis_for_rpc("https://api.devnet.solana.com:8443"),
+            None
+        );
     }
 
     #[test]
@@ -1033,6 +1063,26 @@ mod tests {
             };
             assert!(!verify_inclusion(&leaf, &proof, &root), "count={count}");
         }
+    }
+
+    #[test]
+    fn verify_inclusion_rejects_overlong_audit_path() {
+        // `verify_node` recurses once per path element; a crafted
+        // proof with an enormous path is a stack-overflow attempt,
+        // not a deep tree (PR #271 F-24). It must be refused up
+        // front, and a path at the genuine maximum still verifies.
+        let leaves: Vec<Vec<u8>> = (0..5u8).map(|i| vec![i; 32]).collect();
+        let refs: Vec<&[u8]> = leaves.iter().map(Vec::as_slice).collect();
+        let root = root_of(&refs);
+        let good = inclusion_proof(&leaves, 2).unwrap();
+        assert!(verify_inclusion(&leaves[2], &good, &root));
+        assert!(good.path.len() <= MAX_AUDIT_PATH_LEN);
+        let crafted = InclusionProof {
+            leaf_index: 0,
+            leaf_count: 5,
+            path: vec![[9u8; 32]; 100_000],
+        };
+        assert!(!verify_inclusion(&leaves[0], &crafted, &root));
     }
 
     #[test]

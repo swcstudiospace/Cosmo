@@ -22,11 +22,14 @@
 //! knows (Solana devnet, the estate SOON deployment) are checked
 //! against their recorded genesis hashes, and any other endpoint must
 //! be pinned explicitly with --expected-genesis — there is no unpinned
-//! mode (PR #271 F-6, F-16). The receipt echoes only the endpoint's
-//! origin, never the caller's full URL, which may carry credentials
-//! (F-18). The fetched anchor transaction must also have been paid
-//! for by this keypair's account — a well-formed memo from anyone
-//! else is not an anchor by this witness (PR #271 F-7).
+//! mode (PR #271 F-6, F-16). A recorded pin outranks the caller's
+//! --expected-genesis: an explicit pin that conflicts with the known
+//! endpoint's pin is an error, never a silent override (F-23). The
+//! receipt echoes only the endpoint's origin, never the caller's full
+//! URL, which may carry credentials (F-18). The fetched anchor
+//! transaction must also have been paid for by this keypair's
+//! account — a well-formed memo from anyone else is not an anchor by
+//! this witness (PR #271 F-7).
 
 use std::process::Command;
 use trading_core::ledger::{Account, Ledger, Posting};
@@ -38,21 +41,43 @@ use trading_core::witness::{
     verify_inclusion, Anchor, WitnessSigner, MEMO_PROGRAM_ID,
 };
 
+/// The curl argument vector for one JSON-RPC POST. The URL comes
+/// last, behind a `--` separator: curl parses every leading-dash
+/// argument as an option, so a caller-supplied URL in option
+/// position is an argument-injection hole (a "URL" like
+/// `-o/tmp/pwn` or `--config …` would be executed as curl flags,
+/// PR #271 F-22). Behind `--` it can only ever be a URL.
+fn curl_args(url: &str, body: &str) -> Vec<String> {
+    [
+        "-s",
+        "-m",
+        "30",
+        "-X",
+        "POST",
+        "-H",
+        "Content-Type: application/json",
+        "-d",
+        body,
+        "--",
+        url,
+    ]
+    .iter()
+    .map(ToString::to_string)
+    .collect()
+}
+
 fn rpc(url: &str, method: &str, params: serde_json::Value) -> Result<serde_json::Value, String> {
+    // Only http(s) endpoints are ever dialed; anything else (a
+    // leading-dash string included) is refused before curl runs.
+    if !url.starts_with("http://") && !url.starts_with("https://") {
+        return Err(format!(
+            "rpc {method}: endpoint is not an http(s) URL: {}",
+            rpc_origin(url)
+        ));
+    }
     let body = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
     let out = Command::new("curl")
-        .args([
-            "-s",
-            "-m",
-            "30",
-            "-X",
-            "POST",
-            url,
-            "-H",
-            "Content-Type: application/json",
-            "-d",
-        ])
-        .arg(body.to_string())
+        .args(curl_args(url, &body.to_string()))
         .output()
         .map_err(|e| format!("curl spawn: {e}"))?;
     if !out.status.success() {
@@ -131,6 +156,38 @@ fn sample_batch() -> Result<(Vec<[u8; 32]>, usize), String> {
     Ok((leaves, leaf_count_ledger))
 }
 
+/// Resolve which genesis pin governs this run. Precedence (PR #271
+/// F-23): a recorded pin for a known endpoint WINS — an explicit
+/// --expected-genesis that agrees with it is redundant, and one that
+/// conflicts is an error, because silently preferring the caller's
+/// pin would let any caller re-point a known endpoint at a different
+/// chain and defeat the pin entirely (F-6). Only an endpoint with no
+/// recorded pin is governed by the explicit argument, and with
+/// neither there is no pin and no run (F-16).
+fn resolve_genesis_pin(rpc_url: &str, explicit: Option<&str>) -> Result<String, String> {
+    match (expected_genesis_for_rpc(rpc_url), explicit) {
+        (Some(known), Some(pin)) if pin != known => Err(format!(
+            "--expected-genesis {pin} conflicts with the recorded pin {known} for endpoint {} — the recorded pin governs a known endpoint",
+            rpc_origin(rpc_url)
+        )),
+        (Some(known), _) => Ok(known.to_string()),
+        (None, Some(pin)) => Ok(pin.to_string()),
+        (None, None) => Err(format!(
+            "no genesis pin for endpoint {} — pass --expected-genesis <hash> to pin it explicitly",
+            rpc_origin(rpc_url)
+        )),
+    }
+}
+
+/// Whether the balance warrants an airdrop of `requested` lamports:
+/// fire when the balance is below half the request, rounded up, so
+/// the smallest request (1 lamport) still fires on an empty account
+/// — `requested / 2` floors to 0 there and never fires (PR #271
+/// F-25).
+fn airdrop_needed(balance: u64, requested: u64) -> bool {
+    requested > 0 && balance < requested.div_ceil(2)
+}
+
 fn main() {
     // Exactly one JSON object reaches stdout on every path (F-5):
     // run() prints the receipt itself on the verification path and
@@ -155,17 +212,23 @@ fn run() -> Result<bool, String> {
     let mut expected_genesis_arg: Option<String> = None;
     let mut i = 1;
     while i < args.len() {
+        // Every value-taking flag errors on a missing value; none
+        // silently defaults (PR #271 F-27 — --program-id used to
+        // fall back to an empty id, --expected-genesis to no pin).
         match args[i].as_str() {
             "--rpc-url" => {
-                rpc_url = args.get(i + 1).cloned();
+                rpc_url = Some(args.get(i + 1).ok_or("--rpc-url requires a value")?.clone());
                 i += 2;
             }
             "--keypair" => {
-                keypair_path = args.get(i + 1).cloned();
+                keypair_path = Some(args.get(i + 1).ok_or("--keypair requires a value")?.clone());
                 i += 2;
             }
             "--program-id" => {
-                program_id = args.get(i + 1).cloned().unwrap_or_default();
+                program_id = args
+                    .get(i + 1)
+                    .ok_or("--program-id requires a value")?
+                    .clone();
                 i += 2;
             }
             "--airdrop-lamports" => {
@@ -180,7 +243,11 @@ fn run() -> Result<bool, String> {
                 i += 2;
             }
             "--expected-genesis" => {
-                expected_genesis_arg = args.get(i + 1).cloned();
+                expected_genesis_arg = Some(
+                    args.get(i + 1)
+                        .ok_or("--expected-genesis requires a value")?
+                        .clone(),
+                );
                 i += 2;
             }
             other => return Err(format!("unknown argument {other}")),
@@ -201,17 +268,7 @@ fn run() -> Result<bool, String> {
     // must be pinned explicitly with --expected-genesis. There is no
     // unpinned mode — an attestation this binary cannot tie to a
     // known chain is not issued at all.
-    let expected_genesis = match expected_genesis_arg
-        .or_else(|| expected_genesis_for_rpc(&rpc_url).map(str::to_string))
-    {
-        Some(pin) => pin,
-        None => {
-            return Err(format!(
-            "no genesis pin for endpoint {} — pass --expected-genesis <hash> to pin it explicitly",
-            rpc_origin(&rpc_url)
-        ))
-        }
-    };
+    let expected_genesis = resolve_genesis_pin(&rpc_url, expected_genesis_arg.as_deref())?;
     let genesis = rpc(&rpc_url, "getGenesisHash", serde_json::json!([]))?;
     let genesis_hash = genesis
         .as_str()
@@ -226,10 +283,15 @@ fn run() -> Result<bool, String> {
     let slot_before = rpc(&rpc_url, "getSlot", serde_json::json!([]))?;
 
     if airdrop_lamports > 0 {
-        let bal = rpc(&rpc_url, "getBalance", serde_json::json!([payer]))?["value"]
-            .as_u64()
-            .unwrap_or(0);
-        if bal < airdrop_lamports / 2 {
+        let balance = |rpc_url: &str| -> Result<u64, String> {
+            Ok(
+                rpc(rpc_url, "getBalance", serde_json::json!([payer]))?["value"]
+                    .as_u64()
+                    .unwrap_or(0),
+            )
+        };
+        let bal = balance(&rpc_url)?;
+        if airdrop_needed(bal, airdrop_lamports) {
             // A refused airdrop (e.g. the closed devnet RPC faucet) is
             // this run's real error: surface it here instead of
             // discarding it and failing later, misleadingly, on the
@@ -240,8 +302,24 @@ fn run() -> Result<bool, String> {
                 serde_json::json!([payer, airdrop_lamports]),
             )
             .map_err(|e| format!("requestAirdrop refused: {e}"))?;
-            // Give the faucet a moment to land before the send path.
-            std::thread::sleep(std::time::Duration::from_secs(5));
+            // Wait for the airdrop to actually land — poll the
+            // balance until it reaches the level that made the
+            // airdrop necessary, bounded at 30 polls, instead of a
+            // blind sleep that races slow faucets (PR #271 F-25).
+            let target = airdrop_lamports.div_ceil(2);
+            let mut landed = balance(&rpc_url)?;
+            for _ in 0..30 {
+                if landed >= target {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                landed = balance(&rpc_url)?;
+            }
+            if landed < target {
+                return Err(format!(
+                    "airdrop of {airdrop_lamports} lamports did not land: balance still {landed} after 30s"
+                ));
+            }
         }
     }
 
@@ -417,4 +495,71 @@ fn run() -> Result<bool, String> {
     // process exit code, never through a second error object.
     println!("{}", serde_json::to_string_pretty(&receipt).unwrap());
     Ok(receipt["ok"].as_bool() == Some(true))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use trading_core::witness::{DEVNET_GENESIS_HASH, SOON_GENESIS_HASH};
+
+    #[test]
+    fn curl_args_put_the_url_behind_double_dash() {
+        // PR #271 F-22: the URL is the final argument and the one
+        // before it is `--`, so curl can never parse the URL as
+        // options — including a hostile leading-dash "URL".
+        for url in [
+            "https://api.devnet.solana.com",
+            "-o/tmp/pwn",
+            "--config=/tmp/evil",
+            "-K/etc/passwd",
+        ] {
+            let args = curl_args(url, "{}");
+            let dashdash = args.iter().position(|a| a == "--").unwrap();
+            assert_eq!(args[dashdash + 1], url, "url must follow --: {url}");
+            assert_eq!(args.last().map(String::as_str), Some(url));
+            // The request body is an option argument (-d), never in
+            // URL position.
+            let d = args.iter().position(|a| a == "-d").unwrap();
+            assert_eq!(args[d + 1], "{}");
+            assert!(d < dashdash);
+        }
+    }
+
+    #[test]
+    fn known_pin_wins_and_conflict_is_an_error() {
+        // PR #271 F-23: a recorded pin governs its endpoint; an
+        // explicit pin that conflicts is refused, one that agrees
+        // is redundant, and only unknown endpoints take the
+        // caller's pin.
+        let devnet = "https://api.devnet.solana.com";
+        assert_eq!(
+            resolve_genesis_pin(devnet, None).unwrap(),
+            DEVNET_GENESIS_HASH
+        );
+        assert_eq!(
+            resolve_genesis_pin(devnet, Some(DEVNET_GENESIS_HASH)).unwrap(),
+            DEVNET_GENESIS_HASH
+        );
+        let err = resolve_genesis_pin(devnet, Some(SOON_GENESIS_HASH)).unwrap_err();
+        assert!(err.contains("conflicts"), "unexpected error: {err}");
+        assert_eq!(
+            resolve_genesis_pin("http://127.0.0.1:9999", Some(SOON_GENESIS_HASH)).unwrap(),
+            SOON_GENESIS_HASH
+        );
+        assert!(resolve_genesis_pin("http://127.0.0.1:9999", None).is_err());
+    }
+
+    #[test]
+    fn airdrop_threshold_rounds_up() {
+        // PR #271 F-25: half the request, rounded up — a 1-lamport
+        // request on an empty account must still fire.
+        assert!(airdrop_needed(0, 1));
+        assert!(!airdrop_needed(1, 1));
+        assert!(airdrop_needed(4, 10));
+        assert!(!airdrop_needed(5, 10));
+        assert!(airdrop_needed(0, 3));
+        assert!(!airdrop_needed(2, 3));
+        assert!(!airdrop_needed(0, 0));
+        assert!(!airdrop_needed(100, 0));
+    }
 }
