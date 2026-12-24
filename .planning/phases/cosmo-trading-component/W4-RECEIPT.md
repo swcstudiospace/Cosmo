@@ -259,3 +259,106 @@ F-10-class architectural item plus ledger items whose texts no
 longer describe the code. **Escalated to the main seat with this
 addendum as the evidence pack; no merge, no score-skip, no W4 tick
 by this seat.**
+
+## Gate-fix addendum 6 — W4 remainder: keyed lesson ids + gate-side evidence plumbing (2026-12-25)
+
+Owner ruling (2026-12-25 05:32 AEDT): commission the architectural
+fix as the W4 remainder; the score-skip was declined. This addendum
+is the remainder's receipt. The change is confined to
+`learning.rs` + the `lib.rs` crate docs; no new dependencies.
+
+**1. Keyed lesson ids (the id half of F-10/F-13/F-16/F-18/F-20).**
+Lesson ids are now HMAC-SHA256 over the canonical content under a
+`LessonKeyring` (domain separator `cosmo.trading.lesson/v3`). The
+HMAC is implemented in-crate over the existing `sha2` dependency —
+no new crate enters the supply chain — and is pinned against the
+RFC 4231 test vectors (`fix3_hmac_sha256_matches_rfc4231_vectors`,
+cases 1, 2 and 6). A caller without the key cannot mint a
+self-consistent id: `fix3_forged_lesson_without_the_key_cannot_record_or_verify`
+runs the attack end-to-end (a lesson minted from the genuine run's
+receipts under an attacker key is refused at record and fails
+verify; a genuine lesson does not verify under a wrong-key
+source).
+
+- **Key provisioning, stated plainly.** The crate ships a
+  provisioned-key *seam*, not a production key.
+  `LessonKeyring::from_secret` derives the HMAC key from a
+  host-supplied secret (≥16 bytes; SHA-256 domain-separated
+  derivation; the raw secret is never stored; the keyring's
+  `Debug` is redacted). Until the host provisions one, ledgers run
+  under `LessonKeyring::dev_default` — a **publicly known**
+  development key, labelled in the source and detectable via
+  `is_dev_default()` — under which ids are forgeable by anyone who
+  has read the source. **Production key provisioning is a
+  W5/host-integration act**; this wave invents no production
+  secret story. Under a provisioned key the guarantee is real
+  (`fix3_provisioned_keyring_round_trips_and_dev_is_labelled`);
+  under the dev key it is a test posture, and this receipt does
+  not claim otherwise.
+- **Id break, called out.** Keyed v3 ids differ from v2 ids for
+  identical content — every lesson id changes AGAIN (cf. addendum
+  3's v2 notice). No v2 lesson verifies under v3 and there is no
+  compatibility shim, deliberately: a shim would re-admit unkeyed
+  minting.
+
+**2. Gate-side evidence plumbing (the gate half).** The ledger
+now retains each captured run's halt receipts as evidence
+(`capture_into` retains automatically; `retain_evidence` serves
+direct `record`/`record_all` flows). `lesson_gate` verifies each
+candidate — in the established rank order (confidence, earliest
+recorded_ts, ledger position) — against the retained evidence for
+its cited run under the ledger's key, through the same
+`verify_lesson` the recall exam uses. The first candidate that
+verifies blocks (`Block`). A candidate that cannot be verified
+(no retained evidence for its run, or verification failure) never
+blocks and never allows: if no candidate verifies, the gate
+returns the new typed **`GateDecision::Refuse { lesson_id,
+reason }`** — fail-closed, and distinct from a verified `Block`.
+Pinned by `fix3_gate_refuses_lesson_without_retained_evidence`;
+the §7 exam re-passes against the verifying gate (the apply exam's
+ON run now blocks on a *verified* lesson; the OFF/ON delta
+attribution is unchanged). Gate tests that hand-built lessons via
+`reid()` were re-based onto captured lessons
+(`gate_tie_breaks_*`, `fix_f1_*`, `fix_f11_*`): hand-built lessons
+are precisely what the verifying gate refuses, so the tie-break
+and live-window properties are now proven on verifiable lessons.
+`fix_f8` is succeeded by `fix3_f8_*` (keyed determinism + key
+binding).
+
+**3. F-21 (provenance) — mechanism implemented, policy carried.**
+`EvidenceRef` carries a typed `EvidenceOrigin` (`Backtest` /
+`PaperRun` / `ArchiveReplay`), MAC-bound into the id (flipping it
+breaks the id) and set by construction at capture
+(`capture_from_backtest` always produces `Backtest`).
+`lesson_gate` takes an explicit `GatePolicy`: `trust_all()` —
+the §7 exam's composition, now stated in the open at the call
+site — or `paper_only()`. `fix3_f21_gate_policy_distinguishes_provenance`
+proves a backtest-taught lesson blocks under `trust_all`, does
+not block under `paper_only`, and a paper-taught lesson blocks
+under both. **Carried for the owner/plan:** whether the LIVE gate
+should trust backtest/archive-taught lessons is now a one-line
+policy choice at the W5 integration call site; the remainder
+implements the mechanism and takes no plan-level position beyond
+recording that the exam's own composition requires `trust_all`.
+
+**4. F-19 / F-22 (minors) — carried, with analysis.** F-19
+(revival requires exact replay): semantics unchanged, now under
+keyed ids — revival still requires the identical lesson (same
+run, evidence, receipt) to recur after its clear. That is the
+conservative direction: scope-based revival would let a
+*different* halt resurrect a cleared lesson. No code change;
+pinned as-is by `fix2_f15`. F-22 (recorded_ts is run-supplied):
+the F-11 live-window bound stands, and provenance typing (item 3)
+now makes archive-supplied timestamps identifiable at the gate —
+a policy excluding `ArchiveReplay` removes them from live gating
+entirely. The residue (timestamps are run-supplied data, bounded
+but not independently attested) is inherent to the in-crate
+design; closing it wants host-side run attestation, a W5 surface.
+
+**Corrected counts:** `cargo test` (trading_core, this worktree,
+this head): **141 lib + 3 bin = 144 passed, 0 failed** (addendum
+5's 139 + 5 new `fix3_*` tests; `fix3_f8` replaces `fix_f8`
+one-for-one). `cargo clippy --all-targets -- -D warnings`: clean.
+`learning.rs` rustfmt-clean. The `lib.rs` crate docs now state
+the keyring posture in place of the previous "holds no keys"
+claim.
