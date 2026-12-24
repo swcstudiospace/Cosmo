@@ -469,3 +469,64 @@ could be issued** — recorded honestly rather than claimed. All four
 calls (with `qua_secret_scan` and `qua_supply_chain_check`) remain
 owed; PR #271's CI runs the host + Bazel gates independently (both
 PASS on `19615b10`).
+
+## Addendum 6 — F-41 fixed (round 4, scoped to F-41 alone) (2026-12-25)
+
+- **F-41 major — FIXED** in `4c53f808` ("fix(trading): witness round 4
+  — PR #271 F-41 (backslash authority)"), the only code change in this
+  round. `rpc_scheme_host_port` (witness.rs) now rejects any RPC URL
+  whose authority contains a backslash: curl treats `\` as an
+  authority delimiter for http(s), so
+  `https://evil.example\@api.devnet.solana.com` previously earned the
+  devnet genesis pin here while curl dialed `evil.example`. A
+  backslash in the authority now parses to `None` — no pin, and
+  `rpc_origin` reports it unparseable — whatever its position. A
+  backslash in the path (after the authority) is not an authority
+  smuggle and does not change an endpoint's pin.
+- **Pinning tests:** unit test `genesis_pins_reject_backslash_authorities`
+  (backslash variants: `\@`, doubled `\\`, backslash in the userinfo
+  position, backslash after a genuine host hiding a second authority,
+  the SOON endpoint shape, plus the path-backslash non-smuggle case)
+  and CLI test `backslash_authority_url_is_refused_before_any_rpc`
+  (the smuggled URL, with no explicit pin, is refused with the no-pin
+  error raised by `resolve_genesis_pin` before any RPC/curl call).
+- **Gates on `4c53f808`:** cargo test 178 lib + 3 + 3 bin + 8 CLI
+  green (0 failed); clippy `--all-targets -D warnings` clean; both
+  touched files rustfmt-clean. CI on the head: **Bazel PASS, host
+  PASS**. No live re-anchor was run for this fix — it changes no RPC
+  behaviour for legitimate endpoints.
+- **Leverage pass — addendum 6 retry (2026-12-25):** retried once at
+  this round's direction: `qua_gates_run` and `lead_roster_status`
+  via the connector helper both again returned the production host's
+  Phoenix CompileError HTML page — the host still compiles from the
+  main checkout, which remains in another programme's non-compiling
+  in-flight state. **No leverage receipts could be issued** — recorded
+  honestly rather than claimed; the calls remain owed. PR #271's CI
+  ran the host + Bazel gates independently (both PASS on `4c53f808`).
+
+## Addendum 7 — PR #271 MERGED under owner ruling: review ledger ruled broken (2026-12-25)
+
+- **Owner ruling (2026-12-25 09:41 AEDT), quoted:** the review ledger
+  is ruled BROKEN. Once the F-41 fix was pushed and CI was green on
+  the new head, the merge was to be executed: squash-merge PR #271 to
+  main. No 5/5 is claimed — the merge rests on green CI + the owner's
+  ruling + the evidence comment 8048182253, which stands as the
+  closure record for the phantom carried findings (F-2/F-3/F-5/F-9/
+  F-11 and their re-mints F-30…F-36). No further re-judge was
+  requested.
+- **Merge executed:** PR #271 squash-merged to main, merge commit
+  `27b57e8e96b1d9db32a31dcc82cf4354b74c9202`, merged
+  2026-12-24T22:43:43Z. Final head at merge: `4c53f808` (the F-41 fix,
+  Addendum 6). CI on that head: **Bazel PASS, host PASS**; cargo test
+  178 lib + 3 + 3 bin + 8 CLI green; clippy clean; rustfmt clean on
+  touched files.
+- **No 5/5 claimed — ledger ruled broken by owner.** The last posted
+  verdicts (reviewer 3/5, driver 0/5 on `19615b10`) stand in the
+  record as products of the broken ledger: 14 of their 18 outstanding
+  findings were verifiably fixed in the judged head (evidence comment
+  8048182253). W6 is ticked complete on this basis — green CI + owner
+  ruling — and W7 (hardening & evaluation) is pulled as the running
+  wave, carrying by name: the PR #258 minors remainder
+  W7-HARDENING-PR258-MINORS, the PR #246/#247 hardening remainders,
+  and W6-R1 (private-Anvil settlement + AltDA — the owner's §8-S3
+  decision, unchanged).
