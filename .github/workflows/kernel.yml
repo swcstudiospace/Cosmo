@@ -5,8 +5,16 @@ name: kernel
 
 on:
   pull_request:
+    paths:
+      - kernel/**
+      - cosmo_host/native/cosmo_kernel/**
+      - .github/workflows/kernel.yml
   push:
     branches: [main]
+    paths:
+      - kernel/**
+      - cosmo_host/native/cosmo_kernel/**
+      - .github/workflows/kernel.yml
 
 permissions:
   contents: read

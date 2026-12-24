@@ -62,16 +62,6 @@ defmodule CosmoHost.EventCurrents.Checkpoint do
   # Proposed in the W1 design §6 as an addition offered to the kit's
   # owners; a domain invariant of this continuum only, NOT kernel law.
 
-  @doc """
-  [PROPOSED — domain check, not kernel law] Checkpoint monotonicity:
-  given the subscription's previous proven checkpoint row (or nil),
-  a candidate epoch's window start and its proven consumer sequence,
-  the candidate is monotone when there is no predecessor, or when
-  its window start equals the predecessor's proven `consumer_seq`
-  (no silent gap) **and** its proven `consumer_seq` is strictly
-  greater than the predecessor's (no regression, no re-delivery
-  counted twice). Returns `:ok` or `{:refused, why}`.
-  """
   defp non_neg_int?(v), do: is_integer(v) and v >= 0
 
   defp previous_seqs_ok?(nil), do: true
@@ -86,6 +76,16 @@ defmodule CosmoHost.EventCurrents.Checkpoint do
       claimed == observed
   end
 
+  @doc """
+  [PROPOSED — domain check, not kernel law] Checkpoint monotonicity:
+  given the subscription's previous proven checkpoint row (or nil),
+  a candidate epoch's window start and its proven consumer sequence,
+  the candidate is monotone when there is no predecessor, or when
+  its window start equals the predecessor's proven `consumer_seq`
+  (no silent gap) **and** its proven `consumer_seq` is strictly
+  greater than the predecessor's (no regression, no re-delivery
+  counted twice). Returns `:ok` or `{:refused, why}`.
+  """
   def monotonicity_check(nil, window_start, consumer_seq) do
     cond do
       not (non_neg_int?(window_start) and non_neg_int?(consumer_seq)) ->
@@ -121,7 +121,7 @@ defmodule CosmoHost.EventCurrents.Checkpoint do
          "[PROPOSED checkpoint monotonicity] window start #{inspect(window_start)} does not equal " <>
            "the predecessor's proven consumer_seq #{inspect(prev_seq)} — a silent gap"}
 
-      not (is_integer(consumer_seq) and is_integer(prev_seq) and consumer_seq > prev_seq) ->
+      consumer_seq <= prev_seq ->
         {:refused,
          "[PROPOSED checkpoint monotonicity] proven consumer_seq #{inspect(consumer_seq)} is not " <>
            "strictly greater than the predecessor's #{inspect(prev_seq)} — a regression or a re-delivery"}
@@ -431,7 +431,7 @@ defmodule CosmoHost.EventCurrents.Checkpoint do
              :ok <- receipt_id_absent?(receipt_id),
              :ok <- checkpoint_writable?(node_id),
              {:ok, validated} <- Outcome.validate(outcome_attrs(verification, receipt_id, node_id)),
-             :ok <- seed_preflight_ok?(verification, {:ok, previous}) do
+             :ok <- seed_preflight_ok?(verification, previous) do
           # F-33/F-55/F-4/F-9: mint the unguessable per-evidence
           # capability and persist only its hash BEFORE any evidence
           # write, so the checkpoint insert inside write_evidence can
@@ -547,7 +547,8 @@ defmodule CosmoHost.EventCurrents.Checkpoint do
   @trusted_observer Application.compile_env(:cosmo_host, :event_currents_observer_fun, nil)
 
   def trusted_observer?(fun) when is_function(fun) do
-    trusted = @trusted_observer
+    # Read through a call: the value is fixed at compile time, whatever it is.
+    trusted = Function.identity(@trusted_observer)
 
     cond do
       # Live, a fun presented by a caller is never proof of
@@ -718,9 +719,6 @@ defmodule CosmoHost.EventCurrents.Checkpoint do
       # authoritative over this fresh read — the fresh trusted-observer
       # result must equal the verification detail.
       cond do
-        not detail_bound? ->
-          {:error, :evidence_not_bound_to_target}
-
         is_nil(observed) ->
           {:error, :independent_position_unreadable}
 
@@ -796,13 +794,6 @@ defmodule CosmoHost.EventCurrents.Checkpoint do
 
       nil ->
         {:error, :evidence_not_bound_to_target}
-    end
-  end
-
-  defp seed_subject_pattern(detail) do
-    case seed_pattern_checked(detail) do
-      {:ok, pattern} -> pattern
-      _ -> nil
     end
   end
 
@@ -947,7 +938,7 @@ defmodule CosmoHost.EventCurrents.Checkpoint do
   # (Registry.verifier_bound?/1), so any later insert failure rolls
   # the already-written rows back — no reusable pass evidence is
   # left for an epoch that never landed.
-  defp seed_preflight_ok?(verification, {:ok, previous}) do
+  defp seed_preflight_ok?(verification, previous) do
     row = verification["checkpoint"]
     detail = verification["detail"] || %{}
 
@@ -967,7 +958,6 @@ defmodule CosmoHost.EventCurrents.Checkpoint do
     end
   end
 
-  defp seed_preflight_ok?(_verification, _other), do: {:error, :predecessor_unreadable}
   defp evidence_binding_ok?(verification, node_id) do
     detail = verification["detail"] || %{}
 
@@ -985,12 +975,6 @@ defmodule CosmoHost.EventCurrents.Checkpoint do
     end
   end
 
-  @doc """
-  Compensation for seeded-but-unlanded verification evidence:
-  delete the checkpoint row, outcome row and receipt this
-  verification wrote, so a pass that did not land cannot be reused.
-  Best-effort; a no-op with the plane disabled.
-  """
   @doc false
   # F-4: capabilities are returned only to the seeding caller by
   # seed_evidence/4; never retrievable by other same-process callers.
@@ -1116,6 +1100,12 @@ defmodule CosmoHost.EventCurrents.Checkpoint do
     end
   end
 
+  @doc """
+  Compensation for seeded-but-unlanded verification evidence:
+  delete the checkpoint row, outcome row and receipt this
+  verification wrote, so a pass that did not land cannot be reused.
+  Best-effort; a no-op with the plane disabled.
+  """
   def rollback_evidence(receipt_id, node_id) do
     rollback_evidence(receipt_id, node_id, nil)
   end
@@ -1236,7 +1226,7 @@ defmodule CosmoHost.EventCurrents.Checkpoint do
         []
         |> append_delete(written.outcome, "DELETE FROM continuum_outcomes WHERE outcome_id = #{lit(receipt_id)} AND node_id = #{lit(node_id)} AND episode_id = #{lit(node_id)}" <> guard)
         |> append_delete(written.receipt, "DELETE FROM continuum_receipts WHERE receipt_id = #{lit(receipt_id)} AND correlation_id = #{lit(node_id)} AND tool = #{lit(@tool)}" <> guard)
-        |> append_delete(written.checkpoint, checkpoint_delete_sql(receipt_id, node_id, captured, guard))
+        |> append_delete(written.checkpoint, checkpoint_delete_sql(receipt_id, node_id, guard))
 
       # An unlanded epoch may be rolled back even when a successor
       # was seeded against it: with the LANDED requirement in
@@ -1296,9 +1286,7 @@ defmodule CosmoHost.EventCurrents.Checkpoint do
     if failures == [], do: :ok, else: {:error, {:restore_failed, failures}}
   end
 
-  defp restore_outcome(nil, _written, _receipt_id), do: :ok
-
-  defp restore_outcome(row, _written, receipt_id, node_id \\ nil, captured_checkpoint \\ nil) do
+  defp restore_outcome(row, _written, receipt_id, node_id, captured_checkpoint) do
     # F-47/F-56: re-validate binding/verdict/evidence before resurrecting proof.
     expected_ref =
       if captured_checkpoint,
@@ -1322,11 +1310,7 @@ defmodule CosmoHost.EventCurrents.Checkpoint do
     end
   end
 
-  defp hole_node(row), do: row["node_id"]
-
-  defp restore_receipt(nil, _written, _node_id), do: :ok
-
-  defp restore_receipt(row, _written, node_id, captured_checkpoint \\ nil) do
+  defp restore_receipt(row, _written, node_id, captured_checkpoint) do
     # F-56: only resurrect a receipt bound exactly like seed requires.
     detail =
       case Jason.decode(row["detail"] || "") do
@@ -1394,45 +1378,16 @@ defmodule CosmoHost.EventCurrents.Checkpoint do
     end
   end
 
-  # F-6: the checkpoint DELETE itself carries a successor guard, so
-  # a successor seeded after the pre-delete has_seeded_successor?
-  # check still blocks the delete atomically (no TOCTOU window).
-  defp checkpoint_delete_sql(receipt_id, node_id, captured, guard) when is_map(captured) do
-    {stream, consumer} = epoch_parts(node_id) || {nil, nil}
-    prefix = if stream, do: "event-currents/#{stream}/", else: ""
-    full = captured["subscription"]
-    bare = if consumer, do: "sub-#{consumer}", else: full
-
-    _ = {stream, full, bare, prefix}
-    # No successor guard: rollback of an unlanded epoch must delete
-    # its checkpoint even if a successor seeded against it (that
-    # successor fail-closes under the LANDED predecessor check).
-    "DELETE FROM continuum_current_checkpoints WHERE epoch_node_id = #{lit(node_id)} AND receipt_id = #{lit(receipt_id)}" <> guard
-  end
-
-  defp checkpoint_delete_sql(receipt_id, node_id, _captured, guard),
-    do: "DELETE FROM continuum_current_checkpoints WHERE epoch_node_id = #{lit(node_id)} AND receipt_id = #{lit(receipt_id)}" <> guard
+  # No successor guard: rollback of an unlanded epoch must delete its
+  # checkpoint even if a successor seeded against it (that successor
+  # fail-closes under the LANDED predecessor check).
+  defp checkpoint_delete_sql(receipt_id, node_id, guard),
+    do:
+      "DELETE FROM continuum_current_checkpoints WHERE epoch_node_id = #{lit(node_id)} AND receipt_id = #{lit(receipt_id)}" <>
+        guard
 
   defp append_delete(acc, true, sql), do: acc ++ [sql]
   defp append_delete(acc, false, _sql), do: acc
-
-  # True when a proven row with a greater consumer_seq already
-  # exists for this subscription (F-4 successor guard; unreadable
-  # reads fail closed).
-  defp has_seeded_successor?(row) when is_map(row) do
-    case Registry.checkpoints_for(row["subscription"]) do
-      {:ok, rows} ->
-        Enum.any?(rows, fn r ->
-          r["epoch_node_id"] != row["epoch_node_id"] and is_integer(r["consumer_seq"]) and
-            is_integer(row["consumer_seq"]) and r["consumer_seq"] > row["consumer_seq"]
-        end)
-
-      _ ->
-        true
-    end
-  end
-
-  defp has_seeded_successor?(_row), do: true
 
   # F-3: same canonical source as Registry.landed?/1 — fetch_snapshot_row
   # state/value (never fetch_snapshot status), fail closed when unreadable.
