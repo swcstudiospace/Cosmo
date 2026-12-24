@@ -730,7 +730,15 @@ defmodule CosmoHost.Dispatch do
           if Regex.match?(~r/encoding\s*=/i, decl) do
             decl <> "?>" <> rest
           else
-            decl <> ~s( encoding="UTF-8"?>) <> rest
+            # XML declaration order is version, encoding, standalone:
+            # insert before standalone when present, not after it.
+            decl =
+              case Regex.run(~r/^(.*?)(\s+standalone\b.*)$/is, decl) do
+                [_, before, standalone] -> before <> ~s( encoding="UTF-8") <> standalone
+                _ -> decl <> ~s( encoding="UTF-8")
+              end
+
+            decl <> "?>" <> rest
           end
 
         _ ->

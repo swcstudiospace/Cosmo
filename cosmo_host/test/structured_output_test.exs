@@ -290,6 +290,22 @@ defmodule CosmoHost.StructuredOutputTest do
     assert Enum.sort(Map.values(value)) == [1, 2]
   end
 
+  test "a raising served tool is enveloped as an error, not escaped" do
+    # lead_doctor deadlines add the arg to an integer: a string raises.
+    assert {:error, envelope} = KeptTools.run("lead_doctor", %{"deadline_ms" => "soon"})
+    assert envelope["tool"] == "lead_doctor"
+    assert envelope["ok"] == false
+    assert is_binary(envelope["error"])
+    assert envelope["xml"] =~ ~s(<event class="lead_doctor")
+    assert is_binary(Jason.encode!(envelope))
+  end
+
+  test "SafeText collapses a large all-safe error map over the cumulative budget" do
+    huge = Map.new(1..500, fn n -> {"k#{n}", "v#{n}"} end)
+    assert CosmoHost.SafeText.reason(huge) == "tool error"
+    assert CosmoHost.SafeText.reason(%{"detail" => "boom"}) =~ "boom"
+  end
+
   test "refusals outside the served surface keep the plain refusal contract" do
     assert {:error, why} = KeptTools.run("omega_command", %{"command" => "status"})
     assert is_binary(why)

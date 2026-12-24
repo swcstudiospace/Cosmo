@@ -43,11 +43,24 @@ defmodule CosmoHost.SafeText do
   # pass the same safe_parts/3 walk as tuple/list reasons;
   # anything else collapses to "tool error" as before.
   def reason(reason) when is_map(reason) do
+    # Thread one cumulative budget through every entry (key + value),
+    # halting as soon as it is exhausted, so a huge all-safe map is
+    # not fully walked before bounded_inspect/1 truncates it.
     safe_map? =
-      Enum.all?(reason, fn {k, v} ->
-        (is_binary(k) or is_atom(k) or is_integer(k)) and
-          match?({:ok, _}, safe_parts(v, 0, @max_parts))
-      end)
+      match?(
+        {:ok, _},
+        Enum.reduce_while(reason, {:ok, @max_parts}, fn {k, v}, {:ok, budget} ->
+          cond do
+            not (is_binary(k) or is_atom(k) or is_integer(k)) -> {:halt, :error}
+            budget <= 0 -> {:halt, :error}
+            true ->
+              case safe_parts(v, 0, budget - 1) do
+                {:ok, remaining} -> {:cont, {:ok, remaining}}
+                :error -> {:halt, :error}
+              end
+          end
+        end)
+      )
 
     if safe_map?, do: reason |> bounded_inspect() |> String.slice(0, @max_len), else: unsafe(reason)
   end

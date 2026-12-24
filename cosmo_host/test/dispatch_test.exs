@@ -143,6 +143,13 @@ defmodule CosmoHost.DispatchTest do
     assert canonical =~ "café —"
   end
 
+  test "canonicalize inserts encoding before standalone in the declaration" do
+    assert {:ok, canonical} =
+             Dispatch.canonicalize(~s(<?xml version="1.0" standalone="yes"?><prompt><raw>café</raw></prompt>))
+
+    assert canonical =~ "café"
+  end
+
   test "canonicalize accepts declaration-less input with leading whitespace" do
     assert {:ok, canonical} = Dispatch.canonicalize("  \n<prompt><raw>café</raw></prompt>")
     assert canonical =~ "café"

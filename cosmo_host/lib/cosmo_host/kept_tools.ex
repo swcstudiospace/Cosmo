@@ -85,7 +85,7 @@ defmodule CosmoHost.KeptTools do
 
   def run(tool, args) when tool in @tools do
     started = System.monotonic_time(:millisecond)
-    result = dispatch(tool, args)
+    result = safe_invoke(fn -> dispatch(tool, args) end)
     elapsed = System.monotonic_time(:millisecond) - started
 
     outcome = outcome_name(result)
@@ -105,7 +105,7 @@ defmodule CosmoHost.KeptTools do
     case CosmoHost.Forge.Registry.production_state(tool) do
       :promoted ->
         started = System.monotonic_time(:millisecond)
-        result = CosmoHost.Forge.Registry.invoke(tool, args)
+        result = safe_invoke(fn -> CosmoHost.Forge.Registry.invoke(tool, args) end)
         elapsed = System.monotonic_time(:millisecond) - started
 
         if Ledger.enabled?() do
@@ -158,7 +158,22 @@ defmodule CosmoHost.KeptTools do
   # result is walked into JSON shape first (string keys, atoms and
   # tuples stringified/listed) so the JSON body and its XML twin
   # are rendered from exactly the same value.
+  # A raise/exit/throw from a served or promoted tool becomes an
+  # enveloped error (via envelope/2) instead of escaping run/2 and
+  # crashing the HTTP caller.
+  defp safe_invoke(fun) do
+    fun.()
+  rescue
+    e -> {:error, e}
+  catch
+    kind, reason -> {:error, "#{kind}: #{SafeText.bounded_inspect(reason)}"}
+  end
+
+  # Mirrors envelope/2's success shapes: {:ok, _}, bare :ok and
+  # bare maps are successes, not telemetry "error"s.
   defp outcome_name({:ok, _}), do: "ok"
+  defp outcome_name(:ok), do: "ok"
+  defp outcome_name(%{}), do: "ok"
   defp outcome_name({:refused, _}), do: "refused"
   defp outcome_name(_other), do: "error"
 
