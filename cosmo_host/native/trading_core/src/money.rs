@@ -97,6 +97,14 @@ impl Decimal {
 
     /// Multiply two decimals, truncating toward zero beyond 18 fractional
     /// digits (deterministic; the truncation is part of the spec).
+    ///
+    /// Rounding policy for the whole crate: plain multiplication and
+    /// ratios truncate toward zero (exactness first — a product is a
+    /// measurement, not a charge). Money the broker *charges or removes*
+    /// rounds the other way: fees use `Decimal::mul_bps_ceil` and
+    /// cost-basis removal uses `Decimal::proportional_ceil`, so costs
+    /// always round against the strategy and a backtest can never
+    /// overstate its economics by truncation.
     pub fn checked_mul(self, other: Decimal) -> Result<Decimal, String> {
         mul_div(self.0, other.0, SCALE)
             .map(Decimal)
@@ -106,6 +114,15 @@ impl Decimal {
     /// Multiply by a basis-point fraction: `self * bps / 10_000`.
     pub fn mul_bps(self, bps: u32) -> Result<Decimal, String> {
         mul_div(self.0, bps as i128, 10_000)
+            .map(Decimal)
+            .ok_or_else(|| "decimal bps multiplication overflow".to_string())
+    }
+
+    /// `self * bps / 10_000` rounded up (ceiling). The broker charges
+    /// fees with this variant, so a fee never truncates away to zero
+    /// on a small trade.
+    pub fn mul_bps_ceil(self, bps: u32) -> Result<Decimal, String> {
+        mul_div_ceil(self.0, bps as i128, 10_000)
             .map(Decimal)
             .ok_or_else(|| "decimal bps multiplication overflow".to_string())
     }
@@ -138,6 +155,23 @@ impl Decimal {
             .map(Decimal)
             .ok_or_else(|| "decimal proportional overflow".to_string())
     }
+
+    /// `Decimal::proportional` rounded up (ceiling). The broker
+    /// removes cost basis with this variant, so a partial sell never
+    /// leaves cost behind that truncation would have erased — realised
+    /// PnL is never overstated by rounding.
+    pub fn proportional_ceil(
+        total: Decimal,
+        part: Decimal,
+        whole: Decimal,
+    ) -> Result<Decimal, String> {
+        if whole.0 == 0 {
+            return Err("proportional share of a zero whole".to_string());
+        }
+        mul_div_ceil(total.0, part.0, whole.0)
+            .map(Decimal)
+            .ok_or_else(|| "decimal proportional overflow".to_string())
+    }
 }
 
 /// Exact `a * b / d` (truncating toward zero) with a 256-bit intermediate.
@@ -147,7 +181,7 @@ impl Decimal {
 /// intermediate for a 10^22 result), so the product is formed in 256
 /// bits and divided bit-by-bit. Returns `None` on a zero divisor, a
 /// divisor too large for the divider, or a quotient outside `i128`.
-fn mul_div(a: i128, b: i128, d: i128) -> Option<i128> {
+fn mul_div_rem(a: i128, b: i128, d: i128) -> Option<(i128, bool)> {
     if d == 0 {
         return None;
     }
@@ -194,11 +228,31 @@ fn mul_div(a: i128, b: i128, d: i128) -> Option<i128> {
     if quotient_overflow || quotient > limit {
         return None;
     }
+    let has_remainder = remainder != 0;
     if negative && quotient == (1u128 << 127) {
-        return Some(i128::MIN);
+        return Some((i128::MIN, has_remainder));
     }
     let magnitude = quotient as i128;
-    Some(if negative { -magnitude } else { magnitude })
+    Some((if negative { -magnitude } else { magnitude }, has_remainder))
+}
+
+/// Exact `a * b / d` truncating toward zero, with a 256-bit intermediate.
+fn mul_div(a: i128, b: i128, d: i128) -> Option<i128> {
+    mul_div_rem(a, b, d).map(|(quotient, _)| quotient)
+}
+
+/// Exact `a * b / d` rounded toward positive infinity (ceiling), with
+/// a 256-bit intermediate. Truncation toward zero already *is* the
+/// ceiling for negative results, so only a positive inexact quotient
+/// is bumped.
+fn mul_div_ceil(a: i128, b: i128, d: i128) -> Option<i128> {
+    let negative = ((a < 0) != (b < 0)) != (d < 0);
+    let (quotient, has_remainder) = mul_div_rem(a, b, d)?;
+    if has_remainder && !negative {
+        quotient.checked_add(1)
+    } else {
+        Some(quotient)
+    }
 }
 
 impl fmt::Display for Decimal {
@@ -237,6 +291,32 @@ impl<'de> Deserialize<'de> for Decimal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ceiling_variants_never_round_costs_down() {
+        // A fee on the smallest representable amount truncates to zero
+        // but ceilings to one scaled unit — it never vanishes.
+        let tiny = Decimal::parse("0.000000000000000001").unwrap();
+        assert_eq!(tiny.mul_bps(1).unwrap(), Decimal::ZERO);
+        assert_eq!(tiny.mul_bps_ceil(1).unwrap(), tiny);
+        // Exact values are unchanged by the ceiling variant.
+        assert_eq!(
+            Decimal::parse("100").unwrap().mul_bps_ceil(25).unwrap(),
+            Decimal::parse("0.25").unwrap()
+        );
+        // Negative results: truncation toward zero already is the
+        // ceiling, so both variants agree.
+        let negative = Decimal::parse("-0.000000000000000001").unwrap();
+        assert_eq!(negative.mul_bps_ceil(1).unwrap(), Decimal::ZERO);
+        // Proportional removal: 10 split 1/3 rounds up, not down.
+        let rounded_up = Decimal::proportional_ceil(
+            Decimal::parse("10").unwrap(),
+            Decimal::parse("1").unwrap(),
+            Decimal::parse("3").unwrap(),
+        )
+        .unwrap();
+        assert_eq!(rounded_up.to_string(), "3.333333333333333334");
+    }
 
     #[test]
     fn parse_and_render_round_trip() {

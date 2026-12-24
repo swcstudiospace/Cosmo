@@ -16,7 +16,7 @@
 //! Risk governance is not applied here — W3's governor will sit between
 //! intent and broker; W2 proves the engine and the broker first.
 
-use crate::archive::{build_archive, sha256_hex};
+use crate::archive::{archive_bytes, sha256_hex};
 use crate::broker::{
     BrokerConfig, Fill, OrderIntent, OrderRejection, PaperBroker, PortfolioReport, Side,
 };
@@ -139,13 +139,14 @@ fn average(prices: &[Decimal]) -> Result<Decimal, String> {
 pub fn run_backtest(events: &[MarketEvent], spec: &BacktestSpec) -> Result<BacktestResult, String> {
     spec.validate()?;
 
-    // Input provenance: hash the whole input set in W1 canonical form.
-    let (_, manifest) = build_archive(events.to_vec());
-    let input_archive_sha256 = manifest.sha256;
-
-    // Extract this instrument's price ticks in canonical event order.
+    // Input provenance: hash the whole input set in W1 canonical
+    // form. One ordered copy serves both the hash and the tick
+    // extraction — the event set is never cloned twice.
     let mut ordered = events.to_vec();
     crate::archive::canonical_order(&mut ordered);
+    let input_archive_sha256 = sha256_hex(&archive_bytes(&ordered));
+
+    // Extract this instrument's price ticks in canonical event order.
     let mut ticks: Vec<MarketEvent> = Vec::new();
     for event in ordered {
         if event.kind != EventKind::PriceTick || event.instrument != spec.instrument {
@@ -171,6 +172,7 @@ pub fn run_backtest(events: &[MarketEvent], spec: &BacktestSpec) -> Result<Backt
         ticks.push(event);
     }
 
+    let permit = crate::broker::ExecutionPermit::for_backtest();
     let mut broker = PaperBroker::new(
         BrokerConfig {
             fee_bps: spec.fee_bps,
@@ -193,7 +195,7 @@ pub fn run_backtest(events: &[MarketEvent], spec: &BacktestSpec) -> Result<Backt
         let mut still_pending = Vec::new();
         for item in pending.drain(..) {
             if item.execute_at == index {
-                match broker.execute(&item.intent, tick) {
+                match broker.execute(&permit, &item.intent, tick) {
                     Ok(fill) => {
                         fills.push(fill.clone());
                         outcomes[item.outcome_index] = Some(OrderOutcome {

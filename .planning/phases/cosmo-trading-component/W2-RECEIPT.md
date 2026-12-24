@@ -50,3 +50,28 @@ All in the Rust crate `cosmo_host/native/trading_core/`:
 - The strategy is one SMA crossover with a fixed order size — a vehicle for proving the engine, not a trading strategy. Walk-forward splits and the feature/signal lab (plan §4 module 2) are not in this wave.
 - No risk governance yet: position caps, loss halts and kill switches are W3, and W3 gates W4 by the sequencing law. Until W3 lands, nothing outside a backtest may call this broker.
 - The PnL ledger is in-crate and in-memory; Databend receipt persistence is W5's integration surface.
+
+## Gate rounds on PR #247
+
+- Round 1 (bot fix 8855fe13): post-ledger values precomputed in the
+  broker so an arithmetic overflow can never leave a half-applied
+  fill; verified locally by the coordinator (tests green).
+- Round 2 (bot fix a80ebff6): backtest report-path simplification.
+  That commit introduced a checked_add(..).unwrap_or(usize::MAX)
+  the hosted clippy (rust 1.100, -D warnings) rejects as manual
+  saturating arithmetic; coordinator fix 968f985b uses
+  saturating_add. Host CI then passed; the review verdict on
+  968f985b was reviewer 5/5 with driver score 3.5/5 from three
+  ai-security shadow minors (F-1/F-2/F-3), all addressed at root:
+  - F-1: ExecutionPermit capability token — only the backtest
+    engine can mint one (crate-internal), so nothing outside a
+    backtest can execute against the paper book until W3's governor
+    issues its own permits.
+  - F-2: documented rounding policy + ceiling variants — fees use
+    mul_bps_ceil, cost-basis removal uses proportional_ceil;
+    costs round against the strategy, never in its favour.
+  - F-3: backtest_demo refuses archives over 64 MiB / 1,000,000
+    events before replay; run_backtest now clones the event set
+    once (one ordered copy serves the input hash and the ticks).
+- After the fixes: cargo 67 lib + 3 bin passed; sample-archive run
+  unchanged — input 4b9ec16c...8146, run hash 779341a7..., reproducible.

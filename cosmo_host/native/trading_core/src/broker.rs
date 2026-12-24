@@ -152,6 +152,26 @@ pub struct PaperBroker {
     next_fill: u64,
 }
 
+/// Capability token proving the caller is the backtest engine.
+///
+/// The broker performs arithmetic only; the risk governor that will
+/// bound *whether* an order may trade is W3. Until then this token
+/// enforces the programme's containment rule in the type system: a
+/// permit can only be minted inside this crate, and the backtest
+/// engine is the only minter, so no other caller — in-tree or future —
+/// can execute against the paper book. W3's governor will mint its
+/// own permits when it lands; this seam is where it plugs in.
+pub struct ExecutionPermit {
+    _private: (),
+}
+
+impl ExecutionPermit {
+    /// Mint a permit for a backtest run (crate-internal).
+    pub(crate) fn for_backtest() -> Self {
+        Self { _private: () }
+    }
+}
+
 impl PaperBroker {
     pub fn new(config: BrokerConfig, initial_cash: Decimal) -> Result<Self, String> {
         config.validate()?;
@@ -182,8 +202,15 @@ impl PaperBroker {
 
     /// Execute an intent against an execution tick. The tick must be a
     /// price tick for the intent's instrument.
+    ///
+    /// Requires an `ExecutionPermit`: until the W3 risk governor
+    /// lands, the only minter is the backtest engine, so nothing
+    /// outside a backtest can trade against the paper book — the
+    /// containment the charter states, enforced by the type system
+    /// rather than by prose.
     pub fn execute(
         &mut self,
+        _permit: &ExecutionPermit,
         intent: &OrderIntent,
         execution: &MarketEvent,
     ) -> Result<Fill, OrderRejection> {
@@ -230,7 +257,7 @@ impl PaperBroker {
                     .checked_mul(intent.quantity)
                     .map_err(|e| reject("arithmetic", e))?;
                 let fee = notional
-                    .mul_bps(self.config.fee_bps)
+                    .mul_bps_ceil(self.config.fee_bps)
                     .map_err(|e| reject("arithmetic", e))?;
                 (adjusted, notional, fee)
             }
@@ -242,7 +269,7 @@ impl PaperBroker {
                     .checked_mul(intent.quantity)
                     .map_err(|e| reject("arithmetic", e))?;
                 let fee = notional
-                    .mul_bps(self.config.fee_bps)
+                    .mul_bps_ceil(self.config.fee_bps)
                     .map_err(|e| reject("arithmetic", e))?;
                 (adjusted, notional, fee)
             }
@@ -354,7 +381,7 @@ impl PaperBroker {
                     if intent.quantity == position.quantity {
                         (position.cost_basis, Decimal::ZERO, Decimal::ZERO)
                     } else {
-                        let removed = Decimal::proportional(
+                        let removed = Decimal::proportional_ceil(
                             position.cost_basis,
                             intent.quantity,
                             position.quantity,
@@ -549,7 +576,11 @@ mod tests {
     fn buy_applies_slippage_and_fee_and_posts_balanced_ledger() {
         let mut broker = broker();
         let fill = broker
-            .execute(&intent(Side::Buy, "1000", 1), &tick("PLUME", "10", 10))
+            .execute(
+                &ExecutionPermit::for_backtest(),
+                &intent(Side::Buy, "1000", 1),
+                &tick("PLUME", "10", 10),
+            )
             .unwrap();
         // Slippage: 10 * 1.0005 = 10.005; notional 10005; fee 0.1% = 10.005.
         assert_eq!(fill.execution_price.to_string(), "10.005");
@@ -564,10 +595,18 @@ mod tests {
     fn sell_closes_position_and_realises_pnl() {
         let mut broker = broker();
         broker
-            .execute(&intent(Side::Buy, "1000", 1), &tick("PLUME", "10", 10))
+            .execute(
+                &ExecutionPermit::for_backtest(),
+                &intent(Side::Buy, "1000", 1),
+                &tick("PLUME", "10", 10),
+            )
             .unwrap();
         let fill = broker
-            .execute(&intent(Side::Sell, "1000", 2), &tick("PLUME", "12", 20))
+            .execute(
+                &ExecutionPermit::for_backtest(),
+                &intent(Side::Sell, "1000", 2),
+                &tick("PLUME", "12", 20),
+            )
             .unwrap();
         // Sell price 12 * 0.9995 = 11.994; notional 11994; fee 11.994;
         // cost removed 10005 → gross realised 11994 - 10005 = 1989
@@ -584,7 +623,11 @@ mod tests {
     fn buy_beyond_cash_is_rejected_without_state_change() {
         let mut broker = broker();
         let err = broker
-            .execute(&intent(Side::Buy, "20000", 1), &tick("PLUME", "10", 10))
+            .execute(
+                &ExecutionPermit::for_backtest(),
+                &intent(Side::Buy, "20000", 1),
+                &tick("PLUME", "10", 10),
+            )
             .unwrap_err();
         assert_eq!(err.code, "insufficient_cash");
         assert_eq!(broker.cash().to_string(), "100000");
@@ -595,7 +638,11 @@ mod tests {
     fn sell_without_position_is_rejected() {
         let mut broker = broker();
         let err = broker
-            .execute(&intent(Side::Sell, "1", 1), &tick("PLUME", "10", 10))
+            .execute(
+                &ExecutionPermit::for_backtest(),
+                &intent(Side::Sell, "1", 1),
+                &tick("PLUME", "10", 10),
+            )
             .unwrap_err();
         assert_eq!(err.code, "insufficient_position");
     }
@@ -608,6 +655,7 @@ mod tests {
         let huge = "170141183460469231731";
         broker
             .execute(
+                &ExecutionPermit::for_backtest(),
                 &intent(Side::Buy, huge, 1),
                 &tick("PLUME", "0.000000000000000001", 10),
             )
@@ -618,6 +666,7 @@ mod tests {
         // the old code. It must now fail before any state moves.
         let err = broker
             .execute(
+                &ExecutionPermit::for_backtest(),
                 &intent(Side::Buy, huge, 2),
                 &tick("PLUME", "0.000000000000000001", 20),
             )
@@ -633,20 +682,36 @@ mod tests {
         let mut broker = broker();
         let huge_price = "170141183460469231731";
         broker
-            .execute(&intent(Side::Buy, "1", 1), &tick("PLUME", "1", 10))
+            .execute(
+                &ExecutionPermit::for_backtest(),
+                &intent(Side::Buy, "1", 1),
+                &tick("PLUME", "1", 10),
+            )
             .unwrap();
         broker
-            .execute(&intent(Side::Sell, "1", 2), &tick("PLUME", huge_price, 20))
+            .execute(
+                &ExecutionPermit::for_backtest(),
+                &intent(Side::Sell, "1", 2),
+                &tick("PLUME", huge_price, 20),
+            )
             .unwrap();
         broker
-            .execute(&intent(Side::Buy, "1", 3), &tick("PLUME", "1", 30))
+            .execute(
+                &ExecutionPermit::for_backtest(),
+                &intent(Side::Buy, "1", 3),
+                &tick("PLUME", "1", 30),
+            )
             .unwrap();
         let cash_before = broker.cash();
         let entries_before = broker.ledger.entries.len();
         // Cash/realised-PnL addition would overflow — after the ledger
         // post in the old code. It must now fail before any state moves.
         let err = broker
-            .execute(&intent(Side::Sell, "1", 4), &tick("PLUME", huge_price, 40))
+            .execute(
+                &ExecutionPermit::for_backtest(),
+                &intent(Side::Sell, "1", 4),
+                &tick("PLUME", huge_price, 40),
+            )
             .unwrap_err();
         assert_eq!(err.code, "arithmetic");
         assert_eq!(broker.cash(), cash_before);
@@ -658,7 +723,11 @@ mod tests {
     fn report_marks_open_position_to_market() {
         let mut broker = broker();
         broker
-            .execute(&intent(Side::Buy, "100", 1), &tick("PLUME", "10", 10))
+            .execute(
+                &ExecutionPermit::for_backtest(),
+                &intent(Side::Buy, "100", 1),
+                &tick("PLUME", "10", 10),
+            )
             .unwrap();
         let mut prices = BTreeMap::new();
         prices.insert("PLUME".to_string(), Decimal::parse("11").unwrap());

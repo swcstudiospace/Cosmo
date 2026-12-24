@@ -10,6 +10,11 @@
 //! sample built from SQD/DIA/CMC/Pyth sources.
 //!
 //! Paper only: no network IO, no keys, nothing leaves the machine.
+//!
+//! Ingestion is bounded: an archive larger than 64 MiB or holding
+//! more than 1,000,000 events is refused before any replay, so a
+//! hostile or corrupt file cannot exhaust the host. The double run
+//! is deliberate — identical hashes are the reproducibility proof.
 
 use std::env;
 use std::process::ExitCode;
@@ -26,6 +31,8 @@ fn main() -> ExitCode {
     let instrument = args.get(2).map(String::as_str).unwrap_or("PLUME");
     let quantity = args.get(3).map(String::as_str).unwrap_or("100");
 
+    const MAX_ARCHIVE_BYTES: usize = 64 * 1024 * 1024;
+    const MAX_EVENTS: usize = 1_000_000;
     let bytes = match std::fs::read_to_string(path) {
         Ok(bytes) => bytes,
         Err(e) => {
@@ -33,6 +40,13 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    if bytes.len() > MAX_ARCHIVE_BYTES {
+        eprintln!(
+            "archive {path} is {} bytes, over the {MAX_ARCHIVE_BYTES}-byte ingestion bound",
+            bytes.len()
+        );
+        return ExitCode::from(2);
+    }
     let events = match read_archive(&bytes) {
         Ok(events) => events,
         Err(e) => {
@@ -40,6 +54,13 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    if events.len() > MAX_EVENTS {
+        eprintln!(
+            "archive {path} holds {} events, over the {MAX_EVENTS}-event ingestion bound",
+            events.len()
+        );
+        return ExitCode::from(2);
+    }
     let spec = BacktestSpec {
         strategy_id: "sma-crossover-demo".to_string(),
         instrument: instrument.to_string(),
