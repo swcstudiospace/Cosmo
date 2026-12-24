@@ -8,15 +8,15 @@ on 2026-12-23 and are recalled from the archive — see
 
 ## Live docs
 
-- [CI runner fleet](ci-runners.md) and
-  [CI runner repository setup](ci-runners-repo-setup.md) — the
-  estate's self-hosted runner pool and how a repo joins it.
 - [The omp-sandbox engine](omp-sandbox-engine.md) and
   [omp CLI agent in a Herdr pane](omp-cli-agent-herdr.md) — the
   sandbox engine in `omp-sandbox/`.
 - [Substrate leverage](substrate-leverage/) — the estate Substrate
   census, architecture and owner-switch records.
 - [ADRs](adr/) — historical architecture decisions, kept as record.
+- [Retired infrastructure](retired-infrastructure.md) — the omega-ci
+  runner pool and the Pulsar deploy, retired 2026-12-23/24: what was
+  removed, when, and what replaced it.
 
 ## The system's own docs
 

@@ -5,7 +5,7 @@ name: omp-sandbox
 # Hermetic: no Podman, no OpenShell gateway, no model logins. The live e2e
 # (tests/e2e.py) needs those and runs locally only.
 #
-# Both jobs run on the omega-ci pool (docs/ci-runners.md), never on
+# Both jobs run on the omega-ci pool, never on
 # GitHub-hosted runners. Fork pull requests never reach the pool. Rust comes
 # from the runner image's read-only toolchains (no rustup install), the same
 # way rust-parity.yml selects it.
