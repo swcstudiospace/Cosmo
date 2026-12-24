@@ -35,23 +35,12 @@ defmodule CosmoHost.Skills do
   # Gating applies only to serving content/existence in read/3.
   @doc "The carry manifest (all entries, count matching the on-disk manifest)."
   def manifest do
-    case manifest_entries() do
-      {:ok, entries} ->
-        visible = entries
-
-        raw =
-          case File.read(Path.join(root(), "manifest.json")) do
-            {:ok, raw} ->
-              case Jason.decode(raw) do
-                {:ok, decoded} when is_map(decoded) -> decoded
-                _ -> %{}
-              end
-
-            _ ->
-              %{}
-          end
-
-        {:ok, raw |> Map.put("entries", visible) |> Map.put("count", length(visible))}
+    # Single read: manifest_with_raw/0 validates and returns the
+    # decoded map from that same read, so a TOCTOU/second-read
+    # failure cannot yield a %{} view stripped of carry_version.
+    case manifest_with_raw() do
+      {:ok, entries, raw} ->
+        {:ok, raw |> Map.put("entries", entries) |> Map.put("count", length(entries))}
 
       {:error, _} = error ->
         error
@@ -112,6 +101,13 @@ defmodule CosmoHost.Skills do
   end
 
   defp manifest_entries do
+    case manifest_with_raw() do
+      {:ok, entries, _decoded} -> {:ok, entries}
+      {:error, _} = error -> error
+    end
+  end
+
+  defp manifest_with_raw do
     case raw_manifest() do
       {:ok, %{"entries" => entries} = decoded} when is_list(entries) ->
         malformed? =
@@ -134,7 +130,7 @@ defmodule CosmoHost.Skills do
              "manifest count #{inspect(decoded["count"])} does not match #{length(entries)} entries"}
 
           true ->
-            {:ok, entries}
+            {:ok, entries, decoded}
         end
 
       {:ok, _decoded} ->
@@ -186,13 +182,17 @@ defmodule CosmoHost.Skills do
             else
               stripped = deprefix(name)
 
-              candidates =
-                entries
-                |> Enum.reject(&gated?/1)
-                |> Enum.filter(&(&1["name"] == name or &1["name"] == stripped))
+              # Count gated matches for ambiguity (a gated+visible twin
+              # pair is ambiguous, not silently dropped), but list only
+              # visible ids so gated existence is not leaked.
+              all_candidates = Enum.filter(entries, &(&1["name"] == name or &1["name"] == stripped))
 
-              if length(candidates) > 1 do
-                ids = candidates |> Enum.map(& &1["id"]) |> Enum.sort()
+              if length(all_candidates) > 1 do
+                ids =
+                  all_candidates
+                  |> Enum.reject(&gated?/1)
+                  |> Enum.map(& &1["id"])
+                  |> Enum.sort()
 
                 {:error,
                  "ambiguous skill name #{inspect(name)} matches multiple carried skills (#{Enum.join(ids, ", ")}); use a pack-scoped id"}
@@ -484,11 +484,14 @@ defmodule CosmoHost.Skills do
   def assembled_prompt do
     with {:ok, directives} <- prompt_xml("prompts/core-directives"),
          {:ok, seat} <- prompt_xml("prompts/bot-00-prime") do
-      soul = CosmoHost.Soul.text() |> String.trim_trailing()
-      # SOUL.md is served verbatim (only trailing whitespace trimmed,
-      # as for the other parts): it is host-trusted authored text, the
-      # <soul> wrapper carries no attributes, and escaping would
-      # change the served bytes versus SOUL.md on disk (Soul.sha256/0).
+      # Escape a literal </soul> inside SOUL.md (per prompt_format:
+      # closing tags inside text are escaped) so operator-supplied
+      # text cannot break out of the wrapper early.
+      soul =
+        CosmoHost.Soul.text()
+        |> String.trim_trailing()
+        |> then(&Regex.replace(~r/<\/soul\s*>/i, &1, "&lt;/soul&gt;"))
+
       {:ok, "<soul>\n" <> soul <> "\n</soul>\n" <> String.trim_trailing(directives) <> "\n" <> String.trim_leading(seat)}
     end
   end

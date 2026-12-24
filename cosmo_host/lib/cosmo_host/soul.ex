@@ -13,16 +13,31 @@ defmodule CosmoHost.Soul do
   `CosmoHost.Skills.assembled_prompt/0`. Nothing is read at runtime.
   """
 
+  # A relative COSMO_SOUL_PATH expands against this file's directory
+  # (__DIR__), never the compiler cwd, so a release built elsewhere
+  # cannot silently resolve a different file.
+  @env_path (
+              case System.get_env("COSMO_SOUL_PATH") do
+                value when is_binary(value) and value != "" -> Path.expand(value, __DIR__)
+                _ -> nil
+              end
+            )
+
   @candidates (
-               [
-                 System.get_env("COSMO_SOUL_PATH"),
-                 Path.expand("../../../SOUL.md", __DIR__)
-               ]
-               |> Enum.reject(&(&1 in [nil, ""]))
-               |> Enum.map(&Path.expand/1)
+               [@env_path, Path.expand("../../../SOUL.md", __DIR__)]
+               |> Enum.reject(&is_nil/1)
              )
 
   for path <- @candidates, do: @external_resource path
+
+  # An explicitly set COSMO_SOUL_PATH that is missing is an operator
+  # error, not a cue to fall back to the repo-root sibling.
+  if @env_path && not File.regular?(@env_path) do
+    raise """
+    CosmoHost.Soul: COSMO_SOUL_PATH #{inspect(@env_path)} is not an existing regular file; \
+    refusing to fall back to another SOUL.md. Point COSMO_SOUL_PATH at the intended file.
+    """
+  end
 
   @path Enum.find(@candidates, fn candidate -> File.regular?(candidate) end)
 

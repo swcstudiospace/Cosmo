@@ -122,41 +122,49 @@ defmodule Mix.Tasks.Qr.Bundle do
         end
       end)
 
+    levels = Enum.sort_by(levels, &elem(&1, 0))
     numbers = Enum.map(levels, &elem(&1, 0))
 
     if numbers != Enum.to_list(1..@level_count) do
       Mix.raise(
         "qr.bundle: expected level directories 01..#{@level_count} under #{levels_dir}, " <>
-          "found #{inspect(numbers)}"
+          "found level directories #{inspect(dirs)} (numbers #{inspect(numbers)})"
       )
     end
 
     Enum.map(levels, fn {_number, dir} ->
       level = "levels/" <> dir <> "/LEVEL.json"
-      {"qr-level-" <> dir, level, json_files(source, "levels/" <> dir, MapSet.new()) -- [level]}
+      {companions, _visited} = json_files(source, "levels/" <> dir, MapSet.new())
+      {"qr-level-" <> dir, level, companions -- [level]}
     end)
   end
 
+  # Thread visited through every sibling subtree (by inode when
+  # available, so bind-mount/hardlink aliases of one directory via
+  # different paths are also caught), not just down each ancestor chain.
   defp json_files(source, rel_dir, visited) do
     abs = Path.expand(Path.join(source, rel_dir))
-    if MapSet.member?(visited, abs), do: Mix.raise("qr.bundle: directory cycle at #{rel_dir}")
-    visited = MapSet.put(visited, abs)
+    dir_stat = lstat!(abs, rel_dir)
+    key = if is_integer(dir_stat.inode), do: {:inode, dir_stat.inode}, else: {:path, abs}
+    if MapSet.member?(visited, key), do: Mix.raise("qr.bundle: directory cycle at #{rel_dir}")
+    visited = MapSet.put(visited, key)
 
-    abs
-    |> list_dir!(rel_dir)
-    |> Enum.flat_map(fn name ->
-      rel = rel_dir <> "/" <> name
-      stat = lstat!(Path.join(source, rel), rel)
+    {nested, visited} =
+      abs
+      |> list_dir!(rel_dir)
+      |> Enum.map_reduce(visited, fn name, acc ->
+        rel = rel_dir <> "/" <> name
+        stat = lstat!(Path.join(source, rel), rel)
 
-      cond do
-        stat.type == :directory -> json_files(source, rel, visited)
-        stat.type == :regular and String.ends_with?(name, ".json") -> [rel]
-        # Regular non-JSON files (e.g. a README.md in a future source
-        # tree) are simply not companions; non-regular entries refuse.
-        stat.type == :regular -> []
-        true -> Mix.raise("qr.bundle: refusing non-regular entry #{rel} (#{stat.type}) in level directory")
-      end
-    end)
+        cond do
+          stat.type == :directory -> json_files(source, rel, acc)
+          stat.type == :regular and String.ends_with?(name, ".json") -> {[rel], acc}
+          stat.type == :regular -> {[], acc}
+          true -> Mix.raise("qr.bundle: refusing non-regular entry #{rel} (#{stat.type}) in level directory")
+        end
+      end)
+
+    {List.flatten(nested), visited}
   end
 
   # The {output relative path, bytes} pairs of one skill.
@@ -346,12 +354,25 @@ defmodule Mix.Tasks.Qr.Bundle do
     text = delink_reference_links(text, normalized)
     text = delink_html_links(text, normalized)
 
-    # Bare path-like mentions in prose (no link syntax) are carried
-    # verbatim: skills.build resolves only markdown and backticked
-    # link forms, so quoting them would diverge from the committed
-    # pack on every regeneration.
-    Regex.replace(~r/`([^`\s]+)`/, text, fn quoted, target ->
-      if dangling?(target, normalized), do: "'" <> target <> "'", else: quoted
+    text =
+      Regex.replace(~r/`([^`\s]+)`/, text, fn quoted, target ->
+        if dangling?(target, normalized), do: "'" <> target <> "'", else: quoted
+      end)
+
+    delink_bare_paths(text, normalized)
+  end
+
+  # Bare prose paths and file=/path=/href=/src= attributes naming
+  # non-companions are de-linked too: downstream consumers resolve
+  # those forms, so leaving them verbatim dangles.
+  defp delink_bare_paths(text, normalized) do
+    text =
+      Regex.replace(~r/\b(file|path|href|src)(\s*=\s*")([^"]*)(")/, text, fn whole, attr, pre, target, post ->
+        if dangling?(target, normalized), do: attr <> pre <> post, else: whole
+      end)
+
+    Regex.replace(~r/(?<!\]\()(?<![\w.\-"\'`])([A-Za-z0-9._\-/%]+\.(?:md|json))\b/i, text, fn whole, target ->
+      if dangling?(target, normalized), do: "'" <> target <> "'", else: whole
     end)
   end
 
@@ -443,7 +464,6 @@ defmodule Mix.Tasks.Qr.Bundle do
   # failure mid-write never leaves a truncated/mixed pack (or a manifest
   # claiming hashes for files that were not written) at <out>.
   defp write_bundle(out, files) do
-    validate_output_paths!(files)
     # Strong-random suffix: unique across separate BEAM VMs/invocations,
     # unlike System.unique_integer/1 which restarts from the same sequence.
     uniq = :crypto.strong_rand_bytes(16) |> Base.encode16(case: :lower)
@@ -454,10 +474,13 @@ defmodule Mix.Tasks.Qr.Bundle do
     # An atomic mkdir lock serialises concurrent runs to the same
     # <out>, so one run's backup can never be another's staging or
     # be deleted by the other's cleanup.
+    refuse_symlinked_ancestors!(out)
     File.mkdir_p!(Path.dirname(out))
+    refuse_symlinked_ancestors!(out)
     token = acquire_lock(lock)
 
     try do
+      refuse_symlinked_ancestors!(out)
       refuse_symlink!(out)
       File.mkdir!(staging)
 
@@ -551,32 +574,40 @@ defmodule Mix.Tasks.Qr.Bundle do
   # Reclaim by atomically renaming the lock dir aside so only one
   # reclaimer wins.
   defp reclaim_stale_lock(lock) do
-    stale? =
-      case File.lstat(lock) do
-        {:ok, %{type: :directory} = stat} ->
-          case owner_state(Path.join(lock, "owner")) do
-            :dead -> true
-            :alive -> false
-            :unknown -> mtime_age_seconds(stat.mtime) > @lock_stale_seconds
-          end
-
-        _ ->
-          false
-      end
-
-    if stale? do
+    if lock_stale?(lock) do
       aside = lock <> ".stale-" <> (:crypto.strong_rand_bytes(8) |> Base.encode16(case: :lower))
 
       case File.rename(lock, aside) do
         :ok ->
-          remove_tree_quiet(aside)
-          true
+          # Re-verify aside is still stale: a new lock created between
+          # the probe and the rename would otherwise be reclaimed.
+          if lock_stale?(aside) do
+            remove_tree_quiet(aside)
+            true
+          else
+            safe_rename(aside, lock)
+            false
+          end
 
         _ ->
           false
       end
     else
       false
+    end
+  end
+
+  defp lock_stale?(dir) do
+    case File.lstat(dir) do
+      {:ok, %{type: :directory} = stat} ->
+        case owner_state(Path.join(dir, "owner")) do
+          :dead -> true
+          :alive -> false
+          :unknown -> mtime_age_seconds(stat.mtime) > @lock_stale_seconds
+        end
+
+      _ ->
+        false
     end
   end
 
@@ -643,8 +674,16 @@ defmodule Mix.Tasks.Qr.Bundle do
         case owner_pid(contents) do
           pid when is_integer(pid) and pid > 0 ->
             case System.cmd("kill", ["-0", Integer.to_string(pid)], stderr_to_stdout: true) do
-              {_, 0} -> :alive
-              _ -> :dead
+              {_, 0} ->
+                :alive
+
+              {output, _} ->
+                cond do
+                  # EPERM (live pid owned by another user) is alive, never dead.
+                  String.contains?(output, ["Operation not permitted", "EPERM", "not permitted"]) -> :alive
+                  String.contains?(output, "No such process") -> :dead
+                  true -> :unknown
+                end
             end
 
           _ ->
@@ -662,11 +701,21 @@ defmodule Mix.Tasks.Qr.Bundle do
   # another run's owner token (ours was reclaimed), leave it —
   # deleting it would break that run's mutual exclusion.
   defp release_lock(lock, token) do
-    case File.read(Path.join(lock, "owner")) do
-      {:ok, contents} ->
-        if token in String.split(contents) do
-          File.rm(Path.join(lock, "owner"))
-          File.rmdir(lock)
+    # Rename aside atomically first, then verify the token on the
+    # renamed path: a lock reclaimed and recreated at `lock` between
+    # the token check and an unconditional rmdir can never be deleted.
+    aside = lock <> ".release-" <> (:crypto.strong_rand_bytes(8) |> Base.encode16(case: :lower))
+
+    case File.rename(lock, aside) do
+      :ok ->
+        case File.read(Path.join(aside, "owner")) do
+          {:ok, contents} ->
+            if token in String.split(contents),
+              do: remove_tree_quiet(aside),
+              else: safe_rename(aside, lock)
+
+          _ ->
+            safe_rename(aside, lock)
         end
 
       _ ->
@@ -681,6 +730,24 @@ defmodule Mix.Tasks.Qr.Bundle do
       {:ok, _} -> true
       {:error, _} -> false
     end
+  end
+
+  # A symlinked parent of <out> must refuse like a symlinked <out>:
+  # otherwise staging/backup siblings resolve outside the intended
+  # tree and the swap renames over the link target's sibling.
+  defp refuse_symlinked_ancestors!(path) do
+    parent = Path.expand(path) |> Path.dirname()
+
+    Enum.reduce(String.split(parent, "/", trim: true), "/", fn part, acc ->
+      next = Path.join(acc, part)
+
+      case File.lstat(next) do
+        {:ok, %{type: :symlink}} -> Mix.raise("qr.bundle: refusing symlinked parent component #{next} of output #{path}")
+        _ -> next
+      end
+    end)
+
+    :ok
   end
 
   defp refuse_symlink!(path) do

@@ -442,6 +442,14 @@ defmodule CosmoHost.SkillsTest do
     # Bot-gated on the host-configured seat principal only: a
     # caller-claimed "bot-00-prime" argument never admits, and a
     # nil correlation never crashes (F-1/F-2).
+    boot_seat = Application.get_env(:cosmo_host, :seat_bot_id)
+
+    on_exit(fn ->
+      if is_nil(boot_seat),
+        do: Application.delete_env(:cosmo_host, :seat_bot_id),
+        else: Application.put_env(:cosmo_host, :seat_bot_id, boot_seat)
+    end)
+
     Application.delete_env(:cosmo_host, :seat_bot_id)
     assert {:error, gated} = Skills.read("quantum-rainforest/qr-foundations")
 
@@ -477,7 +485,6 @@ defmodule CosmoHost.SkillsTest do
     assert prompt =~ String.trim_trailing(CosmoHost.Soul.text())
 
     Application.put_env(:cosmo_host, :seat_bot_id, "bot-00-prime")
-    on_exit(fn -> Application.delete_env(:cosmo_host, :seat_bot_id) end)
 
     for id <- [
           "quantum-rainforest/qr-level-01-seeds-quantum-genesis",

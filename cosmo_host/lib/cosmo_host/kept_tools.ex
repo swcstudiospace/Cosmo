@@ -403,7 +403,7 @@ defmodule CosmoHost.KeptTools do
       # identity is the host-configured seat principal only.
       correlation = if is_binary(args["correlation"]), do: args["correlation"], else: ""
 
-      case CosmoHost.Skills.read(id, correlation) do
+      case CosmoHost.Skills.read(id, correlation, nil) do
         {:ok, %{"entry" => entry, "content" => content}} ->
           {:ok,
            %{
