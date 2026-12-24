@@ -85,6 +85,10 @@ jobs:
           workspaces: omp-sandbox
       - name: build (locked)
         run: cargo build --locked
+      - name: clippy
+        run: |
+          rustup component add clippy --toolchain "$RUSTUP_TOOLCHAIN"
+          cargo clippy --locked --all-targets -- -D warnings
       - name: test (locked)
         env:
           OMP_SANDBOX_REQUIRE_NODE: "1"

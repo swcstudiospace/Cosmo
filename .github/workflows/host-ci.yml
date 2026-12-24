@@ -3,8 +3,10 @@ name: host-ci
 # The merge gate for the Super Intelligence host (cosmo_host/).
 #
 # The host is verified as on the estate server (`mix test`, `cargo test`;
-# see CosmoHost.KeptTools qua_gates_run), and compiles without warnings and
-# passes clippy. It exists because, until the
+# see CosmoHost.KeptTools qua_gates_run); it compiles without warnings, is
+# formatted, has no unused locks, no Credo warnings, no known-vulnerable
+# Hex dependency, no new Dialyzer or Sobelow finding, and its Rust passes
+# clippy. It exists because, until the
 # Python shelving (2026-12-23), every CI gate on this repo served the
 # Python build and no job ran the host suite at all.
 #
@@ -68,6 +70,29 @@ jobs:
         run: |
           export PATH="$HOME/.cargo/bin:$PATH"
           mix compile --warnings-as-errors
+      - name: formatting and lockfile
+        env:
+          MIX_ENV: test
+        run: |
+          mix format --check-formatted
+          mix deps.unlock --check-unused
+      - name: credo warnings and dependency audit
+        env:
+          MIX_ENV: test
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          mix credo --only warning
+          mix deps.audit
+      - name: cache Dialyzer PLTs
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: cosmo_host/priv/plts
+          key: plt-${{ runner.os }}-otp29-elixir1.20.5-${{ hashFiles('cosmo_host/mix.lock') }}
+          restore-keys: plt-${{ runner.os }}-otp29-elixir1.20.5-
+      - name: dialyzer
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          mix dialyzer
       - name: security scan (sobelow)
         env:
           MIX_ENV: test

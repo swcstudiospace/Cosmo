@@ -259,9 +259,9 @@ fn sydney_offset_seconds(utc_secs: i64) -> i64 {
     let (y, _, _, _, _, _) = civil_from_unix(utc_secs);
     // DST window that starts in October of year y-1 may still cover Jan..Apr of year y.
     for start_year in [y - 1, y] {
-        let start = first_sunday(start_year, 10) as i64 * 86400 + 2 * 3600 - 10 * 3600; // 02:00 AEST = UTC prev day 16:00
+        let start = first_sunday(start_year, 10) * 86400 + 2 * 3600 - 10 * 3600; // 02:00 AEST = UTC prev day 16:00
         let end_year = start_year + 1;
-        let end = first_sunday(end_year, 4) as i64 * 86400 + 3 * 3600 - 11 * 3600; // 03:00 AEDT
+        let end = first_sunday(end_year, 4) * 86400 + 3 * 3600 - 11 * 3600; // 03:00 AEDT
         if utc_secs >= start && utc_secs < end {
             return 11 * 3600;
         }

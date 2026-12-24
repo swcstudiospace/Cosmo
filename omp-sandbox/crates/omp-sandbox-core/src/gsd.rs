@@ -38,13 +38,13 @@ fn mtime_ms(path: &Path) -> Option<u64> {
 /// `before_move` is a test seam for that race. Returns true when a stale lock was cleared.
 pub fn clear_stale_lock(now: u64, before_move: &dyn Fn()) -> bool {
     let lock = lock_path();
-    let seen: Option<String>;
-    match mtime_ms(&lock) {
+    
+    let seen: Option<String> = match mtime_ms(&lock) {
         Some(m) if now.saturating_sub(m) > STALE_LOCK_MS => {
-            seen = read_token(&lock);
+            read_token(&lock)
         }
         _ => return false,
-    }
+    };
     before_move();
     let aside = PathBuf::from(format!("{}.stale-{}-{}", lock.to_string_lossy(), std::process::id(), config::random_hex(4)));
     if std::fs::rename(&lock, &aside).is_err() {
@@ -214,7 +214,7 @@ fn convert_agents(tier: &dyn SandboxTier, host_work: Option<&Path>) -> Result<us
     if c.code != Some(0) {
         return Err(format!("GSD agent conversion failed in sandbox: {}", tail(&c.stderr, 400)));
     }
-    let n: usize = c.stdout.trim().split('\n').last().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
+    let n: usize = c.stdout.trim().split('\n').next_back().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
     if n == 0 {
         return Err("GSD agent conversion produced no .omp/agents (omp would report Unknown agent gsd-*)".into());
     }
@@ -236,9 +236,10 @@ pub fn ensure_gsd(tier: &mut dyn SandboxTier) -> Result<serde_json::Value, Strin
     let install = |tier: &dyn SandboxTier, cwd: Option<String>| -> Result<(), String> {
         // Egress policy can take a moment to settle on a fresh sandbox: retry a few times.
         let mut r = crate::util::ExecResult { code: Some(1), stdout: String::new(), stderr: String::new() };
+        let transient = regex::Regex::new(r"EPERM|ECONNRESET|ETIMEDOUT|EAI_AGAIN|rejected by your operating system").unwrap();
         for i in 0..4 {
             r = tier.exec(&argv, &ExecOptsTier { cwd: cwd.clone(), timeout_ms: Some(600_000), input: Some(String::new()), ..Default::default() }).map_err(|e| format!("{e}"))?;
-            if r.code == Some(0) || !regex::Regex::new(r"EPERM|ECONNRESET|ETIMEDOUT|EAI_AGAIN|rejected by your operating system").unwrap().is_match(&r.stderr) {
+            if r.code == Some(0) || !transient.is_match(&r.stderr) {
                 break;
             }
             std::thread::sleep(Duration::from_millis(15_000 * (i + 1)));

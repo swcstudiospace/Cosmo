@@ -15,7 +15,6 @@
 //! - LocalTier::dispose takes &mut self, so the "dispose reaps a running exec" case is
 //!   covered by the Core-level down() test in ops_test (down waits for the check) plus the
 //!   group-tracking assertions in the settle test here.
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs;
 use std::os::unix::fs::{symlink, PermissionsExt};
@@ -27,7 +26,7 @@ use std::time::{Duration, Instant};
 use omp_sandbox_core::auth::AuthBroker;
 use omp_sandbox_core::config::{node_bin, on_path, pick_bin, toolchain_root, GSD_CORE_VERSION};
 use omp_sandbox_core::core::{pass_env, Core};
-use omp_sandbox_core::gsd::{cache_dir, clear_stale_lock, ensure_gsd, fill_cache, gsd_commands_on_host, in_sandbox_copy, write_omp_agents, GENERATED_MARK, IN_SANDBOX_CONVERT, STALE_LOCK_MS};
+use omp_sandbox_core::gsd::{clear_stale_lock, ensure_gsd, fill_cache, gsd_commands_on_host, in_sandbox_copy, write_omp_agents, GENERATED_MARK, IN_SANDBOX_CONVERT, STALE_LOCK_MS};
 use omp_sandbox_core::omp_rpc::{AnswerInput, OmpRpcClient};
 use omp_sandbox_core::paths::{pin_dir, pinned_path, unpin_dir, PathRefused};
 use omp_sandbox_core::providers::bwrap::{env_file_text, toolchain_binds, BwrapTier, BWRAP_ENV_FILE};
@@ -377,7 +376,7 @@ impl SandboxTier for GsdTier {
     fn host_root(&self) -> Option<String> { self.host_root.clone() }
     fn sandbox_agent(&self) -> (String, String) { (String::new(), String::new()) }
     fn spawn_stdio(&mut self, _argv: &[String], _opts: &SpawnOptsTier) -> std::io::Result<StdioProc> {
-        Err(std::io::Error::new(std::io::ErrorKind::Other, "gsd tests must not spawn"))
+        Err(std::io::Error::other("gsd tests must not spawn"))
     }
     fn exec(&self, argv: &[String], opts: &ExecOptsTier) -> Result<ExecResult, TierErr> {
         (self.exec_fn)(argv, opts)
@@ -485,11 +484,11 @@ fn ensure_gsd_and_gsd_commands_on_host_target_the_mounted_workspace_never_the_hi
     fs::write(ws.join(".claude/commands/gsd-execute-phase.md"), "x").unwrap();
     fs::create_dir_all(host_root.join("work/.claude/commands")).unwrap();
     fs::write(host_root.join("work/.claude/commands/gsd-stale.md"), "stale").unwrap();
-    let mut tier = GsdTier::new(Some(ws.to_string_lossy().into_owned()), Some(host_root.to_string_lossy().into_owned()), no_exec());
+    let tier = GsdTier::new(Some(ws.to_string_lossy().into_owned()), Some(host_root.to_string_lossy().into_owned()), no_exec());
     assert_eq!(gsd_commands_on_host(&tier).unwrap(), Some(2), "counts gsd-*.md in the mounted workspace");
-    let mut tier = GsdTier::new(None, Some(host_root.to_string_lossy().into_owned()), no_exec());
+    let tier = GsdTier::new(None, Some(host_root.to_string_lossy().into_owned()), no_exec());
     assert_eq!(gsd_commands_on_host(&tier).unwrap(), Some(1), "without a mount the hostRoot/work location still counts");
-    let mut tier = GsdTier::new(None, None, no_exec());
+    let tier = GsdTier::new(None, None, no_exec());
     assert_eq!(gsd_commands_on_host(&tier).unwrap(), None);
 }
 
@@ -951,6 +950,7 @@ fn the_remote_session_kill_script_confirms_the_whole_session_is_gone() {
     assert_eq!(left.code, Some(1), "session {sid} still has: {}", left.stdout);
     assert!(!Path::new(&sid_file).exists());
     let _ = s.kill();
+    let _ = s.wait();
     // No session file means nothing was started: settled.
     let r = exec_capture("sh", &["-c".to_string(), kill_session_script(&format!("{tag}-none"))], ExecOpts::default());
     assert_eq!(r.code, Some(0));
@@ -967,10 +967,7 @@ fn spawn_sleeper() -> SleeperHandle {
     std::thread::spawn(move || loop {
         {
             let mut c = reaper.lock().unwrap();
-            match c.try_wait() {
-                Ok(Some(_)) => break,
-                _ => {}
-            }
+            if let Ok(Some(_)) = c.try_wait() { break }
         }
         std::thread::sleep(Duration::from_millis(20));
     });
@@ -1009,8 +1006,8 @@ fn the_last_lease_holder_stops_shared_services_another_tier_started_reused_pids_
     assert!(!pid_alive(Some(gw.id())), "recorded gateway stopped by a tier that never held its handle");
     assert!(pid_alive(Some(other.id())), "unrelated process with a reused pid untouched");
     assert!(!file.exists(), "ownership record cleared");
-    let _ = gw.kill();
-    let _ = other.kill();
+    gw.kill();
+    other.kill();
 }
 
 #[test]
@@ -1029,8 +1026,8 @@ fn the_mount_gateways_last_tier_stops_only_that_gateway_the_shared_podman_record
     let rec = read_services(&file);
     assert!(rec.gateway.is_none(), "stopped gateway's record cleared");
     assert_eq!(rec.podman_service.map(|r| r.pid), Some(svc.id()), "the Podman service keeps its owner record");
-    let _ = gw.kill();
-    let _ = svc.kill();
+    gw.kill();
+    svc.kill();
     let _ = fs::remove_file(&file);
 }
 
@@ -1052,7 +1049,7 @@ fn agentos_local_settles_a_session_only_after_the_tools_it_left_behind_are_stopp
     let mut t = LocalTier::new();
     let workdir = t.workdir();
     fs::create_dir_all(&workdir).unwrap();
-    let mut p = t.spawn_stdio(&["sh".to_string(), "-c".to_string(), "sleep 60 & echo $!; exit 0".to_string()], &SpawnOptsTier::default()).unwrap();
+    let p = t.spawn_stdio(&["sh".to_string(), "-c".to_string(), "sleep 60 & echo $!; exit 0".to_string()], &SpawnOptsTier::default()).unwrap();
     let rx = p.take_stdout_rx().expect("stdout pipe");
     let mut out = String::new();
     let t0 = Instant::now();
@@ -1173,6 +1170,6 @@ fn parallel_wrappers_recording_shared_services_never_erase_each_others_entry() {
     }
     assert_eq!(max_inside.load(Ordering::SeqCst), 1, "no two holders overlapped");
     assert_eq!(services_lock_holder(&file, "/proc"), None);
-    let _ = a.kill();
-    let _ = b.kill();
+    a.kill();
+    b.kill();
 }

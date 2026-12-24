@@ -109,7 +109,7 @@ pub struct OmpRpcClient {
 }
 
 impl OmpRpcClient {
-    pub fn new(mut proc: StdioProc, label: &str) -> Arc<OmpRpcClient> {
+    pub fn new(proc: StdioProc, label: &str) -> Arc<OmpRpcClient> {
         let stdout_rx = proc.take_stdout_rx();
         let _ = proc.take_stderr_rx(); // drained by StdioProc's line thread; stderr events are not consumed by Core
         let proc = Arc::new(proc);
@@ -147,9 +147,9 @@ impl OmpRpcClient {
                     if l.is_empty() {
                         continue;
                     }
-                    match serde_json::from_str::<RpcFrame>(&l) {
-                        Ok(f) => c.route(f),
-                        Err(_) => {} // noise line: TS emitted "noise"; no consumer in Core
+                    // A line that is not a frame is noise (TS emitted "noise"; no consumer in Core).
+                    if let Ok(f) = serde_json::from_str::<RpcFrame>(&l) {
+                        c.route(f);
                     }
                 }
                 // stdout closed: the process exited (or its pipe broke).
@@ -325,6 +325,7 @@ impl OmpRpcClient {
         }
     }
 
+    #[allow(dead_code)]
     fn wait(&self, key: &str, timeout_ms: u64) -> Result<RpcFrame, String> {
         let slot: WaiterSlot = Arc::new((Mutex::new(None), Condvar::new()));
         self.state.lock().unwrap().waiters.insert(key.to_string(), slot.clone());
