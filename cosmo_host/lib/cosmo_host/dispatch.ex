@@ -667,6 +667,7 @@ defmodule CosmoHost.Dispatch do
     with {:ok, tool_name} <- tool_name(tool),
          :ok <- check_representable(tool_name, "tool name"),
          :ok <- check_tool_name(tool_name),
+         :ok <- check_envelope_budget(payload, "tool payload"),
          :ok <- check_value(payload, "tool payload") do
       # dispatch_id is strong-random (64-bit) per invocation — the
       # cross-node dedup key. seq is monotonic within this node
@@ -1292,6 +1293,14 @@ defmodule CosmoHost.Dispatch do
     end)
   end
 
+  # Depth/node budget for envelope validation and rendering,
+  # mirroring KeptTools.jsonable/1: a direct caller passing a
+  # shared-DAG payload (%{"a" => x, "b" => x} nested repeatedly)
+  # must hit this cap in check_value/2 instead of expanding
+  # exponentially in traversal and rendering.
+  @xml_max_depth 100
+  @xml_max_nodes 100_000
+
   @doc """
   Port of `xml_event_envelope`: the mechanical XML rendering of
   one event payload — keys sorted, values typed, objects nested,
@@ -1306,6 +1315,7 @@ defmodule CosmoHost.Dispatch do
          {:ok, author} <- envelope_text(author, "event author"),
          {:ok, ts} <- envelope_text(ts, "event ts"),
          {:ok, seq} <- envelope_seq(seq),
+         :ok <- check_envelope_budget(body, "event payload"),
          :ok <- check_value(body, "event payload") do
       inner =
         body
@@ -1602,6 +1612,60 @@ defmodule CosmoHost.Dispatch do
       :error -> contains_surrogate?(binary_part(rest, 1, byte_size(rest) - 1))
     end
   end
+
+  # Pre-pass budget run before check_value/2 and rendering at both
+  # public envelope doors: every map/list node visit (shared-DAG
+  # subterms counted per visit) charges one node, so a repeatedly
+  # nested shared payload is refused after @xml_max_nodes visits
+  # instead of expanding exponentially in check_value/2 and in
+  # xml_field/xml_item rendering, which only run on bounded terms.
+  defp check_envelope_budget(value, what) do
+    case count_envelope_nodes(value, what, 0, @xml_max_nodes) do
+      {:ok, _remaining} -> :ok
+      {:error, _} = error -> error
+    end
+  end
+
+  defp count_envelope_nodes(_value, what, depth, _remaining) when depth > @xml_max_depth,
+    do: {:error, "#{what} is too deeply nested for the XML envelope (over #{@xml_max_depth} levels)"}
+
+  defp count_envelope_nodes(_value, what, _depth, remaining) when remaining <= 0,
+    do: {:error, "#{what} exceeds the XML envelope node budget (#{@xml_max_nodes} nodes)"}
+
+  defp count_envelope_nodes(%_{}, _what, _depth, remaining), do: {:ok, remaining - 1}
+
+  defp count_envelope_nodes(value, what, depth, remaining) when is_map(value) do
+    Enum.reduce_while(value, {:ok, remaining - 1}, fn {_k, v}, {:ok, rem} ->
+      if rem <= 0 do
+        {:halt, {:error, "#{what} exceeds the XML envelope node budget (#{@xml_max_nodes} nodes)"}}
+      else
+        case count_envelope_nodes(v, what, depth + 1, rem - 1) do
+          {:ok, rem2} -> {:cont, {:ok, rem2}}
+          {:error, _} = error -> {:halt, error}
+        end
+      end
+    end)
+  end
+
+  defp count_envelope_nodes(value, what, depth, remaining) when is_list(value),
+    do: count_envelope_list(value, what, depth, remaining - 1)
+
+  defp count_envelope_nodes(_value, _what, _depth, remaining), do: {:ok, remaining - 1}
+
+  defp count_envelope_list([], _what, _depth, remaining), do: {:ok, remaining}
+
+  defp count_envelope_list([head | tail], what, depth, remaining) when is_list(tail) do
+    if remaining <= 0 do
+      {:error, "#{what} exceeds the XML envelope node budget (#{@xml_max_nodes} nodes)"}
+    else
+      case count_envelope_nodes(head, what, depth + 1, remaining - 1) do
+        {:ok, rem} -> count_envelope_list(tail, what, depth, rem)
+        {:error, _} = error -> error
+      end
+    end
+  end
+
+  defp count_envelope_list(_improper, _what, _depth, remaining), do: {:ok, remaining}
 
   defp check_value(value, what) when is_binary(value), do: check_representable(value, what)
 

@@ -360,6 +360,8 @@ defmodule CosmoHost.SafeText do
     |> String.slice(0, max)
   rescue
     _ -> "tool error"
+  catch
+    _, _ -> "tool error"
   end
 
   defp unsafe(reason) do
