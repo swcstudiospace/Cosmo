@@ -765,6 +765,32 @@ defmodule CosmoHost.StructuredOutputTest do
              CosmoHost.Dispatch.xml_event_envelope("d1", "c", "a", 1, "t", dag)
   end
 
+  test "XML budget charges escaped bytes and rendered overhead (F-5/F-6)" do
+    # 15,999,999 ampersands meet the pre-escape budget but escape
+    # to ~80MB: refused pre-render by the byte-budget error.
+    amps = %{"v" => String.duplicate("&", 15_999_999)}
+    assert {:error, why} = CosmoHost.Dispatch.xml_tool_envelope("probe", amps)
+    assert why =~ "byte budget"
+
+    # A payload at the raw cap renders over it once field markup
+    # is added: refused, so any accepted xml fits the cap that
+    # ok_envelope?/1 checks.
+    assert {:error, _} =
+             CosmoHost.Dispatch.xml_tool_envelope("probe", %{"v" => String.duplicate("a", 16_000_000)})
+
+    assert {:ok, xml} =
+             CosmoHost.Dispatch.xml_tool_envelope("probe", %{"v" => String.duplicate("a", 15_999_900)})
+
+    assert byte_size(xml) <= 16_000_000
+  end
+
+  test "SafeText collapses whitespace-separated credential values (F-7)" do
+    assert CosmoHost.SafeText.reason("password hunter2") == "tool error"
+    assert CosmoHost.SafeText.reason(["password", "hunter2"]) == "tool error"
+    assert CosmoHost.SafeText.reason(%{"detail" => "password hunter2"}) == "tool error"
+    assert CosmoHost.SafeText.reason("secret_scan failed") == "secret_scan failed"
+  end
+
   test "SafeText collapses a bare long opaque token" do
     assert CosmoHost.SafeText.reason("session 0123456789abcdef0123456789abcdef") ==
              "tool error"

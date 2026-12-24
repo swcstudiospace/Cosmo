@@ -1464,6 +1464,18 @@ defmodule CosmoHost.Dispatch do
       ~s(<event class="#{xattr(class)}" dispatch_id="#{xattr(dispatch_id)}" seq="#{seq}" author="#{xattr(author)}" ts="#{xattr(ts)}">) <>
         inner <> "</event>"
 
+    # Post-render cap (F-5/F-6): never feed an over-budget document
+    # to :xmerl_scan, and never return one — an accepted envelope's
+    # rendered xml must itself fit @xml_max_bytes (the cap
+    # KeptTools.ok_envelope?/1 applies), markup overhead included.
+    if byte_size(doc) > @xml_max_bytes do
+      {:error, "event envelope exceeds the XML envelope byte budget (#{@xml_max_bytes} bytes)"}
+    else
+      parse_rendered(doc)
+    end
+  end
+
+  defp parse_rendered(doc) do
     case parse_ok(doc) do
       :ok -> {:ok, doc}
       {:error, reason} -> {:error, "event envelope does not parse: #{reason}"}
@@ -1475,9 +1487,15 @@ defmodule CosmoHost.Dispatch do
   end
 
   defp envelope_text(value, what) when is_binary(value) do
-    case check_representable(value, what) do
-      :ok -> {:ok, value}
-      error -> error
+    cond do
+      escaped_byte_size(value) > @xml_max_bytes ->
+        {:error, "#{what} exceeds the XML envelope byte budget (#{@xml_max_bytes} bytes)"}
+
+      true ->
+        case check_representable(value, what) do
+          :ok -> {:ok, value}
+          error -> error
+        end
     end
   end
 
@@ -1767,6 +1785,17 @@ defmodule CosmoHost.Dispatch do
   # nested shared payload is refused after @xml_max_nodes visits
   # instead of expanding exponentially in check_value/2 and in
   # xml_field/xml_item rendering, which only run on bounded terms.
+  # Rendered (escaped) size of a text about to be XML-escaped:
+  # & -> &amp; (+4), < -> &lt; / > -> &gt; (+3), " -> &quot; (+5).
+  # Charging this pre-render (F-5) refuses a payload whose escaped
+  # form blows the budget before the large document materialises.
+  # Escapable chars are ASCII, so byte-wise matching is UTF-8 safe.
+  defp escaped_byte_size(text) when is_binary(text) do
+    byte_size(text) + 4 * length(:binary.matches(text, "&")) +
+      3 * length(:binary.matches(text, "<")) + 3 * length(:binary.matches(text, ">")) +
+      5 * length(:binary.matches(text, "\""))
+  end
+
   defp check_envelope_budget(value, what) do
     case count_envelope_nodes(value, what, 0, {@xml_max_nodes, @xml_max_bytes}) do
       {:ok, _remaining} -> :ok
@@ -1789,7 +1818,8 @@ defmodule CosmoHost.Dispatch do
   defp count_envelope_nodes(%_{} = value, what, depth, {nodes, bytes}) do
     if temporal_struct?(value) do
       text = safe_chars_text(value) || ""
-      if byte_size(text) > bytes, do: byte_budget_error(what), else: {:ok, {nodes - 1, bytes - byte_size(text)}}
+      cost = escaped_byte_size(text)
+      if cost > bytes, do: byte_budget_error(what), else: {:ok, {nodes - 1, bytes - cost}}
     else
       count_envelope_nodes(struct_plain_map(value), what, depth, {nodes - 1, bytes})
     end
@@ -1804,7 +1834,13 @@ defmodule CosmoHost.Dispatch do
   # F-3: a binary charges its full byte_size against the shared
   # byte budget (keys included via the map clause), not 1 node.
   defp count_envelope_nodes(value, what, _depth, {nodes, bytes}) when is_binary(value) do
-    if byte_size(value) > bytes, do: byte_budget_error(what), else: {:ok, {nodes - 1, bytes - byte_size(value)}}
+    cost = escaped_byte_size(value)
+    if cost > bytes, do: byte_budget_error(what), else: {:ok, {nodes - 1, bytes - cost}}
+  end
+
+  defp count_envelope_nodes(value, what, _depth, {nodes, bytes}) when is_atom(value) do
+    cost = escaped_byte_size(Atom.to_string(value))
+    if cost > bytes, do: byte_budget_error(what), else: {:ok, {nodes - 1, bytes - cost}}
   end
 
   defp count_envelope_nodes(value, what, depth, {nodes, bytes}) when is_map(value) do
@@ -1815,11 +1851,13 @@ defmodule CosmoHost.Dispatch do
         rem_nodes <= 0 ->
           {:halt, node_budget_error(what)}
 
-        key_cost > rem_bytes ->
+        # +48 reserves the <field name="…" type="…">…</field> markup
+        # (F-6) so an accepted payload's rendered xml fits the cap.
+        key_cost + 48 > rem_bytes ->
           {:halt, byte_budget_error(what)}
 
         true ->
-          case count_envelope_nodes(v, what, depth + 1, {rem_nodes - 1, rem_bytes - key_cost}) do
+          case count_envelope_nodes(v, what, depth + 1, {rem_nodes - 1, rem_bytes - key_cost - 48}) do
             {:ok, rem} -> {:cont, {:ok, rem}}
             {:error, _} = error -> {:halt, error}
           end
@@ -1838,7 +1876,8 @@ defmodule CosmoHost.Dispatch do
     if nodes <= 0 do
       node_budget_error(what)
     else
-      case count_envelope_nodes(head, what, depth + 1, {nodes - 1, bytes}) do
+      # -32 reserves the <item type="…">…</item> markup (F-6).
+      case count_envelope_nodes(head, what, depth + 1, {nodes - 1, bytes - 32}) do
         {:ok, rem} -> count_envelope_list(tail, what, depth, rem)
         {:error, _} = error -> error
       end
@@ -1847,15 +1886,16 @@ defmodule CosmoHost.Dispatch do
 
   defp count_envelope_list(_improper, _what, _depth, remaining), do: {:ok, remaining}
 
-  defp envelope_key_byte_cost(key) when is_binary(key), do: byte_size(key)
-  defp envelope_key_byte_cost(key) when is_atom(key), do: key |> Atom.to_string() |> byte_size()
+  defp envelope_key_byte_cost(key) when is_binary(key), do: escaped_byte_size(key)
+  defp envelope_key_byte_cost(key) when is_atom(key), do: key |> Atom.to_string() |> escaped_byte_size()
   defp envelope_key_byte_cost(key) when is_list(key) do
-    # Charge up to 4 bytes per codepoint (F-31): length/1 undercounts
-    # multibyte charlist keys by up to 4x against the byte budget.
-    if charlist_string?(key), do: length(key) * 4, else: 500
+    # Charge up to 5 bytes per codepoint (F-31/F-5): length/1
+    # undercounts multibyte charlist keys, and an escapable
+    # codepoint expands to a 5-byte entity.
+    if charlist_string?(key), do: length(key) * 5, else: 2_500
   end
   defp envelope_key_byte_cost(key) when is_integer(key), do: integer_digit_estimate(key)
-  defp envelope_key_byte_cost(_key), do: 500
+  defp envelope_key_byte_cost(_key), do: 2_500
 
   defp check_value(value, what) when is_binary(value), do: check_representable(value, what)
 

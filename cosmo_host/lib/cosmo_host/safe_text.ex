@@ -323,7 +323,7 @@ defmodule CosmoHost.SafeText do
   defp sensitive_diagnostic?(text) do
     down = String.downcase(text)
 
-    Regex.match?(~r/(password|passwd|pwd|secret|token|api[_\-]?key|access[_\-]?key|private[_\-]?key|client[_\-]?secret|authorization|cookie|session[_\-]?id)\s*[:=]/, down) or
+    Regex.match?(~r/\b(password|passwd|pwd|secret|token|api[_\-]?key|access[_\-]?key|private[_\-]?key|client[_\-]?secret|authorization|cookie|session[_\-]?id)\b(?:\s*[:=]|[\s;,\|]+\S{3,})/, down) or
       Regex.match?(~r/\b(bearer|basic)\s+\S{8,}/, down) or
       Regex.match?(~r/\b(sk-[a-z0-9_\-]{8,}|ghp_[a-z0-9_]{8,}|github_pat_[a-z0-9_]{8,}|akia[a-z0-9]{12,}|xox[baprs]-[a-z0-9\-]{8,}|eyj[a-z0-9_\-]{8,}\.[a-z0-9_\-]{8,}|-----begin)/, down) or
       Regex.match?(~r/[a-z][a-z0-9+.\-]*:\/\/[^\/\s:@]+:[^\/\s@]+@/, down) or
