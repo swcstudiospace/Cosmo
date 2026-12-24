@@ -144,7 +144,7 @@ defmodule CosmoHost.StructuredOutputTest do
     assert envelope["tool"] == tool
     assert is_binary(envelope["xml"]), "#{tool}: envelope must carry its XML-tagged form"
     assert envelope["xml"] =~ ~s(<event class="#{tool}")
-    assert envelope["xml"] =~ ~s(dispatch_id="tool-output")
+    assert envelope["xml"] =~ ~r/dispatch_id="tool-[0-9a-f]+" seq="[1-9]\d*"/
     # structured JSON: the whole envelope must encode as JSON
     assert is_binary(Jason.encode!(envelope))
     envelope
@@ -182,6 +182,22 @@ defmodule CosmoHost.StructuredOutputTest do
     assert envelope["ok"] == false
     assert envelope["error"] =~ "ledger disabled"
     assert envelope["xml"] =~ ~s(<event class="dispatch")
+  end
+
+  test "each invocation's xml has a unique dispatch_id/seq" do
+    assert {:ok, a} = KeptTools.run("cron_jobs_list")
+    assert {:ok, b} = KeptTools.run("cron_jobs_list")
+    id = fn xml -> Regex.run(~r/dispatch_id="([^"]+)" seq="(\d+)"/, xml) end
+    assert id.(a["xml"]) != id.(b["xml"])
+    refute a["xml"] == b["xml"]
+  end
+
+  test "jsonable stringifies unrepresentable leaves so Jason encoding never raises" do
+    <<inf::float>> = <<0::1, 2047::11, 0::52>>
+    <<nan::float>> = <<0::1, 2047::11, 1::52>>
+    value = KeptTools.jsonable(%{"pid" => self(), "inf" => inf, "nan" => nan, "fun" => fn -> 1 end})
+    assert is_binary(Jason.encode!(value))
+    assert value["pid"] =~ "#PID"
   end
 
   test "refusals outside the served surface keep the plain refusal contract" do

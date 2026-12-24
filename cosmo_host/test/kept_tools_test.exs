@@ -75,6 +75,9 @@ defmodule CosmoHost.KeptToolsTest do
   test "omega_capacity reports the estate truth: no plan allowlisted (P-1 stands)" do
     {:ok, summary} = KeptTools.run("omega_capacity")
     assert summary["result"]["selected"] == nil
+    # additive pre-W4 compat: result fields also merge at top level
+    assert summary["selected"] == nil
+    assert is_list(summary["plans"])
     assert Enum.all?(summary["result"]["plans"], &(&1["allowlisted"] == false))
   end
 

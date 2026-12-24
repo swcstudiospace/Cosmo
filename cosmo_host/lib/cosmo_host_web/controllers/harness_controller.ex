@@ -116,6 +116,10 @@ defmodule CosmoHostWeb.HarnessController do
 
       {:error, reason} ->
         conn |> put_status(422) |> json(%{ok: false, error: safe_error(reason)})
+
+      other ->
+        Logger.warning("harness: unexpected KeptTools result shape: #{inspect(other)}")
+        conn |> put_status(500) |> json(%{ok: false, error: "tool error: unexpected result shape"})
     end
   end
 
@@ -218,7 +222,18 @@ defmodule CosmoHostWeb.HarnessController do
   end
 
   defp safe_error(reason) when is_binary(reason), do: reason
+  defp safe_error(reason) when is_atom(reason), do: Atom.to_string(reason)
+
+  defp safe_error(reason) when is_tuple(reason) or is_list(reason) do
+    if safe_reason_parts?(reason), do: inspect(reason) |> String.slice(0, 500), else: "tool error"
+  end
+
   defp safe_error(_reason), do: "tool error"
+
+  defp safe_reason_parts?(value) when is_binary(value) or is_atom(value) or is_integer(value), do: true
+  defp safe_reason_parts?(value) when is_tuple(value), do: safe_reason_parts?(Tuple.to_list(value))
+  defp safe_reason_parts?(value) when is_list(value), do: Enum.all?(value, &safe_reason_parts?/1)
+  defp safe_reason_parts?(_value), do: false
 
   # Tuples and atoms are not JSON: walk the value into JSON shape.
   defp present(%DateTime{} = value), do: DateTime.to_iso8601(value)
@@ -237,7 +252,19 @@ defmodule CosmoHostWeb.HarnessController do
   defp present(value) when is_atom(value) and not is_nil(value) and not is_boolean(value),
     do: Atom.to_string(value)
 
-  defp present(value), do: value
+  defp present(value) when is_float(value) do
+    <<_sign::1, exp::11, _frac::52>> = <<value::float>>
+    if exp == 2047, do: inspect(value), else: value
+  end
+
+  defp present(value)
+       when is_pid(value) or is_port(value) or is_reference(value) or is_function(value),
+       do: inspect(value)
+
+  defp present(value) when is_binary(value) or is_integer(value) or is_boolean(value) or is_nil(value),
+    do: value
+
+  defp present(value), do: inspect(value)
 
   defp present_key(key) when is_binary(key), do: key
   defp present_key(key) when is_atom(key), do: to_string(key)

@@ -87,11 +87,7 @@ defmodule CosmoHost.KeptTools do
     result = dispatch(tool, args)
     elapsed = System.monotonic_time(:millisecond) - started
 
-    outcome =
-      case result do
-        {:ok, _} -> "ok"
-        {:error, _} -> "error"
-      end
+    outcome = outcome_name(result)
 
     if Ledger.enabled?() do
       Telemetry.record(tool, outcome, "elapsed_ms=#{elapsed}", args["correlation"] || "")
@@ -112,11 +108,7 @@ defmodule CosmoHost.KeptTools do
         elapsed = System.monotonic_time(:millisecond) - started
 
         if Ledger.enabled?() do
-          outcome =
-            case result do
-              {:ok, _} -> "ok"
-              {:error, _} -> "error"
-            end
+          outcome = outcome_name(result)
 
           Telemetry.record(
             tool,
@@ -165,13 +157,36 @@ defmodule CosmoHost.KeptTools do
   # result is walked into JSON shape first (string keys, atoms and
   # tuples stringified/listed) so the JSON body and its XML twin
   # are rendered from exactly the same value.
+  defp outcome_name({:ok, _}), do: "ok"
+  defp outcome_name({:refused, _}), do: "refused"
+  defp outcome_name(_other), do: "error"
+
+  # Exhaustive over every shape a served clause (or a forged
+  # promoted tool) may return, so an unexpected shape becomes an
+  # enveloped error instead of a FunctionClauseError crash.
   defp envelope(tool, {:ok, result}) do
     result = jsonable(result)
     payload = %{"tool" => tool, "ok" => true, "result" => result}
+    # Additive compat with the pre-W4 {:ok, result} contract: a
+    # map result's fields are also merged at the top level (without
+    # shadowing envelope keys), so existing field-matching callers
+    # keep working. All in-repo callers use the enveloped shape.
+    payload = if is_map(result), do: Map.merge(result, payload, fn _k, v1, _v2 -> v1 end), else: payload
+    payload = Map.merge(payload, %{"tool" => tool, "ok" => true, "result" => result})
     {:ok, Map.put(payload, "xml", tool_xml(tool, payload))}
   end
 
-  defp envelope(tool, {:error, reason}) do
+  defp envelope(tool, {:error, reason}), do: error_envelope(tool, reason)
+  defp envelope(tool, {:refused, reason}), do: error_envelope(tool, reason)
+  defp envelope(tool, :ok), do: envelope(tool, {:ok, %{}})
+  defp envelope(tool, %{} = result), do: envelope(tool, {:ok, result})
+
+  defp envelope(tool, other) do
+    Logger.warning("kept tool #{inspect(tool)} returned unexpected shape (enveloped as error): #{inspect(other)}")
+    error_envelope(tool, "tool returned unexpected shape: #{inspect(other)}")
+  end
+
+  defp error_envelope(tool, reason) do
     reason = safe_error_reason(reason)
     payload = %{"tool" => tool, "ok" => false, "error" => reason}
     {:error, Map.put(payload, "xml", tool_xml(tool, payload))}
@@ -223,16 +238,37 @@ defmodule CosmoHost.KeptTools do
   # rule, applied here so the envelope is JSON-shaped at the
   # choke point itself.
   defp safe_error_reason(reason) when is_binary(reason), do: reason
+  defp safe_error_reason(reason) when is_atom(reason), do: Atom.to_string(reason)
 
-  defp safe_error_reason(reason) do
+  defp safe_error_reason(%_{} = reason) do
+    if is_struct(reason, Exception), do: Exception.message(reason), else: sanitized_error(reason)
+  end
+
+  defp safe_error_reason(reason) when is_tuple(reason) or is_list(reason) do
+    if safe_reason_parts?(reason),
+      do: reason |> inspect() |> String.slice(0, 500),
+      else: sanitized_error(reason)
+  end
+
+  defp safe_error_reason(reason), do: sanitized_error(reason)
+
+  defp sanitized_error(reason) do
     Logger.warning("kept tool error (sanitized for clients): #{inspect(reason)}")
     "tool error"
   end
 
+  defp safe_reason_parts?(value) when is_binary(value) or is_atom(value) or is_integer(value), do: true
+  defp safe_reason_parts?(value) when is_tuple(value), do: safe_reason_parts?(Tuple.to_list(value))
+  defp safe_reason_parts?(value) when is_list(value), do: Enum.all?(value, &safe_reason_parts?/1)
+  defp safe_reason_parts?(_value), do: false
+
   defp literal_tool_envelope(tool, ok, note) do
     ok_str = if ok == true, do: "true", else: "false"
 
-    ~s(<event class="#{xml_attr(tool)}" dispatch_id="tool-output" seq="0" author="omega-host">) <>
+    dispatch_id = "tool-" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
+    seq = System.unique_integer([:positive, :monotonic])
+
+    ~s(<event class="#{xml_attr(tool)}" dispatch_id="#{dispatch_id}" seq="#{seq}" author="omega-host">) <>
       ~s(<field name="ok" type="boolean">#{ok_str}</field>) <>
       ~s(<field name="note" type="string">#{xml_text(note)}</field></event>)
   end
@@ -254,23 +290,44 @@ defmodule CosmoHost.KeptTools do
     |> String.replace(">", "&gt;")
   end
 
-  defp jsonable(%DateTime{} = value), do: DateTime.to_iso8601(value)
-  defp jsonable(%NaiveDateTime{} = value), do: NaiveDateTime.to_iso8601(value)
-  defp jsonable(%Date{} = value), do: Date.to_iso8601(value)
-  defp jsonable(%Time{} = value), do: Time.to_iso8601(value)
-  defp jsonable(%_{} = value), do: value |> Map.from_struct() |> jsonable()
+  @doc """
+  Walk a value into JSON shape (public for conformance tests, like
+  `run_legs/2`/`scan_content/1`): unrepresentable leaves (pids,
+  ports, references, functions, non-finite floats) are stringified
+  so `Jason.encode!/1` never raises on an enveloped result.
+  """
+  def jsonable(value) when is_float(value) do
+    if non_finite_float?(value), do: inspect(value), else: value
+  end
 
-  defp jsonable(value) when is_map(value) do
+  defp non_finite_float?(value) do
+    <<_sign::1, exp::11, _frac::52>> = <<value::float>>
+    exp == 2047
+  end
+
+  def jsonable(value) when is_pid(value) or is_port(value) or is_reference(value) or is_function(value),
+    do: inspect(value)
+
+  def jsonable(%DateTime{} = value), do: DateTime.to_iso8601(value)
+  def jsonable(%NaiveDateTime{} = value), do: NaiveDateTime.to_iso8601(value)
+  def jsonable(%Date{} = value), do: Date.to_iso8601(value)
+  def jsonable(%Time{} = value), do: Time.to_iso8601(value)
+  def jsonable(%_{} = value), do: value |> Map.from_struct() |> jsonable()
+
+  def jsonable(value) when is_map(value) do
     Map.new(value, fn {k, v} -> {jsonable_key(k), jsonable(v)} end)
   end
 
-  defp jsonable(value) when is_list(value), do: Enum.map(value, &jsonable/1)
-  defp jsonable(value) when is_tuple(value), do: value |> Tuple.to_list() |> jsonable()
+  def jsonable(value) when is_list(value), do: Enum.map(value, &jsonable/1)
+  def jsonable(value) when is_tuple(value), do: value |> Tuple.to_list() |> jsonable()
 
-  defp jsonable(value) when is_atom(value) and not is_nil(value) and not is_boolean(value),
+  def jsonable(value) when is_atom(value) and not is_nil(value) and not is_boolean(value),
     do: Atom.to_string(value)
 
-  defp jsonable(value), do: value
+  def jsonable(value) when is_binary(value) or is_integer(value) or is_boolean(value) or is_nil(value),
+    do: value
+
+  def jsonable(value), do: inspect(value)
 
   defp jsonable_key(key) when is_binary(key), do: key
   defp jsonable_key(key) when is_atom(key), do: to_string(key)

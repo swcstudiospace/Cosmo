@@ -250,7 +250,7 @@ defmodule CosmoHost.Dispatch do
        }}
     else
       {:error, reason} when is_binary(reason) -> {:error, "dispatch: " <> reason}
-      {:error, _reason} -> {:error, "dispatch: tool error"}
+      {:error, reason} -> {:error, "dispatch: " <> safe_reason(reason)}
     end
   end
 
@@ -590,6 +590,45 @@ defmodule CosmoHost.Dispatch do
     end
   end
 
+  # Compatibility shims for pre-W4 callers expecting a bare
+  # hash/string (every in-repo Elixir caller now uses the tuple
+  # forms above; these remain for any external/binary consumer).
+  @doc "Bare-hash shim for `canonical_prompt_hash/1`: returns the hash, raises on failure."
+  def canonical_prompt_hash!(xml_text) do
+    case canonical_prompt_hash(xml_text) do
+      {:ok, hash} -> hash
+      {:error, reason} -> raise ArgumentError, "canonical_prompt_hash failed: #{inspect(reason)}"
+    end
+  end
+
+  @doc "Bare-string shim for `canonicalize/1`: returns the canonical form, raises on failure."
+  def canonicalize!(xml_text) do
+    case canonicalize(xml_text) do
+      {:ok, canonical} -> canonical
+      {:error, reason} -> raise ArgumentError, "canonicalize failed: #{inspect(reason)}"
+    end
+  end
+
+  # Preserve known-safe non-binary reasons (atoms, and tuples/lists
+  # built only from binaries/atoms/integers) instead of collapsing
+  # every non-binary to a generic string.
+  defp safe_reason(reason) when is_atom(reason), do: Atom.to_string(reason)
+  defp safe_reason(%_{} = reason), do: safe_reason_text(reason)
+  defp safe_reason(reason) when is_tuple(reason) or is_list(reason) do
+    if safe_reason_parts?(reason), do: inspect(reason), else: safe_reason_text(reason)
+  end
+  defp safe_reason(reason), do: safe_reason_text(reason)
+
+  defp safe_reason_text(reason) do
+    Logger.warning("dispatch error (sanitized for clients): #{inspect(reason)}")
+    "tool error"
+  end
+
+  defp safe_reason_parts?(value) when is_binary(value) or is_atom(value) or is_integer(value), do: true
+  defp safe_reason_parts?(value) when is_tuple(value), do: safe_reason_parts?(Tuple.to_list(value))
+  defp safe_reason_parts?(value) when is_list(value), do: Enum.all?(value, &safe_reason_parts?/1)
+  defp safe_reason_parts?(_value), do: false
+
   @doc """
   The tool-output envelope (superlean-deepening W4, design D4):
   the same XML event envelope as dispatch events, rendered for a
@@ -599,7 +638,11 @@ defmodule CosmoHost.Dispatch do
   `{:error, reason}`.
   """
   def xml_tool_envelope(tool, payload) do
-    xml_event_envelope("tool-output", tool, "omega-host", 0, now_iso(), payload)
+    # Unique per invocation so consumers ordering/deduping by
+    # (dispatch_id, seq) never collide across tool outputs.
+    dispatch_id = "tool-" <> unique_hex()
+    seq = System.unique_integer([:positive, :monotonic])
+    xml_event_envelope(dispatch_id, tool, "omega-host", seq, now_iso(), payload)
   end
 
   # The one safe door to :xmerl_scan.string/2 (W4 xmerl root fix).

@@ -72,6 +72,12 @@ defmodule CosmoHost.DispatchTest do
     assert {:ok, _hash} = Dispatch.canonical_prompt_hash(xml)
   end
 
+  test "bare-hash/bare-string shims return the old binary contract" do
+    assert Dispatch.canonical_prompt_hash!(@expected_xml) == "30c44fe7ab9d5ef844eef5a1ccfaac2ac53d76544cb0a5938cddb44507fc9970"
+    assert is_binary(Dispatch.canonicalize!("<prompt/>"))
+    assert_raise ArgumentError, fn -> Dispatch.canonical_prompt_hash!("<unclosed") end
+  end
+
   test "canonicalize renders non-ASCII and degrades on malformed XML instead of exiting" do
     assert {:ok, canonical} = Dispatch.canonicalize("<prompt><raw>café — …</raw></prompt>")
     assert canonical =~ "café — …"
