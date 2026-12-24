@@ -890,11 +890,14 @@ defmodule CosmoHost.Dispatch do
   defp dangerous_in?(text), do: dangerous_in?(text, 0)
 
   defp dangerous_in?(text, offset) when offset < byte_size(text) do
-    case :binary.match(text, "<!", offset) do
+    # :binary.match/3 takes an options list, not an offset — search
+    # the tail slice and re-base the index.
+    case :binary.match(binary_part(text, offset, byte_size(text) - offset), "<!") do
       :nomatch ->
         false
 
-      {idx, _len} ->
+      {rel_idx, _len} ->
+        idx = offset + rel_idx
         tail = binary_part(text, idx, byte_size(text) - idx)
 
         case declaration_end(tail) do
