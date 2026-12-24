@@ -139,3 +139,16 @@ All 111 carried skills converted to the SKILL.json shape and the
 - **Production is NOT relaunched in this wave.** The converted tree
   reaches production only through the normal post-merge relaunch
   step, which is separate from this PR.
+
+## W3 tranche 3 — Console migration design: COMPLETE (docs-only)
+
+The Console migration design required by W1 design D5 is recorded in
+[W3-CONSOLE-MIGRATION-DESIGN.md](W3-CONSOLE-MIGRATION-DESIGN.md)
+(this folder): what the Console is today (133 actions, 33 SQLite
+tables, 2 of 133 actions touching the data plane), the Phoenix
+LiveView target inside `omega_host` (Board domain in the
+`Continuum.Ledger` pattern — no Ecto), the strangler plan T1–T9
+(T1 = W7 tranche 1), the cannot-migrate list (the Space surface,
+`ctx.viewer` identity, the platform push channel, `app.db` in place),
+and owner decision points DP1–DP6 with recommended defaults. No
+console or host code changed in this tranche.
