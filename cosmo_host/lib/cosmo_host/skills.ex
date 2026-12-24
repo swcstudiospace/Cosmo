@@ -29,23 +29,26 @@ defmodule CosmoHost.Skills do
   def root, do: Path.join(Application.app_dir(:cosmo_host, "priv"), "skills")
 
   # Public manifest views (manifest/0, list/0, counts/0) are the
-  # UNFILTERED integrity view: drill/doctor/count reconciliation
-  # compares them against the on-disk tree and the full manifest, so
-  # silently dropping gated entries would mask missing/corrupt files.
-  # Gating applies only to serving content/existence in read/3.
-  @doc "The carry manifest (all entries, count matching the on-disk manifest)."
+  # FILTERED view: gated entries are hidden there too, so their
+  # existence, ids, paths and hashes are indistinguishable from
+  # absent at this module's public surface. The unfiltered entries
+  # stay internal (read/3 lookups, twin telemetry keys).
+  @doc "The carry manifest as publicly visible (gated entries hidden)."
   def manifest do
     # Single read: manifest_with_raw/0 validates and returns the
     # decoded map from that same read, so a TOCTOU/second-read
     # failure cannot yield a %{} view stripped of carry_version.
     case manifest_with_raw() do
       {:ok, entries, raw} ->
-        {:ok, raw |> Map.put("entries", entries) |> Map.put("count", length(entries))}
+        visible = visible_entries(entries)
+        {:ok, raw |> Map.put("entries", visible) |> Map.put("count", length(visible))}
 
       {:error, _} = error ->
         error
     end
   end
+
+  defp visible_entries(entries), do: Enum.reject(entries, &gated?/1)
 
   defp raw_manifest do
     path = Path.join(root(), "manifest.json")
@@ -93,11 +96,14 @@ defmodule CosmoHost.Skills do
   @invocable_packs ["core", "redteam", "prime-agent", "commands"]
   @bot_gated_packs %{"quantum-rainforest" => ["bot-00-prime"]}
 
-  # Public listing is the unfiltered integrity view (see manifest/0);
-  # read/3 alone enforces the bot gate, indistinguishably from missing.
-  @doc "All carried entries (manifest order)."
+  # Public listing hides gated entries (see manifest/0), so the bot
+  # gate is indistinguishable from absence at every public view.
+  @doc "All publicly visible carried entries (manifest order)."
   def list do
-    manifest_entries()
+    case manifest_entries() do
+      {:ok, entries} -> {:ok, visible_entries(entries)}
+      {:error, _} = error -> error
+    end
   end
 
   defp manifest_entries do
@@ -182,17 +188,17 @@ defmodule CosmoHost.Skills do
             else
               stripped = deprefix(name)
 
-              # Count gated matches for ambiguity (a gated+visible twin
-              # pair is ambiguous, not silently dropped), but list only
-              # visible ids so gated existence is not leaked.
-              all_candidates = Enum.filter(entries, &(&1["name"] == name or &1["name"] == stripped))
+              # Ambiguity is judged on visible matches only: counting
+              # gated matches would leak gated existence (a name whose
+              # matches are all gated, or a single gated skill, must
+              # read exactly like a name with no matches at all).
+              visible_candidates =
+                entries
+                |> Enum.filter(&(&1["name"] == name or &1["name"] == stripped))
+                |> Enum.reject(&gated?/1)
 
-              if length(all_candidates) > 1 do
-                ids =
-                  all_candidates
-                  |> Enum.reject(&gated?/1)
-                  |> Enum.map(& &1["id"])
-                  |> Enum.sort()
+              if length(visible_candidates) > 1 do
+                ids = visible_candidates |> Enum.map(& &1["id"]) |> Enum.sort()
 
                 {:error,
                  "ambiguous skill name #{inspect(name)} matches multiple carried skills (#{Enum.join(ids, ", ")}); use a pack-scoped id"}
@@ -473,6 +479,27 @@ defmodule CosmoHost.Skills do
     end
   end
 
+  # When the quantum-rainforest pack is gated (default boot without
+  # COSMO_SEAT_BOT_ID), SOUL.md's direction to load its modules would
+  # send the agent at unavailable skills on every call. Serve a SOUL
+  # without that direction instead of a permanently self-contradictory
+  # prompt; the full text is served unchanged once the seat admits it.
+  defp soul_without_unavailable_modules(soul) do
+    if gated?(%{"pack" => "quantum-rainforest"}) do
+      soul
+      |> String.replace(
+        "depth lives in the Quantum Rainforest skills, which you load with `skill_read` when a task needs them.",
+        "depth lives in the Quantum Rainforest skills when this host serves them."
+      )
+      |> Regex.replace(
+        ~r/\n## The 21 foundation modules\n.*?(?=\n## In one line)/s,
+        "\n## Foundation modules\n\nThe Quantum Rainforest foundation modules are not served in this configuration. Do not attempt to load them.\n"
+      )
+    else
+      soul
+    end
+  end
+
   @doc """
   The assembled system prompt served by the host: `SOUL.md` text
   (`CosmoHost.Soul.text/0`, the compiled-in live system prompt)
@@ -490,6 +517,7 @@ defmodule CosmoHost.Skills do
       soul =
         CosmoHost.Soul.text()
         |> String.trim_trailing()
+        |> soul_without_unavailable_modules()
         |> then(&Regex.replace(~r/<\/soul\s*>/i, &1, "&lt;/soul&gt;"))
 
       {:ok, "<soul>\n" <> soul <> "\n</soul>\n" <> String.trim_trailing(directives) <> "\n" <> String.trim_leading(seat)}

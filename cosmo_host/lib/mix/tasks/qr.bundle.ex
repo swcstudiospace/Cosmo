@@ -362,17 +362,13 @@ defmodule Mix.Tasks.Qr.Bundle do
     delink_bare_paths(text, normalized)
   end
 
-  # Bare prose paths and file=/path=/href=/src= attributes naming
-  # non-companions are de-linked too: downstream consumers resolve
-  # those forms, so leaving them verbatim dangles.
+  # file=/path=/href=/src= attributes naming non-companions are
+  # de-linked: downstream consumers resolve those forms. Bare prose
+  # mentions are NOT links skills.build resolves, so they are carried
+  # verbatim (the bundled pack's prose paths stay untouched).
   defp delink_bare_paths(text, normalized) do
-    text =
-      Regex.replace(~r/\b(file|path|href|src)(\s*=\s*")([^"]*)(")/, text, fn whole, attr, pre, target, post ->
-        if dangling?(target, normalized), do: attr <> pre <> post, else: whole
-      end)
-
-    Regex.replace(~r/(?<!\]\()(?<![\w.\-"\'`])([A-Za-z0-9._\-/%]+\.(?:md|json))\b/i, text, fn whole, target ->
-      if dangling?(target, normalized), do: "'" <> target <> "'", else: whole
+    Regex.replace(~r/\b(file|path|href|src)(\s*=\s*")([^"]*)(")/, text, fn whole, attr, pre, target, post ->
+      if dangling?(target, normalized), do: attr <> pre <> post, else: whole
     end)
   end
 
@@ -497,11 +493,19 @@ defmodule Mix.Tasks.Qr.Bundle do
 
       File.write!(Path.join(staging, @manifest), encode(%{"files" => entries}))
 
+      # Re-verify ancestors immediately before each rename: the check
+      # at try-entry cannot cover a symlink swapped in while the
+      # (potentially long) staging write ran. Each rename is preceded
+      # by its own refusal, so a swapped-in ancestor is caught before
+      # the swap follows it; the backup removal re-checks too.
       if lexists?(out) do
+        refuse_symlinked_ancestors!(out)
         refuse_symlink!(out)
         File.rename!(out, backup)
 
         try do
+          refuse_symlinked_ancestors!(out)
+          refuse_symlink!(staging)
           File.rename!(staging, out)
         rescue
           e ->
@@ -509,8 +513,11 @@ defmodule Mix.Tasks.Qr.Bundle do
             reraise e, __STACKTRACE__
         end
 
+        refuse_symlinked_ancestors!(out)
         safe_rm_rf!(backup, out)
       else
+        refuse_symlinked_ancestors!(out)
+        refuse_symlink!(staging)
         File.rename!(staging, out)
       end
     rescue
@@ -672,22 +679,8 @@ defmodule Mix.Tasks.Qr.Bundle do
     case File.read(owner_path) do
       {:ok, contents} ->
         case owner_pid(contents) do
-          pid when is_integer(pid) and pid > 0 ->
-            case System.cmd("kill", ["-0", Integer.to_string(pid)], stderr_to_stdout: true) do
-              {_, 0} ->
-                :alive
-
-              {output, _} ->
-                cond do
-                  # EPERM (live pid owned by another user) is alive, never dead.
-                  String.contains?(output, ["Operation not permitted", "EPERM", "not permitted"]) -> :alive
-                  String.contains?(output, "No such process") -> :dead
-                  true -> :unknown
-                end
-            end
-
-          _ ->
-            :unknown
+          pid when is_integer(pid) and pid > 0 -> pid_state(pid)
+          _ -> :unknown
         end
 
       _ ->
@@ -695,6 +688,36 @@ defmodule Mix.Tasks.Qr.Bundle do
     end
   rescue
     _ -> :unknown
+  end
+
+  # Liveness by exit code / /proc only — never by parsing localized
+  # strerror text. /proc/<pid> presence proves a live pid regardless
+  # of owner (EPERM-safe). Absent there, `kill -0` exit 0 still proves
+  # alive (hidepid/race); a nonzero exit with /proc available proves
+  # dead. Without /proc, a nonzero exit may be EPERM on a live foreign
+  # pid, so it stays :unknown (reclaimed only via the mtime arm).
+  defp pid_state(pid) do
+    cond do
+      File.dir?(Path.join("/proc", Integer.to_string(pid))) ->
+        :alive
+
+      kill0_exit(pid) == 0 ->
+        :alive
+
+      File.dir?("/proc") ->
+        :dead
+
+      true ->
+        :unknown
+    end
+  end
+
+  defp kill0_exit(pid) do
+    case System.cmd("kill", ["-0", Integer.to_string(pid)], stderr_to_stdout: true) do
+      {_output, status} -> status
+    end
+  rescue
+    _ -> 1
   end
 
   # Remove only this run's own lock: if the lock dir now carries

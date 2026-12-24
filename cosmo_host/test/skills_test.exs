@@ -458,8 +458,13 @@ defmodule CosmoHost.SkillsTest do
 
     refute gated =~ "gated"
     refute gated =~ "bot-00-prime"
+    # Gated entries are hidden from every public view (F-22), and a
+    # bare gated-only name reads exactly like not-found (F-17).
+    assert {:error, bare_gated} = Skills.read("qr-foundations")
+    assert bare_gated == "no carried skill/prompt file named \"qr-foundations\""
+    refute bare_gated =~ "ambiguous"
     assert {:ok, visible} = Skills.list()
-    assert Enum.any?(visible, &(&1["pack"] == "quantum-rainforest"))
+    refute Enum.any?(visible, &(&1["pack"] == "quantum-rainforest"))
     assert {:error, _} = Skills.read("quantum-rainforest/qr-foundations", "corr")
     assert {:error, _} = Skills.read("quantum-rainforest/qr-foundations", "", "bot-00-prime")
     assert {:error, _} = Skills.read("quantum-rainforest/qr-foundations", nil, "bot-00-prime")
@@ -475,14 +480,16 @@ defmodule CosmoHost.SkillsTest do
     assert {:ok, _} = Skills.read("quantum-rainforest/qr-foundations")
     Application.delete_env(:cosmo_host, :seat_bot_id)
     assert {:ok, manifest} = Skills.manifest()
-    assert Enum.any?(manifest["entries"], &(&1["pack"] == "quantum-rainforest"))
+    refute Enum.any?(manifest["entries"], &(&1["pack"] == "quantum-rainforest"))
     assert manifest["count"] == length(manifest["entries"])
     assert {:error, distinct} = Skills.read("quantum-rainforest/qr-foundations", "", "bot-00-prime")
     assert distinct == gated
     assert {:ok, counts} = Skills.counts()
-    assert Map.has_key?(counts, "quantum-rainforest")
+    refute Map.has_key?(counts, "quantum-rainforest")
+    # Gated boot: SOUL's unavailable-module direction is not served (F-18).
     assert {:ok, prompt} = Skills.assembled_prompt()
-    assert prompt =~ String.trim_trailing(CosmoHost.Soul.text())
+    refute prompt =~ "The 21 foundation modules"
+    assert prompt =~ "not served in this configuration"
 
     Application.put_env(:cosmo_host, :seat_bot_id, "bot-00-prime")
 
