@@ -98,4 +98,20 @@ all answered.
   designed "no vendored pin in this build" note. Renaming those
   keys needs a coordinated stored-record migration, out of PR4
   scope.
-- PR5 (docs & labels, R10) is a later wave, not in this run.
+- PR5 (docs & labels, R10): authored current-state docs rewritten
+  to the new names — root README.md, AGENTS.md, CONTRIBUTING.md,
+  SECURITY.md (host path `omega_host/` -> `cosmo_host/`),
+  `cosmo_host/README.md` title OmegaHost -> CosmoHost, and
+  `docs/README.md` (host path + the naming/provenance note: the
+  rename of 2026-12-24 across PRs #221/#223/#224/#225 + PR5,
+  why `.planning/`/`.receipts/`/CHANGELOG history/ADR titles keep
+  omega-era names, and the `~/.omega-host/connector-token`
+  external contract). CHANGELOG gained one Unreleased entry;
+  its history is untouched. GitHub labels: none name omega
+  (18 labels listed, no rename needed). Historical "Omega Prime"
+  prose in kb/, docs/adr/, docs/substrate-leverage/,
+  docs/omp-*.md, session-provider record files and
+  console/registries/README.md is the archived-build record and
+  was left as written. Skills content hits
+  (cosmo_host/priv/skills/**) inventoried and left untouched —
+  deepening programme surface, named remainder.
