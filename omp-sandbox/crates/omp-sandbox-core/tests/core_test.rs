@@ -4,14 +4,14 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use omp_sandbox_core::attest::mock_attestation;
-use omp_sandbox_core::config::stage_route;
+use omp_sandbox_core::config::{node_bin, stage_route};
 use omp_sandbox_core::omp_rpc::{AnswerInput, OmpRpcClient};
 use omp_sandbox_core::util::{SpawnCfg, StdioProc};
 use serde_json::json;
 
 fn fake_omp(env: Vec<(String, String)>) -> StdioProc {
     let fake = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fake-omp.mjs");
-    StdioProc::spawn("node", &[fake.to_string()], SpawnCfg { env: Some(env), env_full: true, ..Default::default() }).expect("spawn fake omp")
+    StdioProc::spawn(&node_bin(), &[fake.to_string()], SpawnCfg { env: Some(env), env_full: true, ..Default::default() }).expect("spawn fake omp")
 }
 
 #[test]

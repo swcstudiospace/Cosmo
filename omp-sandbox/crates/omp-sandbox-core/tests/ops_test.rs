@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Once};
 use std::time::{Duration, Instant};
 
+use omp_sandbox_core::config::node_bin;
 use omp_sandbox_core::core::{Core, UpOpts};
 use omp_sandbox_core::omp_rpc::AnswerInput;
 use omp_sandbox_core::paths::PathRefused;
@@ -104,7 +105,7 @@ impl SandboxTier for MappedTier {
         let fake = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fake-omp.mjs");
         let mut env: Vec<(String, String)> = self.spawn_env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
         env.extend(opts.env.iter().cloned());
-        StdioProc::spawn("node", &[fake.to_string()], SpawnCfg { cwd: opts.cwd.as_ref().map(|c| self.map(c)), env: Some(env), env_full: true, ..Default::default() })
+        StdioProc::spawn(&node_bin(), &[fake.to_string()], SpawnCfg { cwd: opts.cwd.as_ref().map(|c| self.map(c)), env: Some(env), env_full: true, ..Default::default() })
     }
     fn exec(&self, argv: &[String], opts: &ExecOptsTier) -> Result<ExecResult, TierErr> {
         let mapped: Vec<String> = argv.iter().map(|a| self.map(a)).collect();

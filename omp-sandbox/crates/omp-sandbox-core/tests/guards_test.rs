@@ -25,7 +25,7 @@ use std::sync::{Arc, Mutex, Once};
 use std::time::{Duration, Instant};
 
 use omp_sandbox_core::auth::AuthBroker;
-use omp_sandbox_core::config::{on_path, pick_bin, toolchain_root, GSD_CORE_VERSION};
+use omp_sandbox_core::config::{node_bin, on_path, pick_bin, toolchain_root, GSD_CORE_VERSION};
 use omp_sandbox_core::core::{pass_env, Core};
 use omp_sandbox_core::gsd::{cache_dir, clear_stale_lock, ensure_gsd, fill_cache, gsd_commands_on_host, in_sandbox_copy, write_omp_agents, GENERATED_MARK, IN_SANDBOX_CONVERT, STALE_LOCK_MS};
 use omp_sandbox_core::omp_rpc::{AnswerInput, OmpRpcClient};
@@ -70,7 +70,7 @@ fn gsd_cache() -> PathBuf {
 
 fn fake_omp_proc(env: &HashMap<String, String>) -> StdioProc {
     let fake = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fake-omp.mjs");
-    StdioProc::spawn("node", &[fake.to_string()], SpawnCfg { env: Some(env.iter().map(|(k, v)| (k.clone(), v.clone())).collect()), env_full: true, ..Default::default() }).expect("spawn fake omp")
+    StdioProc::spawn(&node_bin(), &[fake.to_string()], SpawnCfg { env: Some(env.iter().map(|(k, v)| (k.clone(), v.clone())).collect()), env_full: true, ..Default::default() }).expect("spawn fake omp")
 }
 
 /// A fake tier whose only process is the fake omp; optional blocking settled() and dispose().
