@@ -1,0 +1,89 @@
+name: Bazel
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  bazel:
+    name: Build and test with Bazel
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Defence in depth: .bazelrc imports no workspace rc file, and a
+      # committed one must never appear -- at any depth, in any letter
+      # case, or via an import added to a committed rc file.
+      - name: Refuse a committed user.bazelrc
+        run: |
+          set -euo pipefail
+          if git ls-files | awk -F/ 'tolower($NF) == "user.bazelrc" { found = 1 } END { exit !found }'; then
+            echo "::error file=user.bazelrc::user.bazelrc is personal and must not be committed; personal flags belong in $HOME/.bazelrc, and no workspace rc file is imported."
+            exit 1
+          fi
+          if git grep -nE '(try-)?import[^#]*user\.bazelrc' -- '*.bazelrc' '.bazelrc'; then
+            echo "::error file=.bazelrc::a committed rc file must not import a workspace user.bazelrc."
+            exit 1
+          fi
+          # The committed root rc imports nothing at all: any import
+          # would load a further workspace file before target review.
+          if git grep -nE '^[[:space:]]*(try-)?import[[:space:]]' -- '.bazelrc'; then
+            echo "::error file=.bazelrc::the committed .bazelrc must not import any workspace rc file."
+            exit 1
+          fi
+          # Bazel also auto-loads $WORKSPACE/tools/bazel.rc as a
+          # workspace rc file, with no import directive needed; a
+          # committed copy is refused for the same reason.
+          if git ls-files | awk 'tolower($0) == "tools/bazel.rc" { found = 1 } END { exit !found }'; then
+            echo "::error file=tools/bazel.rc::tools/bazel.rc is auto-loaded by Bazel as a workspace rc file and must not be committed."
+            exit 1
+          fi
+
+      - name: Set up Bazel
+        uses: bazel-contrib/setup-bazel@f34d6a05eae3c24acab7fa54587492daeaeffdab # 0.19.2
+        with:
+          bazelisk-cache: true
+          repository-cache: true
+          # Only trusted pushes to main write caches; pull requests restore them and never save.
+          cache-save: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+
+      # Presence only, checked without running Bazel: resolving the
+      # module graph executes module-extension code from the change
+      # under review, so no resolution step runs before the verdict.
+      # Freshness is enforced by the Build and Test steps themselves:
+      # .bazelrc sets --lockfile_mode=error, so a stale or incomplete
+      # committed lockfile fails those steps instead of being rewritten.
+      - name: Require the committed module lockfile
+        run: |
+          set -euo pipefail
+          if ! git ls-files --error-unmatch MODULE.bazel.lock > /dev/null 2>&1; then
+            echo "::error file=MODULE.bazel.lock::MODULE.bazel.lock is not committed. Run 'bazel mod deps --lockfile_mode=update' locally and commit the result."
+            exit 1
+          fi
+
+      - name: Build
+        run: bazel build //... --config=ci
+
+      - name: Test
+        run: bazel test //... --config=ci
+
+      - name: Keep the resolved lockfile
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: MODULE.bazel.lock
+          path: MODULE.bazel.lock
+          if-no-files-found: ignore

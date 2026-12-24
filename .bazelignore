@@ -1,0 +1,16 @@
+# Directories Bazel never loads. See docs/bazel.md.
+node_modules
+.git
+dist
+.venv
+__pycache__
+# Entries are workspace-relative, so nested dependency/build output in
+# the TypeScript workspaces is listed explicitly.
+console/node_modules
+console/dist
+packages/eventstream-ts/node_modules
+packages/eventstream-ts/dist
+**/node_modules
+**/dist
+**/.venv
+**/__pycache__
