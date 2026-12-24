@@ -25,6 +25,24 @@ use trading_core::iceberg_archive::{
     replay_bytes_at_snapshot, replay_bytes_at_snapshot_verified, IcebergReplayConfig,
 };
 
+fn usage_exit(msg: &str) -> ! {
+    eprintln!("{msg}");
+    eprintln!("usage: iceberg_replay --snapshot-id <ID> [--expect-sha256 <HEX>]");
+    std::process::exit(2);
+}
+
+/// Next CLI value for `flag` (F-11): a missing value and a following
+/// flag (e.g. `--snapshot-id --expect-sha256 …`) are distinct errors,
+/// never silently consumed as the value.
+fn flag_value(args: &[String], i: &mut usize, flag: &str) -> String {
+    *i += 1;
+    match args.get(*i) {
+        Some(v) if !v.starts_with("--") => v.clone(),
+        Some(_) => usage_exit(&format!("{flag} needs a value (got another flag)")),
+        None => usage_exit(&format!("{flag} needs a value")),
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let mut snapshot_id: Option<i64> = None;
@@ -33,20 +51,15 @@ fn main() {
     while i < args.len() {
         match args[i].as_str() {
             "--snapshot-id" => {
-                i += 1;
-                snapshot_id = args.get(i).and_then(|v| v.parse().ok());
-                if snapshot_id.is_none() {
-                    eprintln!("--snapshot-id needs an integer value");
-                    std::process::exit(2);
-                }
+                let raw = flag_value(&args, &mut i, "--snapshot-id");
+                snapshot_id = Some(match raw.parse::<i64>() {
+                    Ok(id) if id >= 0 => id,
+                    Ok(_) => usage_exit("--snapshot-id must be non-negative"),
+                    Err(_) => usage_exit("--snapshot-id needs an integer value"),
+                });
             }
             "--expect-sha256" => {
-                i += 1;
-                expect_sha256 = args.get(i).cloned();
-                if expect_sha256.is_none() {
-                    eprintln!("--expect-sha256 needs a hex value");
-                    std::process::exit(2);
-                }
+                expect_sha256 = Some(flag_value(&args, &mut i, "--expect-sha256"));
             }
             other => {
                 eprintln!("unknown argument {other:?}");
@@ -57,10 +70,7 @@ fn main() {
     }
     let snapshot_id = match snapshot_id {
         Some(id) => id,
-        None => {
-            eprintln!("usage: iceberg_replay --snapshot-id <ID> [--expect-sha256 <HEX>]");
-            std::process::exit(2);
-        }
+        None => usage_exit("missing required --snapshot-id"),
     };
 
     // Normalise (trim + lowercase) and validate the hex shape of the

@@ -19,16 +19,19 @@ iceberg-replay = ["dep:iceberg", "dep:iceberg-catalog-rest", "dep:iceberg-storag
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
-# default-features=false prunes optional extras (e.g. HTTP/3/HTTP-proxy
-# stacks pulled via reqwest defaults) from the read-only replay path;
-# regenerate Cargo.lock (`cargo update -w` in this crate) after changing.
+# These use their crates' default feature sets: iceberg-catalog-rest
+# and iceberg-storage-opendal require their reqwest/hyper/opendal
+# stacks transitively, so Cargo.lock does include them (no
+# default-features=false pruning is claimed or applied - F-10). What
+# keeps that weight out of the default/host build is the non-default
+# `iceberg-replay` feature above.
 iceberg = { version = "0.11", optional = true }
 iceberg-catalog-rest = { version = "0.11", optional = true }
 iceberg-storage-opendal = { version = "0.11", optional = true }
 arrow-array = { version = "58", optional = true }
 arrow-schema = { version = "58", optional = true }
 futures = { version = "0.3", optional = true }
-tokio = { version = "1", features = ["rt", "macros", "time"], optional = true }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "time"], optional = true }
 
 [[bin]]
 name = "iceberg_replay"

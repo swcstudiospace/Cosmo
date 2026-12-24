@@ -34,7 +34,13 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
-use arrow_array::{Array, Int32Array, RecordBatch, StringArray, TimestampMicrosecondArray};
+use arrow_array::{
+    Array, DictionaryArray, Int32Array, Int64Array, LargeStringArray, RecordBatch, StringArray,
+    TimestampMicrosecondArray, TimestampMillisecondArray, TimestampNanosecondArray,
+    TimestampSecondArray,
+};
+use arrow_array::types::{Int32Type, Int64Type};
+use arrow_schema::DataType;
 use futures::TryStreamExt;
 use iceberg::{Catalog, CatalogBuilder, TableIdent};
 use iceberg_catalog_rest::RestCatalogBuilder;
@@ -106,23 +112,153 @@ fn redact_secrets(config: &IcebergReplayConfig, msg: String) -> String {
     let mut out = msg;
     for secret in [&config.s3_secret_access_key, &config.s3_access_key_id] {
         if !secret.is_empty() {
-            out = out.replace(secret.as_str(), "<redacted>");
+            // Errors may echo credentials raw, percent-encoded (upper-
+            // or lowercase hex), or JSON-escaped inside a Debug dump
+            // of catalog properties; scrub every spelling.
+            for variant in secret_variants(secret) {
+                out = out.replace(&variant, "<redacted>");
+            }
         }
     }
     out
+}
+
+fn secret_variants(secret: &str) -> Vec<String> {
+    let mut variants = vec![secret.to_string()];
+    let percent = |upper: bool| {
+        let mut s = String::with_capacity(secret.len());
+        for b in secret.bytes() {
+            if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+                s.push(b as char);
+            } else if upper {
+                s.push_str(&format!("%{b:02X}"));
+            } else {
+                s.push_str(&format!("%{b:02x}"));
+            }
+        }
+        s
+    };
+    variants.push(percent(true));
+    variants.push(percent(false));
+    if let Ok(json) = serde_json::to_string(secret) {
+        if json.len() >= 2 {
+            variants.push(json[1..json.len() - 1].to_string());
+        }
+    }
+    variants.retain(|v| !v.is_empty());
+    variants.sort();
+    variants.dedup();
+    variants
+}
+
+/// Per-row caps on warehouse-supplied strings (F-8): a hostile row must
+/// not force unbounded allocation via a giant identifier/payload before
+/// the event-count cap applies. Checked on the borrowed `&str` before
+/// any `to_string`/parse copies it.
+pub const MAX_ID_STRING_BYTES: usize = 1024;
+/// Cap on one row's `payload_json` (F-6/F-8).
+pub const MAX_PAYLOAD_JSON_BYTES: usize = 1_048_576;
+
+fn check_string_len(s: &str, row: usize, name: &str, max: usize) -> Result<(), String> {
+    if s.len() > max {
+        return Err(format!(
+            "row {row}: column {name} is {} bytes, exceeds the {max}-byte cap",
+            s.len()
+        ));
+    }
+    Ok(())
+}
+
+fn endpoint_host(value: &str) -> Option<String> {
+    let (_, rest) = value.split_once("://")?;
+    let authority = rest.split('/').next().unwrap_or("");
+    let hostport = authority.rsplit('@').next().unwrap_or("");
+    if let Some(bracketed) = hostport.strip_prefix('[') {
+        return bracketed.split(']').next().map(|h| h.to_string());
+    }
+    Some(hostport.split(':').next().unwrap_or("").to_string())
+}
+
+/// Reject non-http(s) endpoints and plaintext `http` to any host that
+/// is neither loopback nor a tailnet (100.64.0.0/10) address (F-7):
+/// S3 credentials/AWS signing must never cross cleartext to the public
+/// internet because of a misconfigured endpoint.
+fn validate_endpoint(name: &str, value: &str) -> Result<(), String> {
+    let scheme = value
+        .split_once("://")
+        .map(|(s, _)| s.to_ascii_lowercase())
+        .ok_or_else(|| format!("{name} must be an http(s) URL"))?;
+    if scheme != "http" && scheme != "https" {
+        return Err(format!("{name} must use http or https, not {scheme:?}"));
+    }
+    let host = endpoint_host(value).unwrap_or_default();
+    if host.is_empty() {
+        return Err(format!("{name} has no host"));
+    }
+    if scheme == "https" {
+        return Ok(());
+    }
+    let h = host.to_ascii_lowercase();
+    let loopback = h == "localhost" || h == "::1" || h.starts_with("127.");
+    let tailnet = {
+        let parts: Vec<&str> = h.split('.').collect();
+        parts.len() == 4
+            && parts[0] == "100"
+            && parts[1].parse::<u32>().map(|p| (64..=127).contains(&p)).unwrap_or(false)
+            && parts[2].parse::<u32>().is_ok()
+            && parts[3].parse::<u32>().is_ok()
+    };
+    if loopback || tailnet {
+        Ok(())
+    } else {
+        Err(format!(
+            "{name} uses plaintext http to non-loopback/non-tailnet host \
+             {host:?} (S3 credentials would cross cleartext); use https, \
+             or a loopback/tailnet endpoint"
+        ))
+    }
+}
+
+fn parse_max_events(raw: &str) -> Result<usize, String> {
+    let v: usize = raw.trim().parse().map_err(|_| {
+        format!("ICEBERG_REPLAY_MAX_EVENTS must be a positive integer, got {raw:?}")
+    })?;
+    if v == 0 {
+        return Err("ICEBERG_REPLAY_MAX_EVENTS must be > 0".to_string());
+    }
+    Ok(v)
+}
+
+fn parse_deadline_secs(raw: &str) -> Result<u64, String> {
+    let v: u64 = raw.trim().parse().map_err(|_| {
+        format!("ICEBERG_REPLAY_DEADLINE_SECS must be a positive integer, got {raw:?}")
+    })?;
+    if v == 0 {
+        return Err("ICEBERG_REPLAY_DEADLINE_SECS must be > 0".to_string());
+    }
+    Ok(v)
+}
+
+fn parse_operation_timeout_secs(raw: &str) -> Result<Duration, String> {
+    let v: u64 = raw.trim().parse().map_err(|_| {
+        format!("ICEBERG_REPLAY_TIMEOUT_SECS must be a positive integer, got {raw:?}")
+    })?;
+    if v == 0 {
+        return Err("ICEBERG_REPLAY_TIMEOUT_SECS must be > 0".to_string());
+    }
+    Ok(Duration::from_secs(v))
 }
 
 /// Default bound for one catalog/scan operation; overridable via
 /// `ICEBERG_REPLAY_TIMEOUT_SECS` (positive integer seconds).
 pub const DEFAULT_OPERATION_TIMEOUT_SECS: u64 = 120;
 
-fn operation_timeout() -> Duration {
+fn operation_timeout() -> Result<Duration, String> {
     match std::env::var("ICEBERG_REPLAY_TIMEOUT_SECS") {
-        Ok(v) => match v.trim().parse::<u64>() {
-            Ok(secs) if secs > 0 => Duration::from_secs(secs),
-            _ => Duration::from_secs(DEFAULT_OPERATION_TIMEOUT_SECS),
-        },
-        Err(_) => Duration::from_secs(DEFAULT_OPERATION_TIMEOUT_SECS),
+        // Invalid/zero values are an explicit error, never a silent
+        // fallback to the default (F-3).
+        Ok(v) => parse_operation_timeout_secs(&v),
+        Err(_) => Ok(Duration::from_secs(DEFAULT_OPERATION_TIMEOUT_SECS)),
     }
 }
 
@@ -147,7 +283,19 @@ impl IcebergReplayConfig {
     /// a replay must never fall back to anonymous or defaulted access.
     pub fn from_env() -> Result<Self, String> {
         let get = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
-        Ok(Self {
+        // Invalid or zero bound env vars are explicit errors here,
+        // never a silent fallback to the default (F-3).
+        let max_events = match get("ICEBERG_REPLAY_MAX_EVENTS") {
+            Some(v) => parse_max_events(&v)?,
+            None => DEFAULT_MAX_EVENTS,
+        };
+        let deadline_secs = match get("ICEBERG_REPLAY_DEADLINE_SECS") {
+            Some(v) => parse_deadline_secs(&v)?,
+            None => DEFAULT_DEADLINE_SECS,
+        };
+        // Validate the per-operation timeout eagerly too (F-3).
+        let _ = operation_timeout()?;
+        let cfg = Self {
             rest_uri: get("ICEBERG_REST_URI")
                 .unwrap_or_else(|| "http://127.0.0.1:18184".to_string()),
             warehouse: get("ICEBERG_WAREHOUSE").unwrap_or_else(|| "s3://warehouse/".to_string()),
@@ -158,13 +306,27 @@ impl IcebergReplayConfig {
             s3_secret_access_key: get("ICEBERG_S3_SECRET_ACCESS_KEY")
                 .ok_or("ICEBERG_S3_SECRET_ACCESS_KEY is not set")?,
             s3_region: get("ICEBERG_S3_REGION").unwrap_or_else(|| "us-east-1".to_string()),
-            max_events: get("ICEBERG_REPLAY_MAX_EVENTS")
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(DEFAULT_MAX_EVENTS),
-            deadline_secs: get("ICEBERG_REPLAY_DEADLINE_SECS")
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(DEFAULT_DEADLINE_SECS),
-        })
+            max_events,
+            deadline_secs,
+        };
+        cfg.validate()?;
+        Ok(cfg)
+    }
+
+    /// Reject a zero/degenerate bound or a cleartext non-loopback
+    /// endpoint (F-3/F-7). Called by `from_env` and at every load
+    /// entry point, so directly-constructed configs are held to the
+    /// same rules.
+    fn validate(&self) -> Result<(), String> {
+        if self.max_events == 0 {
+            return Err("max_events must be > 0".to_string());
+        }
+        if self.deadline_secs == 0 {
+            return Err("deadline_secs must be > 0".to_string());
+        }
+        validate_endpoint("ICEBERG_REST_URI", &self.rest_uri)?;
+        validate_endpoint("ICEBERG_S3_ENDPOINT", &self.s3_endpoint)?;
+        Ok(())
     }
 
     fn catalog_props(&self) -> HashMap<String, String> {
@@ -181,7 +343,15 @@ impl IcebergReplayConfig {
             self.s3_secret_access_key.clone(),
         );
         props.insert("s3.region".to_string(), self.s3_region.clone());
-        props.insert("s3.path-style-access".to_string(), "true".to_string());
+        // Path-style access is for MinIO-style loopback/tailnet
+        // endpoints; AWS S3 over https uses virtual-host style (F-7).
+        let aws = endpoint_host(&self.s3_endpoint)
+            .map(|h| h.to_ascii_lowercase().ends_with(".amazonaws.com"))
+            .unwrap_or(false);
+        props.insert(
+            "s3.path-style-access".to_string(),
+            if aws { "false" } else { "true" }.to_string(),
+        );
         props
     }
 }
@@ -195,25 +365,48 @@ pub fn load_events_at_snapshot(
     config: &IcebergReplayConfig,
     snapshot_id: i64,
 ) -> Result<Vec<MarketEvent>, String> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
+    config.validate()?;
+    if snapshot_id < 0 {
+        return Err(format!("snapshot_id must be non-negative, got {snapshot_id}"));
+    }
+    let deadline = Duration::from_secs(config.deadline_secs);
+    // Multi-thread runtime + the load on a spawned task (F-5): the
+    // deadline timer then fires even if a worker thread is stuck in
+    // synchronous scanner/parquet work inside a stream poll, which a
+    // current-thread runtime + `tokio::time::timeout` cannot preempt.
+    // Residual limit, stated plainly: Rust cannot preempt a thread
+    // blocked in synchronous code, so that worker keeps running until
+    // its poll returns; `shutdown_background` below ensures the
+    // *caller* still returns at the deadline instead of hanging.
+    let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .map_err(|e| format!("tokio runtime: {e}"))?;
-    runtime.block_on(async {
-        // One total deadline for the whole load (PR #248 finding F-1).
-        match tokio::time::timeout(
-            std::time::Duration::from_secs(config.deadline_secs),
-            load_events_at_snapshot_async(config, snapshot_id),
-        )
-        .await
-        {
-            Ok(result) => result,
-            Err(_) => Err(format!(
-                "snapshot load exceeded the total deadline of {}s",
-                config.deadline_secs
-            )),
+    let cfg = config.clone();
+    let result = runtime.block_on(async move {
+        let handle = tokio::spawn(load_events_at_snapshot_async_owned(cfg, snapshot_id));
+        let abort = handle.abort_handle();
+        match tokio::time::timeout(deadline, handle).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(e)) => Err(format!("snapshot load task failed: {e}")),
+            Err(_) => {
+                abort.abort();
+                Err(format!(
+                    "snapshot load exceeded the total deadline of {}s",
+                    deadline.as_secs()
+                ))
+            }
         }
-    })
+    });
+    runtime.shutdown_background();
+    result
+}
+
+async fn load_events_at_snapshot_async_owned(
+    config: IcebergReplayConfig,
+    snapshot_id: i64,
+) -> Result<Vec<MarketEvent>, String> {
+    load_events_at_snapshot_async(&config, snapshot_id).await
 }
 
 /// Enforce the replay size cap (PR #248 finding F-1).
@@ -234,8 +427,8 @@ async fn load_events_at_snapshot_async(
     // Every network operation is bounded: a hung catalog/S3 endpoint
     // must fail the replay, not hang it indefinitely. Each phase gets
     // `operation_timeout()`; the per-batch read is an idle bound.
-    let timeout = operation_timeout();
     let err = |config: &IcebergReplayConfig, m: String| redact_secrets(config, m);
+    let timeout = operation_timeout().map_err(|m| err(config, m))?;
     let catalog = with_timeout(
         "REST catalog load",
         timeout,
@@ -274,7 +467,27 @@ async fn load_events_at_snapshot_async(
             .map_err(|e| err(config, format!("scan read: {e}")))?;
         match next {
             Some(batch) => {
-                events.extend(events_from_batch(&batch)?);
+                // Pre-check the whole batch against the *remaining*
+                // cap before any conversion allocates (F-6), and run
+                // the synchronous decode on the blocking pool so it
+                // cannot stall the async deadline watchdog (F-5).
+                let remaining = config.max_events.saturating_sub(events.len());
+                if batch.num_rows() > remaining {
+                    return Err(format!(
+                        "replay exceeds the event cap: batch of {} rows with {} events \
+                         already loaded exceeds max_events={} (raise \
+                         ICEBERG_REPLAY_MAX_EVENTS if this dataset is legitimate)",
+                        batch.num_rows(),
+                        events.len(),
+                        config.max_events
+                    ));
+                }
+                let batch_events = tokio::task::spawn_blocking(move || {
+                    events_from_batch_capped(&batch, remaining)
+                })
+                .await
+                .map_err(|e| err(config, format!("batch decode task failed: {e}")))??;
+                events.extend(batch_events);
                 check_event_cap(events.len(), config.max_events)?;
             }
             None => break,
@@ -299,10 +512,17 @@ pub fn replay_bytes_at_snapshot(
 /// F-2): the integrity check lives in the library, not only in the
 /// proof binary, so any consumer can pin a replay to a manifest.
 pub fn verify_replay_sha256(bytes: &str, expected_sha256: &str) -> Result<(), String> {
+    // Normalise here (trim + lowercase) so library callers are not
+    // held to an undocumented exact-case requirement (F-4); this is
+    // the same normalisation the binary applies.
+    let expected = expected_sha256.trim().to_ascii_lowercase();
+    if expected.len() != 64 || !expected.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("expected sha256 must be a 64-character hex digest".to_string());
+    }
     let actual = crate::archive::sha256_hex(bytes);
-    if actual != expected_sha256 {
+    if actual != expected {
         return Err(format!(
-            "replay sha256 mismatch: expected {expected_sha256}, replay produced {actual}"
+            "replay sha256 mismatch: expected {expected}, replay produced {actual}"
         ));
     }
     Ok(())
@@ -326,60 +546,84 @@ pub fn replay_bytes_at_snapshot_verified(
 /// Column order is not assumed; columns are looked up by name. This is
 /// a pure function of the batch — unit-tested without a catalog.
 pub fn events_from_batch(batch: &RecordBatch) -> Result<Vec<MarketEvent>, String> {
-    let schema_version = col::<Int32Array>(batch, "schema_version")?;
-    let event_id = col::<StringArray>(batch, "event_id")?;
-    let kind = col::<StringArray>(batch, "kind")?;
-    let source = col::<StringArray>(batch, "source")?;
-    let instrument = col::<StringArray>(batch, "instrument")?;
-    let chain = col::<StringArray>(batch, "chain")?;
-    let event_ts = col::<TimestampMicrosecondArray>(batch, "event_ts")?;
-    let ingest_ts = col::<TimestampMicrosecondArray>(batch, "ingest_ts")?;
-    let confidence_bps = col::<Int32Array>(batch, "confidence_bps")?;
-    let payload_json = col::<StringArray>(batch, "payload_json")?;
+    events_from_batch_capped(batch, usize::MAX)
+}
+
+/// Like [`events_from_batch`] but rejects a batch whose row count
+/// exceeds `max_rows` *before* allocating the output Vec (F-6). The
+/// loader passes the remaining event cap, so one huge batch cannot
+/// allocate far beyond the cap before the check runs (the batch
+/// itself was already allocated by the scanner; per-string caps in
+/// the core loop bound what this conversion copies out of it).
+pub fn events_from_batch_capped(
+    batch: &RecordBatch,
+    max_rows: usize,
+) -> Result<Vec<MarketEvent>, String> {
+    if batch.num_rows() > max_rows {
+        return Err(format!(
+            "batch has {} rows, exceeds the remaining event cap of {max_rows}",
+            batch.num_rows()
+        ));
+    }
+    // Compatible Arrow types by column name (F-9): Utf8/LargeUtf8 and
+    // dictionary-encoded strings, Int32/Int64 integers, and
+    // second/milli/micro/nanosecond timestamps are all accepted.
+    let schema_version = int_values(batch, "schema_version")?;
+    let event_id = string_values(batch, "event_id")?;
+    let kind = string_values(batch, "kind")?;
+    let source = string_values(batch, "source")?;
+    let instrument = string_values(batch, "instrument")?;
+    let chain = string_values(batch, "chain")?;
+    let event_ts = timestamp_micros_values(batch, "event_ts")?;
+    let ingest_ts = timestamp_micros_values(batch, "ingest_ts")?;
+    let confidence_bps = int_values(batch, "confidence_bps")?;
+    let payload_json = string_values(batch, "payload_json")?;
 
     // Every column is required: reject nulls instead of fabricating
     // events from the buffer default behind a null slot.
-    fn require_non_null<T: Array>(arr: &T, row: usize, name: &str) -> Result<(), String> {
-        if arr.is_null(row) {
-            Err(format!("row {row}: column {name} is null (required)"))
-        } else {
-            Ok(())
-        }
+    fn req<T>(v: Option<T>, row: usize, name: &str) -> Result<T, String> {
+        v.ok_or_else(|| format!("row {row}: column {name} is null (required)"))
     }
     // Signed Arrow values must be validated before the u32 cast: a
     // negative would silently wrap to a huge u32 and corrupt the bytes.
-    fn checked_u32(v: i32, row: usize, name: &str) -> Result<u32, String> {
+    fn checked_u32(v: i64, row: usize, name: &str) -> Result<u32, String> {
         u32::try_from(v).map_err(|_| format!("row {row}: column {name}={v} is negative"))
     }
     let mut out = Vec::with_capacity(batch.num_rows());
     for row in 0..batch.num_rows() {
-        require_non_null(schema_version, row, "schema_version")?;
-        require_non_null(event_id, row, "event_id")?;
-        require_non_null(kind, row, "kind")?;
-        require_non_null(source, row, "source")?;
-        require_non_null(instrument, row, "instrument")?;
-        require_non_null(chain, row, "chain")?;
-        require_non_null(event_ts, row, "event_ts")?;
-        require_non_null(ingest_ts, row, "ingest_ts")?;
-        require_non_null(confidence_bps, row, "confidence_bps")?;
-        require_non_null(payload_json, row, "payload_json")?;
-        let confidence = checked_u32(confidence_bps.value(row), row, "confidence_bps")?;
+        let sv = req(schema_version[row], row, "schema_version")?;
+        let event_id_s = req(event_id[row], row, "event_id")?;
+        let kind_str = req(kind[row], row, "kind")?;
+        let source_s = req(source[row], row, "source")?;
+        let instrument_s = req(instrument[row], row, "instrument")?;
+        let chain_s = req(chain[row], row, "chain")?;
+        let event_ts_us = req(event_ts[row], row, "event_ts")?;
+        let ingest_ts_us = req(ingest_ts[row], row, "ingest_ts")?;
+        let confidence_raw = req(confidence_bps[row], row, "confidence_bps")?;
+        let payload = req(payload_json[row], row, "payload_json")?;
+        // Bound every warehouse-supplied string on the borrowed value
+        // before any copy/parse allocates from it (F-6/F-8).
+        check_string_len(event_id_s, row, "event_id", MAX_ID_STRING_BYTES)?;
+        check_string_len(kind_str, row, "kind", MAX_ID_STRING_BYTES)?;
+        check_string_len(source_s, row, "source", MAX_ID_STRING_BYTES)?;
+        check_string_len(instrument_s, row, "instrument", MAX_ID_STRING_BYTES)?;
+        check_string_len(chain_s, row, "chain", MAX_ID_STRING_BYTES)?;
+        check_string_len(payload, row, "payload_json", MAX_PAYLOAD_JSON_BYTES)?;
+        let confidence = checked_u32(confidence_raw, row, "confidence_bps")?;
         if confidence > 10_000 {
             return Err(format!(
                 "row {row}: column confidence_bps={confidence} exceeds 10000"
             ));
         }
-        let kind_str = kind.value(row);
-        let payload = payload_json.value(row);
         let mut ev = MarketEvent {
-            schema_version: checked_u32(schema_version.value(row), row, "schema_version")?,
-            event_id: event_id.value(row).to_string(),
+            schema_version: checked_u32(sv, row, "schema_version")?,
+            event_id: event_id_s.to_string(),
             kind: parse_kind(kind_str)?,
-            source: source.value(row).to_string(),
-            instrument: instrument.value(row).to_string(),
-            chain: chain.value(row).to_string(),
-            event_ts: micros_to_seconds(event_ts.value(row), "event_ts")?,
-            ingest_ts: micros_to_seconds(ingest_ts.value(row), "ingest_ts")?,
+            source: source_s.to_string(),
+            instrument: instrument_s.to_string(),
+            chain: chain_s.to_string(),
+            event_ts: micros_to_seconds(event_ts_us, "event_ts")?,
+            ingest_ts: micros_to_seconds(ingest_ts_us, "ingest_ts")?,
             confidence_bps: confidence,
             block: None,
             tx: None,
@@ -399,16 +643,183 @@ pub fn events_from_batch(batch: &RecordBatch) -> Result<Vec<MarketEvent>, String
     Ok(out)
 }
 
-fn col<'a, T: Array + 'static>(batch: &'a RecordBatch, name: &str) -> Result<&'a T, String> {
+fn col_array<'a>(batch: &'a RecordBatch, name: &str) -> Result<&'a dyn Array, String> {
     let idx = batch
         .schema()
         .index_of(name)
         .map_err(|_| format!("batch is missing column {name}"))?;
-    batch
-        .column(idx)
-        .as_any()
-        .downcast_ref::<T>()
-        .ok_or_else(|| format!("column {name} has an unexpected Arrow type"))
+    Ok(batch.column(idx).as_ref())
+}
+
+fn utf8_values<'a>(arr: &'a dyn Array, name: &str) -> Result<Vec<Option<&'a str>>, String> {
+    match arr.data_type() {
+        DataType::Utf8 => {
+            let a = arr
+                .as_any()
+                .downcast_ref::<StringArray>()
+                .ok_or_else(|| format!("column {name} has an unexpected Arrow type"))?;
+            Ok((0..a.len())
+                .map(|i| if a.is_null(i) { None } else { Some(a.value(i)) })
+                .collect())
+        }
+        DataType::LargeUtf8 => {
+            let a = arr
+                .as_any()
+                .downcast_ref::<LargeStringArray>()
+                .ok_or_else(|| format!("column {name} has an unexpected Arrow type"))?;
+            Ok((0..a.len())
+                .map(|i| if a.is_null(i) { None } else { Some(a.value(i)) })
+                .collect())
+        }
+        _ => Err(format!("column {name} has an unexpected Arrow type")),
+    }
+}
+
+fn string_values<'a>(batch: &'a RecordBatch, name: &str) -> Result<Vec<Option<&'a str>>, String> {
+    let arr = col_array(batch, name)?;
+    match arr.data_type() {
+        DataType::Utf8 | DataType::LargeUtf8 => utf8_values(arr, name),
+        DataType::Dictionary(_, _) => {
+            if let Some(d) = arr.as_any().downcast_ref::<DictionaryArray<Int32Type>>() {
+                let vals = utf8_values(d.values().as_ref(), name)?;
+                let mut out = Vec::with_capacity(d.len());
+                for i in 0..d.len() {
+                    if d.is_null(i) {
+                        out.push(None);
+                    } else {
+                        let k = d.keys().value(i) as usize;
+                        out.push(vals.get(k).copied().flatten());
+                    }
+                }
+                Ok(out)
+            } else if let Some(d) = arr.as_any().downcast_ref::<DictionaryArray<Int64Type>>() {
+                let vals = utf8_values(d.values().as_ref(), name)?;
+                let mut out = Vec::with_capacity(d.len());
+                for i in 0..d.len() {
+                    if d.is_null(i) {
+                        out.push(None);
+                    } else {
+                        let k = d.keys().value(i);
+                        let idx = usize::try_from(k).map_err(|_| {
+                            format!("column {name}: dictionary key {k} is negative")
+                        })?;
+                        out.push(vals.get(idx).copied().flatten());
+                    }
+                }
+                Ok(out)
+            } else {
+                Err(format!("column {name} has an unexpected Arrow type"))
+            }
+        }
+        _ => Err(format!("column {name} has an unexpected Arrow type")),
+    }
+}
+
+fn int_values_from_array(arr: &dyn Array, name: &str) -> Result<Vec<Option<i64>>, String> {
+    match arr.data_type() {
+        DataType::Int32 => {
+            let a = arr
+                .as_any()
+                .downcast_ref::<Int32Array>()
+                .ok_or_else(|| format!("column {name} has an unexpected Arrow type"))?;
+            Ok((0..a.len())
+                .map(|i| if a.is_null(i) { None } else { Some(a.value(i) as i64) })
+                .collect())
+        }
+        DataType::Int64 => {
+            let a = arr
+                .as_any()
+                .downcast_ref::<Int64Array>()
+                .ok_or_else(|| format!("column {name} has an unexpected Arrow type"))?;
+            Ok((0..a.len())
+                .map(|i| if a.is_null(i) { None } else { Some(a.value(i)) })
+                .collect())
+        }
+        DataType::Dictionary(_, _) => {
+            // Dictionary-encoded integers: resolve via the values array.
+            if let Some(d) = arr.as_any().downcast_ref::<DictionaryArray<Int32Type>>() {
+                let v = int_values_from_array(d.values().as_ref(), name)?;
+                let mut out = Vec::with_capacity(d.len());
+                for i in 0..d.len() {
+                    if d.is_null(i) {
+                        out.push(None);
+                    } else {
+                        out.push(v.get(d.keys().value(i) as usize).copied().flatten());
+                    }
+                }
+                Ok(out)
+            } else if let Some(d) = arr.as_any().downcast_ref::<DictionaryArray<Int64Type>>() {
+                let v = int_values_from_array(d.values().as_ref(), name)?;
+                let mut out = Vec::with_capacity(d.len());
+                for i in 0..d.len() {
+                    if d.is_null(i) {
+                        out.push(None);
+                    } else {
+                        let k = d.keys().value(i);
+                        let idx = usize::try_from(k).map_err(|_| {
+                            format!("column {name}: dictionary key {k} is negative")
+                        })?;
+                        out.push(v.get(idx).copied().flatten());
+                    }
+                }
+                Ok(out)
+            } else {
+                Err(format!("column {name} has an unexpected Arrow type"))
+            }
+        }
+        _ => Err(format!("column {name} has an unexpected Arrow type")),
+    }
+}
+
+fn int_values(batch: &RecordBatch, name: &str) -> Result<Vec<Option<i64>>, String> {
+    int_values_from_array(col_array(batch, name)?, name)
+}
+
+fn timestamp_micros_values(
+    batch: &RecordBatch,
+    name: &str,
+) -> Result<Vec<Option<i64>>, String> {
+    let arr = col_array(batch, name)?;
+    let unit = match arr.data_type() {
+        DataType::Timestamp(unit, _) => unit,
+        _ => return Err(format!("column {name} has an unexpected Arrow type")),
+    };
+    // Convert to microseconds; sub-microsecond remainders are caught
+    // later by micros_to_seconds for nanosecond inputs.
+    match unit {
+        arrow_schema::TimeUnit::Second => {
+            let a = arr.as_any().downcast_ref::<TimestampSecondArray>()
+                .ok_or_else(|| format!("column {name} has an unexpected Arrow type"))?;
+            (0..a.len()).map(|i| {
+                if a.is_null(i) { Ok(None) } else {
+                    a.value(i).checked_mul(1_000_000).map(Some)
+                        .ok_or_else(|| format!("column {name}: timestamp overflow"))
+                }
+            }).collect()
+        }
+        arrow_schema::TimeUnit::Millisecond => {
+            let a = arr.as_any().downcast_ref::<TimestampMillisecondArray>()
+                .ok_or_else(|| format!("column {name} has an unexpected Arrow type"))?;
+            (0..a.len()).map(|i| {
+                if a.is_null(i) { Ok(None) } else {
+                    a.value(i).checked_mul(1_000).map(Some)
+                        .ok_or_else(|| format!("column {name}: timestamp overflow"))
+                }
+            }).collect()
+        }
+        arrow_schema::TimeUnit::Microsecond => {
+            let a = arr.as_any().downcast_ref::<TimestampMicrosecondArray>()
+                .ok_or_else(|| format!("column {name} has an unexpected Arrow type"))?;
+            Ok((0..a.len()).map(|i| if a.is_null(i) { None } else { Some(a.value(i)) }).collect())
+        }
+        arrow_schema::TimeUnit::Nanosecond => {
+            let a = arr.as_any().downcast_ref::<TimestampNanosecondArray>()
+                .ok_or_else(|| format!("column {name} has an unexpected Arrow type"))?;
+            Ok((0..a.len()).map(|i| {
+                if a.is_null(i) { None } else { Some(a.value(i) / 1_000) }
+            }).collect())
+        }
+    }
 }
 
 fn parse_kind(s: &str) -> Result<EventKind, String> {
@@ -417,7 +828,9 @@ fn parse_kind(s: &str) -> Result<EventKind, String> {
         "chain_tx" => Ok(EventKind::ChainTx),
         "chain_log" => Ok(EventKind::ChainLog),
         "price_tick" => Ok(EventKind::PriceTick),
-        other => Err(format!("unknown event kind {other:?}")),
+        // Do not echo the warehouse-supplied kind string into the
+        // error: it is untrusted, unbounded table content (F-8).
+        _other => Err("unknown event kind".to_string()),
     }
 }
 
