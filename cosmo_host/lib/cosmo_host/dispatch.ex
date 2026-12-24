@@ -939,32 +939,6 @@ defmodule CosmoHost.Dispatch do
   defp strip_quoted_literals(<<c, tail::binary>>, nil, acc),
     do: strip_quoted_literals(tail, nil, [c | acc])
 
-  # True if text contains a dangerous <!...> declaration (see
-  # dangerous_declaration?/1); harmless plain DOCTYPEs pass.
-  defp dangerous_in?(text), do: dangerous_in?(text, 0)
-
-  defp dangerous_in?(text, offset) when offset < byte_size(text) do
-    # :binary.match/3 takes an options list, not an offset — search
-    # the tail slice and re-base the index.
-    case :binary.match(binary_part(text, offset, byte_size(text) - offset), "<!") do
-      :nomatch ->
-        false
-
-      {rel_idx, _len} ->
-        idx = offset + rel_idx
-        tail = binary_part(text, idx, byte_size(text) - idx)
-
-        case declaration_end(tail) do
-          nil -> true
-          len ->
-            decl = binary_part(tail, 0, len)
-            dangerous_declaration?(decl) or dangerous_in?(text, idx + len)
-        end
-    end
-  end
-
-  defp dangerous_in?(_text, _offset), do: false
-
   # The prolog walk stops at the root element, but :xmerl_scan
   # tolerates trailing markup after the root (it returns the root
   # and the rest), so a DOCTYPE/ENTITY in the epilog would slip a
@@ -1702,12 +1676,36 @@ defmodule CosmoHost.Dispatch do
   defp check_value(value, what) when is_map(value) do
     Enum.reduce_while(value, :ok, fn {k, v}, :ok ->
       with :ok <- check_key(k, what),
-           :ok <- check_value(v, "#{what}.#{k}") do
+           :ok <- check_value(v, "#{what}.#{path_key(k)}") do
         {:cont, :ok}
       else
         error -> {:halt, error}
       end
     end)
+  end
+
+  # Bounded key rendering for error paths: interpolating the raw
+  # key copies a huge binary key at every nesting level (quadratic
+  # in key size) and materialises a huge integer key's full decimal
+  # text (check_key/2 passes integers unconditionally). Truncate
+  # binary-ish keys and refuse oversized integers by magnitude,
+  # mirroring field_name/1's bounded rendering.
+  @path_key_max 100
+
+  defp path_key(k) when is_binary(k), do: truncate_path_key(k)
+  defp path_key(k) when is_atom(k), do: k |> to_string() |> truncate_path_key()
+  defp path_key(k) when is_integer(k), do: if(integer_over_budget?(k, @path_key_max), do: "...", else: Integer.to_string(k))
+  defp path_key(k) when is_float(k), do: to_string(k)
+  defp path_key(k) when is_list(k), do: if(charlist_string?(k), do: k |> List.to_string() |> truncate_path_key(), else: SafeText.bounded_inspect(k))
+  defp path_key(k), do: SafeText.bounded_inspect(k)
+
+  defp truncate_path_key(text) when byte_size(text) <= @path_key_max, do: text
+
+  defp truncate_path_key(text) do
+    text
+    |> binary_part(0, @path_key_max)
+    |> SafeText.sanitize_binary()
+    |> String.slice(0, @path_key_max)
   end
 
   # Keys become XML attribute names via xattr/1, which escapes

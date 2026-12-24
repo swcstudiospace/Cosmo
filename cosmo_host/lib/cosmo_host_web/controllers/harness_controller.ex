@@ -286,6 +286,9 @@ defmodule CosmoHostWeb.HarnessController do
   defp present(value, _depth), do: SafeText.bounded_inspect(value)
 
   defp present_key(key) when is_binary(key), do: SafeText.sanitize_binary(key)
+  # Pre-W4 present/1 rendered keys via to_string/1 (nil -> ""), while
+  # Atom.to_string(nil) is "nil"; nil keys keep the "" wire shape.
+  defp present_key(nil), do: ""
   defp present_key(key) when is_atom(key), do: key |> Atom.to_string() |> SafeText.sanitize_binary()
   defp present_key(key), do: SafeText.bounded_inspect(key)
 end
