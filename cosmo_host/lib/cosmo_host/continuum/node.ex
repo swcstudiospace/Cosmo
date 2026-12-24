@@ -94,7 +94,8 @@ defmodule CosmoHost.Continuum.Node do
   `{:ok, record}` when the transition was taken, `{:refused, state}`
   when the machine refused it (nothing changed).
   """
-  @spec send_event(String.t(), map()) :: {:ok, map()} | {:refused, String.t()}
+  @spec send_event(String.t(), map()) ::
+          {:ok, map()} | {:refused, String.t()} | {:error, term()}
   def send_event(node_id, event),
     do: GenServer.call(via(node_id), {:send_event, event}, @call_timeout)
 
@@ -144,22 +145,22 @@ defmodule CosmoHost.Continuum.Node do
 
   @impl true
   def handle_call({:send_event, event}, _from, data) do
-    case Machine.send(data.machine, event) do
-      {:ok, machine, record} -> {:reply, {:ok, record}, %{data | machine: machine}}
-      :refused -> {:reply, {:refused, Machine.state(data.machine)}, data}
+    case restore(data) do
+      {:ok, data} ->
+        case Machine.send(data.machine, event) do
+          {:ok, machine, record} -> {:reply, {:ok, record}, %{data | machine: machine}}
+          :refused -> {:reply, {:refused, Machine.state(data.machine)}, data}
+        end
+
+      {:error, reason} ->
+        {:reply, unrestored(reason), data}
     end
   end
 
   def handle_call({:transition, event, commit}, _from, data) do
     case restore(data) do
-      {:ok, data} ->
-        apply_transition(data, event, commit)
-
-      {:error, {:snapshot_stale, _} = reason} ->
-        {:reply, {:error, reason}, data}
-
-      {:error, reason} ->
-        {:reply, {:error, {:snapshot_unavailable, reason}}, data}
+      {:ok, data} -> apply_transition(data, event, commit)
+      {:error, reason} -> {:reply, unrestored(reason), data}
     end
   end
 
@@ -168,6 +169,9 @@ defmodule CosmoHost.Continuum.Node do
   def handle_call(:persisted_snapshot, _from, data) do
     {:reply, Machine.persisted_snapshot(data.machine), data}
   end
+
+  defp unrestored({:snapshot_stale, _} = reason), do: {:error, reason}
+  defp unrestored(reason), do: {:error, {:snapshot_unavailable, reason}}
 
   defp apply_transition(data, event, commit) do
     case Machine.send(data.machine, event) do
@@ -207,12 +211,18 @@ defmodule CosmoHost.Continuum.Node do
 
   defp snapshot_machine(data, node_id) do
     case data.io.snapshot.(node_id) do
-      {:ok, %{"value" => _, "context" => %{"history" => _}} = snapshot} ->
-        stored = Machine.from_persisted_snapshot(snapshot)
+      {:ok, %{"value" => _, "context" => %{"history" => history}} = snapshot}
+      when is_list(history) ->
+        cond do
+          not Enum.all?(history, &match?(%{"from" => _, "to" => _, "event" => _}, &1)) ->
+            {:error, :malformed_snapshot}
 
-        if length(Machine.history(stored)) >= length(Machine.history(data.machine)),
-          do: {:ok, stored},
-          else: {:ok, data.machine}
+          length(history) >= length(Machine.history(data.machine)) ->
+            {:ok, Machine.from_persisted_snapshot(snapshot)}
+
+          true ->
+            {:ok, data.machine}
+        end
 
       {:ok, _malformed} ->
         {:error, :malformed_snapshot}
@@ -230,15 +240,32 @@ defmodule CosmoHost.Continuum.Node do
     if Ledger.enabled?(), do: Ledger.transitions(node_id), else: {:ok, []}
   end
 
-  # Apply the rows the machine has not seen. `:stale` when they do not
-  # continue its history exactly (a gap, a repeated seq, or a row the
-  # machine would not take).
+  # Apply the rows the machine has not seen. `:stale` when the rows it has
+  # seen disagree with its history, or the rest do not continue it exactly
+  # (a gap, a repeated seq, or a row the machine would not take).
   defp replay(machine, rows) do
-    seen = length(Machine.history(machine))
+    history = Machine.history(machine)
+    {seen, unseen} = Enum.split_while(rows, &(&1["seq"] <= length(history)))
 
-    rows
-    |> Enum.drop_while(&(&1["seq"] <= seen))
-    |> Enum.reduce_while({:ok, machine}, fn row, {:ok, machine} ->
+    if agree?(history, seen), do: replay_unseen(machine, unseen), else: :stale
+  end
+
+  defp agree?(history, rows) do
+    records = history |> Enum.with_index(1) |> Map.new(fn {record, seq} -> {seq, record} end)
+
+    Enum.all?(rows, fn row ->
+      case records[row["seq"]] do
+        %{"from" => from, "to" => to, "event" => event} ->
+          from == row["from"] and to == row["to"] and event == row["event"]
+
+        nil ->
+          false
+      end
+    end)
+  end
+
+  defp replay_unseen(machine, rows) do
+    Enum.reduce_while(rows, {:ok, machine}, fn row, {:ok, machine} ->
       %{"seq" => seq, "from" => from, "to" => to} = row
 
       with true <- seq == length(Machine.history(machine)) + 1,

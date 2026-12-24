@@ -43,7 +43,7 @@ defmodule CosmoHost.Forge do
   alias CosmoHost.Learning
   alias CosmoHost.Learning.{Efficacy, Outcome}
   alias CosmoHost.Learning.Store, as: LStore
-  alias CosmoHost.Forge.{Registry, Runs, Spec, Store, Verifier}
+  alias CosmoHost.Forge.{Runs, Spec, Store, Trial, Verifier}
   alias CosmoHost.Telemetry
 
   @max_verify_entries 3
@@ -767,9 +767,8 @@ defmodule CosmoHost.Forge do
     file = Path.join(dir, row["artefact_id"] <> ".ex")
 
     result =
-      with :ok <- Verifier.check_tree(dir),
-           {:ok, mod} <- Registry.load_module(file, row["artefact_id"]) do
-        Registry.run_contained(mod, args)
+      with :ok <- Verifier.check_tree(dir) do
+        Trial.run(file, row["artefact_id"], args)
       end
 
     outcome =

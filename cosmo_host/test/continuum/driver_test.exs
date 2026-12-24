@@ -149,6 +149,30 @@ defmodule CosmoHost.Continuum.DriverTest do
     assert inserted_seqs() == []
   end
 
+  test "a snapshot that disagrees with rows it claims to cover refuses transitions" do
+    id = unique_id("divergent")
+    {[first, second], _} = history_rows(id, ["ACTIVATE", "HOLD"])
+    {_, [_, other]} = history_rows(id, ["ACTIVATE", "BLOCK"])
+    start_restoring_node(id, other, [first, %{second | "seq" => 2}])
+
+    assert {:error, {:snapshot_stale, ^id}} =
+             Node.send_event(id, %{"type" => "RESUME"})
+  end
+
+  test "a snapshot whose history is not a list of records is refused" do
+    id = unique_id("malformed")
+
+    io = %{
+      snapshot: fn _ -> {:ok, %{"value" => "active", "context" => %{"history" => "?"}}} end,
+      transitions: fn _ -> {:ok, []} end
+    }
+
+    start_supervised!({Node, {id, id, "", io}})
+
+    assert {:error, {:snapshot_unavailable, :malformed_snapshot}} =
+             Node.send_event(id, %{"type" => "ACTIVATE"})
+  end
+
   test "a failing ledger insert leaves the node unchanged and mirrors nothing further" do
     id = unique_id("ledger-down")
     test = self()

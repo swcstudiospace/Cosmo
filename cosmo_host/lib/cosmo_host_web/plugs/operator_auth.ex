@@ -10,8 +10,10 @@ defmodule CosmoHostWeb.Plugs.OperatorAuth do
     * API mode (default): `Authorization: Bearer <token>`; success
       assigns `conn.assigns.principal = "operator"`.
     * Browser mode (`mode: :browser`): HTTP Basic with the token as the
-      password (any username); success marks the session so the
-      LiveView `on_mount` hook (`:require_operator`) admits the socket.
+      password (any username); success records the token's fingerprint in
+      the session, and the LiveView `on_mount` hook (`:require_operator`)
+      admits only a session whose fingerprint matches the current token, so
+      rotating the token ends console sessions.
   """
 
   import Plug.Conn
@@ -49,10 +51,12 @@ defmodule CosmoHostWeb.Plugs.OperatorAuth do
         ) ::
           {:cont | :halt, Phoenix.LiveView.Socket.t()}
   def on_mount(:require_operator, _params, session, socket) do
-    if session["operator"] == true do
+    with fingerprint when is_binary(fingerprint) <- session["operator"],
+         expected when is_binary(expected) <- expected_token(),
+         true <- Plug.Crypto.secure_compare(fingerprint, fingerprint(expected)) do
       {:cont, socket}
     else
-      {:halt, Phoenix.LiveView.redirect(socket, to: "/")}
+      _ -> {:halt, Phoenix.LiveView.redirect(socket, to: "/")}
     end
   end
 
@@ -68,7 +72,7 @@ defmodule CosmoHostWeb.Plugs.OperatorAuth do
   defp authenticate(conn, :browser, expected) do
     with {_user, presented} <- Plug.BasicAuth.parse_basic_auth(conn),
          true <- Plug.Crypto.secure_compare(presented, expected) do
-      put_session(conn, :operator, true)
+      put_session(conn, :operator, fingerprint(expected))
     else
       _ -> conn |> Plug.BasicAuth.request_basic_auth(realm: "cosmo") |> halt()
     end
@@ -89,6 +93,8 @@ defmodule CosmoHostWeb.Plugs.OperatorAuth do
     |> send_resp(status, Jason.encode!(%{ok: false, error: error}))
     |> halt()
   end
+
+  defp fingerprint(token), do: :crypto.hash(:sha256, token) |> Base.encode16(case: :lower)
 
   defp expected_token do
     with {:ok, contents} <- File.read(token_path()),
