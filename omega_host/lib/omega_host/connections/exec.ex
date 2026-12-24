@@ -28,10 +28,31 @@ defmodule OmegaHost.Connections.Exec do
   where the estate's own seam is a shell pipeline (the Ultrathink
   helper's on-host curl, whose connector key is extracted inside the
   shell and never crosses into this process).
+
+  `script` is fixed text. Anything that varies goes in the `:args`
+  option, which the script reads as `"$1"`, `"$2"` and so on: never
+  interpolate a value into the script. Other options are passed to
+  `System.cmd/3`.
+
+  The first `:args` element is `"$1"`. `$0` is `sh`, as it is for any
+  `sh -c` call, so a call without `:args` runs exactly as it did before
+  the option existed.
+
+  Warning: `:args` values are argv entries of both `timeout` and
+  `sh -c`, so any local user can read them from `ps` or
+  `/proc/<pid>/cmdline` while the command runs. Never pass a secret
+  through `:args`; deliver it via stdin, a `0600` file, or extract it
+  inside the script (as the Ultrathink helper does).
   """
   def shell(script, timeout_s, opts \\ []) do
-    argv = [Integer.to_string(timeout_s), "sh", "-c", script]
-    run("timeout", argv, opts)
+    {args, opts} = Keyword.pop(opts, :args, [])
+
+    if is_list(args) and Enum.all?(args, &is_binary/1) do
+      argv = [Integer.to_string(timeout_s), "sh", "-c", script, "sh" | args]
+      run("timeout", argv, opts)
+    else
+      {:error, %{exit: -1, output: ":args must be a list of strings"}}
+    end
   end
 
   defp run(executable, argv, opts) do
