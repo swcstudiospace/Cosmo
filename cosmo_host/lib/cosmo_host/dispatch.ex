@@ -117,10 +117,11 @@ defmodule CosmoHost.Dispatch do
 
   # The dedupe check and both bounds are read, then written: originations run
   # one at a time on this node, so concurrent callers cannot both pass them.
-  # All callers queue on the one shared `:global` lock id `__MODULE__`.
+  # A `:global` lock id is {resource, requester}: each caller requests the one
+  # resource as itself, so callers queue for it rather than share it.
   defp do_originate(seat, task, idem) do
     :global.trans(
-      __MODULE__,
+      {__MODULE__, self()},
       fn -> originate_exclusively(seat, task, idem) end,
       [node()]
     )
