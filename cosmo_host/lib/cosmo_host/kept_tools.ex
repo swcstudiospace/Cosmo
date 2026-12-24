@@ -182,8 +182,11 @@ defmodule CosmoHost.KeptTools do
   defp envelope(tool, %{} = result), do: envelope(tool, {:ok, result})
 
   defp envelope(tool, other) do
-    Logger.warning("kept tool #{inspect(tool)} returned unexpected shape (enveloped as error): #{inspect(other)}")
-    error_envelope(tool, "tool returned unexpected shape: #{inspect(other)}")
+    Logger.warning(
+      "kept tool #{inspect(tool)} returned unexpected shape (enveloped as error): #{inspect(other) |> String.slice(0, 500)}"
+    )
+
+    error_envelope(tool, "tool returned unexpected shape: #{safe_error_reason(other)}")
   end
 
   defp error_envelope(tool, reason) do
@@ -237,11 +240,15 @@ defmodule CosmoHost.KeptTools do
   # Walk a value into JSON shape: the controllers' presentation
   # rule, applied here so the envelope is JSON-shaped at the
   # choke point itself.
-  defp safe_error_reason(reason) when is_binary(reason), do: reason
+  defp safe_error_reason(reason) when is_binary(reason),
+    do: reason |> sanitize_binary() |> String.slice(0, 500)
+
   defp safe_error_reason(reason) when is_atom(reason), do: Atom.to_string(reason)
 
   defp safe_error_reason(%_{} = reason) do
-    if is_struct(reason, Exception), do: Exception.message(reason), else: sanitized_error(reason)
+    if is_struct(reason, Exception),
+      do: reason |> Exception.message() |> sanitize_binary() |> String.slice(0, 500),
+      else: sanitized_error(reason)
   end
 
   defp safe_error_reason(reason) when is_tuple(reason) or is_list(reason) do
@@ -253,8 +260,18 @@ defmodule CosmoHost.KeptTools do
   defp safe_error_reason(reason), do: sanitized_error(reason)
 
   defp sanitized_error(reason) do
-    Logger.warning("kept tool error (sanitized for clients): #{inspect(reason)}")
+    Logger.warning(
+      "kept tool error (sanitized for clients): #{inspect(reason) |> String.slice(0, 500)}"
+    )
+
     "tool error"
+  end
+
+  # Invalid UTF-8 (raw file/subprocess bytes) would make
+  # Jason.encode!/1 raise; replace invalid sequences so the
+  # never-raises guarantee holds.
+  defp sanitize_binary(value) when is_binary(value) do
+    if String.valid?(value), do: value, else: String.replace_invalid(value, "?")
   end
 
   defp safe_reason_parts?(value) when is_binary(value) or is_atom(value) or is_integer(value), do: true
@@ -324,12 +341,14 @@ defmodule CosmoHost.KeptTools do
   def jsonable(value) when is_atom(value) and not is_nil(value) and not is_boolean(value),
     do: Atom.to_string(value)
 
-  def jsonable(value) when is_binary(value) or is_integer(value) or is_boolean(value) or is_nil(value),
+  def jsonable(value) when is_binary(value), do: sanitize_binary(value)
+
+  def jsonable(value) when is_integer(value) or is_boolean(value) or is_nil(value),
     do: value
 
   def jsonable(value), do: inspect(value)
 
-  defp jsonable_key(key) when is_binary(key), do: key
+  defp jsonable_key(key) when is_binary(key), do: sanitize_binary(key)
   defp jsonable_key(key) when is_atom(key), do: to_string(key)
 
   defp jsonable_key(key) do

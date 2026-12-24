@@ -221,7 +221,12 @@ defmodule CosmoHostWeb.HarnessController do
     json(conn, %{ok: true, result: present(other)})
   end
 
-  defp safe_error(reason) when is_binary(reason), do: reason
+  defp safe_error(reason) when is_binary(reason),
+    do: reason |> sanitize_binary() |> String.slice(0, 500)
+
+  defp sanitize_binary(value) when is_binary(value) do
+    if String.valid?(value), do: value, else: String.replace_invalid(value, "?")
+  end
   defp safe_error(reason) when is_atom(reason), do: Atom.to_string(reason)
 
   defp safe_error(reason) when is_tuple(reason) or is_list(reason) do
@@ -261,12 +266,14 @@ defmodule CosmoHostWeb.HarnessController do
        when is_pid(value) or is_port(value) or is_reference(value) or is_function(value),
        do: inspect(value)
 
-  defp present(value) when is_binary(value) or is_integer(value) or is_boolean(value) or is_nil(value),
+  defp present(value) when is_binary(value), do: sanitize_binary(value)
+
+  defp present(value) when is_integer(value) or is_boolean(value) or is_nil(value),
     do: value
 
   defp present(value), do: inspect(value)
 
-  defp present_key(key) when is_binary(key), do: key
+  defp present_key(key) when is_binary(key), do: sanitize_binary(key)
   defp present_key(key) when is_atom(key), do: to_string(key)
 
   defp present_key(key) do

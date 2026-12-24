@@ -211,6 +211,28 @@ defmodule CosmoHost.StructuredOutputTest do
     assert value["finite"] == 1.5
   end
 
+  test "jsonable sanitizes invalid UTF-8 in values and keys so Jason never raises" do
+    raw = "ok" <> <<0xFF, 0xFE>> <> "tail"
+    value = KeptTools.jsonable(%{raw => raw, "list" => [raw]})
+
+    assert is_binary(Jason.encode!(value))
+    assert Enum.all?(Map.keys(value), &String.valid?/1)
+    assert String.valid?(hd(value["list"]))
+    assert hd(value["list"]) =~ "ok"
+    assert hd(value["list"]) =~ "tail"
+  end
+
+  test "a huge binary served error is bounded in the envelope (no unbounded leak)" do
+    huge = String.duplicate("s", 5_000)
+
+    assert {:error, envelope} =
+             KeptTools.run("dispatch", %{"seat" => huge, "task" => "x", "idempotency_key" => "k"})
+
+    assert String.length(envelope["error"]) <= 500
+    refute envelope["error"] == huge
+    assert is_binary(Jason.encode!(envelope))
+  end
+
   test "refusals outside the served surface keep the plain refusal contract" do
     assert {:error, why} = KeptTools.run("omega_command", %{"command" => "status"})
     assert is_binary(why)
