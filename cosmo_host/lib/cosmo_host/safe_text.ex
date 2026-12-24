@@ -385,6 +385,10 @@ defmodule CosmoHost.SafeText do
     # Leading anchor is (?:^|[^a-z0-9]), not \b: "_" is a word char, so
     # \b let snake_case labels (db_password=, my_api_key=) evade (F-39).
     Regex.match?(~r/(?:^|[^a-z0-9])(password|passwd|pwd|secret|token|api[_\-]?key|access[_\-]?key|private[_\-]?key|client[_\-]?secret|authorization|cookie|session[_\-]?id)["']?\s*(?:[:=]\s*\S+|[\s;,\|]+\S+)/, down) or
+      # CamelCase-prefixed keys (F-5): downcasing loses the boundary
+      # (dbPassword, myApiKey, accessToken), so also match a keyword
+      # immediately preceded by a letter/digit in the original case.
+      Regex.match?(~r/[a-zA-Z0-9](password|passwd|pwd|secret|token|api[_\-]?key|access[_\-]?key|private[_\-]?key|client[_\-]?secret|authorization|cookie|session[_\-]?id)["']?\s*(?:[:=]\s*\S+|[\s;,\|]+\S+)/i, text) or
       Regex.match?(~r/\b(bearer|basic)\s+\S+/, down) or
       Regex.match?(~r/\b(sk-[a-z0-9_\-]{8,}|ghp_[a-z0-9_]{8,}|github_pat_[a-z0-9_]{8,}|akia[a-z0-9]{12,}|xox[baprs]-[a-z0-9\-]{8,}|eyj[a-z0-9_\-]{8,}\.[a-z0-9_\-]{8,}|-----begin)/, down) or
       Regex.match?(~r/[a-z][a-z0-9+.\-]*:\/\/[^\/\s:@]+:[^\/\s@]+@/, down) or
@@ -423,7 +427,10 @@ defmodule CosmoHost.SafeText do
     down
     |> String.split(~r/\s+/, trim: true)
     |> Enum.any?(fn token ->
-      t = String.trim_leading(token, "\"'([{=:")
+      t =
+        token
+        |> String.trim_leading("\"'([{=:")
+        |> String.trim_trailing("\")]}.,;:\"'")
       byte_size(t) >= 32 and not benign_identifier_token?(t) and
         (distinct_count(t) >= 8 or (Regex.match?(~r/\d/, t) and Regex.match?(~r/[a-z]/, t)))
     end)

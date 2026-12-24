@@ -726,16 +726,28 @@ defmodule CosmoHost.KeptTools do
   end
 
   defp jsonable_bounded(%DateTime{} = value, _depth, nodes, bytes),
-    do: temporal_leaf(DateTime.to_iso8601(value), nodes, bytes)
+    do: temporal_leaf(safe_temporal_iso8601(value, fn -> DateTime.to_iso8601(value) end), nodes, bytes)
 
   defp jsonable_bounded(%NaiveDateTime{} = value, _depth, nodes, bytes),
-    do: temporal_leaf(NaiveDateTime.to_iso8601(value), nodes, bytes)
+    do: temporal_leaf(safe_temporal_iso8601(value, fn -> NaiveDateTime.to_iso8601(value) end), nodes, bytes)
 
   defp jsonable_bounded(%Date{} = value, _depth, nodes, bytes),
-    do: temporal_leaf(Date.to_iso8601(value), nodes, bytes)
+    do: temporal_leaf(safe_temporal_iso8601(value, fn -> Date.to_iso8601(value) end), nodes, bytes)
 
   defp jsonable_bounded(%Time{} = value, _depth, nodes, bytes),
-    do: temporal_leaf(Time.to_iso8601(value), nodes, bytes)
+    do: temporal_leaf(safe_temporal_iso8601(value, fn -> Time.to_iso8601(value) end), nodes, bytes)
+
+  # Forged temporals (e.g. %Date{year: "x"}) raise in to_iso8601/1
+  # (F-6): degrade only this leaf to bounded_inspect, mirroring
+  # Dispatch.safe_chars_text/1, instead of the public rescue
+  # discarding every structured sibling.
+  defp safe_temporal_iso8601(value, fun) do
+    fun.()
+  rescue
+    _ -> SafeText.bounded_inspect(value)
+  catch
+    _, _ -> SafeText.bounded_inspect(value)
+  end
 
   # F-1: %_{} only matches an atom-valued __struct__, so
   # Map.from_struct/1 cannot raise here; a forged non-atom

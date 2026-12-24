@@ -397,6 +397,10 @@ defmodule CosmoHost.StructuredOutputTest do
     assert CosmoHost.SafeText.reason(~s({"password": "hunter2"})) == "tool error"
     assert CosmoHost.SafeText.reason(%{"detail" => ~s({"token": "x"})}) == "tool error"
     assert CosmoHost.SafeText.reason("my_api_key=abc123") == "tool error"
+    # CamelCase-prefixed keys collapse too (F-5).
+    assert CosmoHost.SafeText.reason("dbPassword=hunter2") == "tool error"
+    assert CosmoHost.SafeText.reason("myApiKey=abc123") == "tool error"
+    assert CosmoHost.SafeText.reason("accessToken=abc123") == "tool error"
     assert CosmoHost.SafeText.reason(%{"detail" => "open /home/runner/secret.txt failed"}) == "tool error"
     assert CosmoHost.SafeText.reason(%{"error" => "Bearer abcdefgh12345678"}) == "tool error"
     assert CosmoHost.SafeText.reason(%{"detail" => "crash at lib/foo.ex:12"}) == "tool error"
@@ -993,5 +997,19 @@ defmodule CosmoHost.StructuredOutputTest do
         ~s(<field name="note" type="string">#{note}</field><field name="ok" type="boolean">true</field></event>)
 
     assert CosmoHost.Dispatch.tool_envelope_xml?(xml, tool, %{"tool" => tool, "ok" => true})
+  end
+
+  test "F-5/F-6/F-7/F-10: camelCase, forged temporal leaf, colliding names, punctuated benign ids" do
+    assert CosmoHost.SafeText.reason("failed (dsp-0123456789abcdef0123456789ab)") =~ "dsp-"
+    assert CosmoHost.SafeText.reason("failed dsp-0123456789abcdef0123456789ab,") =~ "dsp-"
+    forged = %Date{year: "x", month: 1, day: 1}
+    walked = KeptTools.jsonable(%{"keep" => 1, "when" => forged})
+    assert walked["keep"] == 1
+    assert is_binary(walked["when"])
+    assert {:ok, xml} = CosmoHost.Dispatch.xml_tool_envelope("t", %{0.0 => "pos", -0.0 => "neg"})
+    assert xml =~ ~s(name="0.0")
+    assert xml =~ ~s(name="0.0#2")
+    assert {:ok, xml2} = CosmoHost.Dispatch.xml_tool_envelope("t", %{:a => 1, "a" => 2})
+    assert xml2 =~ ~s(name="a#2")
   end
 end

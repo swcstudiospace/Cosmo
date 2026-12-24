@@ -739,9 +739,8 @@ defmodule CosmoHost.Dispatch do
 
   defp rendered_inner(body) do
     body
-    |> Map.keys()
-    |> Enum.sort_by(&field_name/1)
-    |> Enum.map_join("", fn k -> xml_field(field_name(k), body[k]) end)
+    |> xml_fields()
+    |> Enum.map_join("", fn {name, v} -> xml_field(name, v) end)
   end
 
   defp event_inner(xml, tool) do
@@ -1553,9 +1552,8 @@ defmodule CosmoHost.Dispatch do
   defp render_xml_envelope(dispatch_id, class, author, seq, ts, body) do
     inner =
       body
-      |> Map.keys()
-      |> Enum.sort_by(&field_name/1)
-      |> Enum.map_join("", fn k -> xml_field(field_name(k), body[k]) end)
+      |> xml_fields()
+      |> Enum.map_join("", fn {name, v} -> xml_field(name, v) end)
 
     doc =
       ~s(<event class="#{xattr(class)}" dispatch_id="#{xattr(dispatch_id)}" seq="#{seq}" author="#{xattr(author)}" ts="#{xattr(ts)}">) <>
@@ -1682,9 +1680,8 @@ defmodule CosmoHost.Dispatch do
   defp xml_field(name, value) when is_map(value) do
     inner =
       value
-      |> Map.keys()
-      |> Enum.sort_by(&field_name/1)
-      |> Enum.map_join("", fn k -> xml_field(field_name(k), value[k]) end)
+      |> xml_fields()
+      |> Enum.map_join("", fn {n, v} -> xml_field(n, v) end)
 
     ~s(<field name="#{xattr(name)}" type="object">#{inner}</field>)
   end
@@ -1723,9 +1720,8 @@ defmodule CosmoHost.Dispatch do
   defp xml_item(value) when is_map(value) do
     inner =
       value
-      |> Map.keys()
-      |> Enum.sort_by(&field_name/1)
-      |> Enum.map_join("", fn k -> xml_field(field_name(k), value[k]) end)
+      |> xml_fields()
+      |> Enum.map_join("", fn {n, v} -> xml_field(n, v) end)
 
     ~s(<item type="object">#{inner}</item>)
   end
@@ -1736,6 +1732,38 @@ defmodule CosmoHost.Dispatch do
   end
 
   defp xml_item(value), do: ~s(<item type="string">#{xesc(fallback_text(value))}</item>)
+
+  # Sorted {unique_name, value} entries (F-7): colliding canonical
+  # names (0.0/-0.0, :a/"a", 1/"1") suffix #2… like KeptTools, so
+  # the XML twin stays unambiguous and matches the JSON twin.
+  defp xml_fields(value) do
+    keys = Map.keys(value)
+    reserved = MapSet.new(keys, &field_name/1)
+
+    {entries, _seen} =
+      keys
+      |> Enum.sort_by(&field_name/1)
+      |> Enum.reduce({[], MapSet.new()}, fn k, {acc, seen} ->
+        name = unique_field_name(field_name(k), seen, reserved)
+        {[{name, value[k]} | acc], MapSet.put(seen, name)}
+      end)
+
+    Enum.reverse(entries)
+  end
+
+  defp unique_field_name(name, seen, reserved) do
+    if MapSet.member?(seen, name),
+      do: unique_field_name(name, seen, reserved, 2),
+      else: name
+  end
+
+  defp unique_field_name(name, seen, reserved, n) do
+    candidate = name <> "#" <> Integer.to_string(n)
+
+    if MapSet.member?(seen, candidate) or MapSet.member?(reserved, candidate),
+      do: unique_field_name(name, seen, reserved, n + 1),
+      else: candidate
+  end
 
   defp field_name(k) when is_binary(k), do: k
   defp field_name(k) when is_atom(k), do: Atom.to_string(k)

@@ -55,18 +55,28 @@ defmodule CosmoHostWeb.ConnectorController do
       cond do
         envelope_shaped?(envelope) and walked_envelope?(walked) and
             walked["xml"] == envelope["xml"] ->
-          json(conn, stamp_truncated(walked, truncated_flag))
+          # Stamp before rendering (F-8): a truncated walk must
+          # re-render xml from the stamped payload so both twins
+          # represent the same value.
+          case render_stamped(walked, truncated_flag) do
+            nil ->
+              conn |> put_status(422) |> json(%{"tool" => walked["tool"], ok: false, error: "tool output exceeded the response size budget and was truncated"})
+
+            stamped ->
+              json(conn, stamped)
+          end
 
         envelope_shaped?(envelope) ->
           # Never discard the result for a generic note (F-11):
           # re-render xml from the walked payload; if even that
           # cannot render, refuse explicitly at 422 (ok=false).
-          case refreshed_envelope(walked) do
+          # Stamp first (F-8) so xml carries truncated too.
+          case render_stamped(walked, true) do
             nil ->
               conn |> put_status(422) |> json(%{"tool" => walked["tool"], ok: false, error: "tool output exceeded the response size budget and was truncated"})
 
             refreshed ->
-              json(conn, stamp_truncated(refreshed, true))
+              json(conn, refreshed)
           end
 
         true ->
@@ -127,10 +137,15 @@ defmodule CosmoHostWeb.ConnectorController do
 
   defp refreshed_envelope(_other), do: nil
 
+  # Stamp truncated into result BEFORE rendering xml (F-8), so
+  # JSON and XML twins represent the same value.
+  defp render_stamped(walked, true), do: walked |> stamp_truncated(true) |> refreshed_envelope()
+  defp render_stamped(walked, _flag), do: walked
+
   # Truncation flag is the return value of the walk that produced
   # `walked` (F-10), passed by the caller — no process dict.
   defp stamp_truncated(%{"result" => result} = walked, true) when is_map(result) do
-    Map.put(walked, "result", Map.put_new(result, "truncated", true))
+    Map.put(walked, "result", Map.put(result, "truncated", true))
   end
 
   defp stamp_truncated(walked, _flag), do: walked
