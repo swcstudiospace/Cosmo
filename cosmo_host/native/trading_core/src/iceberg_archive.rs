@@ -48,7 +48,9 @@ use iceberg_catalog_rest::RestCatalogBuilder;
 use iceberg_storage_opendal::OpenDalResolvingStorageFactory;
 
 use crate::archive::{archive_bytes, canonical_order};
-use crate::event::{BlockData, EventKind, LogData, MarketEvent, PriceData, TxData};
+use crate::event::{
+    BlockData, EventKind, LogData, MarketEvent, PriceData, TxData, SCHEMA_VERSION,
+};
 
 /// Namespace + table the archive tier serves trading events from.
 pub const TRADING_EVENTS_NAMESPACE: &str = "archive";
@@ -470,8 +472,19 @@ impl IcebergReplayConfig {
             max_events,
             deadline_secs,
         };
-        cfg.validate()?;
+        cfg.validate_redacted()?;
         Ok(cfg)
+    }
+
+    /// [`Self::validate`] with configured credentials scrubbed from
+    /// the error (F-4): validation errors can embed parsed
+    /// host/scheme values, which may coincide with a credential in a
+    /// misconfigured endpoint/warehouse.
+    fn validate_redacted(&self) -> Result<(), String> {
+        match self.validate() {
+            Ok(()) => Ok(()),
+            Err(m) => Err(redact_secrets(self, m)),
+        }
     }
 
     /// Reject a zero/degenerate bound or a cleartext non-loopback
@@ -551,7 +564,7 @@ pub fn load_events_at_snapshot(
     config: &IcebergReplayConfig,
     snapshot_id: i64,
 ) -> Result<Vec<MarketEvent>, String> {
-    config.validate()?;
+    config.validate_redacted()?;
     if snapshot_id < 0 {
         return Err(format!(
             "snapshot_id must be non-negative, got {snapshot_id}"
@@ -873,8 +886,15 @@ fn events_from_batch_inner(
                 "row {row}: column confidence_bps={confidence} exceeds 10000"
             ));
         }
+        let schema_version_value = checked_u32(sv, row, "schema_version")?;
+        if schema_version_value != SCHEMA_VERSION {
+            return Err(format!(
+                "row {row}: column schema_version={schema_version_value} is \
+                 unsupported (expected {SCHEMA_VERSION})"
+            ));
+        }
         let mut ev = MarketEvent {
-            schema_version: checked_u32(sv, row, "schema_version")?,
+            schema_version: schema_version_value,
             event_id: event_id_s.to_string(),
             kind: parse_kind(kind_str)?,
             source: source_s.to_string(),
@@ -1187,7 +1207,12 @@ fn parse_kind(s: &str) -> Result<EventKind, String> {
 }
 
 fn parse_payload<T: serde::de::DeserializeOwned>(payload: &str, kind: &str) -> Result<T, String> {
-    serde_json::from_str(payload).map_err(|e| format!("payload_json for kind {kind}: {e}"))
+    // Config-free scrub (F-3): do not embed the serde error — it can
+    // echo payload_json content (e.g. invalid-type string values),
+    // and this public path has no config to redact credentials with.
+    // `kind` is already validated by parse_kind at the call site.
+    serde_json::from_str(payload)
+        .map_err(|_| format!("payload_json for kind {kind}: invalid payload"))
 }
 
 /// Iceberg timestamps are microseconds; the event schema's timestamps
@@ -1716,5 +1741,38 @@ mod tests {
         let e = events_from_batch(&over).unwrap_err();
         assert!(e.contains("exceeds u32::MAX"), "{e}");
         assert!(!e.contains("is negative"), "{e}");
+    }
+
+    #[test]
+    fn round3_regressions() {
+        // F-3: parse_payload errors must not echo payload content.
+        let b = one_row(|c| {
+            c[9] = StdArc::new(StringArray::from(vec!["\"SENTINEL_SECRET_TOKEN\""]));
+        });
+        let e = events_from_batch(&b).unwrap_err();
+        assert!(!e.contains("SENTINEL_SECRET_TOKEN"), "{e}");
+        assert!(e.contains("payload_json"), "{e}");
+        // F-5: only the crate's SCHEMA_VERSION is accepted.
+        for v in [0, 2, 999_999] {
+            let b = one_row(|c| {
+                c[0] = StdArc::new(Int32Array::from(vec![v]));
+            });
+            let e = events_from_batch(&b).unwrap_err();
+            assert!(e.contains("schema_version"), "{e}");
+            assert!(e.contains(&v.to_string()), "{e}");
+        }
+        assert_eq!(events_from_batch(&one_row(|_| {})).expect("v1 ok")[0].schema_version, 1);
+        // F-4: validate errors are scrubbed at the load entry point.
+        let mut cfg = test_config(300);
+        cfg.s3_secret_access_key = "s3cr3ttoken".to_string();
+        cfg.s3_endpoint = "http://s3cr3ttoken/".to_string();
+        let e = load_events_at_snapshot(&cfg, 1).unwrap_err();
+        assert!(!e.contains("s3cr3ttoken"), "{e}");
+        assert!(e.contains("<redacted>"), "{e}");
+        cfg.s3_endpoint = "http://127.0.0.1:19000".to_string();
+        cfg.warehouse = "s3cr3ttoken://bucket/".to_string();
+        let e = load_events_at_snapshot(&cfg, 1).unwrap_err();
+        assert!(!e.contains("s3cr3ttoken"), "{e}");
+        assert!(e.contains("<redacted>"), "{e}");
     }
 }

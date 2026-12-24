@@ -17,9 +17,14 @@
 //!   `iceberg-replay`) - load a dataset by Iceberg snapshot ID from
 //!   the archive.trading_events table and feed it to the same replay API.
 //!
-//! Paper only. This crate holds no keys and performs no network IO except
-//! in the `build_sample` binary, which shells out to `curl` against the
-//! egress-allowlisted data sources (see `docs/trading/CHARTER-AND-SAFETY-SPEC.md`).
+//! Paper only. This crate holds no keys and, in its default build,
+//! performs no network IO except in the `build_sample` binary, which
+//! shells out to `curl` against the egress-allowlisted data sources
+//! (see `docs/trading/CHARTER-AND-SAFETY-SPEC.md`). When the
+//! non-default `iceberg-replay` feature is enabled, the feature-gated
+//! `iceberg_archive` module (and the `iceberg_replay` binary) perform
+//! catalog/S3 network IO from the library against their configured
+//! endpoints; that posture does not apply to default/host builds.
 
 #![forbid(unsafe_code)]
 
