@@ -1,4 +1,4 @@
-defmodule OmegaHost.Cognitiveos.C4C6C7Test do
+defmodule CosmoHost.Cognitiveos.C4C6C7Test do
   @moduledoc """
   C4 [PROPOSED] — no silent branch loss: the land emergence decision
   trace has exactly one entry per branch, and every non-emerged
@@ -13,7 +13,7 @@ defmodule OmegaHost.Cognitiveos.C4C6C7Test do
   """
   use ExUnit.Case, async: true
 
-  alias OmegaHost.Cognitiveos.{Canonical, Store}
+  alias CosmoHost.Cognitiveos.{Canonical, Store}
 
   defp prov(id, kind \\ "receipt"),
     do: %{"hash" => Canonical.hash_raw(id), "id" => id, "kind" => kind}

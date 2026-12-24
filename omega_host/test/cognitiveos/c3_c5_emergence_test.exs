@@ -1,4 +1,4 @@
-defmodule OmegaHost.Cognitiveos.C3C5EmergenceTest do
+defmodule CosmoHost.Cognitiveos.C3C5EmergenceTest do
   @moduledoc """
   C3 [PROPOSED] — emergence only at gates and LAND: every emergence
   record is keyed to a real GATE/LAND transition of the same node,
@@ -11,7 +11,7 @@ defmodule OmegaHost.Cognitiveos.C3C5EmergenceTest do
   """
   use ExUnit.Case, async: true
 
-  alias OmegaHost.Cognitiveos.{Canonical, Store}
+  alias CosmoHost.Cognitiveos.{Canonical, Store}
 
   defp prov(id), do: %{"hash" => Canonical.hash_raw(id), "id" => id, "kind" => "receipt"}
 

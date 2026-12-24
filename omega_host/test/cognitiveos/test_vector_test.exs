@@ -1,4 +1,4 @@
-defmodule OmegaHost.Cognitiveos.TestVectorTest do
+defmodule CosmoHost.Cognitiveos.TestVectorTest do
   @moduledoc """
   The normative §10 test vector: the twin must reproduce the SPEC's
   printed weights, canonical bytes and hashes number-for-number and
@@ -10,7 +10,7 @@ defmodule OmegaHost.Cognitiveos.TestVectorTest do
   """
   use ExUnit.Case, async: true
 
-  alias OmegaHost.Cognitiveos.{Canonical, Kernel, Store}
+  alias CosmoHost.Cognitiveos.{Canonical, Kernel, Store}
 
   @cut1 [["g/n", 1]]
   @cut2 [["g/n", 2]]

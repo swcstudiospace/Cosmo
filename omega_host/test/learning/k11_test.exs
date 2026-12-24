@@ -1,4 +1,4 @@
-defmodule OmegaHost.Learning.K11Test do
+defmodule CosmoHost.Learning.K11Test do
   @moduledoc """
   K11 — the conformance addition proposed in design §1.4, written as
   a host-suite test so the conformance kit's owners can adopt it
@@ -12,13 +12,13 @@ defmodule OmegaHost.Learning.K11Test do
   > keeps the existence policy exactly.
 
   The guard layer under test is the same function the harness calls
-  (`OmegaHost.Learning.LandGuard.check/3`); the ledger lookups are
+  (`CosmoHost.Learning.LandGuard.check/3`); the ledger lookups are
   injected here so the test runs in the unit suite, and the live
   ledger behaviour is proven by the wave's proof episode.
   """
   use ExUnit.Case, async: true
 
-  alias OmegaHost.Learning.LandGuard
+  alias CosmoHost.Learning.LandGuard
 
   @graph "lc-forge-demo"
   @node @graph <> "/artefact"

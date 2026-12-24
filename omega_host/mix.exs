@@ -1,4 +1,4 @@
-defmodule OmegaHost.MixProject do
+defmodule CosmoHost.MixProject do
   use Mix.Project
 
   def project do
@@ -20,7 +20,7 @@ defmodule OmegaHost.MixProject do
   # Type `mix help compile.app` for more information.
   def application do
     [
-      mod: {OmegaHost.Application, []},
+      mod: {CosmoHost.Application, []},
       extra_applications: [:logger, :runtime_tools, :inets, :crypto, :xmerl]
     ]
   end

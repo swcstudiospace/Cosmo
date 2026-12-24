@@ -11,14 +11,14 @@ config :omega_host,
   generators: [timestamp_type: :utc_datetime]
 
 # Configure the endpoint
-config :omega_host, OmegaHostWeb.Endpoint,
+config :omega_host, CosmoHostWeb.Endpoint,
   url: [host: "localhost"],
   adapter: Bandit.PhoenixAdapter,
   render_errors: [
-    formats: [html: OmegaHostWeb.ErrorHTML, json: OmegaHostWeb.ErrorJSON],
+    formats: [html: CosmoHostWeb.ErrorHTML, json: CosmoHostWeb.ErrorJSON],
     layout: false
   ],
-  pubsub_server: OmegaHost.PubSub,
+  pubsub_server: CosmoHost.PubSub,
   live_view: [signing_salt: "Hl4N/YAA"]
 
 # Configure Elixir's Logger
@@ -33,25 +33,25 @@ config :phoenix, :json_library, Jason
 # of this file so it overrides the configuration defined above.
 import_config "#{config_env()}.exs"
 
-# OmegaHost.Native: build the Rust NIF in release mode (ADR-001 §2 —
+# CosmoHost.Native: build the Rust NIF in release mode (ADR-001 §2 —
 # the dirty-scheduler proof must not be slowed by a debug build).
-config :omega_host, OmegaHost.Native, mode: :release
+config :omega_host, CosmoHost.Native, mode: :release
 
 # Continuum (Wave 3): the Texas plane bindings. Secrets are read from
 # files at call time; only paths and endpoints live in config.
-config :omega_host, OmegaHost.Continuum.Ledger,
+config :omega_host, CosmoHost.Continuum.Ledger,
   url: "http://127.0.0.1:18000",
   user: "omega_prime",
   database: "kanbanos_bridge",
   role: "omega_plane",
   password_path: "~/.omega-bridge/databend-omega.pass"
 
-config :omega_host, OmegaHost.Continuum.Flow,
+config :omega_host, CosmoHost.Continuum.Flow,
   host: "127.0.0.1",
   port: 4422,
   token_path: "~/.omega-bridge/nats-plane.token"
 
-config :omega_host, OmegaHost.Continuum.Reconciler, interval_ms: 300_000
+config :omega_host, CosmoHost.Continuum.Reconciler, interval_ms: 300_000
 
 # The five connections (Wave 4): each system is reached on the estate
 # host the way its own connector reaches it — the estate repos' own
@@ -59,7 +59,7 @@ config :omega_host, OmegaHost.Continuum.Reconciler, interval_ms: 300_000
 # only; the one credential in play (Ultrathink's connector key) is
 # read on the host inside the transport's shell pipeline and never
 # enters this config or the VM's memory.
-config :omega_host, OmegaHost.Connections,
+config :omega_host, CosmoHost.Connections,
   enabled: true,
   core_repo: "~/src/repos/gsd-pstack",
   swarm_repo: "~/src/repos/agent-swarm",
@@ -70,4 +70,4 @@ config :omega_host, OmegaHost.Connections,
 # The connector surface (repoint serving leg): the bearer token lives
 # in a file on the host (mode 600, generated on the host, never
 # printed); only its path lives in config. Absent file = no surface.
-config :omega_host, OmegaHost.ConnectorSurface, token_path: "~/.omega-host/connector-token"
+config :omega_host, CosmoHost.ConnectorSurface, token_path: "~/.omega-host/connector-token"

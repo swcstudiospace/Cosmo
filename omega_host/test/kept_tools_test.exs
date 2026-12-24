@@ -1,7 +1,7 @@
-defmodule OmegaHost.KeptToolsTest do
+defmodule CosmoHost.KeptToolsTest do
   use ExUnit.Case, async: true
 
-  alias OmegaHost.KeptTools
+  alias CosmoHost.KeptTools
 
   test "the kept surface is exactly K6 + K7 + K8 — nothing archived returns" do
     assert KeptTools.tools() == [

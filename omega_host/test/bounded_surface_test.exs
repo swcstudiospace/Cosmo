@@ -1,4 +1,4 @@
-defmodule OmegaHost.BoundedSurfaceTest do
+defmodule CosmoHost.BoundedSurfaceTest do
   @moduledoc """
   Cosmo Tool Manipulation W3 — the bounded action surface:
   exactly three tools join the served set (14 → 17), each behaves
@@ -6,7 +6,7 @@ defmodule OmegaHost.BoundedSurfaceTest do
   """
   use ExUnit.Case, async: true
 
-  alias OmegaHost.KeptTools
+  alias CosmoHost.KeptTools
 
   # ------------------------------------------------------------------
   # Registry
@@ -40,7 +40,7 @@ defmodule OmegaHost.BoundedSurfaceTest do
     assert result["sha256"] == "e8b1f808b0392350f357a2f2669ab37e85968f948f0fd93d0583b6836cad6d63"
     assert result["bytes"] == 1034
     assert result["sha256_verified"] == true
-    assert OmegaHost.Skills.sha256(result["content"]) == result["sha256"]
+    assert CosmoHost.Skills.sha256(result["content"]) == result["sha256"]
     assert byte_size(result["content"]) == 1034
   end
 
@@ -96,7 +96,7 @@ defmodule OmegaHost.BoundedSurfaceTest do
   # ------------------------------------------------------------------
   # dispatch (validation + disabled-ledger behaviour; the live
   # origination write is proven by the staging invocation, and the
-  # seam's pure logic by OmegaHost.DispatchTest)
+  # seam's pure logic by CosmoHost.DispatchTest)
 
   test "dispatch validates seat, task and idempotency_key" do
     assert {:error, why} =
@@ -139,11 +139,11 @@ defmodule OmegaHost.BoundedSurfaceTest do
   end
 
   test "the dispatch bounds are the commissioned ones" do
-    assert OmegaHost.Dispatch.max_in_flight() == 3
-    assert OmegaHost.Dispatch.max_per_hour() == 10
-    assert OmegaHost.Dispatch.roster_seats() == ["ember", "wonder", "haiku", "spark"]
+    assert CosmoHost.Dispatch.max_in_flight() == 3
+    assert CosmoHost.Dispatch.max_per_hour() == 10
+    assert CosmoHost.Dispatch.roster_seats() == ["ember", "wonder", "haiku", "spark"]
 
-    assert OmegaHost.Dispatch.in_flight_states() == [
+    assert CosmoHost.Dispatch.in_flight_states() == [
              "QUEUED",
              "CLAIMED",
              "RUNNING",

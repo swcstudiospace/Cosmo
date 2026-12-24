@@ -1,4 +1,4 @@
-defmodule OmegaHost.Cognitiveos.StoreTablesTest do
+defmodule CosmoHost.Cognitiveos.StoreTablesTest do
   @moduledoc """
   The store/tables seam (mirroring the Spacetime twin's
   store_tables_test): the four §8.1 tables exist as Databend DDL in
@@ -11,7 +11,7 @@ defmodule OmegaHost.Cognitiveos.StoreTablesTest do
   """
   use ExUnit.Case, async: true
 
-  alias OmegaHost.Cognitiveos.{Canonical, Store, Tables}
+  alias CosmoHost.Cognitiveos.{Canonical, Store, Tables}
 
   test "the four tables are declared, additive and insert-only in shape" do
     assert Tables.tables() == [

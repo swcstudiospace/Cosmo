@@ -1,7 +1,7 @@
-defmodule OmegaHost.Continuum.NodeTest do
+defmodule CosmoHost.Continuum.NodeTest do
   use ExUnit.Case, async: false
 
-  alias OmegaHost.Continuum.{Machine, Node}
+  alias CosmoHost.Continuum.{Machine, Node}
 
   # The ledger/flow/reconciler are disabled in the test env (config/test.exs):
   # these tests prove the OTP process layer — one process per node,

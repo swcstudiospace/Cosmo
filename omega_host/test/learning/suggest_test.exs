@@ -1,7 +1,7 @@
-defmodule OmegaHost.Learning.SuggestTest do
+defmodule CosmoHost.Learning.SuggestTest do
   use ExUnit.Case, async: false
 
-  alias OmegaHost.Learning.{Efficacy, Suggest}
+  alias CosmoHost.Learning.{Efficacy, Suggest}
 
   @now "2026-12-23T12:00:00.000Z"
 
@@ -12,7 +12,7 @@ defmodule OmegaHost.Learning.SuggestTest do
       "entries" => entries,
       "tags" => tags,
       "sources" => %{},
-      "hash" => OmegaHost.Learning.Inventory.hash(entries, tags)
+      "hash" => CosmoHost.Learning.Inventory.hash(entries, tags)
     }
   end
 

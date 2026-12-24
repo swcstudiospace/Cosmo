@@ -1,4 +1,4 @@
-defmodule OmegaHost.Connections.ContinuumActionsTest do
+defmodule CosmoHost.Connections.ContinuumActionsTest do
   @moduledoc """
   The continuum recording discipline (Wave 4), as pure decisions: a
   successful read LANDs its node on the receipt's evidence; a failed
@@ -9,7 +9,7 @@ defmodule OmegaHost.Connections.ContinuumActionsTest do
 
   use ExUnit.Case, async: true
 
-  alias OmegaHost.Connections.Continuum, as: ConnectionsContinuum
+  alias CosmoHost.Connections.Continuum, as: ConnectionsContinuum
 
   @receipt "rcpt-w4-core-1"
   @ok {:ok, %{"tool" => "core_validate"}}

@@ -1,4 +1,4 @@
-defmodule OmegaHost.Connections.ClientTest do
+defmodule CosmoHost.Connections.ClientTest do
   @moduledoc """
   The client supervision contract (Wave 4): a probe runs the
   transport's live read and records it; a killed client is raised by
@@ -8,8 +8,8 @@ defmodule OmegaHost.Connections.ClientTest do
 
   use ExUnit.Case, async: false
 
-  alias OmegaHost.Connections
-  alias OmegaHost.Connections.Client
+  alias CosmoHost.Connections
+  alias CosmoHost.Connections.Client
 
   defp start_client(name, transport) do
     {:ok, _sup} =
@@ -19,7 +19,7 @@ defmodule OmegaHost.Connections.ClientTest do
   end
 
   test "probe returns the transport result and records it as last" do
-    name = start_client(:stub_ok_probe, OmegaHost.TestTransport)
+    name = start_client(:stub_ok_probe, CosmoHost.TestTransport)
 
     assert {:ok, %{"tool" => "stub"}} = Client.probe(name)
     assert %{result: {:ok, %{"tool" => "stub"}}, at: at} = Client.last(name)
@@ -27,14 +27,14 @@ defmodule OmegaHost.Connections.ClientTest do
   end
 
   test "a failing transport's error is the probe result, recorded as-is" do
-    name = start_client(:stub_fail_probe, OmegaHost.TestFailTransport)
+    name = start_client(:stub_fail_probe, CosmoHost.TestFailTransport)
 
     assert {:error, "stub failure: nothing there"} = Client.probe(name)
     assert %{result: {:error, _}} = Client.last(name)
   end
 
   test "kill: the supervisor raises the client under a new pid and it probes again" do
-    name = start_client(:stub_kill, OmegaHost.TestTransport)
+    name = start_client(:stub_kill, CosmoHost.TestTransport)
     assert {:ok, _} = Client.probe(name)
 
     assert {:ok, %{"old_pid" => old_pid, "new_pid" => new_pid}} = Connections.kill(name)

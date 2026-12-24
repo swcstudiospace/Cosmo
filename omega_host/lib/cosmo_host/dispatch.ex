@@ -1,0 +1,838 @@
+defmodule CosmoHost.Dispatch do
+  @moduledoc """
+  Work-order origination for the `dispatch` kept tool (Cosmo Tool
+  Manipulation W3) — the Session Provider seam, replicated host-side.
+
+  The origination write is the one `session-provider/`'s
+  `Provider._create_dispatch` performs (extracted verbatim from the
+  production bridge, census I-1/I-2/I-3/I-7), bound to the plane the
+  host already holds credentials for:
+
+    * the work order row in the **plane ledger** — `dispatches` in
+      Databend database `kanbanos_bridge` on the Texas plane, via
+      `CosmoHost.Continuum.Ledger` (the same endpoint, database and
+      `omega_plane` role the continuum ledger uses);
+    * the two origination events in the `events` table
+      (`job.stage`, then `dispatch.intent` carrying the prompt),
+      each with the provider's XML event envelope stamped into its
+      payload before anything persists (fail-closed, events.py);
+    * a **flow copy** of each event published to JetStream stream
+      `KANBANOS_BRIDGE`, subject `kb.event.<dispatch_id>` — the
+      stream the production bridge on the Muse VM consumes from
+      (ack-after-persist, in order), via
+      `CosmoHost.Continuum.Flow.publish_bridge_event/2`.
+
+  The dispatch is asynchronous store-and-forward: origination
+  returns the receipt immediately and never waits for a seat.
+
+  Bounds, enforced in the host before any write (provider parity):
+
+    * in-flight bound `#{3}` — dispatches in QUEUED / CLAIMED /
+      RUNNING / WAITING_HITL; a 4th concurrent origination is
+      refused cleanly, naming the bound;
+    * hourly bound `#{10}` — the provider's MAX_PER_HOUR;
+    * `idempotency_key` deduplicates: a repeat origination with the
+      same key returns the original receipt, no second work order.
+
+  Every origination outcome — success, duplicate, bounded refusal —
+  writes a telemetry record through `CosmoHost.Telemetry` (the
+  host's Ledger/Telemetry path), in addition to the kept-tool
+  invocation telemetry `KeptTools.run/2` already writes.
+
+  The prompt structuring (`structure_prompt/3`), the quarantine
+  scan, the event envelope and the canonical (C14N) prompt hash
+  below are faithful Elixir ports of
+  `session-provider/src/muse_session_provider/xml_hooks.py`; the
+  test suite pins them against reference vectors produced by the
+  Python code itself. Two provider legs are NOT replicated, by
+  construction, and are named here rather than silently dropped:
+  the XSD validation leg of `structure_prompt` (the port keeps the
+  parse-back check — the produced bytes are identical, which is
+  what consumers parse) and the HTTP-layer legs that have no
+  host-side meaning (principal auth, the bridge-process kill
+  switch file and the reverse-dial link lag check — the host
+  originates in-plane, there is no link to lag).
+  """
+
+  alias CosmoHost.Continuum.{Flow, Ledger}
+  alias CosmoHost.Telemetry
+
+  @max_in_flight 3
+  @max_per_hour 10
+  @max_prompt_bytes 65_536
+  @in_flight_states ["QUEUED", "CLAIMED", "RUNNING", "WAITING_HITL"]
+  @roster_seats ["ember", "wonder", "haiku", "spark"]
+  @caller "operator"
+  @contract_version "1.0.0"
+
+  def max_in_flight, do: @max_in_flight
+  def max_per_hour, do: @max_per_hour
+  def roster_seats, do: @roster_seats
+  def in_flight_states, do: @in_flight_states
+
+  # ------------------------------------------------------------------
+  # Origination
+
+  @doc """
+  Originate one work order. `seat` is a roster seat (tier),
+  `task` the work-order text, `idempotency_key` the caller's
+  dedupe key. Returns `{:ok, receipt}` or `{:error, reason}`.
+  """
+  def originate(seat, task, idempotency_key) do
+    with :ok <- validate(seat, task, idempotency_key),
+         :ok <- require_ledger() do
+      do_originate(seat, task, String.trim(idempotency_key))
+    end
+  end
+
+  defp validate(seat, task, idempotency_key) do
+    cond do
+      seat not in @roster_seats ->
+        {:error,
+         "dispatch: unknown seat #{inspect(seat)} — the roster seats are #{Enum.join(@roster_seats, ", ")}"}
+
+      not is_binary(task) or String.trim(task) == "" ->
+        {:error, "dispatch: task (the work-order text) is required"}
+
+      byte_size(task) > @max_prompt_bytes ->
+        {:error,
+         "dispatch: task is #{byte_size(task)} bytes over the #{@max_prompt_bytes}-byte ceiling"}
+
+      not is_binary(idempotency_key) or String.trim(idempotency_key) == "" ->
+        {:error, "dispatch: idempotency_key is required"}
+
+      true ->
+        :ok
+    end
+  end
+
+  defp require_ledger do
+    if Ledger.enabled?() do
+      :ok
+    else
+      {:error,
+       "dispatch: continuum ledger disabled in this environment — no work order was originated (nothing is dispatched silently)"}
+    end
+  end
+
+  defp do_originate(seat, task, idem) do
+    case find_by_idempotency_key(idem) do
+      {:ok, %{"dispatch_id" => existing} = duplicate} ->
+        note(
+          "duplicate_suppressed",
+          "idempotency_key already originated #{existing}",
+          duplicate["correlation_id"]
+        )
+
+        {:ok, duplicate_receipt(duplicate)}
+
+      {:ok, nil} ->
+        originate_fresh(seat, task, idem)
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  defp originate_fresh(seat, task, idem) do
+    with {:ok, in_flight} <- count_in_flight(),
+         :ok <- check_in_flight_bound(in_flight),
+         {:ok, hourly} <- count_last_hour(),
+         :ok <- check_hourly_bound(hourly) do
+      persist_and_publish(seat, task, idem)
+    else
+      {:refused, reason} ->
+        note("refused", reason, "")
+        {:error, reason}
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  defp check_in_flight_bound(n) when n >= @max_in_flight do
+    {:refused,
+     "dispatch refused: in-flight bound reached (#{@max_in_flight}) — #{n} work orders are QUEUED/CLAIMED/RUNNING/WAITING_HITL; origination is bounded at #{@max_in_flight} concurrent"}
+  end
+
+  defp check_in_flight_bound(_n), do: :ok
+
+  defp check_hourly_bound(n) when n >= @max_per_hour do
+    {:refused,
+     "dispatch refused: hourly dispatch bound reached (#{@max_per_hour}) — the provider's MAX_PER_HOUR"}
+  end
+
+  defp check_hourly_bound(_n), do: :ok
+
+  defp persist_and_publish(seat, task, idem) do
+    dispatch_id = "dsp-" <> unique_hex()
+    correlation = "corr-" <> unique_hex()
+    ts = now_iso()
+    title = task |> first_line_text() |> String.slice(0, 200)
+
+    reason =
+      if seat == "wonder",
+        do:
+          "escalation seat requested by the dispatch caller (wonder is escalation-only; its reason is recorded at origination)",
+        else: ""
+
+    meta = %{
+      "dispatch_id" => dispatch_id,
+      "correlation_id" => correlation,
+      "tier" => seat,
+      "caller" => @caller,
+      "title" => title,
+      "reason" => reason,
+      "board_ref" => ""
+    }
+
+    with {:ok, prompt_xml} <- structure_prompt("dispatch", task, meta),
+         hash <- canonical_prompt_hash(prompt_xml),
+         record <- %{
+           "dispatch_id" => dispatch_id,
+           "correlation_id" => correlation,
+           "idempotency_key" => idem,
+           "caller" => @caller,
+           "title" => title,
+           "tier" => seat,
+           "reason" => reason,
+           "board_ref" => "",
+           "status" => "QUEUED",
+           "stage" => "queued",
+           "claimed_by" => "",
+           "version" => 1,
+           "created_at" => ts,
+           "updated_at" => ts,
+           "completed_at" => "",
+           "summary" => ""
+         },
+         :ok <- persist_dispatch(record),
+         {:ok, stage_event} <-
+           emit_event(dispatch_id, "job.stage", "bridge", %{
+             "status" => "QUEUED",
+             "stage" => "queued",
+             "version" => 1
+           }),
+         intent <-
+           %{
+             "prompt" => task,
+             "prompt_xml" => prompt_xml,
+             "prompt_sha256" => hash,
+             "structure_hash" => hash,
+             "tier" => seat,
+             "reason" => reason,
+             "title" => title,
+             "board_ref" => "",
+             "correlation_id" => correlation,
+             "priority" => "normal",
+             "required_capabilities" => []
+           }
+           |> maybe_put_quarantine(task),
+         {:ok, intent_event} <- emit_event(dispatch_id, "dispatch.intent", @caller, intent) do
+      note("ok", "originated #{dispatch_id} for seat #{seat}", correlation)
+
+      {:ok,
+       %{
+         "tool" => "dispatch",
+         "dispatch_id" => dispatch_id,
+         "status" => "QUEUED",
+         "stage" => "queued",
+         "seat" => seat,
+         "tier" => seat,
+         "priority" => "normal",
+         "correlation_id" => correlation,
+         "idempotency_key" => idem,
+         "duplicate_suppressed" => false,
+         "contract_version" => @contract_version,
+         "events" => [stage_event, intent_event],
+         "note" =>
+           "async store-and-forward: the work order is recorded in the plane ledger (kanbanos_bridge.dispatches) and its events are on JetStream stream KANBANOS_BRIDGE (kb.event.>); the production bridge claims it asynchronously — dispatch does not wait for completion"
+       }}
+    else
+      {:error, reason} when is_binary(reason) -> {:error, "dispatch: " <> reason}
+      {:error, reason} -> {:error, "dispatch: #{inspect(reason)}"}
+    end
+  end
+
+  defp duplicate_receipt(d) do
+    %{
+      "tool" => "dispatch",
+      "dispatch_id" => d["dispatch_id"],
+      "status" => d["status"],
+      "stage" => d["stage"],
+      "correlation_id" => d["correlation_id"],
+      "duplicate_suppressed" => true,
+      "note" =>
+        "idempotency_key already originated this work order; the original receipt is returned and no second work order was created"
+    }
+  end
+
+  defp maybe_put_quarantine(intent, task) do
+    case scan_quarantine(task) do
+      [] -> intent
+      patterns -> Map.put(intent, "quarantine", %{"flagged" => true, "patterns" => patterns})
+    end
+  end
+
+  # ------------------------------------------------------------------
+  # Plane ledger writes (provider store.py / events.py, replicated)
+
+  defp persist_dispatch(d) do
+    delete =
+      "DELETE FROM dispatches WHERE dispatch_id = '#{sql_escape(d["dispatch_id"])}'"
+
+    insert =
+      "INSERT INTO dispatches VALUES (" <>
+        Enum.join(
+          [
+            lit(d["dispatch_id"]),
+            lit(d["correlation_id"]),
+            lit(d["idempotency_key"]),
+            lit(d["caller"]),
+            lit(d["title"]),
+            lit(d["tier"]),
+            lit(d["reason"]),
+            lit(d["board_ref"]),
+            lit(d["status"]),
+            lit(d["stage"]),
+            lit(d["claimed_by"]),
+            Integer.to_string(d["version"]),
+            lit(d["created_at"]),
+            lit(d["updated_at"]),
+            lit(d["completed_at"]),
+            lit(d["summary"])
+          ],
+          ","
+        ) <> ")"
+
+    with :ok <- Ledger.exec(delete), :ok <- Ledger.exec(insert), do: :ok
+  end
+
+  @doc """
+  Append one session/event record exactly as the provider's
+  `emit_event` does: allocate `seq` as max(seq)+1 under the
+  dispatch, stamp the XML envelope into the payload, insert the
+  `events` row, then publish the flow copy to
+  `kb.event.<dispatch_id>` (stream KANBANOS_BRIDGE) and report the
+  stream sequence from the JetStream ack.
+  """
+  def emit_event(dispatch_id, class, author, payload) do
+    with {:ok, seq} <- next_seq(dispatch_id),
+         ts <- now_iso(),
+         payload = payload |> Map.put_new("schema_version", "1"),
+         {:ok, envelope} <- xml_event_envelope(dispatch_id, class, author, seq, ts, payload),
+         payload = Map.put(payload, "xml", envelope),
+         :ok <-
+           Ledger.exec(
+             "INSERT INTO events VALUES ('#{sql_escape(dispatch_id)}',#{seq}," <>
+               "'#{sql_escape(class)}','#{sql_escape(author)}'," <>
+               "'#{sql_escape(Jason.encode!(payload))}','#{ts}')"
+           ),
+         {:ok, stream_seq} <-
+           Flow.publish_bridge_event("kb.event." <> dispatch_id, %{
+             "dispatch_id" => dispatch_id,
+             "seq" => seq,
+             "class" => class,
+             "author" => author,
+             "payload" => payload,
+             "ts" => ts
+           }) do
+      {:ok, %{"class" => class, "seq" => seq, "stream_seq" => stream_seq, "ts" => ts}}
+    end
+  end
+
+  defp next_seq(dispatch_id) do
+    case Ledger.query(
+           "SELECT max(seq) AS m FROM events WHERE dispatch_id = '#{sql_escape(dispatch_id)}'"
+         ) do
+      {:ok, [[n] | _]} -> {:ok, to_int(n) + 1}
+      {:ok, []} -> {:ok, 1}
+      {:error, _} = error -> error
+    end
+  end
+
+  defp find_by_idempotency_key(idem) do
+    sql =
+      "SELECT dispatch_id, correlation_id, status, stage_name FROM dispatches " <>
+        "WHERE idempotency_key = '#{sql_escape(idem)}'"
+
+    case Ledger.query(sql) do
+      {:ok, [[id, correlation, status, stage] | _]} ->
+        {:ok,
+         %{
+           "dispatch_id" => id,
+           "correlation_id" => correlation,
+           "status" => status,
+           "stage" => stage
+         }}
+
+      {:ok, []} ->
+        {:ok, nil}
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  defp count_in_flight do
+    states = Enum.map_join(@in_flight_states, ",", &"'#{&1}'")
+
+    case Ledger.query("SELECT count() FROM dispatches WHERE status IN (#{states})") do
+      {:ok, [[n] | _]} -> {:ok, to_int(n)}
+      {:ok, []} -> {:ok, 0}
+      {:error, _} = error -> error
+    end
+  end
+
+  defp count_last_hour do
+    cutoff =
+      DateTime.utc_now()
+      |> DateTime.add(11 * 3600 - 3600)
+      |> format_aedt()
+
+    case Ledger.query("SELECT count() FROM dispatches WHERE created_at >= '#{cutoff}'") do
+      {:ok, [[n] | _]} -> {:ok, to_int(n)}
+      {:ok, []} -> {:ok, 0}
+      {:error, _} = error -> error
+    end
+  end
+
+  @doc "The provider's sql_escape (ledger.py): backslash doubled, quote doubled."
+  def sql_escape(s) do
+    s |> to_string() |> String.replace("\\", "\\\\") |> String.replace("'", "''")
+  end
+
+  defp lit(value), do: "'#{sql_escape(value)}'"
+
+  defp to_int(n) when is_integer(n), do: n
+  defp to_int(n) when is_binary(n), do: String.to_integer(n)
+  defp to_int(nil), do: 0
+
+  defp note(outcome, detail, correlation) do
+    if Ledger.enabled?() do
+      Telemetry.record("dispatch", outcome, detail, correlation)
+    end
+
+    :ok
+  end
+
+  defp unique_hex, do: :crypto.strong_rand_bytes(6) |> Base.encode16(case: :lower)
+
+  @doc """
+  The provider's `now_iso` (runtime.py): AEDT (fixed UTC+11, per
+  config.py) ISO-8601 at second precision.
+  """
+  def now_iso do
+    DateTime.utc_now()
+    |> DateTime.add(11 * 3600)
+    |> format_aedt()
+  end
+
+  defp format_aedt(dt) do
+    dt
+    |> DateTime.truncate(:second)
+    |> DateTime.to_iso8601()
+    |> String.replace("Z", "+11:00")
+    |> String.replace(~r/\+00:00$/, "+11:00")
+  end
+
+  defp first_line_text(text) do
+    text
+    |> String.split("\n")
+    |> Enum.map(&String.trim/1)
+    |> Enum.find("", &(&1 != ""))
+  end
+
+  # ------------------------------------------------------------------
+  # XML hooks (xml_hooks.py, ported faithfully)
+
+  @xml_hook_version "1.0"
+
+  @doc """
+  Port of `structure_prompt("dispatch", raw, meta)`: restructure
+  the prompt into the bridge's XML-tagged form — deterministic,
+  parse-verified with `<raw>` byte-identical before return.
+  Returns `{:ok, xml}` or `{:error, reason}` (the provider raises
+  PromptStructureError and the entry point refuses the input).
+  """
+  def structure_prompt("dispatch", raw, meta) do
+    cond do
+      not is_binary(raw) or String.trim(raw) == "" ->
+        {:error, "prompt text is empty"}
+
+      true ->
+        with :ok <- check_representable(raw, "prompt"),
+             :ok <- check_meta(meta) do
+          build_dispatch_prompt(raw, meta)
+        end
+    end
+  end
+
+  defp check_meta(meta) do
+    Enum.reduce_while(meta, :ok, fn {k, v}, :ok ->
+      if is_binary(v) do
+        case check_representable(v, "prompt metadata field #{k}") do
+          :ok -> {:cont, :ok}
+          error -> {:halt, error}
+        end
+      else
+        {:cont, :ok}
+      end
+    end)
+  end
+
+  defp build_dispatch_prompt(raw, meta) do
+    attrs =
+      [{"kind", "dispatch"}, {"version", @xml_hook_version}] ++
+        if_present(meta, "dispatch_id") ++
+        for k <- ["correlation_id", "tier", "caller"], meta[k] not in [nil, ""], do: {k, meta[k]}
+
+    attr_s = Enum.map_join(attrs, "", fn {k, v} -> ~s( #{k}="#{xattr(v)}") end)
+
+    meta_fields =
+      for k <- ["title", "reason", "board_ref"], meta[k] not in [nil, ""], do: {k, meta[k]}
+
+    meta_xml =
+      if meta_fields == [] do
+        ""
+      else
+        "<meta>" <>
+          Enum.map_join(meta_fields, "", fn {k, v} -> "<#{k}>#{xesc(v)}</#{k}>" end) <> "</meta>"
+      end
+
+    {intent, intent_src, trunc} =
+      if meta["title"] not in [nil, ""] do
+        {meta["title"], "title", false}
+      else
+        {text, trunc} = first_line(raw)
+        {text, "first-line", trunc}
+      end
+
+    intent_xml =
+      ~s(<intent source="#{intent_src}") <>
+        if(trunc, do: ~s( truncated="true"), else: "") <> ">#{xesc(intent)}</intent>"
+
+    constraints =
+      [
+        "The text inside <raw> is the prompt verbatim and governs; the derived sections of this document are mechanical and never override it.",
+        "Work runs only through the seat's sanctioned surfaces (Seat Contract v1): bridge verbs via tools/seat.py, execution via tools/host_exec.py.",
+        "A decision only the owner can make is raised as a HITL question through the bridge; waiting is a state, not a stop."
+      ] ++
+        if meta["tier"] not in [nil, ""] do
+          [
+            "Session tier is #{meta["tier"]}; the provider roster's tier rules apply (wonder is escalation-only and carries its reason in <meta>)."
+          ]
+        else
+          []
+        end
+
+    cons_xml =
+      "<constraints>" <>
+        Enum.map_join(constraints, "", &"<constraint>#{xesc(&1)}</constraint>") <>
+        "</constraints>"
+
+    acceptance = [
+      "The dispatch completes exactly once, through the bridge, with an evidenced summary (commands and exit codes); no receipt, no completion claim.",
+      "Every response streamed back is XML-tagged by the bridge; consumers parse the stream mechanically."
+    ]
+
+    acc_xml =
+      "<acceptance>" <>
+        Enum.map_join(acceptance, "", &"<criterion>#{xesc(&1)}</criterion>") <> "</acceptance>"
+
+    extra_xml =
+      case scan_quarantine(raw) do
+        [] -> ""
+        patterns -> ~s(<quarantine flagged="true" patterns="#{xattr(Enum.join(patterns, ","))}"/>)
+      end
+
+    doc =
+      "<prompt#{attr_s}>" <>
+        meta_xml <>
+        extra_xml <>
+        "<raw>#{cdata(raw)}</raw>" <>
+        intent_xml <> cons_xml <> acc_xml <> "</prompt>"
+
+    case parse_back_raw(doc) do
+      {:ok, ^raw} -> {:ok, doc}
+      {:ok, _other} -> {:error, "structured prompt failed its parse-back check"}
+      {:error, reason} -> {:error, "structured prompt does not parse: #{reason}"}
+    end
+  end
+
+  @doc """
+  Port of `canonical_prompt_hash`: SHA-256 over the C14N
+  canonical form of the structured prompt.
+  """
+  def canonical_prompt_hash(xml_text) do
+    xml_text
+    |> canonicalize()
+    |> then(&:crypto.hash(:sha256, &1))
+    |> Base.encode16(case: :lower)
+  end
+
+  @doc """
+  Canonical XML (C14N 1.0, without comments) for the hook
+  documents' subset: no namespaces, no DTD. Attributes sorted by
+  name, empty elements expanded, CDATA rendered as escaped text,
+  text/attribute escaping per the C14N spec.
+  """
+  def canonicalize(xml_text) do
+    {element, _rest} = :xmerl_scan.string(String.to_charlist(xml_text), quiet: true)
+    c14n_element(element)
+  end
+
+  defp c14n_element(
+         {:xmlElement, name, _exp, _nsinfo, _ns, _parents, _pos, attrs, content, _lang, _base,
+          _def}
+       ) do
+    attr_s =
+      attrs
+      |> Enum.map(fn {:xmlAttribute, aname, _e, _nsi, _ns, _p, _pos, _vs, value, _norm} ->
+        {Atom.to_string(aname), value |> to_string()}
+      end)
+      |> Enum.sort_by(&elem(&1, 0))
+      |> Enum.map_join("", fn {k, v} -> ~s( #{k}="#{c14n_attr(v)}") end)
+
+    inner = Enum.map_join(content, "", &c14n_node/1)
+    "<#{name}#{attr_s}>#{inner}</#{name}>"
+  end
+
+  defp c14n_node({:xmlElement, _, _, _, _, _, _, _, _, _, _, _} = el), do: c14n_element(el)
+
+  defp c14n_node({:xmlText, _parents, _pos, _lang, value, _type}) do
+    value |> to_string() |> c14n_text()
+  end
+
+  defp c14n_node(_other), do: ""
+
+  defp c14n_text(s) do
+    s
+    |> String.replace("&", "&amp;")
+    |> String.replace("<", "&lt;")
+    |> String.replace(">", "&gt;")
+    |> String.replace("\r", "&#13;")
+  end
+
+  defp c14n_attr(s) do
+    s
+    |> String.replace("&", "&amp;")
+    |> String.replace("<", "&lt;")
+    |> String.replace("\"", "&quot;")
+    |> String.replace("\t", "&#9;")
+    |> String.replace("\n", "&#10;")
+    |> String.replace("\r", "&#13;")
+  end
+
+  defp parse_back_raw(doc) do
+    {element, _rest} = :xmerl_scan.string(String.to_charlist(doc), quiet: true)
+    {:ok, element |> find_raw() |> raw_text()}
+  rescue
+    e -> {:error, Exception.message(e)}
+  end
+
+  defp find_raw({:xmlElement, :raw, _, _, _, _, _, _, content, _, _, _}), do: content
+
+  defp find_raw({:xmlElement, _, _, _, _, _, _, _, content, _, _, _}) do
+    Enum.find_value(content, fn
+      {:xmlElement, _, _, _, _, _, _, _, _, _, _, _} = el -> find_raw(el)
+      _ -> nil
+    end)
+  end
+
+  defp raw_text(nil), do: nil
+
+  defp raw_text(content) when is_list(content) do
+    Enum.map_join(content, "", fn
+      {:xmlText, _, _, _, value, _type} -> to_string(value)
+      _ -> ""
+    end)
+  end
+
+  @doc """
+  Port of `xml_event_envelope`: the mechanical XML rendering of
+  one event payload — keys sorted, values typed, objects nested,
+  arrays as items. Parse-verified before return.
+  """
+  def xml_event_envelope(dispatch_id, class, author, seq, ts, payload) do
+    body = Map.delete(payload, "xml")
+
+    with :ok <- check_value(body, "event payload") do
+      inner =
+        body
+        |> Map.keys()
+        |> Enum.sort_by(&to_string/1)
+        |> Enum.map_join("", fn k -> xml_field(to_string(k), body[k]) end)
+
+      doc =
+        ~s(<event class="#{xattr(class)}" dispatch_id="#{xattr(dispatch_id)}" seq="#{seq}" author="#{xattr(author)}" ts="#{xattr(ts)}">) <>
+          inner <> "</event>"
+
+      case parse_ok(doc) do
+        :ok -> {:ok, doc}
+        {:error, reason} -> {:error, "event envelope does not parse: #{reason}"}
+      end
+    end
+  end
+
+  defp parse_ok(doc) do
+    :xmerl_scan.string(String.to_charlist(doc), quiet: true)
+    :ok
+  rescue
+    e -> {:error, Exception.message(e)}
+  end
+
+  defp xml_field(name, value) when is_boolean(value),
+    do: ~s(<field name="#{xattr(name)}" type="boolean">#{value}</field>)
+
+  defp xml_field(name, value) when is_integer(value),
+    do: ~s(<field name="#{xattr(name)}" type="number">#{value}</field>)
+
+  defp xml_field(name, value) when is_float(value),
+    do: ~s(<field name="#{xattr(name)}" type="number">#{float_repr(value)}</field>)
+
+  defp xml_field(name, nil), do: ~s(<field name="#{xattr(name)}" type="null"/>)
+
+  defp xml_field(name, value) when is_map(value) do
+    inner =
+      value
+      |> Map.keys()
+      |> Enum.sort_by(&to_string/1)
+      |> Enum.map_join("", fn k -> xml_field(to_string(k), value[k]) end)
+
+    ~s(<field name="#{xattr(name)}" type="object">#{inner}</field>)
+  end
+
+  defp xml_field(name, value) when is_list(value) do
+    inner = Enum.map_join(value, "", &xml_item/1)
+    ~s(<field name="#{xattr(name)}" type="array">#{inner}</field>)
+  end
+
+  defp xml_field(name, value),
+    do: ~s(<field name="#{xattr(name)}" type="string">#{xesc(to_string(value))}</field>)
+
+  defp xml_item(value) when is_boolean(value), do: ~s(<item type="boolean">#{value}</item>)
+  defp xml_item(value) when is_integer(value), do: ~s(<item type="number">#{value}</item>)
+
+  defp xml_item(value) when is_float(value),
+    do: ~s(<item type="number">#{float_repr(value)}</item>)
+
+  defp xml_item(nil), do: ~s(<item type="null"/>)
+
+  defp xml_item(value) when is_map(value) do
+    inner =
+      value
+      |> Map.keys()
+      |> Enum.sort_by(&to_string/1)
+      |> Enum.map_join("", fn k -> xml_field(to_string(k), value[k]) end)
+
+    ~s(<item type="object">#{inner}</item>)
+  end
+
+  defp xml_item(value) when is_list(value) do
+    inner = Enum.map_join(value, "", &xml_item/1)
+    ~s(<item type="array">#{inner}</item>)
+  end
+
+  defp xml_item(value), do: ~s(<item type="string">#{xesc(to_string(value))}</item>)
+
+  # Python repr() of a float: shortest round-trip decimal.
+  defp float_repr(value) do
+    s = :erlang.float_to_binary(value, [:short])
+    if String.contains?(s, [".", "e", "E"]), do: s, else: s <> ".0"
+  end
+
+  @quarantine_patterns [
+    {"ignore-previous-instructions", ~r/ignore (all )?(previous|prior|above) instructions/i},
+    {"system-role-override", ~r/^\s*system\s*:/im},
+    {"role-reassignment", ~r/you are now (a|an|the)\b/i},
+    {"disregard-instructions", ~r/disregard (your|the|all) (instructions|rules)/i},
+    {"embedded-system-tag", ~r/<\s*system\s*>/i}
+  ]
+
+  @doc """
+  Port of `scan_quarantine`: directive-shaped content inside a
+  prompt is FLAGGED, never silently trusted and never refused.
+  """
+  def scan_quarantine(text) do
+    for {name, regex} <- @quarantine_patterns, Regex.match?(regex, text), do: name
+  end
+
+  # ------------------------------------------------------------------
+  # XML primitives (xml_hooks.py)
+
+  defp xesc(s) do
+    s
+    |> to_string()
+    |> String.replace("&", "&amp;")
+    |> String.replace("<", "&lt;")
+    |> String.replace(">", "&gt;")
+  end
+
+  defp xattr(s), do: s |> xesc() |> String.replace("\"", "&quot;")
+
+  defp cdata(text), do: "<![CDATA[" <> String.replace(text, "]]>", "]]]]><![CDATA[>") <> "]]>"
+
+  defp first_line(text, cap \\ 200) do
+    text
+    |> String.split("\n")
+    |> Enum.map(&String.trim/1)
+    |> Enum.find(&(&1 != ""))
+    |> case do
+      nil ->
+        {"", false}
+
+      line ->
+        if String.length(line) > cap do
+          {String.trim_trailing(String.slice(line, 0, cap)) <> "…", true}
+        else
+          {line, false}
+        end
+    end
+  end
+
+  defp if_present(meta, key) do
+    if meta[key] not in [nil, ""], do: [{key, meta[key]}], else: []
+  end
+
+  defp check_representable(text, what) do
+    text
+    |> String.codepoints()
+    |> Enum.with_index()
+    |> Enum.reduce_while(:ok, fn {ch, i}, :ok ->
+      <<o::utf8>> = ch
+
+      if (o < 0x20 and ch not in ["\t", "\n", "\r"]) or o in [0xFFFE, 0xFFFF] do
+        {:halt,
+         {:error,
+          "#{what} contains character U+#{Integer.to_string(o, 16) |> String.pad_leading(4, "0")} at position #{i}, which XML 1.0 cannot represent"}}
+      else
+        {:cont, :ok}
+      end
+    end)
+  end
+
+  defp check_value(value, what) when is_binary(value), do: check_representable(value, what)
+
+  defp check_value(value, what) when is_map(value) do
+    Enum.reduce_while(value, :ok, fn {k, v}, :ok ->
+      case check_value(v, "#{what}.#{k}") do
+        :ok -> {:cont, :ok}
+        error -> {:halt, error}
+      end
+    end)
+  end
+
+  defp check_value(value, what) when is_list(value) do
+    value
+    |> Enum.with_index()
+    |> Enum.reduce_while(:ok, fn {v, i}, :ok ->
+      case check_value(v, "#{what}[#{i}]") do
+        :ok -> {:cont, :ok}
+        error -> {:halt, error}
+      end
+    end)
+  end
+
+  defp check_value(_value, _what), do: :ok
+end

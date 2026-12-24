@@ -1,8 +1,8 @@
-defmodule OmegaHost.Learning.EpisodesTest do
+defmodule CosmoHost.Learning.EpisodesTest do
   use ExUnit.Case, async: false
 
-  alias OmegaHost.Learning
-  alias OmegaHost.Learning.Episodes
+  alias CosmoHost.Learning
+  alias CosmoHost.Learning.Episodes
 
   test "episode open/close over the live registry (ledger disabled in test env)" do
     id = "lc-test-episode-#{:os.system_time(:millisecond)}"

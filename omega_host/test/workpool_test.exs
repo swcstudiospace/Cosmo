@@ -1,7 +1,7 @@
-defmodule OmegaHost.WorkpoolTest do
+defmodule CosmoHost.WorkpoolTest do
   use ExUnit.Case, async: true
 
-  alias OmegaHost.Workpool
+  alias CosmoHost.Workpool
 
   test "the state mapping covers all fourteen Swarm states (design §3.4)" do
     expected = %{

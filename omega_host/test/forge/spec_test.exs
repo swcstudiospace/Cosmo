@@ -1,7 +1,7 @@
-defmodule OmegaHost.Forge.SpecTest do
+defmodule CosmoHost.Forge.SpecTest do
   use ExUnit.Case, async: true
 
-  alias OmegaHost.Forge.Spec
+  alias CosmoHost.Forge.Spec
 
   @tool_job %{
     "kind" => "tool",
