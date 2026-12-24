@@ -35,7 +35,7 @@ defmodule CosmoHost.Agent.Journal.Ledger do
   @impl true
   def load(session_id) do
     with {:ok, receipts} <-
-           Ledger.receipts_for_correlation(@correlation_prefix <> session_id, @limit) do
+           all_receipts(&Ledger.receipts_for_correlation(@correlation_prefix <> session_id, &1)) do
       entries =
         for %{"tool" => @tool, "detail" => detail} <- receipts do
           Jason.decode!(detail)
@@ -47,13 +47,26 @@ defmodule CosmoHost.Agent.Journal.Ledger do
 
   @impl true
   def sessions do
-    with {:ok, receipts} <- Ledger.recent_receipts_by_prefix(@id_prefix <> "agt-", @limit) do
+    with {:ok, receipts} <- all_receipts(&Ledger.recent_receipts_by_prefix(@id_prefix <> "agt-", &1)) do
       ids =
         for %{"correlation_id" => @correlation_prefix <> session_id} <- receipts, uniq: true do
           session_id
         end
 
       {:ok, ids}
+    end
+  end
+
+  # Ledger reads are newest-first LIMITs with no offset, so page by
+  # escalating the limit until a short page proves the read exhausted.
+  # Truncating at @limit would silently drop journal history on revival.
+  defp all_receipts(read), do: all_receipts(read, @limit)
+
+  defp all_receipts(read, limit) do
+    case read.(limit) do
+      {:ok, receipts} when length(receipts) < limit -> {:ok, receipts}
+      {:ok, _receipts} -> all_receipts(read, limit * 2)
+      {:error, _} = error -> error
     end
   end
 end

@@ -4,6 +4,9 @@ defmodule CosmoHost.Agent.Provider do
 
   On `:ok` the provider sends exactly one
   `{:agent_model, ref, {:ok, response} | {:error, reason}}` to `reply_to`.
+  A provider that runs the request in a task the session must be able to
+  stop (on cancel) returns `{:started, pid}` instead of `:ok`; the session
+  terminates that pid when the turn is cancelled or ends.
   A `{:capacity, message}` reason means "try later": the engine holds the turn
   and retries with backoff. Any other reason is a model error.
   """
@@ -34,7 +37,8 @@ defmodule CosmoHost.Agent.Provider do
           usage: map() | nil
         }
 
-  @callback request(request(), reply_to :: pid(), ref :: reference()) :: :ok | {:error, term()}
+  @callback request(request(), reply_to :: pid(), ref :: reference()) ::
+              :ok | {:started, pid()} | {:error, term()}
 
   @doc "The configured provider module."
   @spec default() :: module()

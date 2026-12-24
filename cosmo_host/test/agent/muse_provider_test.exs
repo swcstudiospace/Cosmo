@@ -50,26 +50,26 @@ defmodule CosmoHost.Agent.MuseProviderTest do
 
   test "a completed dispatch delivers its text once" do
     mode(:complete)
-    assert {:ok, ref} = submit()
+    assert {{:started, _pid}, ref} = submit()
     assert_receive {:agent_model, ^ref, {:ok, %{stop: "end", text: "done", calls: []}}}, 1_000
     refute_receive {:agent_model, ^ref, _}, 50
   end
 
   test "a failed dispatch is an error" do
     mode(:fail)
-    assert {:ok, ref} = submit()
+    assert {{:started, _pid}, ref} = submit()
     assert_receive {:agent_model, ^ref, {:error, {:dispatch_failed, "dsp-fake", "failed"}}}, 1_000
   end
 
   test "a fourth request in flight is refused as capacity" do
     mode(:hang)
     accepted = for _ <- 1..3, do: submit()
-    assert Enum.all?(accepted, &match?({:ok, _}, &1))
+    assert Enum.all?(accepted, &match?({{:started, _}, _}, &1))
     assert {{:error, {:capacity, _}}, _} = submit()
 
     mode(:complete)
 
-    for {:ok, ref} <- accepted do
+    for {{:started, _pid}, ref} <- accepted do
       assert_receive {:agent_model, ^ref, {:ok, _}}, 1_000
     end
   end
