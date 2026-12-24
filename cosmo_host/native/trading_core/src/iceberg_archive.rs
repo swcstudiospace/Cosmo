@@ -29,7 +29,10 @@
 //! recorded market data. No keys, no writes.
 
 use std::collections::HashMap;
+use std::fmt;
+use std::future::Future;
 use std::sync::Arc;
+use std::time::Duration;
 
 use arrow_array::{Array, Int32Array, RecordBatch, StringArray, TimestampMicrosecondArray};
 use futures::TryStreamExt;
@@ -57,7 +60,7 @@ pub const TRADING_EVENTS_TABLE: &str = "trading_events";
 /// - `ICEBERG_S3_ACCESS_KEY_ID` / `ICEBERG_S3_SECRET_ACCESS_KEY` —
 ///   required; read from the caller's environment, never defaulted.
 /// - `ICEBERG_S3_REGION` — default `us-east-1`.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct IcebergReplayConfig {
     pub rest_uri: String,
     pub warehouse: String,
@@ -65,6 +68,58 @@ pub struct IcebergReplayConfig {
     pub s3_access_key_id: String,
     pub s3_secret_access_key: String,
     pub s3_region: String,
+}
+
+/// Manual Debug: credentials are redacted so `{:?}` logging can never
+/// leak the S3 secret (or access key id) to logs/stderr.
+impl fmt::Debug for IcebergReplayConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("IcebergReplayConfig")
+            .field("rest_uri", &self.rest_uri)
+            .field("warehouse", &self.warehouse)
+            .field("s3_endpoint", &self.s3_endpoint)
+            .field("s3_access_key_id", &"<redacted>")
+            .field("s3_secret_access_key", &"<redacted>")
+            .field("s3_region", &self.s3_region)
+            .finish()
+    }
+}
+
+/// Scrub any occurrence of the configured credentials from an error
+/// string (e.g. a catalog error echoing its properties), so error
+/// paths cannot leak secrets either.
+fn redact_secrets(config: &IcebergReplayConfig, msg: String) -> String {
+    let mut out = msg;
+    for secret in [&config.s3_secret_access_key, &config.s3_access_key_id] {
+        if !secret.is_empty() {
+            out = out.replace(secret.as_str(), "<redacted>");
+        }
+    }
+    out
+}
+
+/// Default bound for one catalog/scan operation; overridable via
+/// `ICEBERG_REPLAY_TIMEOUT_SECS` (positive integer seconds).
+pub const DEFAULT_OPERATION_TIMEOUT_SECS: u64 = 120;
+
+fn operation_timeout() -> Duration {
+    match std::env::var("ICEBERG_REPLAY_TIMEOUT_SECS") {
+        Ok(v) => match v.trim().parse::<u64>() {
+            Ok(secs) if secs > 0 => Duration::from_secs(secs),
+            _ => Duration::from_secs(DEFAULT_OPERATION_TIMEOUT_SECS),
+        },
+        Err(_) => Duration::from_secs(DEFAULT_OPERATION_TIMEOUT_SECS),
+    }
+}
+
+async fn with_timeout<T>(
+    label: &str,
+    timeout: Duration,
+    fut: impl Future<Output = T>,
+) -> Result<T, String> {
+    tokio::time::timeout(timeout, fut)
+        .await
+        .map_err(|_| format!("{label} timed out after {timeout:?}"))
 }
 
 impl IcebergReplayConfig {
@@ -126,33 +181,50 @@ async fn load_events_at_snapshot_async(
     config: &IcebergReplayConfig,
     snapshot_id: i64,
 ) -> Result<Vec<MarketEvent>, String> {
-    let catalog = RestCatalogBuilder::default()
-        .with_storage_factory(Arc::new(OpenDalResolvingStorageFactory::new()))
-        .load("iceberg_replay", config.catalog_props())
-        .await
-        .map_err(|e| format!("REST catalog load: {e}"))?;
+    // Every network operation is bounded: a hung catalog/S3 endpoint
+    // must fail the replay, not hang it indefinitely. Each phase gets
+    // `operation_timeout()`; the per-batch read is an idle bound.
+    let timeout = operation_timeout();
+    let err = |config: &IcebergReplayConfig, m: String| redact_secrets(config, m);
+    let catalog = with_timeout(
+        "REST catalog load",
+        timeout,
+        RestCatalogBuilder::default()
+            .with_storage_factory(Arc::new(OpenDalResolvingStorageFactory::new()))
+            .load("iceberg_replay", config.catalog_props()),
+    )
+    .await
+    .map_err(|m| err(config, m))?
+    .map_err(|e| err(config, format!("REST catalog load: {e}")))?;
     let ident = TableIdent::from_strs([TRADING_EVENTS_NAMESPACE, TRADING_EVENTS_TABLE])
-        .map_err(|e| format!("table ident: {e}"))?;
-    let table = catalog
-        .load_table(&ident)
+        .map_err(|e| err(config, format!("table ident: {e}")))?;
+    let table = with_timeout("load table", timeout, catalog.load_table(&ident))
         .await
-        .map_err(|e| format!("load table {ident}: {e}"))?;
+        .map_err(|m| err(config, m))?
+        .map_err(|e| err(config, format!("load table {ident}: {e}")))?;
     let scan = table
         .scan()
         .snapshot_id(snapshot_id)
         .build()
-        .map_err(|e| format!("scan build (snapshot {snapshot_id}): {e}"))?;
-    let mut stream = scan
-        .to_arrow()
-        .await
-        .map_err(|e| format!("scan to_arrow (snapshot {snapshot_id}): {e}"))?;
+        .map_err(|e| err(config, format!("scan build (snapshot {snapshot_id}): {e}")))?;
+    let mut stream = with_timeout(
+        "scan to_arrow",
+        timeout,
+        scan.to_arrow(),
+    )
+    .await
+    .map_err(|m| err(config, m))?
+    .map_err(|e| err(config, format!("scan to_arrow (snapshot {snapshot_id}): {e}")))?;
     let mut events = Vec::new();
-    while let Some(batch) = stream
-        .try_next()
-        .await
-        .map_err(|e| format!("scan read: {e}"))?
-    {
-        events.extend(events_from_batch(&batch)?);
+    loop {
+        let next = with_timeout("scan read", timeout, stream.try_next())
+            .await
+            .map_err(|m| err(config, m))?
+            .map_err(|e| err(config, format!("scan read: {e}")))?;
+        match next {
+            Some(batch) => events.extend(events_from_batch(&batch)?),
+            None => break,
+        }
     }
     Ok(events)
 }
@@ -184,12 +256,43 @@ pub fn events_from_batch(batch: &RecordBatch) -> Result<Vec<MarketEvent>, String
     let confidence_bps = col::<Int32Array>(batch, "confidence_bps")?;
     let payload_json = col::<StringArray>(batch, "payload_json")?;
 
+    // Every column is required: reject nulls instead of fabricating
+    // events from the buffer default behind a null slot.
+    fn require_non_null<T: Array>(arr: &T, row: usize, name: &str) -> Result<(), String> {
+        if arr.is_null(row) {
+            Err(format!("row {row}: column {name} is null (required)"))
+        } else {
+            Ok(())
+        }
+    }
+    // Signed Arrow values must be validated before the u32 cast: a
+    // negative would silently wrap to a huge u32 and corrupt the bytes.
+    fn checked_u32(v: i32, row: usize, name: &str) -> Result<u32, String> {
+        u32::try_from(v).map_err(|_| format!("row {row}: column {name}={v} is negative"))
+    }
     let mut out = Vec::with_capacity(batch.num_rows());
     for row in 0..batch.num_rows() {
+        require_non_null(schema_version, row, "schema_version")?;
+        require_non_null(event_id, row, "event_id")?;
+        require_non_null(kind, row, "kind")?;
+        require_non_null(source, row, "source")?;
+        require_non_null(instrument, row, "instrument")?;
+        require_non_null(chain, row, "chain")?;
+        require_non_null(event_ts, row, "event_ts")?;
+        require_non_null(ingest_ts, row, "ingest_ts")?;
+        require_non_null(confidence_bps, row, "confidence_bps")?;
+        require_non_null(payload_json, row, "payload_json")?;
+        let confidence =
+            checked_u32(confidence_bps.value(row), row, "confidence_bps")?;
+        if confidence > 10_000 {
+            return Err(format!(
+                "row {row}: column confidence_bps={confidence} exceeds 10000"
+            ));
+        }
         let kind_str = kind.value(row);
         let payload = payload_json.value(row);
         let mut ev = MarketEvent {
-            schema_version: schema_version.value(row) as u32,
+            schema_version: checked_u32(schema_version.value(row), row, "schema_version")?,
             event_id: event_id.value(row).to_string(),
             kind: parse_kind(kind_str)?,
             source: source.value(row).to_string(),
@@ -197,7 +300,7 @@ pub fn events_from_batch(batch: &RecordBatch) -> Result<Vec<MarketEvent>, String
             chain: chain.value(row).to_string(),
             event_ts: micros_to_seconds(event_ts.value(row), "event_ts")?,
             ingest_ts: micros_to_seconds(ingest_ts.value(row), "ingest_ts")?,
-            confidence_bps: confidence_bps.value(row) as u32,
+            confidence_bps: confidence,
             block: None,
             tx: None,
             log: None,

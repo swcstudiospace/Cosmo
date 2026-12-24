@@ -19,13 +19,16 @@ iceberg-replay = ["dep:iceberg", "dep:iceberg-catalog-rest", "dep:iceberg-storag
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
-iceberg = { version = "0.11", optional = true }
-iceberg-catalog-rest = { version = "0.11", optional = true }
-iceberg-storage-opendal = { version = "0.11", optional = true }
+# default-features=false prunes optional extras (e.g. HTTP/3/HTTP-proxy
+# stacks pulled via reqwest defaults) from the read-only replay path;
+# regenerate Cargo.lock (`cargo update -w` in this crate) after changing.
+iceberg = { version = "0.11", optional = true, default-features = false }
+iceberg-catalog-rest = { version = "0.11", optional = true, default-features = false }
+iceberg-storage-opendal = { version = "0.11", optional = true, default-features = false }
 arrow-array = { version = "58", optional = true }
 arrow-schema = { version = "58", optional = true }
 futures = { version = "0.3", optional = true }
-tokio = { version = "1", features = ["rt", "macros"], optional = true }
+tokio = { version = "1", features = ["rt", "macros", "time"], optional = true }
 
 [[bin]]
 name = "iceberg_replay"

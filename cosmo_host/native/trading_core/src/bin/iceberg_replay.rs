@@ -76,10 +76,20 @@ fn main() {
             println!("events: {count}");
             println!("sha256: {sha}");
             if let Some(expected) = &expect_sha256 {
-                if &sha == expected {
+                // Normalise (trim + lowercase) and validate hex shape
+                // before comparing; never echo the raw caller-supplied
+                // value (log injection via wrapped scripts).
+                let normalized = expected.trim().to_ascii_lowercase();
+                if normalized.len() != 64
+                    || !normalized.bytes().all(|b| b.is_ascii_hexdigit())
+                {
+                    eprintln!("--expect-sha256 must be a 64-character hex digest");
+                    std::process::exit(2);
+                }
+                if sha == normalized {
                     println!("manifest match: true");
                 } else {
-                    println!("manifest match: false (expected {expected})");
+                    println!("manifest match: false");
                     std::process::exit(1);
                 }
             }
