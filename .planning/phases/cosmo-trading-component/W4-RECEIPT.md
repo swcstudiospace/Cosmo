@@ -67,3 +67,28 @@ Verification (Texas, this worktree, before push): cargo test — 121 lib +
 3 bin passed, 0 failed (the round-1 pushes added 3 lib tests over the
 built head's 118); cargo clippy --all-targets -- -D warnings — clean;
 learning.rs rustfmt-clean.
+
+## Gate-continuation addendum 2 — review round-2 head repaired (2026-12-25)
+
+A further driver push (head aea770ed, labelled round 1 by the driver)
+carried five more substantive findings, all kept entire: F-1 BOOK-scoped
+lessons now recall/gate for every instrument in their regime only;
+F-2 verify binds cited receipts by regime + effective instrument (not
+mere existence) and event refs must belong to a cited receipt's own
+candidate; F-3 record_all is atomic (validate-all before inserting any);
+F-4 expiry must be exactly recorded_ts + TTL (None / other expiries
+rejected at record); F-5 capture skips receipts whose timestamp + TTL
+overflows instead of panicking/wrapping. Its own new test
+(round2_book_binding_atomic_ttl_and_overflow) failed on the pushed head:
+receipt seqs are per-run (governor seq starts at 1 in every run), so in
+the test's merged evidence source the fabricated lesson's cited seq 1
+matched the training run's disagreement receipt first and verification
+accepted a first-match binding. Repaired at the root in verify_lesson:
+a cited seq must bind for EVERY receipt carrying that seq in the source
+— an ambiguous seq fails closed; no assertion was changed and no check
+was weakened. Verification (Texas, this worktree, before push): cargo
+test — 122 lib + 3 bin passed, 0 failed; cargo clippy --all-targets
+-- -D warnings — clean; learning.rs rustfmt-clean. Note: an earlier
+verdict comment on this PR already reads Muse Code Review: 5/5
+(rounds: 1, 0 outstanding) against head 068ef3b8; the verdict for the
+current head is the one that counts and is awaited at the gate.

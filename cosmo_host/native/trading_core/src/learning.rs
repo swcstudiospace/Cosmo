@@ -437,9 +437,7 @@ impl LessonLedger {
     pub fn query(&self, instrument: &str, regime: Option<&str>, now_ts: i64) -> Vec<&Lesson> {
         self.lessons
             .iter()
-            .filter(|l| {
-                l.scope.instrument == instrument || l.scope.instrument == BOOK_INSTRUMENT
-            })
+            .filter(|l| l.scope.instrument == instrument || l.scope.instrument == BOOK_INSTRUMENT)
             .filter(|l| regime.is_none_or(|r| l.scope.regime == r))
             .filter(|l| matches!(l.expires_ts, Some(e) if now_ts < e))
             .collect()
@@ -487,47 +485,54 @@ pub fn verify_lesson(lesson: &Lesson, source: &EvidenceSource<'_>) -> Result<(),
             let seq: u64 = seq
                 .parse()
                 .map_err(|_| format!("lesson {}: malformed receipt ref {r}", lesson.lesson_id))?;
-            let receipt = source
-                .receipts
-                .iter()
-                .find(|rc| rc.seq == seq)
-                .ok_or_else(|| {
-                    format!(
-                        "lesson {}: cited halt receipt seq {seq} is not in the evidence source",
-                        lesson.lesson_id
-                    )
-                })?;
-            if is_clearing_receipt(receipt.kind) {
+            // A seq identifies a receipt only within its own run.
+            // If the source carries the same seq more than once
+            // (receipts from two runs presented together), the ref
+            // is ambiguous: fail closed unless EVERY receipt with
+            // that seq binds to this lesson. Accepting the first
+            // match would let a fabricated lesson cite an unrelated
+            // run's receipt that happens to share the seq.
+            let matches: Vec<&HaltReceipt> =
+                source.receipts.iter().filter(|rc| rc.seq == seq).collect();
+            if matches.is_empty() {
                 return Err(format!(
-                    "lesson {}: cited halt receipt seq {seq} is a clearing receipt, not a halt",
+                    "lesson {}: cited halt receipt seq {seq} is not in the evidence source",
                     lesson.lesson_id
                 ));
             }
-            if regime_for(receipt.kind) != lesson.scope.regime {
-                return Err(format!(
-                    "lesson {}: cited halt receipt seq {seq} is regime {} but the lesson claims {}",
-                    lesson.lesson_id,
-                    regime_for(receipt.kind),
-                    lesson.scope.regime
-                ));
+            for receipt in matches {
+                if is_clearing_receipt(receipt.kind) {
+                    return Err(format!(
+                        "lesson {}: cited halt receipt seq {seq} is a clearing receipt, not a halt",
+                        lesson.lesson_id
+                    ));
+                }
+                if regime_for(receipt.kind) != lesson.scope.regime {
+                    return Err(format!(
+                        "lesson {}: cited halt receipt seq {seq} is regime {} but the lesson claims {}",
+                        lesson.lesson_id,
+                        regime_for(receipt.kind),
+                        lesson.scope.regime
+                    ));
+                }
+                let effective = receipt
+                    .instrument
+                    .clone()
+                    .or_else(|| {
+                        receipt
+                            .lesson_candidate
+                            .as_ref()
+                            .map(|c| c.instrument.clone())
+                    })
+                    .unwrap_or_else(|| BOOK_INSTRUMENT.to_string());
+                if effective != lesson.scope.instrument {
+                    return Err(format!(
+                        "lesson {}: cited halt receipt seq {seq} is for instrument {effective} but the lesson claims {}",
+                        lesson.lesson_id, lesson.scope.instrument
+                    ));
+                }
+                cited.push(receipt);
             }
-            let effective = receipt
-                .instrument
-                .clone()
-                .or_else(|| {
-                    receipt
-                        .lesson_candidate
-                        .as_ref()
-                        .map(|c| c.instrument.clone())
-                })
-                .unwrap_or_else(|| BOOK_INSTRUMENT.to_string());
-            if effective != lesson.scope.instrument {
-                return Err(format!(
-                    "lesson {}: cited halt receipt seq {seq} is for instrument {effective} but the lesson claims {}",
-                    lesson.lesson_id, lesson.scope.instrument
-                ));
-            }
-            cited.push(receipt);
         } else if !r.starts_with("event:") {
             return Err(format!(
                 "lesson {}: unrecognised evidence ref {r}",
