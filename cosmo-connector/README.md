@@ -35,7 +35,10 @@ gate question is unanswered; the host alone would allow hold then repropose.
 
 - Sign-in is OAuth 2.1 with PKCE. Approving needs the owner password **and** an
   authenticator code. Five wrong tries from one address lock that address out for
-  15 minutes. Each sign-in code gets one exchange attempt.
+  15 minutes; ten wrong authenticator codes after a right password pause all
+  sign-ins for an hour. Each sign-in code gets one exchange attempt.
+- Never approve a sign-in page you did not open yourself from Claude just now,
+  even if the address is right.
 - Codes are only sent to `https://claude.ai/api/mcp/auth_callback`.
 - Access tokens last an hour. Refresh tokens rotate; using one twice ends the
   session. Only hashes are stored. Changing the password ends every session.

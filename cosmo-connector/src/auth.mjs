@@ -50,6 +50,7 @@ export function createAuth(config, { now = Date.now, log = console.log } = {}) {
   const pending = new Map();
   const codes = new Map();
   const failures = [];
+  let codeFailures = []; // right password, wrong authenticator code
 
   function save() {
     for (const table of [state.access, state.refresh, state.used]) {
@@ -152,9 +153,12 @@ export function createAuth(config, { now = Date.now, log = console.log } = {}) {
     );
   }
 
-  // Per address only: a shared limit would let a stranger lock the owner out,
-  // and the password is too long to guess from many addresses.
+  // A shared limit on every failure would let a stranger lock the owner out, so
+  // the shared one counts only tries with the right password. That caps guessing
+  // the six-digit code from many addresses if the password ever leaks.
   function lockedOut(ip) {
+    codeFailures = codeFailures.filter((at) => at > now() - 60 * 60_000);
+    if (codeFailures.length >= 10) return true;
     while (failures.length && (failures[0].at < now() - 15 * 60_000 || failures.length > 1000)) failures.shift();
     return failures.filter((f) => f.ip === ip).length >= 5;
   }
@@ -185,6 +189,7 @@ export function createAuth(config, { now = Date.now, log = console.log } = {}) {
     const step = verifyTotp(config.totpSecret, String(body.totp ?? ''), state.lastTotpStep, now());
     if (!passwordOk || step === null) {
       failures.push({ ip: req.ip, at: now() });
+      if (passwordOk) codeFailures.push(now());
       audit('failed sign-in', req.ip);
       return showForm(res, id, request, 'That password or code was wrong.');
     }

@@ -191,3 +191,18 @@ test('flooding registration cannot sign the owner out, and a new password does',
   await assert.rejects(changed.provider.verifyAccessToken(tokens.access_token), /sign-in required/);
   await createAuth(c.config, { log: () => {} }).provider.verifyAccessToken(tokens.access_token);
 });
+
+test('guessing the authenticator code from many addresses is capped', async (t) => {
+  const c = await startConnector(t);
+  const client = await (await c.register()).json();
+  const { requestId } = await c.startSignIn(client.client_id);
+  const from = (ip, totp) =>
+    fetch(`${c.base}/consent`, {
+      method: 'POST',
+      redirect: 'manual',
+      headers: { 'content-type': 'application/x-www-form-urlencoded', 'x-forwarded-for': ip },
+      body: new URLSearchParams({ request_id: requestId, password: PASSWORD, totp, action: 'approve' }).toString(),
+    });
+  for (let i = 0; i < 10; i += 1) assert.equal((await from(`203.0.113.${i}`, 'nope')).status, 200);
+  assert.equal((await from('198.51.100.9', c.code())).status, 429);
+});
