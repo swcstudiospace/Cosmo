@@ -61,3 +61,18 @@ All in the Rust crate `cosmo_host/native/trading_core/`:
 - Stale/disagreement checks are explicit governor calls over an event set (`check_stale` / `check_disagreement`); the backtest engine's governed session applies the on-tick equity limits and the pre-trade gate per execution, and the sample/worked-example paths never trip them. A streaming session driver that feeds every tick through all three checks is the caller's composition — the checks, halts and receipts are all here and fault-proven.
 - The disagreement tolerance (500bps / 300s window) is the W1 quality gate's default: `risk_limits.json` fixes the disagreement *rule* and the lesson-candidate `on_halt`, but carries no numeric tolerance field, so the governor reuses the gate default rather than inventing a number. If a numeric tolerance should be config-owned, that is a one-field config amendment for the owner/coordinator to ratify.
 - The receipts log is in-crate and in-memory; Databend receipt persistence is W5's integration surface (same limit as W2's ledger).
+
+## Coordinator addendum — leverage pass (post-restoration, 2026-12-25)
+
+The executor's leverage attempt failed because the production Cosmo host was serving a
+Phoenix CompileError page: a merge had changed mix.lock under the running mix phx.server
+(started 11:11 UTC), and the code reloader refuses to compile until a restart. Root-caused
+by the coordinator: tree verified compiling (mix deps.get + mix compile clean), production
+restarted from the landed main tree (aaa31572), /health back to 200. The leverage pass was
+then re-run by the coordinator against the restored host:
+- qua_gates_run: mix_test exit 0 — 617 passed; cargo_test exit 0; cargo_test_trading exit 0.
+- qua_secret_scan: ok: true, zero findings.
+- qua_supply_chain_check: verdict ok, no unpinned dependencies.
+- lead_roster_status: supervised connections alive (core, ultrathink, substrate, swarm, realm).
+Coordinator's own verification of the branch: cargo test 89 lib + 3 bin all passing,
+cargo clippy --all-targets -D warnings clean.
