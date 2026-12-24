@@ -175,6 +175,9 @@ defmodule CosmoHost.Agent.Session do
       id: id,
       title: stored["title"] || opts[:title] || "session " <> id,
       owner: stored["owner"] || opts[:owner] || "operator",
+      kind: stored["kind_of"] || opts[:kind] || "primary",
+      depth: stored["depth"] || opts[:depth] || 0,
+      parent: stored["parent"] || opts[:parent],
       max_model_calls:
         stored["max_model_calls"] || opts[:max_model_calls] || @default_max_model_calls,
       provider: Keyword.fetch!(opts, :provider),
@@ -202,6 +205,9 @@ defmodule CosmoHost.Agent.Session do
       "kind" => "session",
       "title" => state.title,
       "owner" => state.owner,
+      "kind_of" => state.kind,
+      "depth" => state.depth,
+      "parent" => state.parent,
       "max_model_calls" => state.max_model_calls,
       "tools" => Enum.map(state.tools, & &1.name)
     }
@@ -417,6 +423,7 @@ defmodule CosmoHost.Agent.Session do
       on_node(state, :hold, [reason])
     end
 
+    announce(state, n, reason, completed)
     state = %{state | turn: nil, last_reason: reason, outcomes: %{}}
     if completed, do: push(state, :maybe_start), else: state
   end
@@ -690,7 +697,13 @@ defmodule CosmoHost.Agent.Session do
   # Tools
 
   defp launch(%{"id" => id, "name" => name, "args" => args}, state) do
-    context = %{session_id: state.id, turn: state.turn.n, principal: state.owner}
+    context = %{
+      session_id: state.id,
+      turn: state.turn.n,
+      principal: state.owner,
+      kind: state.kind,
+      depth: state.depth
+    }
 
     task =
       Task.Supervisor.async_nolink(CosmoHost.Agent.TaskSupervisor, Tools, :run, [
@@ -856,6 +869,9 @@ defmodule CosmoHost.Agent.Session do
       "id" => state.id,
       "title" => state.title,
       "owner" => state.owner,
+      "kind" => state.kind,
+      "depth" => state.depth,
+      "parent" => state.parent,
       "state" => name,
       "turn" => state.turn_no,
       "pending_approvals" =>
@@ -883,6 +899,20 @@ defmodule CosmoHost.Agent.Session do
       "agent:" <> state.id,
       {:agent_event, state.id, entry}
     )
+  end
+
+  # Every ended turn, for the processes that act between turns.
+  defp announce(state, turn, reason, completed) do
+    summary = %{
+      "turn" => turn,
+      "reason" => reason,
+      "completed" => completed,
+      "kind" => state.kind,
+      "depth" => state.depth,
+      "parent" => state.parent
+    }
+
+    Phoenix.PubSub.broadcast(CosmoHost.PubSub, "agent:turns", {:agent_turn, state.id, summary})
   end
 
   defp now, do: DateTime.to_iso8601(DateTime.utc_now())

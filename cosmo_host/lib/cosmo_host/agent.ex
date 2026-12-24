@@ -14,9 +14,11 @@ defmodule CosmoHost.Agent do
   @timeout 60_000
 
   @doc """
-  Open a session. Options: `:title`, `:owner` (default `"operator"`),
-  `:provider`, `:tools`, `:max_model_calls` (default 32), `:journal`, `:graph`,
-  `:backoff_ms` (`{first, longest}`).
+  Open a session. Options: `:title`, `:owner` (default `"operator"`), `:kind`
+  (`"primary"` by default; `"review"`, `"child"` and `"scheduled"` mark sessions
+  the engine opens itself), `:depth` and `:parent` for child sessions, `:tools`,
+  `:max_model_calls` (default 32), the `:provider`, `:journal` and `:graph`
+  modules, and `:backoff_ms` (`{first, longest}`).
   """
   @spec open_session(keyword()) :: {:ok, String.t()} | {:error, term()}
   def open_session(opts \\ []) do
@@ -92,6 +94,10 @@ defmodule CosmoHost.Agent do
 
   @spec transcript(String.t()) :: {:ok, [map()]} | {:error, term()}
   def transcript(session_id), do: call(session_id, :transcript)
+
+  @doc "Receive `{:agent_turn, session_id, summary}` whenever any session's turn ends."
+  @spec subscribe_turns() :: :ok
+  def subscribe_turns, do: :ok = Phoenix.PubSub.subscribe(CosmoHost.PubSub, "agent:turns")
 
   @doc """
   Receive `{:agent_event, session_id, entry}` for each new transcript entry and
