@@ -130,7 +130,7 @@ defmodule CosmoHost.DispatchTest do
 
     declared = ~s(<?xml version="1.0" encoding="UTF-16"?><prompt/>)
     assert {:error, why2} = Dispatch.canonicalize_result(declared)
-    assert why2 =~ "UTF-16"
+    assert why2 =~ "utf-16"
   end
 
   test "canonicalize uses the local component of {uri, local} names even for a short URI" do
