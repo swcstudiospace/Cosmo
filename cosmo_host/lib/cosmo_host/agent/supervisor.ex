@@ -37,7 +37,8 @@ defmodule CosmoHost.Agent.Supervisor do
     between_turns = [
       CosmoHost.Agent.Goals,
       CosmoHost.Agent.Reviver,
-      CosmoHost.Agent.Scheduler
+      CosmoHost.Agent.Scheduler,
+      CosmoHost.Agent.Curator
     ]
 
     Supervisor.init(children ++ learning ++ between_turns, strategy: :rest_for_one)

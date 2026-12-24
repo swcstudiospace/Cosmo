@@ -46,6 +46,8 @@ refused.
   each instant firing at most once.
 - Goals: after each completed turn the model judges the goal and continues,
   waits or stops, within a turn budget.
+- Curator: weekly, opens the forge's retire gate for artefacts that measure
+  badly or have gone unused for 90 days; only the operator retires.
 - Compaction: past 40,000 bytes the older transcript is summarised; the latest
   input is never dropped.
 
