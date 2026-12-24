@@ -66,7 +66,10 @@ test('settings refuse a remote host, plain http and unknown access', () => {
     PUBLIC_URL: 'https://cosmo.example.com',
     OWNER_PASSWORD_HASH: hashPassword('pw'),
     TOTP_SECRET: base32Encode(Buffer.alloc(20, 1)),
+    OAUTH_CLIENT_ID: 'cosmo-test',
+    OAUTH_CLIENT_SECRET: 's'.repeat(40),
   };
+  assert.throws(() => loadConfig({ ...base, OAUTH_CLIENT_SECRET: 'short' }), /32 characters/);
   assert.throws(() => loadConfig({ ...base, TOTP_SECRET: 'not base32!' }), /base32/);
   assert.throws(() => loadConfig({ ...base, OWNER_PASSWORD_HASH: 'plaintext' }), /setup/);
   assert.equal(loadConfig(base).access, 'read');

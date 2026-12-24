@@ -8,6 +8,8 @@ import { CLAUDE_CALLBACK, loadConfig } from '../src/config.mjs';
 import { base32Encode, hashPassword, totpAt } from '../src/secrets.mjs';
 
 export const PASSWORD = 'correct horse battery staple';
+export const CLIENT_ID = 'cosmo-test-client';
+export const CLIENT_SECRET = 'test-client-secret-0123456789-abcdefgh';
 export const TOTP_SECRET = base32Encode(Buffer.from('12345678901234567890'));
 const PASSWORD_HASH = hashPassword(PASSWORD);
 
@@ -25,6 +27,8 @@ export function testConfig(env = {}) {
     STATE_DIR: path.join(dir, 'state'),
     OWNER_PASSWORD_HASH: PASSWORD_HASH,
     TOTP_SECRET,
+    OAUTH_CLIENT_ID: CLIENT_ID,
+    OAUTH_CLIENT_SECRET: CLIENT_SECRET,
     COSMO_SOUL_PATH: soul,
     ...env,
   });
@@ -64,13 +68,6 @@ export async function startConnector(t, { env, host = fakeHost(), clock } = {}) 
     body: new URLSearchParams(fields).toString(),
   });
 
-  const register = (redirectUris = [CLAUDE_CALLBACK]) =>
-    fetch(`${base}/register`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ redirect_uris: redirectUris, token_endpoint_auth_method: 'none', client_name: 'test' }),
-    });
-
   async function startSignIn(clientId) {
     const verifier = crypto.randomBytes(32).toString('base64url');
     const challenge = crypto.createHash('sha256').update(verifier).digest('base64url');
@@ -94,10 +91,10 @@ export async function startConnector(t, { env, host = fakeHost(), clock } = {}) 
   const consent = (requestId, { password = PASSWORD, totp = code(), action = 'approve' } = {}) =>
     fetch(`${base}/consent`, form({ request_id: requestId, password, totp, action }));
 
-  const token = (fields) => fetch(`${base}/token`, form(fields));
+  const client = { client_id: CLIENT_ID, client_secret: CLIENT_SECRET };
+  const token = (fields) => fetch(`${base}/token`, form({ client_secret: CLIENT_SECRET, ...fields }));
 
   async function signIn(offset = 0) {
-    const client = await (await register()).json();
     const { requestId, verifier } = await startSignIn(client.client_id);
     const approved = await consent(requestId, { totp: code(offset) });
     const authCode = new URL(approved.headers.get('location')).searchParams.get('code');
@@ -126,5 +123,5 @@ export async function startConnector(t, { env, host = fakeHost(), clock } = {}) 
     return { status: response.status, headers: response.headers, body: await response.json() };
   }
 
-  return { config, host, logs, base, register, startSignIn, consent, token, signIn, rpc, code };
+  return { config, host, logs, base, client, startSignIn, consent, token, signIn, rpc, code };
 }

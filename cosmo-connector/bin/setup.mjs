@@ -22,10 +22,14 @@ if (!url || url.protocol !== 'https:' || url.pathname !== '/') {
 
 const password = randomToken(24);
 const totpSecret = base32Encode(crypto.randomBytes(20));
+const clientId = `cosmo-${randomToken(12)}`;
+const clientSecret = randomToken(32);
 const lines = [
   `PUBLIC_URL=${url.origin}`,
   `OWNER_PASSWORD_HASH=${hashPassword(password)}`,
   `TOTP_SECRET=${totpSecret}`,
+  `OAUTH_CLIENT_ID=${clientId}`,
+  `OAUTH_CLIENT_SECRET=${clientSecret}`,
   '# read (default) or work (also move continuum nodes and run the test gate)',
   'COSMO_CONNECTOR_ACCESS=read',
   '',
@@ -43,8 +47,10 @@ try {
 const label = encodeURIComponent(`Cosmo connector:${url.host}`);
 console.log(`Wrote ${target}
 
-Save these now. They are not stored in readable form and are not shown again.
+Save these now. They are not shown again.
 
+  OAuth client ID:       ${clientId}
+  OAuth client secret:   ${clientSecret}
   Owner password:        ${password}
   Authenticator secret:  ${totpSecret}
   Authenticator link:    otpauth://totp/${label}?secret=${totpSecret}&issuer=Cosmo

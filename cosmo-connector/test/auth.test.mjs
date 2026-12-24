@@ -19,12 +19,19 @@ test('an unsigned call is refused and points at the sign-in metadata', async (t)
   assert.deepEqual(server.code_challenge_methods_supported, ['S256']);
 });
 
-test('only the allowed redirect address can register', async (t) => {
+test('nothing can register itself, and another client id gets no sign-in page', async (t) => {
   const c = await startConnector(t);
-  const bad = await c.register(['https://evil.example.com/callback']);
-  assert.equal(bad.status, 400);
-  assert.equal((await bad.json()).error, 'invalid_client_metadata');
-  assert.equal((await c.register()).status, 201);
+  const registered = await fetch(`${c.base}/register`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ redirect_uris: [CLAUDE_CALLBACK] }),
+  });
+  assert.equal(registered.status, 404);
+  const metadata = await (await fetch(`${c.base}/.well-known/oauth-authorization-server`)).json();
+  assert.equal(metadata.registration_endpoint, undefined);
+  const { response, requestId } = await c.startSignIn('someone-else');
+  assert.equal(response.status, 400);
+  assert.equal(requestId, undefined);
 });
 
 test('password plus authenticator code signs in, and the token reaches the tools', async (t) => {
@@ -38,7 +45,7 @@ test('password plus authenticator code signs in, and the token reaches the tools
 
 test('a wrong password, a reused code and a wrong verifier are all refused', async (t) => {
   const c = await startConnector(t);
-  const client = await (await c.register()).json();
+  const { client } = c;
 
   const first = await c.startSignIn(client.client_id);
   const wrong = await c.consent(first.requestId, { password: 'guess' });
@@ -67,7 +74,7 @@ test('a wrong password, a reused code and a wrong verifier are all refused', asy
 
 test('a code exchanges once', async (t) => {
   const c = await startConnector(t);
-  const client = await (await c.register()).json();
+  const { client } = c;
   const { requestId, verifier } = await c.startSignIn(client.client_id);
   const approved = await c.consent(requestId);
   const exchange = {
@@ -81,20 +88,9 @@ test('a code exchanges once', async (t) => {
   assert.equal((await c.token(exchange)).status, 400);
 });
 
-test('a client cannot choose its own id', async (t) => {
-  const c = await startConnector(t);
-  const response = await fetch(`${c.base}/register`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: '{"redirect_uris":["' + CLAUDE_CALLBACK + '"],"client_id":"__proto__","token_endpoint_auth_method":"none"}',
-  });
-  assert.equal(response.status, 201);
-  assert.match((await response.json()).client_id, /^[0-9a-f-]{36}$/);
-});
-
 test('one address being locked out does not lock out another', async (t) => {
   const c = await startConnector(t);
-  const client = await (await c.register()).json();
+  const { client } = c;
   const { requestId } = await c.startSignIn(client.client_id);
   const from = (ip, password) =>
     fetch(`${c.base}/consent`, {
@@ -112,7 +108,7 @@ test('tokens are only issued for the MCP address, and only to Claude', async () 
   const config = testConfig();
   const { provider } = createAuth(config, { log: () => {} });
   const res = { status: () => res, set: () => res, send: () => res };
-  const who = client('owner', 1);
+  const who = provider.clientsStore.getClient(config.clientId);
   await assert.rejects(
     provider.authorize(who, { redirectUri: 'https://evil.example.com/cb', codeChallenge: 'c' }, res),
     /redirect_uri not allowed/,
@@ -123,10 +119,18 @@ test('tokens are only issued for the MCP address, and only to Claude', async () 
   );
 });
 
+test('a new password ends sessions, and sessions survive a restart', async (t) => {
+  const c = await startConnector(t);
+  const { tokens } = await c.signIn();
+  await createAuth(c.config, { log: () => {} }).provider.verifyAccessToken(tokens.access_token);
+  const changed = createAuth({ ...c.config, passwordHash: hashPassword('a different password') }, { log: () => {} });
+  await assert.rejects(changed.provider.verifyAccessToken(tokens.access_token), /sign-in required/);
+});
+
 test('a damaged state file stops the start', () => {
   const config = testConfig();
   fs.mkdirSync(config.stateDir, { recursive: true });
-  for (const bad of ['null', '[]', '{"clients": 3}', '{']) {
+  for (const bad of ['null', '[]', '{"access": 3}', '{']) {
     fs.writeFileSync(path.join(config.stateDir, 'oauth-state.json'), bad);
     assert.throws(() => createAuth(config), /state file|cannot read/, bad);
   }
@@ -134,7 +138,7 @@ test('a damaged state file stops the start', () => {
 
 test('five wrong tries lock the address out, even with the right password', async (t) => {
   const c = await startConnector(t);
-  const client = await (await c.register()).json();
+  const { client } = c;
   const { requestId } = await c.startSignIn(client.client_id);
   for (let i = 0; i < 5; i += 1) await c.consent(requestId, { password: 'guess' });
   assert.equal((await c.consent(requestId)).status, 429);
@@ -142,7 +146,7 @@ test('five wrong tries lock the address out, even with the right password', asyn
 
 test('deny sends Claude an access_denied error', async (t) => {
   const c = await startConnector(t);
-  const client = await (await c.register()).json();
+  const { client } = c;
   const { requestId } = await c.startSignIn(client.client_id);
   const denied = await c.consent(requestId, { action: 'deny' });
   assert.equal(new URL(denied.headers.get('location')).searchParams.get('error'), 'access_denied');
@@ -170,32 +174,9 @@ test('access tokens expire', async (t) => {
   assert.equal((await c.rpc(tokens.access_token, 'tools/list')).status, 401);
 });
 
-const client = (id, issued) => ({ client_id: id, client_id_issued_at: issued, redirect_uris: [CLAUDE_CALLBACK] });
-
-test('registrations survive a restart and odd ids match nothing', () => {
-  const config = testConfig();
-  createAuth(config, { log: () => {} }).provider.clientsStore.registerClient(client('owner', 1));
-  const { provider } = createAuth(config, { log: () => {} });
-  assert.ok(provider.clientsStore.getClient('owner'));
-  assert.equal(provider.clientsStore.getClient('__proto__'), undefined);
-});
-
-test('flooding registration cannot sign the owner out, and a new password does', async (t) => {
-  const c = await startConnector(t);
-  const { client: owner, tokens } = await c.signIn();
-  const auth = createAuth(c.config, { log: () => {} });
-  for (let i = 0; i < 40; i += 1) auth.provider.clientsStore.registerClient(client(`flood-${i}`, 9_999_999_999 + i));
-  assert.ok(auth.provider.clientsStore.getClient(owner.client_id), 'the signed-in client stays');
-  assert.equal(auth.provider.clientsStore.getClient('flood-0'), undefined, 'idle clients are dropped');
-
-  const changed = createAuth({ ...c.config, passwordHash: hashPassword('a different password') }, { log: () => {} });
-  await assert.rejects(changed.provider.verifyAccessToken(tokens.access_token), /sign-in required/);
-  await createAuth(c.config, { log: () => {} }).provider.verifyAccessToken(tokens.access_token);
-});
-
 test('guessing the authenticator code from many addresses is capped', async (t) => {
   const c = await startConnector(t);
-  const client = await (await c.register()).json();
+  const { client } = c;
   const { requestId } = await c.startSignIn(client.client_id);
   const from = (ip, totp) =>
     fetch(`${c.base}/consent`, {
@@ -225,4 +206,43 @@ test('a runaway caller is slowed down', async (t) => {
   const { tokens } = await c.signIn();
   for (let i = 0; i < 120; i += 1) assert.equal((await c.rpc(tokens.access_token, 'tools/list')).status, 200);
   assert.equal((await c.rpc(tokens.access_token, 'tools/list')).status, 429);
+});
+
+test('the token endpoint needs the client secret', async (t) => {
+  const c = await startConnector(t);
+  const { requestId, verifier } = await c.startSignIn(c.client.client_id);
+  const approved = await c.consent(requestId);
+  const exchange = {
+    grant_type: 'authorization_code',
+    client_id: c.client.client_id,
+    code: new URL(approved.headers.get('location')).searchParams.get('code'),
+    code_verifier: verifier,
+    redirect_uri: CLAUDE_CALLBACK,
+  };
+  assert.equal((await c.token({ ...exchange, client_secret: 'wrong' })).status, 400);
+  assert.equal((await c.token(exchange)).status, 200);
+});
+
+test('a flood of sign-in pages cannot push the owner out, and a forged form is refused', async (t) => {
+  const c = await startConnector(t);
+  const mine = await c.startSignIn(c.client.client_id);
+  for (let i = 0; i < 30; i += 1) await c.startSignIn(c.client.client_id);
+  const [body] = mine.requestId.split('.');
+  assert.equal((await c.consent(`${body}.forged`)).status, 400);
+  assert.equal((await c.consent(mine.requestId)).status, 302);
+});
+
+test('many wrong addresses do not free a locked one', async (t) => {
+  const c = await startConnector(t);
+  const { requestId } = await c.startSignIn(c.client.client_id);
+  const from = (ip, password) =>
+    fetch(`${c.base}/consent`, {
+      method: 'POST',
+      redirect: 'manual',
+      headers: { 'content-type': 'application/x-www-form-urlencoded', 'x-forwarded-for': ip },
+      body: new URLSearchParams({ request_id: requestId, password, totp: 'nope', action: 'approve' }).toString(),
+    });
+  for (let i = 0; i < 5; i += 1) await from('203.0.113.7', 'guess');
+  for (let i = 0; i < 1005; i += 1) await from(`10.${i >> 8}.${i & 255}.1`, 'guess');
+  assert.equal((await from('203.0.113.7', PASSWORD)).status, 429);
 });

@@ -59,7 +59,13 @@ export function loadConfig(env = process.env) {
     throw new Error('TOTP_SECRET must be a base32 secret of at least 16 characters');
   }
 
+  const clientId = required(env, 'OAUTH_CLIENT_ID');
+  const clientSecret = required(env, 'OAUTH_CLIENT_SECRET');
+  if (clientSecret.length < 32) throw new Error('OAUTH_CLIENT_SECRET must be at least 32 characters');
+
   return Object.freeze({
+    clientId,
+    clientSecret,
     origin: publicUrl.origin,
     mcpUrl: `${publicUrl.origin}/mcp`,
     port: whole(env, 'PORT', 8790, 1, 65535),

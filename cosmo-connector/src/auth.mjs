@@ -1,22 +1,24 @@
-// A single-owner OAuth 2.1 authorization server. The protocol work (registration,
-// PKCE, token and revocation endpoints, rate limits) is the MCP SDK's; this file
-// supplies storage and the owner's sign-in page (password plus authenticator code).
+// A single-owner OAuth 2.1 authorization server. The protocol work (PKCE, token
+// and revocation endpoints, rate limits) is the MCP SDK's; this file supplies
+// storage and the owner's sign-in page (password plus authenticator code).
+//
+// There is one client, made by bin/setup.mjs and typed into Claude by the owner.
+// Nothing can register itself, so a sign-in someone else starts cannot be
+// finished without the client secret.
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import express from 'express';
 import {
-  InvalidClientMetadataError,
   InvalidGrantError,
   InvalidRequestError,
   InvalidTargetError,
   InvalidTokenError,
-  TooManyRequestsError,
 } from '@modelcontextprotocol/sdk/server/auth/errors.js';
 import { randomToken, sha256, verifyPassword, verifyTotp } from './secrets.mjs';
 
 export const SCOPE = 'cosmo';
-const MAX_CLIENTS = 20;
-const MAX_PENDING = 100;
+const MAX_TRACKED_ADDRESSES = 1000;
 const PENDING_TTL = 10 * 60_000;
 const CODE_TTL = 5 * 60_000;
 
@@ -24,7 +26,7 @@ const escapeHtml = (s) =>
   String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
 function loadState(file, passwordHash) {
-  const empty = { owner: sha256(passwordHash), lastTotpStep: 0, clients: {}, access: {}, refresh: {}, used: {} };
+  const empty = { owner: sha256(passwordHash), lastTotpStep: 0, access: {}, refresh: {}, used: {} };
   let saved;
   try {
     saved = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -34,12 +36,12 @@ function loadState(file, passwordHash) {
   }
   const isTable = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
   const state = isTable(saved) ? { ...empty, ...saved } : null;
-  if (!state || !['clients', 'access', 'refresh', 'used'].every((key) => isTable(state[key]))) {
+  if (!state || !['access', 'refresh', 'used'].every((key) => isTable(state[key]))) {
     throw new Error(`${file} is not a sign-in state file; move it away to start clean`);
   }
   // A new password ends every session signed in under the old one. Used
   // authenticator codes stay used.
-  if (saved.owner !== empty.owner) return { ...empty, clients: state.clients, lastTotpStep: state.lastTotpStep };
+  if (saved.owner !== empty.owner) return { ...empty, lastTotpStep: state.lastTotpStep };
   return state;
 }
 
@@ -47,9 +49,17 @@ export function createAuth(config, { now = Date.now, log = console.log } = {}) {
   fs.mkdirSync(config.stateDir, { recursive: true, mode: 0o700 });
   const file = path.join(config.stateDir, 'oauth-state.json');
   const state = loadState(file, config.passwordHash);
-  const pending = new Map();
   const codes = new Map();
-  const failures = [];
+  const failures = new Map(); // address -> times of wrong tries
+  // Signs the sign-in form, so the server keeps nothing until the owner approves
+  // and a flood of /authorize calls cannot push the owner's own request out.
+  const formKey = crypto.randomBytes(32);
+  const client = Object.freeze({
+    client_id: config.clientId,
+    client_secret: config.clientSecret,
+    redirect_uris: [...config.redirectUris],
+    token_endpoint_auth_method: 'client_secret_post',
+  });
   let codeFailures = []; // right password, wrong authenticator code
 
   function save() {
@@ -65,6 +75,12 @@ export function createAuth(config, { now = Date.now, log = console.log } = {}) {
       fs.closeSync(handle);
     }
     fs.renameSync(`${file}.tmp`, file);
+    const directory = fs.openSync(config.stateDir, 'r');
+    try {
+      fs.fsyncSync(directory);
+    } finally {
+      fs.closeSync(directory);
+    }
   }
 
   const audit = (event, detail = '') => log(`[auth] ${new Date(now()).toISOString()} ${event} ${detail}`.trim());
@@ -89,30 +105,22 @@ export function createAuth(config, { now = Date.now, log = console.log } = {}) {
     return { access_token: access, token_type: 'Bearer', expires_in: config.accessTokenTtl, refresh_token: refresh, scope: SCOPE };
   }
 
-  // ---------- registration ----------
-  const clientsStore = {
-    getClient: (id) => (Object.hasOwn(state.clients, id) ? state.clients[id] : undefined),
-    registerClient(client) {
-      if (!client.redirect_uris.every((uri) => config.redirectUris.includes(uri))) {
-        throw new InvalidClientMetadataError("redirect_uris must be on this server's allow list");
-      }
-      // Make room by dropping the oldest registration that holds no session, so
-      // a stranger registering in a loop cannot sign the owner out.
-      const ids = Object.keys(state.clients);
-      if (ids.length >= MAX_CLIENTS) {
-        const live = new Set(Object.values(state.refresh).map((r) => r.clientId));
-        const idle = ids
-          .filter((id) => !live.has(id))
-          .sort((a, b) => state.clients[a].client_id_issued_at - state.clients[b].client_id_issued_at);
-        if (!idle.length) throw new TooManyRequestsError('too many registered clients');
-        delete state.clients[idle[0]];
-      }
-      state.clients[client.client_id] = client;
-      save();
-      audit('registered client', client.client_id);
-      return client;
-    },
-  };
+  const clientsStore = { getClient: (id) => (id === client.client_id ? client : undefined) };
+
+  const mac = (body) => crypto.createHmac('sha256', formKey).update(body).digest('base64url');
+
+  function seal(request) {
+    const body = Buffer.from(JSON.stringify(request)).toString('base64url');
+    return `${body}.${mac(body)}`;
+  }
+
+  function unseal(value) {
+    const [body = '', tag = ''] = value.split('.');
+    const expected = Buffer.from(mac(body));
+    if (expected.length !== Buffer.byteLength(tag) || !crypto.timingSafeEqual(expected, Buffer.from(tag))) return null;
+    const request = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'));
+    return request.expiresAt > now() ? request : null;
+  }
 
   // ---------- sign-in page ----------
   function page(res, status, body, formAction = "'self'") {
@@ -156,11 +164,20 @@ export function createAuth(config, { now = Date.now, log = console.log } = {}) {
   // A shared limit on every failure would let a stranger lock the owner out, so
   // the shared one counts only tries with the right password. That caps guessing
   // the six-digit code from many addresses if the password ever leaks.
+  const recent = (times = []) => times.filter((at) => at > now() - 15 * 60_000);
+
   function lockedOut(ip) {
     codeFailures = codeFailures.filter((at) => at > now() - 60 * 60_000);
-    if (codeFailures.length >= 10) return true;
-    while (failures.length && (failures[0].at < now() - 15 * 60_000 || failures.length > 1000)) failures.shift();
-    return failures.filter((f) => f.ip === ip).length >= 5;
+    return codeFailures.length >= 10 || recent(failures.get(ip)).length >= 5;
+  }
+
+  function recordFailure(ip) {
+    failures.set(ip, [...recent(failures.get(ip)), now()]);
+    if (failures.size <= MAX_TRACKED_ADDRESSES) return;
+    // Make room without ever forgetting an address that is locked out.
+    for (const [address, times] of failures) {
+      if (recent(times).length < 5 && address !== ip) failures.delete(address);
+    }
   }
 
   function redirectBack(res, redirectUri, params) {
@@ -173,12 +190,11 @@ export function createAuth(config, { now = Date.now, log = console.log } = {}) {
   consentRouter.post('/consent', express.urlencoded({ extended: false, limit: '16kb' }), (req, res) => {
     const body = req.body ?? {};
     const id = String(body.request_id ?? '');
-    const request = pending.get(id);
-    if (!request || request.expiresAt <= now()) {
+    const request = unseal(id);
+    if (!request) {
       return page(res, 400, '<h1>This sign-in expired</h1><p>Start again from Claude.</p>');
     }
     if (body.action === 'deny') {
-      pending.delete(id);
       return redirectBack(res, request.redirectUri, { error: 'access_denied', state: request.state });
     }
     if (lockedOut(req.ip)) {
@@ -188,14 +204,13 @@ export function createAuth(config, { now = Date.now, log = console.log } = {}) {
     const passwordOk = verifyPassword(String(body.password ?? ''), config.passwordHash);
     const step = verifyTotp(config.totpSecret, String(body.totp ?? ''), state.lastTotpStep, now());
     if (!passwordOk || step === null) {
-      failures.push({ ip: req.ip, at: now() });
+      recordFailure(req.ip);
       if (passwordOk) codeFailures.push(now());
       audit('failed sign-in', req.ip);
       return showForm(res, id, request, 'That password or code was wrong.');
     }
     state.lastTotpStep = step;
     save();
-    pending.delete(id);
     const code = randomToken();
     codes.set(code, { ...request, expiresAt: now() + CODE_TTL });
     audit('approved sign-in', request.clientId);
@@ -218,9 +233,6 @@ export function createAuth(config, { now = Date.now, log = console.log } = {}) {
       // code can only ever go to Claude, whatever the state file says.
       if (!config.redirectUris.includes(params.redirectUri)) throw new InvalidRequestError('redirect_uri not allowed');
       if (!sameResource(params.resource)) throw new InvalidTargetError('wrong resource');
-      for (const [key, value] of pending) if (value.expiresAt <= now()) pending.delete(key);
-      if (pending.size >= MAX_PENDING) pending.delete(pending.keys().next().value);
-      const id = randomToken();
       const request = {
         clientId: client.client_id,
         redirectUri: params.redirectUri,
@@ -228,8 +240,7 @@ export function createAuth(config, { now = Date.now, log = console.log } = {}) {
         codeChallenge: params.codeChallenge,
         expiresAt: now() + PENDING_TTL,
       };
-      pending.set(id, request);
-      showForm(res, id, request);
+      showForm(res, seal(request), request);
     },
     // The SDK asks for the challenge once per exchange attempt, so a code gets
     // one try: a wrong verifier spends it.

@@ -33,6 +33,8 @@ gate question is unanswered; the host alone would allow hold then repropose.
 
 ## Security
 
+- There is one OAuth client, made by the setup script; nothing can register
+  itself. Without its secret, a sign-in someone else starts goes nowhere.
 - Sign-in is OAuth 2.1 with PKCE. Approving needs the owner password **and** an
   authenticator code. Five wrong tries from one address lock that address out for
   15 minutes; ten wrong authenticator codes after a right password pause all
@@ -73,8 +75,9 @@ commands from a checkout of this repository.
    cd /opt/cosmo-connector && sudo npm ci --omit=dev
    ```
 
-2. As the service user (not root), make your sign-in secrets. Save the password
-   and add the authenticator secret to your authenticator app.
+2. As the service user (not root), make your sign-in secrets. Save the client ID,
+   client secret and password, and add the authenticator secret to your
+   authenticator app.
 
    ```bash
    node /opt/cosmo-connector/bin/setup.mjs https://cosmo.example.com
@@ -101,7 +104,8 @@ commands from a checkout of this repository.
    ```
 
 5. In Claude: **Settings > Connectors > Add custom connector**, with the URL
-   `https://cosmo.example.com/mcp`. Sign in on the page that opens.
+   `https://cosmo.example.com/mcp`. Under **Advanced settings** enter the OAuth
+   client ID and secret, then sign in on the page that opens.
 
 To allow changes, set `COSMO_CONNECTOR_ACCESS=work` in
 `~/.omega-host/claude-connector.env`, then
