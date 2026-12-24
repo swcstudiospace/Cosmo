@@ -136,6 +136,16 @@ fn capture(mut pipe: impl Read + Send + 'static, buf: Arc<Mutex<Vec<u8>>>, max: 
     });
 }
 
+/// Whether child `pid` has exited, leaving it unreaped so that its pid (and process group id) stays taken.
+fn exited_unreaped(pid: u32) -> std::io::Result<bool> {
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    if unsafe { libc::waitid(libc::P_PID, pid, &mut info, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // With WNOHANG a child that is still running leaves the zeroed struct untouched.
+    Ok(unsafe { info.si_pid() } != 0)
+}
+
 /// Spawn + capture with the TS caps: stdout keeps the last 2M bytes once past 4M, stderr the last 500k past 1M.
 /// The command leads its own process group, which is killed once it exits or times out, so nothing it left
 /// behind outlives the call; `timeout_ms` therefore bounds the wall time.
@@ -179,37 +189,28 @@ pub fn exec_capture(cmd: &str, args: &[String], mut opts: ExecOpts) -> ExecResul
     // overflow (run_check input is authenticated-caller-controlled). An unrepresentable
     // deadline is treated as no deadline rather than crashing the core process.
     let deadline = opts.timeout_ms.filter(|t| *t > 0).and_then(|t| Instant::now().checked_add(Duration::from_millis(t)));
-    let code;
     // Appended after the drain so it follows the command's own last words.
     let mut note = String::new();
     loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                code = status.code();
-                break;
-            }
-            Ok(None) => {
-                if let Some(d) = deadline {
-                    if Instant::now() >= d {
-                        note = format!("\n[omp-sandbox] timeout after {}ms", opts.timeout_ms.unwrap_or(0));
-                        kill_tree(pid, libc::SIGKILL);
-                        code = child.wait().ok().and_then(|s| s.code());
-                        break;
-                    }
+        match exited_unreaped(pid) {
+            Ok(true) => break,
+            Ok(false) => {
+                if deadline.is_some_and(|d| Instant::now() >= d) {
+                    note = format!("\n[omp-sandbox] timeout after {}ms", opts.timeout_ms.unwrap_or(0));
+                    break;
                 }
                 std::thread::sleep(Duration::from_millis(5));
             }
             Err(e) => {
                 note = format!("{e}");
-                code = None;
                 break;
             }
         }
     }
-    // Whatever is left of the group would hold the pipes open. No fallback to the bare pid: it is reaped.
-    unsafe {
-        libc::kill(-(pid as i32), libc::SIGKILL);
-    }
+    // Whatever is left of the group would hold the pipes open. The leader is reaped only afterwards, so its
+    // number cannot have been given to an unrelated group yet.
+    kill_tree(pid, libc::SIGKILL);
+    let code = child.wait().ok().and_then(|s| s.code());
     // Bounded: a descendant that moved to another session can still hold a pipe.
     let until = Instant::now() + DRAIN_GRACE;
     for _ in 0..readers {

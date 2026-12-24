@@ -97,7 +97,7 @@ Env:
 
 There are no session time caps: omp runs without `--max-time`, prompt waits have no timeout, and OpenShell exec uses `--timeout 0`. GSD-Core runs can last hours. A `run_check` is bounded at 1 hour (`timeout_ms` of 0 or above that means 1 hour).
 
-Requests are served concurrently, so `answer_question`, `sandbox_status`, `abort` and `down` work during a long `up`, `run_check` or `export_commits`. The sandbox workdir has one writer at a time: `run_check` and `export_commits` are refused while a stage is running, and a stage is refused while either of them is. `down` ends the server process. A `confirm` question needs an explicit `yes` or `no`.
+Requests are served concurrently, so `answer_question`, `sandbox_status`, `abort` and `down` work during a long `up`, `run_check` or `export_commits`. The core runs one workdir operation at a time: a stage, a `run_check` or an `export_commits` is refused while another of them is in progress. This does not cover a process that sandboxed code deliberately detaches: bubblewrap's pid namespace ends it with the command, the other tiers may not. `down` ends the server process. A `confirm` question needs an explicit `yes` or `no`.
 
 Known limit: `sandbox-agent` (0.4.2) takes its bearer token only as a command-line argument, so other local users can read it from the process list unless `/proc` is mounted with `hidepid`.
 

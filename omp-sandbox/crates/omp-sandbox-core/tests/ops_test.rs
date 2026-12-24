@@ -22,7 +22,7 @@ use omp_sandbox_core::core::{Core, UpOpts};
 use omp_sandbox_core::omp_rpc::AnswerInput;
 use omp_sandbox_core::paths::PathRefused;
 use omp_sandbox_core::providers::types::{ExecOptsTier, SandboxTier, SpawnOptsTier, TierErr};
-use omp_sandbox_core::repo::{seed_ref, CHECK_TIMEOUT_MS};
+use omp_sandbox_core::repo::{seed_ref, CHECK_TIMEOUT_MS, REPO_SEED_SCRIPT};
 use omp_sandbox_core::util::{exec_capture, ExecOpts, ExecResult, SpawnCfg, StdioProc};
 use serde_json::{json, Value};
 
@@ -72,6 +72,8 @@ struct MappedTier {
     root: String,
     host_root: PathBuf,
     spawn_env: HashMap<String, String>,
+    /// The seed checkout script "succeeds" without printing anything.
+    silent_seed: bool,
 }
 
 impl MappedTier {
@@ -115,6 +117,9 @@ impl SandboxTier for MappedTier {
         StdioProc::spawn(&node_bin(), &[fake.to_string()], SpawnCfg { cwd: opts.cwd.as_ref().map(|c| self.map(c)), env: Some(env), env_full: true, ..Default::default() })
     }
     fn exec(&self, argv: &[String], opts: &ExecOptsTier) -> Result<ExecResult, TierErr> {
+        if self.silent_seed && argv.get(2).is_some_and(|s| s == REPO_SEED_SCRIPT) {
+            return Ok(ExecResult { code: Some(0), stdout: String::new(), stderr: String::new() });
+        }
         let mapped: Vec<String> = argv.iter().map(|a| self.map(a)).collect();
         let cwd = self.map(opts.cwd.as_deref().unwrap_or(&format!("{}/work", self.root)));
         let mut env: Vec<(String, String)> = opts.env.clone();
@@ -144,7 +149,7 @@ impl SandboxTier for MappedTier {
 fn mapped_tier(spawn_env: HashMap<String, String>, root: &str) -> MappedTier {
     let host_root = tmpdir("ops-sbx");
     let n = SEQ.fetch_add(1, Ordering::SeqCst);
-    let t = MappedTier { id: format!("ops-{n}"), root: root.to_string(), host_root, spawn_env };
+    let t = MappedTier { id: format!("ops-{n}"), root: root.to_string(), host_root, spawn_env, silent_seed: false };
     fs::create_dir_all(t.host_home()).unwrap();
     fs::create_dir_all(t.host_work()).unwrap();
     t
@@ -192,14 +197,22 @@ fn wait_status(core: &Arc<Mutex<Core>>, stage_id: &str, want: &str) -> Value {
 }
 
 fn answer_and_finish(core: &Arc<Mutex<Core>>, stage_id: &str) {
-    wait_status(core, stage_id, "waiting");
-    core.lock().unwrap().answer(stage_id, "q1", &AnswerInput { selected: Some(vec!["French".into()]), ..Default::default() }).unwrap();
-    wait_status(core, stage_id, "completed");
+    answer_with(core, stage_id, "French");
 }
 
+/// Answers and waits for `stage_done`: the status turns "completed" before the session settles, and only a
+/// settled stage lets the next one start.
 fn answer_with(core: &Arc<Mutex<Core>>, stage_id: &str, selected: &str) {
     wait_status(core, stage_id, "waiting");
+    let (tx, done) = std::sync::mpsc::channel();
+    let id = json!(stage_id);
+    core.lock().unwrap().events.on(Arc::new(move |e: Value| {
+        if e["event"] == "stage_done" && e["stageId"] == id {
+            let _ = tx.send(());
+        }
+    }));
     core.lock().unwrap().answer(stage_id, "q1", &AnswerInput { selected: Some(vec![selected.into()]), ..Default::default() }).unwrap();
+    done.recv_timeout(Duration::from_secs(15)).expect("stage_done");
     wait_status(core, stage_id, "completed");
 }
 
@@ -687,6 +700,17 @@ fn py_deps_and_stage_sources_outside_the_allowlist_never_enter_the_sandbox() {
 }
 
 #[test]
+fn a_seed_checkout_that_prints_nothing_is_an_error_not_a_panic() {
+    let repo = make_seed_repo("silent-src");
+    let core = shared();
+    let opts = up_opts(json!({"seed_repo": {"path": repo.to_string_lossy(), "ref": "main"}}));
+    let mut tier = mapped_tier(HashMap::new(), "/sandbox");
+    tier.silent_seed = true;
+    let e = core.lock().unwrap().attach_tier_for_tests(Box::new(tier), Some(&opts), Vec::new()).expect_err("seed without output");
+    assert!(e.to_string().contains("seed checkout printed no base commit"), "{e}");
+}
+
+#[test]
 fn export_and_check_refuse_a_workdir_a_stage_is_still_using() {
     let repo = make_seed_repo("busy-src");
     let core = shared();
@@ -754,6 +778,10 @@ fn a_running_check_blocks_neither_status_nor_down_and_is_always_bounded() {
     }
     assert_eq!(*timeout_seen.lock().unwrap(), Some(CHECK_TIMEOUT_MS), "0 is not 'no limit'");
     assert_eq!(core.lock().unwrap().status(None).unwrap()["tier"], json!("bwrap"), "status answers during a check");
+    let e = Core::run_check(&core, &json!({"argv": ["git", "status"]})).expect_err("second check");
+    assert!(e.to_string().contains("another run_check is in progress"), "{e}");
+    let e = Core::export_commits(&core, &json!({})).expect_err("export during a check");
+    assert!(e.to_string().contains("another run_check is in progress"), "{e}");
     let out = Core::down_core(&core);
     assert_eq!(out.leftovers, Vec::<String>::new());
     let r = check.join().unwrap().expect("check completes");

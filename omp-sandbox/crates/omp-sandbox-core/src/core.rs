@@ -6,7 +6,7 @@
 //! Arc<Mutex<Box<dyn SandboxTier>>> so stage-drive threads can spawn and settle omp
 //! sessions without holding the Core lock while a prompt runs, and unsolicited events
 //! go through a shared EventBus whose secret list mirrors the TS core's #secrets.
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
@@ -265,10 +265,8 @@ pub struct Core {
     closed: bool,
     /// Held across a whole up or teardown, so the two never overlap; the Core lock is not.
     lifecycle: Arc<Mutex<()>>,
-    /// run_check calls in flight.
-    checks: HashSet<usize>,
-    check_seq: usize,
-    exporting: bool,
+    /// The "run_check" or "export" using the workdir, at most one at a time.
+    workdir_user: Option<&'static str>,
     pydeps: Option<String>,
     unsettled: Option<String>,
     pub events: Arc<EventBus>,
@@ -297,9 +295,7 @@ impl Core {
             stopping: false,
             closed: false,
             lifecycle: Arc::new(Mutex::new(())),
-            checks: HashSet::new(),
-            check_seq: 0,
-            exporting: false,
+            workdir_user: None,
             pydeps: None,
             unsettled: None,
             events: EventBus::new(),
@@ -427,7 +423,8 @@ impl Core {
         };
         let _ = std::fs::create_dir_all(&self.receipts_dir);
         let _ = std::fs::set_permissions(&self.receipts_dir, std::fs::Permissions::from_mode(0o700));
-        let result = (|| -> Result<Value, Box<dyn std::error::Error>> {
+        // A panic must reach the teardown below too: nothing else holds what this startup has acquired.
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<Value, Box<dyn std::error::Error>> {
             self.broker.start().map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
             let (passed_names, passed_env) = pass_env_process();
             let mut tier_env = self.broker.env();
@@ -484,7 +481,8 @@ impl Core {
             let up = self.up_.clone();
             self.receipt(&format!("up-{tier_id}"), &up)?;
             Ok(up)
-        })();
+        }))
+        .unwrap_or_else(|_| Err("up panicked (see stderr)".into()));
         match result {
             Ok(v) => Ok(v),
             Err(e) => {
@@ -588,8 +586,11 @@ impl Core {
         if g.code != Some(0) {
             return Err(format!("seed checkout failed (exit {}): {}", g.code.unwrap_or(-1), tail(&g.stderr, 400)).into());
         }
-        let lines: Vec<&str> = g.stdout.trim().split('\n').collect();
-        let (base, dirty) = (lines[lines.len() - 2].trim().to_string(), lines[lines.len() - 1].trim().to_string());
+        let mut lines = g.stdout.trim().rsplit('\n').map(str::trim);
+        let (Some(dirty), Some(base)) = (lines.next(), lines.next()) else {
+            return Err(format!("seed checkout printed no base commit: {}", tail(&g.stdout, 400)).into());
+        };
+        let (base, dirty) = (base.to_string(), dirty.to_string());
         self.repo = Some((s.path.clone(), ref_.clone(), base.clone()));
         let via = if t.has_upload() { "tier upload" } else { "exec stdin" };
         Ok(json!({"repo": s.path, "ref": ref_, "base": base, "bundleBytes": std::fs::metadata(&bundle).map(|m| m.len()).unwrap_or(0), "untrackedAfterSeed": dirty.parse::<i64>().unwrap_or(0), "via": format!("git bundle via {via} (verified in-sandbox)")}))
@@ -695,7 +696,7 @@ impl Core {
     /// Every returned and receipted field is scrubbed: the exact values handed to the sandbox, then credential shapes.
     /// The shared lock is free while the command runs.
     pub fn run_check(core: &Arc<Mutex<Core>>, a: &Value) -> Result<Value, Box<dyn std::error::Error>> {
-        let (mut work, id) = {
+        let mut work = {
             let mut g = core.lock().unwrap();
             if g.stopping {
                 return Err("shutting down; no new checks".into());
@@ -706,16 +707,14 @@ impl Core {
             if let Some(u) = &g.unsettled {
                 return Err(format!("refusing new work until down/up: {u}").into());
             }
-            if g.exporting {
-                return Err("run_check: an export is in progress".into());
+            if let Some(op) = g.workdir_user {
+                return Err(format!("run_check: another {op} is in progress").into());
             }
-            g.check_seq += 1;
-            let id = g.check_seq;
-            g.checks.insert(id);
-            (g.detached(), id)
+            g.workdir_user = Some("run_check");
+            g.detached()
         };
         let r = work.run_check_inner(a);
-        core.lock().unwrap().checks.remove(&id);
+        core.lock().unwrap().workdir_user = None;
         r
     }
 
@@ -763,8 +762,8 @@ impl Core {
     /// Export the commits made inside the sandbox since the seed base as a git bundle written on the host.
     /// `includeDirty`: first commit any edits the stage left uncommitted (one labelled commit on the seeded branch),
     /// so finished work is never lost when the sandbox is torn down; `dirtyCommitted` lists what that commit took.
-    /// Refused while a stage is running; `includeDirty` also needs a workdir nothing else may be writing.
-    /// The shared lock is free while the export runs.
+    /// Refused while a stage, a run_check or another export is using the workdir; `includeDirty` also needs every
+    /// earlier session to have settled. The shared lock is free while the export runs.
     pub fn export_commits(core: &Arc<Mutex<Core>>, a: &Value) -> Result<Value, Box<dyn std::error::Error>> {
         let include_dirty = a.get("includeDirty").and_then(|x| x.as_bool()).unwrap_or(false);
         let mut work = {
@@ -775,22 +774,17 @@ impl Core {
             if let Some(why) = g.busy_stage() {
                 return Err(format!("export: {why}; wait for stage_done").into());
             }
-            if g.exporting {
-                return Err("export: another export is in progress".into());
+            if let Some(op) = g.workdir_user {
+                return Err(format!("export: another {op} is in progress").into());
             }
-            if include_dirty {
-                if let Some(u) = &g.unsettled {
-                    return Err(format!("export: cannot commit uncommitted edits, {u}").into());
-                }
-                if !g.checks.is_empty() {
-                    return Err("export: cannot commit uncommitted edits while a run_check is running".into());
-                }
+            if let Some(u) = g.unsettled.as_ref().filter(|_| include_dirty) {
+                return Err(format!("export: cannot commit uncommitted edits, {u}").into());
             }
-            g.exporting = true;
+            g.workdir_user = Some("export");
             g.detached()
         };
         let r = work.export_commits_inner(include_dirty);
-        core.lock().unwrap().exporting = false;
+        core.lock().unwrap().workdir_user = None;
         r
     }
 
@@ -952,8 +946,8 @@ impl Core {
             if let Some(why) = this.busy_stage() {
                 return Err(format!("{why}; one stage at a time per workdir (abort it and wait for stage_done)").into());
             }
-            if this.exporting || !this.checks.is_empty() {
-                return Err("a run_check or export is still using the workdir; start the stage after it returns".into());
+            if let Some(op) = this.workdir_user {
+                return Err(format!("the {op} in progress is still using the workdir; start the stage after it returns").into());
             }
             let stage = a.get("stage").and_then(|x| x.as_str()).unwrap_or("").to_string();
             let plan = a.get("plan").and_then(|x| x.as_str());
@@ -1163,21 +1157,16 @@ impl Core {
         let until = Instant::now() + DRAIN_TIMEOUT;
         let mut this = loop {
             let g = core.lock().unwrap();
-            if (g.checks.is_empty() && !g.exporting) || Instant::now() >= until {
+            if g.workdir_user.is_none() || Instant::now() >= until {
                 break g;
             }
             drop(g);
             std::thread::sleep(Duration::from_millis(20));
         };
-        if !this.checks.is_empty() {
-            leftovers.push(format!("{} run_check call(s) still running after teardown", this.checks.len()));
-        }
-        if this.exporting {
-            leftovers.push("an export is still running after teardown".into());
-        }
-        // A call that is still running will scrub its output with these.
-        if this.checks.is_empty() && !this.exporting {
-            this.set_secrets(Vec::new());
+        match this.workdir_user {
+            // A call that is still running will scrub its output with these.
+            Some(op) => leftovers.push(format!("a {op} call is still running after teardown")),
+            None => this.set_secrets(Vec::new()),
         }
         this.stopping = false;
         let out = DownReport { leftovers, owned_before, broker_stopped: !this.broker.is_running(), attestation: "mock".into() };
