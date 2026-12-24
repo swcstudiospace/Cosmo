@@ -160,3 +160,106 @@ worktree; the worktree numbers above are this branch's own.
 - Reports surfaces render host-assembled snapshots; no NIF bridge wires
   the Rust ledger into the host at runtime yet — the surfaces' contract,
   schema and envelope coverage are what this wave lands and proves.
+
+## ADDENDUM — owner ruling on (b) + review round 2 (2026-12-25)
+
+**Owner ruling (b) — RECORDED AND WIRED.** On 2026-12-25
+06:59 AEDT (HITL card `widget-d0af2f52-b654-4fd3-996b-68cbc5135a94`)
+the owner ruled the live gate policy (F-53/F-44): **`paper_only`**
+— only lessons earned in live paper runs may block live paper
+trades; the §7 exam composition stays exam-only; verified
+backtest/archive lessons do NOT block live. Wiring:
+`LiveGatePolicy::default()` IS the ruling (`PaperOnly`);
+`GateVerifier::gate_default` is the integration call site that
+uses it; `LiveGatePolicy::Undecided` remains the explicit
+unconfigured marker and still refuses, fail closed. The Reports
+surface reports the snapshot's policy and defaults an omitted
+policy to the ruled `paper_only`. Pinned by
+`w5_ruled_default_is_paper_only` (backtest lesson does not
+block under the default; paper lesson does).
+
+**Review round 1 → round 2 fixes.** Round 1 verdict was
+reviewer 3/5, driver 1/5 — 7 outstanding findings (2 major,
+5 minor), all on THIS head's new code (not carried/stale).
+Dispositions, all fixed in code and pinned by tests:
+
+- **F-1 (major) — `GateVerifier::verify` ignored its own
+  keyring** and delegated to `verify_lesson(lesson, source)`,
+  whose key comes from the caller-supplied `EvidenceSource`.
+  Fixed: the verifier re-binds the source to its own
+  provisioned custody key before verifying; a source-carried
+  keyring is never used. `GateVerifier::gate` additionally
+  refuses a ledger held under a different custody key.
+  Pinned by `w5_verifier_verifies_under_its_own_keyring_only`
+  (fails pre-fix, passes post-fix).
+- **F-2 (major) + F-6 (minor) — custody split defeated by the
+  public keyring accessor.** `GateVerifier::keyring()` handed
+  out the full keyring, and `LessonKeyring::attest` is pub —
+  a verifier-only holder was a signing oracle. Fixed: neither
+  `GateVerifier` nor `MintAuthority` exposes a keyring
+  accessor; both report posture via `fingerprint()` only. The
+  keyring leaves custody only at the provisioning act
+  (`ProvisionedKeyring`, pre-split). The documented honest
+  limit stands unchanged: both halves wrap the same symmetric
+  key inside the host process — the split is an API/custody
+  boundary; a separate custodian process is a deployment act.
+- **F-3 (minor) — attestation not bound to the receipt set.**
+  `RunAttestation` now carries `receipts_digest`, a canonical
+  SHA-256 over the exact receipt set, inside the MAC payload;
+  `capture_attested` refuses any set whose digest differs —
+  an attestation cannot be replayed over different receipts.
+  Re-presenting the identical capture stays idempotent
+  (capture_into dedupes by keyed lesson id, and
+  `retain_evidence` already refuses conflicting evidence for
+  a run). Pinned by
+  `w5_attestation_replay_over_different_receipts_refused`.
+- **F-4 (minor) — `key_is_dev_default` passed through
+  unvalidated.** `Reports.component_status` now routes it
+  through `boolean_field/3`: only a real boolean passes; any
+  other value falls back to the safe default (`true` — a
+  malformed snapshot reports the dev posture, never a false
+  production claim). Pinned by the new Reports test.
+- **F-5 (minor) — `string_map_field` raised on non-String.Chars
+  keys.** Keys are now filtered to atoms/binaries before
+  stringification; a malformed key is dropped, never raised
+  on. Pinned by the new Reports test.
+- **F-7 (minor) — capture/gate paths never refused the
+  dev-default key.** `capture_attested` and `live_gate` now
+  refuse outright while the ledger runs under the publicly
+  known dev-default key, naming the posture. Detection is no
+  longer report-only on these paths; production provisioning
+  (carry (a)) remains the owner/host act that lifts the
+  refusal. Pinned by
+  `w5_dev_default_refuses_attested_capture_and_live_gate`.
+
+**Verification (this worktree, Texas, post-fix):**
+
+- `cargo test` (trading_core): **155 lib + 3 bin = 158 passed,
+  0 failed** (round-1 head had 151 lib; +4 new `w5_*` tests).
+  `cargo clippy --all-targets -- -D warnings`: clean.
+  `rustfmt --check src/host.rs`: clean (pre-existing fmt drift
+  in W1-era files left untouched, per the standing lesson).
+- `mix test test/trading/reports_test.exs`: **7 passed**
+  (5 + 2 new). `mix test` (full host suite): **738 passed,
+  0 failed** (736 + the 2 new Reports tests).
+
+**Leverage pass (via `custom.cosmo` helper, production host):**
+
+- `qua_secret_scan`: ok, zero findings.
+- `qua_supply_chain_check`: verdict ok, no unpinned
+  dependencies; this round adds no new dependency.
+- `lead_roster_status`: five supervised connections alive;
+  continuum ledger at 1,700 receipts at call time.
+- `qua_gates_run`: see the gate record on the PR — the host
+  runs its gates against the production tree on main, not
+  this worktree; this branch's gate is its own CI.
+
+**Carry list status after this round:** (a) seam built —
+production provisioning remains the owner/host deployment
+act, now additionally enforced by the F-7 refusals; (b)
+RULED `paper_only` and wired (above); (c) custody split
+hardened per F-1/F-2/F-6; (d) attestation completed and
+bound to the receipt set per F-3; (e) F-19/F-22 dispositions
+stand (F-22's bound strengthened by the digest binding);
+(f) docs wording stands. Nothing from addendum 9 remains
+open inside this wave's scope.

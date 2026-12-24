@@ -41,11 +41,25 @@ defmodule CosmoHost.Trading.ReportsTest do
     assert result["lessons"] == 3
   end
 
-  test "component_status defaults name the dev posture and undecided policy" do
+  test "component_status defaults name the dev posture and the ruled paper_only policy" do
     envelope = Reports.component_status(%{})
     assert_envelope(envelope, "trading_component_status")
     assert envelope["result"]["key_posture"]["is_dev_default"] == true
-    assert envelope["result"]["live_gate_policy"] == "undecided"
+    assert envelope["result"]["live_gate_policy"] == "paper_only"
+  end
+
+  test "component_status coerces a non-boolean dev flag to the safe default" do
+    envelope = Reports.component_status(%{status: %{key_is_dev_default: "yes"}})
+    assert_envelope(envelope, "trading_component_status")
+    assert envelope["result"]["key_posture"]["is_dev_default"] == true
+  end
+
+  test "risk_report drops malformed receipt-kind keys instead of raising" do
+    snapshot = %{risk: %{receipts_by_kind: %{{:tuple, 1} => 9, "source_disagreement" => 4}}}
+
+    envelope = Reports.risk_report(snapshot)
+    assert_envelope(envelope, "trading_risk_report")
+    assert envelope["result"]["receipts_by_kind"] == %{"source_disagreement" => 4}
   end
 
   test "risk_report samples and schema-checks" do

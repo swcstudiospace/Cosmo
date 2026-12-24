@@ -14,9 +14,10 @@ defmodule CosmoHost.Trading.Reports do
   Read-first by construction: this module has no action surface.
   Nothing here starts or stops the component, changes a limit,
   chooses the live gate policy, or promotes a strategy. The live
-  gate policy (`trust_all` vs `paper_only`) is reported as its
-  current state — `undecided` until the owner rules (W5 carry
-  (b)); this module never decides it.
+  gate policy is reported as the snapshot states it; the owner
+  ruled `paper_only` on 2026-12-25 (W5 carry (b), F-53/F-44), so
+  a snapshot that omits the policy reports the ruled default —
+  this module never decides it.
 
   Paper only: every surface states `"mode" => "paper"`.
   """
@@ -43,9 +44,9 @@ defmodule CosmoHost.Trading.Reports do
       "key_posture" => %{
         "source" => string_field(status, :key_source, "dev_default"),
         "fingerprint" => string_field(status, :key_fingerprint, ""),
-        "is_dev_default" => Map.get(status, :key_is_dev_default, true)
+        "is_dev_default" => boolean_field(status, :key_is_dev_default, true)
       },
-      "live_gate_policy" => string_field(status, :live_gate_policy, "undecided"),
+      "live_gate_policy" => string_field(status, :live_gate_policy, "paper_only"),
       "lessons" => integer_field(status, :lessons, 0),
       "halts_active" => integer_field(status, :halts_active, 0)
     })
@@ -163,6 +164,18 @@ defmodule CosmoHost.Trading.Reports do
     end
   end
 
+  # A boolean snapshot field passes through only when it IS a
+  # boolean; anything else (string, atom, truthy junk from a
+  # malformed snapshot) falls back to the caller's safe default
+  # instead of leaking a non-boolean into the envelope
+  # (review round 2, F-4).
+  defp boolean_field(map, key, default) do
+    case Map.get(map, key) do
+      value when is_boolean(value) -> value
+      _ -> default
+    end
+  end
+
   defp integer_field(map, key, default) do
     case Map.get(map, key) do
       value when is_integer(value) -> value
@@ -180,7 +193,12 @@ defmodule CosmoHost.Trading.Reports do
   defp string_map_field(map, key) do
     case Map.get(map, key) do
       value when is_map(value) ->
-        Map.new(value, fn {k, v} -> {to_string(k), if(is_integer(v), do: v, else: 0)} end)
+        # Only atom/binary keys are stringified: a malformed
+        # snapshot key (tuple, pid, float) is dropped, never
+        # raised on (review round 2, F-5).
+        value
+        |> Enum.filter(fn {k, _v} -> is_atom(k) or is_binary(k) end)
+        |> Map.new(fn {k, v} -> {to_string(k), if(is_integer(v), do: v, else: 0)} end)
 
       _ ->
         %{}

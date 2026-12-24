@@ -9,18 +9,23 @@
 //!   until it does, the ledger runs under the labelled, detectable
 //!   dev default and every surface built on [`KeyPosture`] says so.
 //! - (b) F-53/F-44: the live gate policy decision surface
-//!   ([`LiveGatePolicy`]). The mechanism is built; the CHOICE
-//!   between `trust_all` and `paper_only` for the live gate is the
-//!   owner's, prepared as a named owner item in the W5 receipt.
-//!   While the policy is [`LiveGatePolicy::Undecided`] the live
-//!   gate wrapper refuses — fail closed, never a silent default.
+//!   ([`LiveGatePolicy`]). OWNER RULED 2026-12-25 (HITL card
+//!   widget-d0af2f52-b654-4fd3-996b-68cbc5135a94): `paper_only`
+//!   — only lessons earned in live paper runs may block live
+//!   paper trades; the §7 exam composition stays exam-only;
+//!   verified backtest/archive lessons do NOT block live. The
+//!   ruling is the type's [`Default`]; [`LiveGatePolicy::Undecided`]
+//!   remains the explicit unconfigured marker and still refuses
+//!   — fail closed, never a silent default.
 //! - (c) F-38/F-50/F-51/F-52: the trust-boundary class. Mint
 //!   authority and gate verification are separate types:
 //!   [`MintAuthority`] is the only seam here that can capture
 //!   lessons or mint run attestations; [`GateVerifier`] can verify
 //!   and gate but exposes no capture, mint or attestation method.
 //!   A caller holding only a `GateVerifier` cannot use the public
-//!   API as a signing oracle. (Honest limit: both wrap the same
+//!   API as a signing oracle — the verifier exposes no keyring
+//!   accessor either, so the custody key cannot be pulled out of
+//!   it (review round 2, F-2/F-6). (Honest limit: both wrap the same
 //!   symmetric key — the split is an API/custody boundary inside
 //!   the host process; moving the key itself into a separate
 //!   custodian process is a deployment act, not a crate act.)
@@ -38,6 +43,7 @@
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::governor::HaltReceipt;
 use crate::learning::{
@@ -135,6 +141,36 @@ fn origin_name(origin: EvidenceOrigin) -> &'static str {
     }
 }
 
+/// A canonical digest of the exact receipt set an attestation
+/// covers (review round 2, F-3): seq, timestamp, kind, instrument,
+/// strategy and detail of every receipt, in order. The
+/// attestation MAC binds this digest, so an attestation minted
+/// for one receipt set cannot be replayed over another, and
+/// `capture_attested` refuses any set whose digest differs.
+fn receipts_digest(receipts: &[HaltReceipt]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"cosmo.trading.run-attestation-receipts/v1");
+    hasher.update((receipts.len() as u64).to_be_bytes());
+    for receipt in receipts {
+        hasher.update(receipt.seq.to_be_bytes());
+        hasher.update(receipt.timestamp.to_be_bytes());
+        for field in [
+            format!("{:?}", receipt.kind),
+            receipt.instrument.clone().unwrap_or_default(),
+            receipt.strategy_id.clone().unwrap_or_default(),
+            receipt.detail.clone(),
+        ] {
+            hasher.update((field.len() as u64).to_be_bytes());
+            hasher.update(field.as_bytes());
+        }
+    }
+    hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
 /// A host attestation over one run, minted under the custody key
 /// at capture time (d). Covers the run id, the input data hash,
 /// the evidence origin, and the attestation timestamp.
@@ -144,13 +180,22 @@ pub struct RunAttestation {
     pub data_hash: String,
     pub origin: EvidenceOrigin,
     pub attested_ts: i64,
+    /// Digest of the exact receipt set this attestation covers
+    /// (see [`receipts_digest`]); part of the MAC payload.
+    pub receipts_digest: String,
     pub mac: String,
 }
 
 impl RunAttestation {
-    fn payload(run_id: &str, data_hash: &str, origin: EvidenceOrigin, attested_ts: i64) -> Vec<u8> {
+    fn payload(
+        run_id: &str,
+        data_hash: &str,
+        origin: EvidenceOrigin,
+        attested_ts: i64,
+        receipts_digest: &str,
+    ) -> Vec<u8> {
         let mut payload = Vec::new();
-        for field in [run_id, data_hash, origin_name(origin)] {
+        for field in [run_id, data_hash, origin_name(origin), receipts_digest] {
             payload.extend_from_slice((field.len() as u64).to_be_bytes().as_slice());
             payload.extend_from_slice(field.as_bytes());
         }
@@ -162,7 +207,13 @@ impl RunAttestation {
     /// run fields carried here.
     pub fn verifies_under(&self, keyring: &LessonKeyring) -> bool {
         keyring.verify_attestation(
-            &Self::payload(&self.run_id, &self.data_hash, self.origin, self.attested_ts),
+            &Self::payload(
+                &self.run_id,
+                &self.data_hash,
+                self.origin,
+                self.attested_ts,
+                &self.receipts_digest,
+            ),
             &self.mac,
         )
     }
@@ -177,30 +228,41 @@ pub struct MintAuthority {
 }
 
 impl MintAuthority {
-    pub fn keyring(&self) -> &LessonKeyring {
-        &self.keyring
+    /// The non-secret fingerprint of the custody key this
+    /// authority mints under. The keyring itself never leaves
+    /// this type (review round 2, F-2): the mint act is
+    /// `attest_run`, and this accessor reports posture only.
+    pub fn fingerprint(&self) -> String {
+        self.keyring.fingerprint()
     }
 
     /// Attest a run at capture time. `attested_ts` is the host's
-    /// capture-time clock reading, supplied by the caller.
+    /// capture-time clock reading, supplied by the caller. The
+    /// attestation covers exactly `receipts`: their digest is
+    /// part of the MAC payload, so the attestation cannot be
+    /// replayed over a different receipt set (F-3).
     pub fn attest_run(
         &self,
         run_id: &str,
         data_hash: &str,
         origin: EvidenceOrigin,
         attested_ts: i64,
+        receipts: &[HaltReceipt],
     ) -> RunAttestation {
+        let digest = receipts_digest(receipts);
         let mac = self.keyring.attest(&RunAttestation::payload(
             run_id,
             data_hash,
             origin,
             attested_ts,
+            &digest,
         ));
         RunAttestation {
             run_id: run_id.to_string(),
             data_hash: data_hash.to_string(),
             origin,
             attested_ts,
+            receipts_digest: digest,
             mac,
         }
     }
@@ -214,22 +276,40 @@ pub struct GateVerifier {
 }
 
 impl GateVerifier {
-    pub fn keyring(&self) -> &LessonKeyring {
-        &self.keyring
+    /// The non-secret fingerprint of this verifier's custody
+    /// key. There is deliberately NO keyring accessor on this
+    /// type (review round 2, F-2/F-6): while `LessonKeyring`
+    /// itself can attest, a verifier that handed the keyring out
+    /// would be a signing oracle; posture is all that leaves.
+    pub fn fingerprint(&self) -> String {
+        self.keyring.fingerprint()
     }
 
-    /// Verify one lesson against an evidence source under the
-    /// custody key.
+    /// Verify one lesson against an evidence source. The
+    /// verification ALWAYS runs under this verifier's own
+    /// provisioned custody key (review round 2, F-1): a keyring
+    /// carried by the caller's `source` is never used, so a
+    /// verifier created from a different key cannot be made to
+    /// verify as if it held this one.
     pub fn verify(
         &self,
         lesson: &crate::learning::Lesson,
         source: &EvidenceSource<'_>,
     ) -> Result<(), String> {
-        verify_lesson(lesson, source)
+        let bound = EvidenceSource {
+            run_id: source.run_id,
+            data_hash: source.data_hash,
+            origin: source.origin,
+            receipts: source.receipts,
+            keyring: self.keyring,
+        };
+        verify_lesson(lesson, &bound)
     }
 
-    /// The live gate under an owner-chosen policy (see
-    /// [`LiveGatePolicy`]).
+    /// The live gate under an explicit policy (see
+    /// [`LiveGatePolicy`]). Refuses when the ledger is held
+    /// under a different custody key than this verifier's —
+    /// the verifier only gates ledgers of its own custody.
     pub fn gate(
         &self,
         ledger: &LessonLedger,
@@ -238,7 +318,35 @@ impl GateVerifier {
         now_ts: i64,
         policy: LiveGatePolicy,
     ) -> GateDecision {
+        if ledger.keyring().fingerprint() != self.keyring.fingerprint() {
+            return GateDecision::Refuse {
+                lesson_id: String::new(),
+                reason:
+                    "ledger is held under a different custody key than this verifier — gate refused"
+                        .to_string(),
+            };
+        }
         live_gate(ledger, instrument, regime, now_ts, policy)
+    }
+
+    /// The live gate under the owner-ruled default policy
+    /// ([`LiveGatePolicy::default`] — `paper_only` since the
+    /// 2026-12-25 ruling). This is the integration call site
+    /// the ruling is wired into.
+    pub fn gate_default(
+        &self,
+        ledger: &LessonLedger,
+        instrument: &str,
+        regime: &str,
+        now_ts: i64,
+    ) -> GateDecision {
+        self.gate(
+            ledger,
+            instrument,
+            regime,
+            now_ts,
+            LiveGatePolicy::default(),
+        )
     }
 }
 
@@ -256,9 +364,20 @@ pub fn capture_attested(
     if attestation.run_id.is_empty() || attestation.data_hash.is_empty() {
         return Err("run attestation names an empty run id or data hash".to_string());
     }
+    if ledger.keyring().is_dev_default() {
+        return Err(
+            "ledger runs under the publicly known dev-default key — attested capture refused until the host provisions a real secret (review round 2, F-7)"
+                .to_string(),
+        );
+    }
     if !attestation.verifies_under(ledger.keyring()) {
         return Err(
             "run attestation does not verify under the ledger key — capture refused".to_string(),
+        );
+    }
+    if attestation.receipts_digest != receipts_digest(receipts) {
+        return Err(
+            "run attestation does not cover exactly these receipts — capture refused".to_string(),
         );
     }
     if let Some(latest) = receipts.iter().map(|r| r.timestamp).max() {
@@ -277,19 +396,36 @@ pub fn capture_attested(
     )
 }
 
-/// The live gate policy decision surface (b). The variant IS the
-/// decision record: `Undecided` until the owner rules, then the
-/// ruling is set at the integration call site in one line.
+/// The live gate policy decision surface (b). The variant IS
+/// the decision record. The owner ruled on 2026-12-25:
+/// `paper_only` (see [`LiveGatePolicy::default`]).
+/// [`LiveGatePolicy::Undecided`] is retained as the explicit
+/// unconfigured marker — a call site passing it has not adopted
+/// the ruling, and the gate still refuses for it, fail closed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LiveGatePolicy {
-    /// No owner ruling yet: the live gate refuses (fail closed).
+    /// Explicitly unconfigured: the live gate refuses
+    /// (fail closed). Never a silent default.
     Undecided,
-    /// Owner ruled: trust every provenance (the §7 exam
-    /// composition) on the live gate.
+    /// Trust every provenance (the §7 exam composition) on the
+    /// live gate. NOT the ruled live policy — exams only.
     TrustAll,
-    /// Owner ruled: only live paper-run lessons teach the live
-    /// gate.
+    /// Only live paper-run lessons teach the live gate. The
+    /// owner-ruled live policy (2026-12-25).
     PaperOnly,
+}
+
+impl Default for LiveGatePolicy {
+    /// The owner ruling of 2026-12-25 (HITL card
+    /// widget-d0af2f52-b654-4fd3-996b-68cbc5135a94): the live
+    /// gate policy is `paper_only` — only lessons earned in
+    /// live paper runs may block live paper trades; the §7
+    /// exam composition stays exam-only; verified
+    /// backtest/archive lessons do NOT block live. Integration
+    /// call sites that do not pass a policy get the ruling.
+    fn default() -> Self {
+        Self::PaperOnly
+    }
 }
 
 impl LiveGatePolicy {
@@ -312,11 +448,17 @@ pub fn live_gate(
     now_ts: i64,
     policy: LiveGatePolicy,
 ) -> GateDecision {
+    if ledger.keyring().is_dev_default() {
+        return GateDecision::Refuse {
+            lesson_id: String::new(),
+            reason: "live gate refuses under the publicly known dev-default key — the host must provision a real secret before live gating (review round 2, F-7)".to_string(),
+        };
+    }
     match policy.to_gate_policy() {
         Some(gate_policy) => lesson_gate(ledger, instrument, regime, now_ts, &gate_policy),
         None => GateDecision::Refuse {
             lesson_id: String::new(),
-            reason: "live gate policy is undecided — the trust_all vs paper_only choice is a named owner item (W5 carry (b)); the live gate refuses until the owner rules".to_string(),
+            reason: "live gate policy passed as Undecided — the owner ruled paper_only on 2026-12-25 and the ruled default is LiveGatePolicy::default(); an explicitly undecided call site refuses, fail closed".to_string(),
         },
     }
 }
@@ -326,6 +468,20 @@ mod tests {
     use super::*;
     use crate::governor::{HaltKind, HaltReceipt};
     use std::collections::BTreeMap;
+
+    fn test_keyring() -> LessonKeyring {
+        LessonKeyring::from_secret(b"w5-test-provisioned-secret-0123456789").expect("test keyring")
+    }
+
+    fn test_custody() -> (MintAuthority, GateVerifier) {
+        let keyring = test_keyring();
+        let posture = KeyPosture {
+            source: "test".to_string(),
+            fingerprint: keyring.fingerprint(),
+            is_dev_default: false,
+        };
+        ProvisionedKeyring { keyring, posture }.split_custody()
+    }
 
     fn receipt(seq: u64, timestamp: i64) -> HaltReceipt {
         HaltReceipt {
@@ -376,10 +532,8 @@ mod tests {
 
     #[test]
     fn w5_attested_capture_requires_valid_attestation() {
-        let (authority, _verifier) = provision_keyring(&KeySource::DevDefault)
-            .expect("provision")
-            .split_custody();
-        let mut ledger = LessonLedger::with_keyring(LessonKeyring::dev_default());
+        let (authority, _verifier) = test_custody();
+        let mut ledger = LessonLedger::with_keyring(test_keyring());
         let receipts = vec![receipt(1, 1_000)];
 
         // No valid MAC: capture refused, ledger untouched.
@@ -388,18 +542,26 @@ mod tests {
             data_hash: "hash-1".to_string(),
             origin: EvidenceOrigin::PaperRun,
             attested_ts: 1_000,
+            receipts_digest: receipts_digest(&receipts),
             mac: "00".repeat(32),
         };
         assert!(capture_attested(&mut ledger, &receipts, &forged).is_err());
         assert!(ledger.is_empty());
 
         // Attestation predating the receipt: refused (F-22 bound).
-        let early = authority.attest_run("run-1", "hash-1", EvidenceOrigin::PaperRun, 999);
+        let early =
+            authority.attest_run("run-1", "hash-1", EvidenceOrigin::PaperRun, 999, &receipts);
         assert!(capture_attested(&mut ledger, &receipts, &early).is_err());
         assert!(ledger.is_empty());
 
         // Valid attestation covering the run: capture lands.
-        let good = authority.attest_run("run-1", "hash-1", EvidenceOrigin::PaperRun, 1_000);
+        let good = authority.attest_run(
+            "run-1",
+            "hash-1",
+            EvidenceOrigin::PaperRun,
+            1_000,
+            &receipts,
+        );
         let n = capture_attested(&mut ledger, &receipts, &good).expect("attested capture");
         assert_eq!(n, 1);
         assert_eq!(ledger.len(), 1);
@@ -411,15 +573,19 @@ mod tests {
 
     #[test]
     fn w5_attestation_is_bound_to_origin_and_run() {
-        let (authority, _) = provision_keyring(&KeySource::DevDefault)
-            .expect("provision")
-            .split_custody();
-        let mut ledger = LessonLedger::with_keyring(LessonKeyring::dev_default());
+        let (authority, _) = test_custody();
+        let mut ledger = LessonLedger::with_keyring(test_keyring());
         let receipts = vec![receipt(1, 1_000)];
         // Attested as a backtest, presented for the same run: the
         // MAC binds the origin, so relabelling fails verification
         // of the carried fields (origin is part of the payload).
-        let att = authority.attest_run("run-1", "hash-1", EvidenceOrigin::Backtest, 1_000);
+        let att = authority.attest_run(
+            "run-1",
+            "hash-1",
+            EvidenceOrigin::Backtest,
+            1_000,
+            &receipts,
+        );
         let mut relabelled = att.clone();
         relabelled.origin = EvidenceOrigin::PaperRun;
         assert!(capture_attested(&mut ledger, &receipts, &relabelled).is_err());
@@ -428,7 +594,7 @@ mod tests {
 
     #[test]
     fn w5_live_gate_refuses_while_policy_undecided() {
-        let mut ledger = LessonLedger::with_keyring(LessonKeyring::dev_default());
+        let mut ledger = LessonLedger::with_keyring(test_keyring());
         let receipts = vec![receipt(1, 1_000)];
         ledger
             .capture_into(&receipts, "run-1", "hash-1", EvidenceOrigin::PaperRun)
@@ -442,8 +608,8 @@ mod tests {
         ) {
             GateDecision::Refuse { reason, .. } => {
                 assert!(
-                    reason.contains("owner item"),
-                    "reason names the owner item: {reason}"
+                    reason.contains("paper_only"),
+                    "reason names the ruling the call site has not adopted: {reason}"
                 );
             }
             other => panic!("undecided live gate must refuse, got {other:?}"),
@@ -459,5 +625,172 @@ mod tests {
             GateDecision::Block { .. } => {}
             other => panic!("paper_only gate must block on the paper lesson, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn w5_ruled_default_is_paper_only() {
+        // The 2026-12-25 owner ruling IS the default.
+        assert_eq!(LiveGatePolicy::default(), LiveGatePolicy::PaperOnly);
+        let mut ledger = LessonLedger::with_keyring(test_keyring());
+        let receipts = vec![receipt(1, 1_000)];
+        // A backtest lesson does NOT block under the ruling —
+        // the §7 exam composition stays exam-only.
+        ledger
+            .capture_into(&receipts, "run-bt", "hash-bt", EvidenceOrigin::Backtest)
+            .expect("capture backtest");
+        match live_gate(
+            &ledger,
+            "PLUME",
+            "source_disagreement",
+            2_000,
+            LiveGatePolicy::default(),
+        ) {
+            GateDecision::Allow => {}
+            other => panic!("ruled default must not block on a backtest lesson, got {other:?}"),
+        }
+        // A live paper-run lesson DOES block under the ruling.
+        ledger
+            .capture_into(&receipts, "run-1", "hash-1", EvidenceOrigin::PaperRun)
+            .expect("capture paper");
+        match live_gate(
+            &ledger,
+            "PLUME",
+            "source_disagreement",
+            2_000,
+            LiveGatePolicy::default(),
+        ) {
+            GateDecision::Block { .. } => {}
+            other => panic!("ruled default must block on a paper lesson, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn w5_dev_default_refuses_attested_capture_and_live_gate() {
+        let (authority, _verifier) = provision_keyring(&KeySource::DevDefault)
+            .expect("provision")
+            .split_custody();
+        let mut ledger = LessonLedger::with_keyring(LessonKeyring::dev_default());
+        let receipts = vec![receipt(1, 1_000)];
+        let att = authority.attest_run(
+            "run-1",
+            "hash-1",
+            EvidenceOrigin::PaperRun,
+            1_000,
+            &receipts,
+        );
+        // The attestation is valid under the dev key; the refusal
+        // is the posture: attested capture never runs on the
+        // publicly known key (F-7).
+        let err = capture_attested(&mut ledger, &receipts, &att)
+            .expect_err("dev-default attested capture must refuse");
+        assert!(
+            err.contains("dev-default"),
+            "reason names the posture: {err}"
+        );
+        assert!(ledger.is_empty());
+        // Same on the gate path: even a decided policy refuses.
+        match live_gate(
+            &ledger,
+            "PLUME",
+            "source_disagreement",
+            2_000,
+            LiveGatePolicy::PaperOnly,
+        ) {
+            GateDecision::Refuse { reason, .. } => {
+                assert!(reason.contains("dev-default"), "reason: {reason}")
+            }
+            other => panic!("dev-default live gate must refuse, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn w5_attestation_replay_over_different_receipts_refused() {
+        let (authority, _verifier) = test_custody();
+        let mut ledger = LessonLedger::with_keyring(test_keyring());
+        let receipts = vec![receipt(1, 1_000)];
+        let att = authority.attest_run(
+            "run-1",
+            "hash-1",
+            EvidenceOrigin::PaperRun,
+            1_000,
+            &receipts,
+        );
+        // Same attestation, a different receipt set it never
+        // covered: the digest binding refuses — the attestation
+        // is not replayable over other receipts (F-3).
+        let other_receipts = vec![receipt(2, 1_100)];
+        let err = capture_attested(&mut ledger, &other_receipts, &att)
+            .expect_err("replayed attestation must refuse");
+        assert!(
+            err.contains("exactly these receipts"),
+            "reason names the digest binding: {err}"
+        );
+        assert!(ledger.is_empty());
+        // The covered set captures; re-presenting the identical
+        // capture is idempotent (no duplicate lessons).
+        assert_eq!(
+            capture_attested(&mut ledger, &receipts, &att).expect("capture"),
+            1
+        );
+        assert_eq!(
+            capture_attested(&mut ledger, &receipts, &att).expect("re-capture"),
+            1
+        );
+        assert_eq!(ledger.len(), 1);
+    }
+
+    #[test]
+    fn w5_verifier_verifies_under_its_own_keyring_only() {
+        // A lesson minted under the test (provisioned) keyring.
+        let mut ledger_a = LessonLedger::with_keyring(test_keyring());
+        let receipts = vec![receipt(1, 1_000)];
+        ledger_a
+            .capture_into(&receipts, "run-1", "hash-1", EvidenceOrigin::PaperRun)
+            .expect("capture");
+        let lesson = ledger_a.lessons()[0].clone();
+        // The source carries a DIFFERENT (dev-default) keyring.
+        // Before the F-1 fix the verifier delegated to the
+        // source's keyring and ignored its own custody key.
+        let source = EvidenceSource {
+            run_id: "run-1",
+            data_hash: "hash-1",
+            origin: EvidenceOrigin::PaperRun,
+            receipts: &receipts,
+            keyring: LessonKeyring::dev_default(),
+        };
+        let (_authority, verifier_a) = test_custody();
+        // Verifier A re-binds verification to its own key: the
+        // lesson (minted under A) verifies.
+        assert!(verifier_a.verify(&lesson, &source).is_ok());
+        // A verifier holding a different provisioned key refuses:
+        // verification is bound to the verifier's custody key.
+        let other_keyring = LessonKeyring::from_secret(b"w5-other-provisioned-secret-0123456")
+            .expect("other keyring");
+        let other_posture = KeyPosture {
+            source: "test".to_string(),
+            fingerprint: other_keyring.fingerprint(),
+            is_dev_default: false,
+        };
+        let (_a2, verifier_b) = ProvisionedKeyring {
+            keyring: other_keyring,
+            posture: other_posture,
+        }
+        .split_custody();
+        assert!(verifier_b.verify(&lesson, &source).is_err());
+        // And the gate refuses a ledger held under another key.
+        match verifier_b.gate(
+            &ledger_a,
+            "PLUME",
+            "source_disagreement",
+            2_000,
+            LiveGatePolicy::PaperOnly,
+        ) {
+            GateDecision::Refuse { reason, .. } => {
+                assert!(reason.contains("custody key"), "reason: {reason}")
+            }
+            other => panic!("cross-key gate must refuse, got {other:?}"),
+        }
+        // The verifier exposes posture only — no keyring leaves it.
+        assert_eq!(verifier_a.fingerprint(), test_keyring().fingerprint());
     }
 }
