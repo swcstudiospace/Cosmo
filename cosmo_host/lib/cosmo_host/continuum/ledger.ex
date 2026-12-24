@@ -34,7 +34,14 @@ defmodule CosmoHost.Continuum.Ledger do
       System.get_env("OMEGA_DATABEND_PASSWORD_PATH") ||
         Keyword.get(cfg(), :password_path, "~/.omega-bridge/databend-omega.pass")
 
-    path |> Path.expand() |> File.read!() |> String.trim()
+    # Fail closed without raising: a missing/unreadable password
+    # file must surface as query errors ({:error, _}), per query/1's
+    # contract — not as a File.Error through callers that expect
+    # tuples (e.g. the data-mesh enabled-plane paths).
+    case path |> Path.expand() |> File.read() do
+      {:ok, contents} -> String.trim(contents)
+      {:error, _} -> ""
+    end
   end
 
   # ------------------------------------------------------------------

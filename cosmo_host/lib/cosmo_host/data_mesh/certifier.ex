@@ -1,0 +1,1592 @@
+defmodule CosmoHost.DataMesh.Certifier do
+  @moduledoc """
+  The Data Mesh certifier (W1 design §4): the checker that decides
+  whether a `release` node may LAND, and writes the evidence that
+  proves it.
+
+  The certifier is a **pure core with the plane-writing seam
+  injected**, in the design's shape: `certify/1` evaluates a release
+  candidate — schema artefact hash, contract version, per-check
+  results over supplied measurements — with no ledger, no flow, no
+  process. It is therefore fully testable in the plane-disabled test
+  env (census §7.3), and the same verdict drives both the pure
+  machine-level path (`certify_and_land/3`) and the live driver path
+  (`CosmoHost.DataMesh.certify_and_land/3`).
+
+  Evidence discipline (design §4):
+
+    * the evidence is written **by the checker, not the publisher**:
+      a receipt with `tool: "data-mesh.certify"` and
+      `outcome: "pass" | "fail"`, whose detail cites, per dataset
+      version, the schema artefact path + `sha256:…`, the contract
+      id + version, per-check results (name, measured value,
+      threshold), the row count and data hash where computed, and
+      the checker's run timestamp;
+    * the receipt's id is also a `continuum_outcomes` row id (the
+      Learning §1.3 convention) with `scorer_kind = "verifier"` —
+      the certifier is a deterministic checker, never the publisher
+      scoring itself — so a mesh LAND under the outcome-typed
+      policy (proposed K11) is satisfied by a pass and refused by a
+      fail or by any self-scored evidence;
+    * `ledger://receipts/<id>` remains the sole LAND-resolving ref
+      form; `sha256:…` and other schemes appear **inside** the
+      detail only.
+
+  A failed certification is not a state and not a failed node: the
+  release is `BLOCK`ed (held, origin recorded) with the failing
+  checks as the reason — see `certify_and_land/3`.
+  """
+
+  alias CosmoHost.Continuum
+  alias CosmoHost.Continuum.{Driver, Ledger, Machine}
+  alias CosmoHost.Learning.{LandGuard, Outcome, Store}
+
+  @tool "data-mesh.certify"
+  @scorer_kind "verifier"
+  @scorer_id "data-mesh.certifier"
+
+  def tool, do: @tool
+  def scorer_kind, do: @scorer_kind
+  def scorer_id, do: @scorer_id
+
+  # ------------------------------------------------------------------
+  # Pure core: hashing + check evaluation + the certification record
+
+  @doc "The `sha256:<hex>` of an artefact's content — the only hash form the mesh cites."
+  def schema_hash(content) when is_binary(content) do
+    "sha256:" <> Base.encode16(:crypto.hash(:sha256, content), case: :lower)
+  end
+
+  @doc """
+  Evaluate one contract check against the supplied measurements.
+  A check is `%{"name", "metric", "op", "threshold"}` with
+  `op ∈ {">=", "<=", ">", "<", "=="}`; the result cites the measured
+  value and the threshold. A missing measurement is a failed check
+  (measured `nil`) — an unmeasured release never certifies.
+  """
+  def evaluate_check(check, measurements) when is_map(check) do
+    measurements = if is_map(measurements), do: measurements, else: %{}
+    measured = Map.get(measurements, check["metric"])
+    threshold = check["threshold"]
+
+    result =
+      if is_number(measured) and is_number(threshold) and
+           compare(check["op"], measured, threshold) do
+        "pass"
+      else
+        "fail"
+      end
+
+    name =
+      if is_binary(check["name"]) and check["name"] != "",
+        do: check["name"],
+        else: "malformed-check"
+
+    %{
+      "name" => name,
+      "metric" => check["metric"],
+      "op" => check["op"],
+      "threshold" => threshold,
+      "measured" => measured,
+      "result" => result
+    }
+  end
+
+  # Non-map check entries (e.g. decoded `[123]` / `["x"]`) fail closed
+  # instead of raising BadMapError on `check["metric"]` (F-2).
+  def evaluate_check(_check, _measurements) do
+    %{
+      "name" => "malformed-check",
+      "metric" => nil,
+      "op" => nil,
+      "threshold" => nil,
+      "measured" => nil,
+      "result" => "fail"
+    }
+  end
+
+  defp compare(">=", measured, threshold), do: measured >= threshold
+  defp compare("<=", measured, threshold), do: measured <= threshold
+  defp compare(">", measured, threshold), do: measured > threshold
+  defp compare("<", measured, threshold), do: measured < threshold
+  defp compare("==", measured, threshold), do: measured == threshold
+  defp compare(_other, _measured, _threshold), do: false
+
+  @doc """
+  Certify a release candidate. Pure: no plane, no process.
+
+  Input (string keys):
+
+    * `"schema_path"`, `"schema_content"` — the schema artefact;
+      its sha256 is computed here, never taken on trust;
+    * `"contract"` — `%{"contract_id", "version", "checks" => [...]}`;
+    * `"measurements"` — `%{metric => number}` the checker measured;
+    * `"row_count"`, `"data_content"` / `"data_hash"` — cited in the
+      detail where supplied;
+    * `"at"` — the checker's run timestamp (defaults to now).
+
+  Returns the certification: the verdict (`"pass"` only when the
+  schema artefact is present *and* every contract check passes),
+  the per-check results, the failing check names, and the `detail`
+  map the evidence receipt carries.
+  """
+  def certify(input, opts \\ []) do
+    input = if is_map(input), do: input, else: %{}
+    # F-7/F-66: caller timestamp honoured only behind test seams;
+    # on the live plane the certifier stamps now, never a
+    # caller-supplied past/future time that would shift expiry.
+    at =
+      if seams_allowed?() and parse_iso(input["at"]) != :error,
+        do: input["at"],
+        else: Continuum.iso_now()
+    contract = if is_map(input["contract"]), do: input["contract"], else: %{}
+    contract_id = contract["contract_id"] || input["contract_id"]
+    contract_version = contract["version"] || input["contract_version"]
+    contract_content = input["contract_content"] || contract["contract_content"]
+    contract_sha256 = hash_or_nil(contract_content)
+    contract_path = input["contract_path"] || contract["contract_path"]
+
+    # Bind the candidate to its target release node: product and
+    # dataset are taken from the node id (supplied by the facade /
+    # machine path via opts[:node_id]) when the input does not name
+    # them, and the registered row must match them (F-2/F-4).
+    # F-2: expected product/dataset derive ONLY from the target
+    # release node supplied via opts[:node_id] by the facade/machine
+    # path. input["node_id"]/input/contract product/dataset are
+    # caller claims: they may corroborate the node, never choose the
+    # expected values; any mismatch (or a missing node) fails closed.
+    node_id = opts[:node_id]
+    {expected_product, expected_dataset} = node_product_dataset(node_id)
+
+    node_bound? =
+      is_binary(expected_product) and is_binary(expected_dataset) and
+        input["node_id"] in [nil, node_id] and
+        input["product_id"] in [nil, expected_product] and
+        contract["product_id"] in [nil, expected_product] and
+        input["dataset"] in [nil, expected_dataset] and
+        contract["dataset"] in [nil, expected_dataset]
+
+    # When contract content is presented, checks come only from that
+    # content: an unparsable / check-less body never falls back to
+    # publisher-supplied checks (F-3).
+    parsed_checks = parsed_contract_checks(contract_content)
+
+    checks_source =
+      if is_binary(contract_content) and contract_content != "" do
+        parsed_checks
+      else
+        contract["checks"]
+      end
+
+    checks_present = is_list(checks_source) and checks_source != []
+
+    # Measurements are never taken verbatim from the caller: they are
+    # derived by the trusted measurer seam (:measurement_fun, applied
+    # to data_content) and an absent/failing measurer yields no
+    # measurements, so every contract check fails (F-2).
+    {measurements, measurements_trusted} =
+      derive_measurements(trusted_measurement_fun(opts), input["data_content"], checks_source)
+
+    # The contract is loaded from the registry (seam :contract_fun,
+    # default Registry.fetch_contract_version/4) and its content hash
+    # must match the registered row for this product/dataset/version.
+    registered_raw =
+      if node_bound? and is_binary(contract_id) and is_binary(contract_content) and contract_content != "" do
+        verify_registered_contract(
+          opts,
+          contract_id,
+          contract_version,
+          contract_sha256,
+          expected_product,
+          expected_dataset,
+          contract_path
+        )
+      else
+        false
+      end
+
+    registered = registered_raw and checks_present
+
+    registered_check = %{
+      "name" => "contract-registered",
+      "metric" => "contract_sha256",
+      "op" => "registered",
+      "threshold" => nil,
+      "measured" => contract_sha256,
+      "result" => if(registered, do: "pass", else: "fail")
+    }
+
+    # F-34: presence (not truthiness) decides — false/0/non-binary
+    # expected values are present-but-invalid and fail closed, never
+    # skipped via `||` fallthrough to a vacuous absent check.
+    expected_schema_status = expected_status(opts, input, :expected_schema_hash, ["expected_schema_hash", "expected_schema_sha256"])
+    expected_data_status = expected_status(opts, input, :expected_data_hash, ["expected_data_hash", "expected_data_sha256"])
+    expected_matches = fn
+      :absent, _measured -> true
+      {:ok, norm}, measured -> norm == measured
+      :invalid, _measured -> false
+    end
+
+    data_hash = hash_or_nil(input["data_content"])
+
+    schema_check =
+      case input["schema_content"] do
+        content when is_binary(content) and content != "" ->
+          measured = schema_hash(content)
+          ok = (is_binary(input["schema_path"]) and input["schema_path"] != "") and expected_matches.(expected_schema_status, measured)
+          %{"name" => "schema-hash", "metric" => "schema_sha256", "op" => "present", "threshold" => nil, "measured" => measured, "result" => if(ok, do: "pass", else: "fail")}
+
+        _ ->
+          %{"name" => "schema-hash", "metric" => "schema_sha256", "op" => "present", "threshold" => nil, "measured" => nil, "result" => "fail"}
+      end
+
+    # Data must be present and hashed here; a supplied data_hash is
+    # only a claim to check against the computed hash, never a substitute.
+    data_hash_claim_ok =
+      not Map.has_key?(input, "data_hash") or normalize_hash(input["data_hash"]) == data_hash
+
+    data_ok =
+      is_binary(input["data_content"]) and input["data_content"] != "" and is_binary(data_hash) and
+        data_hash_claim_ok and expected_matches.(expected_data_status, data_hash)
+
+    data_check = %{"name" => "data-hash", "metric" => "data_sha256", "op" => "present", "threshold" => nil, "measured" => data_hash, "result" => if(data_ok, do: "pass", else: "fail")}
+
+    contract_checks =
+      case checks_source do
+        checks when is_list(checks) and checks != [] ->
+          Enum.map(checks, &evaluate_check(&1, measurements))
+
+        _ ->
+          [%{"name" => "contract-checks", "metric" => nil, "op" => "present", "threshold" => nil, "measured" => nil, "result" => "fail"}]
+      end
+
+    checks = [schema_check, data_check, registered_check] ++ contract_checks
+    failing = for c <- checks, c["result"] == "fail", do: c["name"]
+    # F-3/F-12: a vacuous contract check (>= threshold <= 0 can never
+    # fail a non-negative metric) certifies nothing — fail closed.
+    failing = if Enum.any?(contract_checks, &vacuous_check?/1), do: failing ++ ["vacuous-contract-check"], else: failing
+    # F-34: a pass over contract checks requires trusted measurements;
+    # unmeasured/untrusted values certify nothing (also covers checks
+    # whose measured values happen to pass vacuously).
+    failing =
+      if is_list(checks_source) and checks_source != [] and not measurements_trusted,
+        do: failing ++ ["measurements-untrusted"],
+        else: failing
+    verdict = if failing == [], do: "pass", else: "fail"
+
+    detail = %{
+      "schema" => input["schema_path"],
+      "schema_sha256" => schema_check["measured"],
+      "contract_id" => contract_id,
+      "contract_version" => contract_version,
+      "contract_sha256" => contract_sha256,
+      "contract_ref" => contract_ref(contract_path, contract_sha256),
+      "contract_verified" => registered,
+      "node_id" => node_id,
+      "product_id" => expected_product,
+      "dataset" => expected_dataset,
+      "measurements_trusted" => measurements_trusted,
+      "checks" => checks,
+      # Measurer-derived only (never caller input["row_count"]): the
+      # proof-bound detail must agree with the hashed data_content.
+      "row_count" => valid_row_count(measurements),
+      "data_hash" => data_hash,
+      "certified_at" => at
+    }
+
+    cert = %{
+      "tool" => @tool,
+      "outcome" => verdict,
+      "verdict" => verdict,
+      "checks" => checks,
+      "failing" => failing,
+      "detail" => detail,
+      "at" => at
+    }
+
+    # Provenance tying this cert to certify/1 execution (F-3): a
+    # caller-built map has no valid proof and can never earn the
+    # verifier stamp from outcome_attrs/3 / seed_evidence/3.
+    Map.put(cert, "_proof", cert_proof(cert))
+  end
+
+  # Only a non-negative integer row/record count is proof-bound;
+  # any other measurer value is dropped to nil, never HMAC-bound.
+  defp valid_row_count(measurements) do
+    Enum.find([measurements["row_count"], measurements["record_count"]], &(is_integer(&1) and &1 >= 0))
+  end
+
+  # F-2: fail closed — no fresh random secret per call (certify and
+  # seed in one call must share one secret, and an unavailable secret
+  # must never mint a valid proof). Configure
+  # :data_mesh_certifier_secret in app env for durable proofs; the
+  # ephemeral Agent secret is per-boot only. Note: any in-process
+  # (BEAM VM) caller is inside the trust boundary — app env/Agent
+  # secrets stop out-of-process forgery, not same-VM callers.
+  defp proof_secret do
+    case Application.get_env(:cosmo_host, :data_mesh_certifier_secret) do
+      s when is_binary(s) and s != "" ->
+        s
+
+      _ ->
+        # F-73: a durable app-env secret is preferred, but its absence
+        # must not make the live pass path unreachable — fall back to
+        # a per-boot strong-random secret (proofs minted and consumed
+        # by seed_evidence/3 in the same boot stay valid; after a
+        # restart old cert maps simply fail proof validation and are
+        # stamped self-scored, never silently trusted).
+        name = __MODULE__.SecretAgent
+
+        pid =
+          case Process.whereis(name) do
+            nil ->
+              case Agent.start(fn -> :crypto.strong_rand_bytes(32) end, name: name) do
+                {:ok, pid} -> pid
+                {:error, {:already_started, pid}} -> pid
+              end
+
+            pid ->
+              pid
+          end
+
+        Agent.get(pid, & &1)
+    end
+  rescue
+    _ -> nil
+  end
+
+  # F-62/F-76: heuristic denylist bounded by declared metric domains,
+  # keyed on metric families (not exact names) so a renamed metric
+  # (`completeness >= 0`) cannot evade it: ratio-family metrics live
+  # in [0,1], percent-family in [0,100], freshness/age durations are
+  # non-negative with meaningful ceilings far below 1e6 minutes.
+  @ratio_fragments ~w(ratio completeness coverage accuracy quality proportion validity integrity compliance pass_rate success_rate)
+  defp vacuous_check?(%{"op" => op, "threshold" => t, "metric" => metric}) when is_number(t) and is_binary(metric) do
+    m = String.downcase(metric)
+    ratio? = Enum.any?(@ratio_fragments, &String.contains?(m, &1))
+    percent? = String.contains?(m, "percent") or String.ends_with?(m, "_pct") or String.contains?(m, "_percentage")
+    freshness? = String.contains?(m, "freshness") or String.ends_with?(m, "_minutes") or String.ends_with?(m, "_age") or String.contains?(m, "staleness")
+
+    count_metric? =
+      m == "count" or String.ends_with?(m, "_count") or String.contains?(m, "num_rows") or
+        String.contains?(m, "row_count")
+
+    large_domain? =
+      String.contains?(m, "bytes") or String.contains?(m, "size")
+
+    cond do
+      # Percent family first: a *_pct metric containing a ratio word
+      # (e.g. accuracy_pct) lives in [0,100], not [0,1].
+      percent? and op in [">=", ">"] -> if(op == ">=", do: t <= 0, else: t < 0)
+      percent? and op in ["<=", "<"] -> if(op == "<=", do: t >= 100, else: t > 100)
+      ratio? and op in [">=", ">"] -> if(op == ">=", do: t <= 0, else: t < 0)
+      ratio? and op in ["<=", "<"] -> if(op == "<=", do: t >= 1, else: t > 1)
+      freshness? and op in ["<=", "<"] -> if(op == "<=", do: t >= 1_000_000, else: t > 1_000_000)
+      freshness? and op in [">=", ">"] -> if(op == ">=", do: t <= 0, else: t < 0)
+      # Count metrics are non-negative too: row_count >= 0 /
+      # error_count >= 0 can never fail and certify nothing.
+      count_metric? and op in [">=", ">"] -> if(op == ">=", do: t <= 0, else: t < 0)
+      # Generic fail-closed: a lower bound at/below zero on any non-count
+      # metric, or an upper bound >= 1e6 on any non-large-domain metric,
+      # is tautological regardless of the metric's (novel) name.
+      not count_metric? and op in [">=", ">"] -> if(op == ">=", do: t <= 0, else: t < 0)
+      not count_metric? and not large_domain? and op in ["<=", "<"] -> if(op == "<=", do: t >= 1_000_000, else: t > 1_000_000)
+      true -> false
+    end
+  end
+
+  defp vacuous_check?(_), do: false
+
+  defp cert_proof(cert) do
+    detail = cert["detail"] || %{}
+
+    # F-15: contract_verified is proof-bound, so the write-time
+    # recompute in seed_evidence/3 cannot flip it under a stolen proof.
+    payload =
+      {cert["tool"], cert["verdict"], cert["outcome"], cert["failing"], cert["checks"], cert["at"],
+       detail["schema_sha256"], detail["data_hash"], detail["contract_sha256"], detail["contract_ref"],
+       detail["contract_id"], detail["contract_version"], detail["node_id"], detail["product_id"],
+       detail["dataset"], detail["measurements_trusted"], detail["schema"], detail["row_count"],
+       detail["certified_at"], detail["contract_verified"]}
+
+    case proof_secret() do
+      s when is_binary(s) ->
+        :crypto.mac(:hmac, :sha256, s, :erlang.term_to_binary(payload))
+        |> Base.encode16(case: :lower)
+
+      _ ->
+        ""
+    end
+  rescue
+    _ -> ""
+  end
+
+  # F-2: constant-time proof comparison (digest both sides first so
+  # length differences do not short-circuit the fold).
+  defp proof_valid?(cert) do
+    is_binary(cert["_proof"]) and cert["_proof"] != "" and
+      secure_compare(cert["_proof"], cert_proof(cert))
+  rescue
+    _ -> false
+  end
+
+  defp secure_compare(a, b) when is_binary(a) and is_binary(b) do
+    da = :crypto.hash(:sha256, a)
+    db = :crypto.hash(:sha256, b)
+    Enum.zip(:binary.bin_to_list(da), :binary.bin_to_list(db))
+    |> Enum.reduce(0, fn {x, y}, acc -> :erlang.bxor(acc, :erlang.bxor(x, y)) end) == 0
+  rescue
+    _ -> false
+  end
+
+  defp secure_compare(_, _), do: false
+
+  # F-34: first *present* source wins (opts key first, then input keys);
+  # present-but-invalid (non-binary/false/0/malformed) is :invalid.
+  defp expected_status(opts, input, key, input_keys) do
+    cond do
+      opt_present?(opts, key) ->
+        hash_status_value(opt_value(opts, key))
+
+      true ->
+        case Enum.find(input_keys, &Map.has_key?(input, &1)) do
+          nil -> :absent
+          found -> hash_status_value(input[found])
+        end
+    end
+  end
+
+  defp hash_status_value(value) do
+    case normalize_hash(value) do
+      h when is_binary(h) -> if valid_hash_string?(h), do: {:ok, h}, else: :invalid
+      _ -> :invalid
+    end
+  end
+
+  defp hash_or_nil(content) when is_binary(content) and content != "", do: schema_hash(content)
+  defp hash_or_nil(_), do: nil
+
+  # F-61: one shared normalization — lowercase 'sha256:' form on
+  # both sides (prefix case-insensitive, hex case-insensitive).
+  def normalize_hash(h) when is_binary(h) do
+    down = String.downcase(h)
+    if String.starts_with?(down, "sha256:"), do: down, else: "sha256:" <> down
+  end
+  def normalize_hash(_), do: nil
+
+  defp contract_ref(path, sha) when is_binary(path) and is_binary(sha), do: path <> " " <> sha
+  defp contract_ref(_path, sha) when is_binary(sha), do: sha
+  defp contract_ref(_, _), do: nil
+
+  defp parsed_contract_checks(content) when is_binary(content) do
+    case Jason.decode(content) do
+      {:ok, %{"checks" => checks}} when is_list(checks) -> checks
+      _ -> nil
+    end
+  end
+
+  defp parsed_contract_checks(_), do: nil
+
+  alias CosmoHost.DataMesh.Registry
+
+  # F-54: the single anchored contract_ref parser — '<path> sha256:<64-hex>'.
+  def parse_contract_ref(ref) when is_binary(ref) do
+    case Regex.run(~r/\A(.+) sha256:([0-9a-fA-F]{64})\z/, ref) do
+      [_, path, hex] ->
+        if String.contains?(path, " sha256:") or Regex.match?(~r/\s/, path),
+          do: :error,
+          else: {:ok, path, String.downcase(hex)}
+
+      _ ->
+        :error
+    end
+  end
+
+  def parse_contract_ref(_), do: :error
+
+  # F-60: delegate to DataMesh's single shared release parser
+  # (greedy final -v<n>, segment-alphabet validated).
+  defp node_product_dataset(node_id) when is_binary(node_id) do
+    case CosmoHost.DataMesh.release_node_parts(node_id) do
+      {_product, dataset, _version} = parts -> {elem(parts, 0), elem(parts, 1)}
+      _ -> {nil, nil}
+    end
+  end
+
+  defp node_product_dataset(_), do: {nil, nil}
+
+  # F-3/F-8: measurement/contract/guard seams in caller opts are
+  # test & conformance seams only — honoured solely while the plane
+  # is disabled (the pure suite). On the live plane they are ignored
+  # (fail-closed to the registry defaults / no measurer) unless the
+  # host operator configured a trusted seam in app env, which a
+  # publisher cannot influence via opts.
+  # F-53: caller seams are a trusted seam only behind the explicit
+  # test-only opt-in (app env :data_mesh_allow_test_seams, set in
+  # test config) on the disabled plane — a runtime-disabled plane
+  # alone never re-opens measurement/contract/guard seams, the
+  # ephemeral proof secret, or verifier stamping.
+  def test_seams_allowed? do
+    not Ledger.enabled?() and Application.get_env(:cosmo_host, :data_mesh_allow_test_seams, false) == true and
+      Mix.env() == :test
+  rescue
+    _ -> false
+  end
+
+  defp seams_allowed?, do: test_seams_allowed?()
+
+  # Fail-closed: no app-env measurer (and no test-seam measurer)
+  # means no trusted measurements — never fall back to
+  # default_measurer/2, which derives values solely from
+  # caller-supplied data_content and so cannot earn verifier trust.
+  defp trusted_measurement_fun(opts) do
+    case Application.get_env(:cosmo_host, :data_mesh_measurement_fun) do
+      fun when is_function(fun) -> fun
+      _ -> if(seams_allowed?(), do: opts[:measurement_fun])
+    end
+  end
+
+  @doc """
+  A reference measurer, **not** a trusted measurer: derives values
+  solely from caller-supplied data content — completeness (filled-cell
+  ratio over JSON rows), row/record and error counts, byte size, and
+  freshness from the newest embedded timestamp. Returns
+  `{:ok, measurements}` only when every requested contract metric
+  could actually be measured; otherwise `:error` (untrusted, fail
+  closed). It is **not** wired as an app-env default in
+  config/runtime.exs, and `trusted_measurement_fun/1` deliberately
+  never falls back to it: configuring it as
+  `:data_mesh_measurement_fun` would make measurements self-attested
+  while earning the verifier stamp. Operators must configure an
+  independent trusted measurer instead.
+  """
+  def default_measurer(data, checks) when is_binary(data) and data != "" do
+    case measure_rows(data) do
+      :error ->
+        :error
+
+      {rows, completeness, errors, count} ->
+        base0 = %{
+          "completeness_ratio" => completeness,
+          "completeness" => completeness,
+          "row_count" => count,
+          "record_count" => count,
+          "error_count" => errors,
+          "data_size_bytes" => byte_size(data),
+          "size_bytes" => byte_size(data)
+        }
+
+        case maybe_freshness(base0, rows) do
+          :error ->
+            :error
+
+          base ->
+            requested =
+              (checks || []) |> Enum.map(&(&1["metric"] || &1[:metric])) |> Enum.filter(&is_binary/1)
+
+            if Enum.all?(requested, &Map.has_key?(base, &1)), do: {:ok, base}, else: :error
+        end
+    end
+  end
+
+  def default_measurer(_, _), do: :error
+
+  # Only structured JSON rows are measurable: a list of maps, a
+  # %{"rows" => [maps]} document, or a single map row. Scalar JSON
+  # and non-JSON text are unmeasurable (:error), never 1.0-complete.
+  defp measure_rows(data) do
+    case Jason.decode(data) do
+      {:ok, rows} when is_list(rows) -> json_rows_stats(rows)
+      {:ok, %{"rows" => rows}} when is_list(rows) -> json_rows_stats(rows)
+      {:ok, %{} = row} when map_size(row) > 0 -> json_rows_stats([row])
+      _ -> :error
+    end
+  end
+
+  defp json_rows_stats(rows) do
+    if rows == [] do
+      :error
+    else
+      # Schema = union of keys over map rows. Every row (non-map,
+      # empty-map, or missing keys) contributes (columns - filled)
+      # blank cells to the completeness denominator; a row is an
+      # error when it is not a map, is empty/all-blank, or carries
+      # any nil/"" value — so error_count can be non-zero.
+      columns =
+        rows
+        |> Enum.filter(&is_map/1)
+        |> Enum.flat_map(&Map.keys/1)
+        |> Enum.uniq()
+
+      if columns == [] do
+        :error
+      else
+        blank? = fn v -> is_nil(v) or (is_binary(v) and String.trim(v) == "") end
+
+        filled =
+          Enum.reduce(rows, 0, fn
+            %{} = row, acc -> acc + Enum.count(Map.values(row), &(not blank?.(&1)))
+            _, acc -> acc
+          end)
+
+        total = length(rows) * length(columns)
+        completeness = filled / total
+
+        errors =
+          Enum.count(rows, fn
+            %{} = row ->
+              row == %{} or Enum.all?(Map.values(row), blank?) or
+                Enum.any?(Map.values(row), blank?)
+
+            _ ->
+              true
+          end)
+
+        {rows, completeness, errors, length(rows)}
+      end
+    end
+  end
+
+  defp maybe_freshness(base, rows) do
+    stamps =
+      Enum.flat_map(rows, fn
+        %{} = row ->
+          Enum.flat_map(["at", "timestamp", "updated_at", "created_at", "time", "ts"], fn k ->
+            case row_value(row, k) do
+              nil -> []
+              v -> [v]
+            end
+          end)
+
+        _ ->
+          []
+      end)
+      |> Enum.map(&stamp_to_datetime/1)
+      |> Enum.filter(&match?({:ok, _}, &1))
+      |> Enum.map(fn {:ok, dt} -> dt end)
+
+    case stamps do
+      [] ->
+        base
+
+      _ ->
+        newest = Enum.max_by(stamps, &DateTime.to_unix(&1, :second))
+        diff = DateTime.diff(DateTime.utc_now(), newest, :second)
+
+        # Future-dated rows are unmeasurable, never freshness 0:
+        # signal :error so default_measurer/2 fails closed.
+        if diff < 0 do
+          :error
+        else
+          minutes = diff / 60
+          Map.merge(base, %{"freshness_minutes" => minutes, "freshness" => minutes})
+        end
+    end
+  end
+
+  defp row_value(row, key), do: row[key] || row[String.to_atom(key)]
+
+  defp stamp_to_datetime(v) when is_binary(v) do
+    case parse_iso(v) do
+      {:ok, dt, _} -> {:ok, dt}
+      _ -> :error
+    end
+  end
+
+  defp stamp_to_datetime(n) when is_integer(n) and n > 0 do
+    sec = if n > 100_000_000_000, do: div(n, 1000), else: n
+    {:ok, DateTime.from_unix!(sec)}
+  rescue
+    _ -> :error
+  end
+
+  defp stamp_to_datetime(_), do: :error
+
+  defp trusted_contract_fun(opts) do
+    Application.get_env(:cosmo_host, :data_mesh_contract_fun) ||
+      if(seams_allowed?(), do: opts[:contract_fun])
+  end
+
+  defp derive_measurements(nil, _data, _checks), do: {%{}, false}
+
+  defp derive_measurements(fun, data, checks) when is_function(fun) do
+    result =
+      case :erlang.fun_info(fun, :arity) do
+        {:arity, 1} -> fun.(data)
+        {:arity, 2} -> fun.(data, checks)
+        _ -> :unsupported
+      end
+
+    candidate =
+      case result do
+        {:ok, m} when is_map(m) -> m
+        m when is_map(m) and m != %{} -> m
+        _ -> nil
+      end
+
+    case candidate do
+      nil ->
+        {%{}, false}
+
+      m ->
+        meas = stringify_meas(m)
+
+        requested =
+          (checks || [])
+          |> Enum.map(fn c -> if(is_map(c), do: c["metric"] || c[:metric]) end)
+          |> Enum.filter(&is_binary/1)
+
+        trusted = meas != %{} and Enum.all?(requested, &Map.has_key?(meas, &1))
+        if(trusted, do: {meas, true}, else: {%{}, false})
+    end
+  rescue
+    _ -> {%{}, false}
+  end
+
+  defp derive_measurements(_, _data, _checks), do: {%{}, false}
+
+  defp stringify_meas(m), do: Map.new(m, fn {k, v} -> {to_string(k), v} end)
+
+  defp fetch_registered_row(opts, contract_id, product, dataset, version, path) do
+    case trusted_contract_fun(opts) do
+      nil ->
+        Registry.fetch_contract_version(contract_id, product, dataset, to_string(version))
+
+      fun when is_function(fun) ->
+        case :erlang.fun_info(fun, :arity) do
+          {:arity, 1} -> fun.(contract_id)
+          {:arity, 4} -> fun.(contract_id, product, dataset, version)
+          {:arity, 5} -> fun.(contract_id, product, dataset, version, path)
+          _ -> {:error, :unsupported_contract_fun_arity}
+        end
+
+      _ ->
+        {:error, :invalid_contract_fun}
+    end
+  end
+
+  defp verify_registered_contract(opts, contract_id, version, sha, product, dataset, path) do
+    cond do
+      is_nil(version) or version == "" ->
+        false
+
+      is_nil(product) or product == "" or is_nil(dataset) or dataset == "" ->
+        false
+
+      true ->
+        case fetch_registered_row(opts, contract_id, product, dataset, version, path) do
+          {:ok, row} when is_map(row) ->
+            ref = row["contract_ref"] || ""
+
+            {digest_ok, path_ok} =
+              case parse_contract_ref(ref) do
+                {:ok, row_path, hex} ->
+                  {sha == "sha256:" <> hex,
+                   is_binary(path) and path != "" and row_path == path}
+
+                _ ->
+                  {false, false}
+              end
+
+            row["contract_id"] == contract_id and row["product_id"] == product and
+              row["dataset"] == dataset and
+              to_string(row["version"]) == to_string(version) and digest_ok and path_ok
+
+          _ ->
+            false
+        end
+    end
+  rescue
+    _ -> false
+  end
+
+  @doc """
+  nil when `outcome` is not bound to a different node than
+  `node_id`, else a refusal reason. Bindings naming another node
+  (episode/node/artefact fields, or a mesh node ref in
+  evidence_refs) refuse replay of another node's receipt.
+  """
+  def outcome_binding_mismatch(outcome, node_id) do
+    bound = Enum.find(["episode_id", "node_id", "artefact_ref"], fn k ->
+      v = outcome[k]; is_binary(v) and v != "" and v != node_id
+    end)
+
+    # Only typed binding fields count: free-form evidence_refs are
+    # caller-influenced and never establish binding on their own —
+    # outcome_attrs/3 legitimately places the composed contract_ref
+    # (which may itself begin "data-mesh/") there, so evidence_refs
+    # must never override the typed fields.
+    bound_present =
+      Enum.any?(["episode_id", "node_id", "artefact_ref"], fn k -> outcome[k] == node_id end)
+
+    cond do
+      bound -> "evidence outcome is bound to #{outcome[bound]} via #{bound}, not #{node_id}"
+      bound_present -> nil
+      true -> "evidence outcome is not bound to #{node_id}"
+    end
+  end
+
+  @doc "The BLOCK reason a failed certification carries: the failing checks, named."
+  def block_reason(cert) do
+    "quality checks failed: " <> Enum.join(cert["failing"], ", ")
+  end
+
+  # F-48: the receipt id is the LAND bearer credential, so it carries
+  # 128 bits of strong randomness (16 bytes, hex), not a guessable
+  # 24-bit suffix on a predictable timestamp.
+  @doc "A fresh certification receipt/outcome id (`mesh-cert-<ms>-<32 hex chars, 128 bits of randomness>`)."
+  def receipt_id do
+    "mesh-cert-" <>
+      Integer.to_string(:os.system_time(:millisecond)) <>
+      "-" <> (:crypto.strong_rand_bytes(16) |> Base.encode16(case: :lower))
+  end
+
+  @doc "The evidence ref a certification receipt resolves under."
+  def evidence_ref(receipt_id), do: "ledger://receipts/" <> receipt_id
+
+  @doc """
+  The outcome-contract attrs for a certification (Learning §1.3
+  shape): the outcome's id **is** the receipt id, the scorer is the
+  certifier as `verifier`, and the cited evidence is the schema
+  hash (or the contract ref when no schema was presented).
+  """
+  def outcome_attrs(cert, outcome_id, node_id) do
+    detail = cert["detail"] || %{}
+
+    evidence =
+      [node_id, detail["schema_sha256"], detail["data_hash"], detail["contract_ref"] || detail["contract_sha256"]]
+      |> Enum.reject(&(&1 in [nil, ""]))
+      |> Enum.uniq()
+
+    evidence = if evidence == [], do: ["contract:#{detail["contract_id"]}@v#{detail["contract_version"]}"], else: evidence
+
+    # Only a certification verified against the registered contract
+    # (and bound schema/data hashes) may be stamped verifier; any
+    # other cert a caller hands us is self-scored.
+    # F-1: the verifier stamp is never taken from the cert map's
+    # flags alone — it requires a cert that is internally consistent
+    # (verdict/checks/failing/detail/node/hash binding all recomputed
+    # in cert_consistent?/2) *in addition to* both provenance flags.
+    scorer =
+      if verifier_stamp?(cert, node_id), do: @scorer_kind, else: "self"
+
+    %{
+      "outcome_id" => outcome_id,
+      "episode_id" => node_id,
+      "node_id" => node_id,
+      "artefact_ref" => node_id,
+      "scorer_kind" => scorer,
+      "scorer_id" => @scorer_id,
+      "verdict" => cert["verdict"],
+      "evidence_refs" => evidence,
+      "scored_at" => valid_scored_at(cert["at"]),
+      "supersedes" => nil
+    }
+  end
+
+  defp verifier_stamp?(cert, node_id) do
+    detail = cert["detail"] || %{}
+
+    proof_valid?(cert) and cert_consistent?(cert, node_id) and
+      detail["contract_verified"] == true and detail["measurements_trusted"] == true
+  end
+
+  # Recompute every claim a forged cert could make: tool/outcome,
+  # verdict vs per-check results, failing list, detail checks copy,
+  # the mandatory schema/data/contract-registered checks, 64-hex
+  # hash formats, and product/dataset/node binding to the target.
+  defp cert_consistent?(cert, node_id) do
+    checks = cert["checks"]
+    detail = cert["detail"] || %{}
+    checks = if is_list(checks), do: checks, else: []
+    all_maps = checks != [] and Enum.all?(checks, &is_map/1)
+    failing = for c <- checks, is_map(c) and c["result"] == "fail", do: c["name"]
+
+    # F-51: certify/1 appends synthetic failures that are not per-check
+    # results; recompute them exactly as certify/1 derives the verdict
+    # (vacuous first, then untrusted) so a legitimately minted fail cert
+    # whose only failure is synthetic can be consistent.
+    mandatory = ["schema-hash", "data-hash", "contract-registered"]
+
+    # Drop only the first occurrence of each mandatory name (the
+    # mandatory entries certify/2 prepends); a contract check sharing
+    # a mandatory name remains a contract entry.
+    contract_check_entries =
+      Enum.reduce(mandatory, checks, fn name, acc ->
+        case Enum.find_index(acc, &(is_map(&1) and &1["name"] == name)) do
+          nil -> acc
+          idx -> List.delete_at(acc, idx)
+        end
+      end)
+
+    synthetic =
+      []
+      |> then(fn acc ->
+        if Enum.any?(contract_check_entries, &vacuous_check?/1),
+          do: acc ++ ["vacuous-contract-check"],
+          else: acc
+      end)
+      |> then(fn acc ->
+        # F-55: mirror certify/1 exactly — checks_source is a
+        # non-empty list iff there is a real (non-placeholder)
+        # contract entry; append whenever not trusted then.
+        untrusted? =
+          detail["measurements_trusted"] != true and
+            Enum.any?(contract_check_entries, &(is_map(&1) and &1["name"] != "contract-checks"))
+
+        if untrusted?, do: acc ++ ["measurements-untrusted"], else: acc
+      end)
+
+    expected_failing = failing ++ synthetic
+    names = Enum.map(checks, fn c -> if is_map(c), do: c["name"] end)
+    # First occurrence wins: mandatory checks are prepended, so a
+    # contract check reusing a mandatory name cannot overwrite them.
+    by_name =
+      Enum.reduce(checks, %{}, fn
+        %{} = c, acc -> Map.put_new(acc, c["name"], c)
+        _, acc -> acc
+      end)
+    registered_pass = match?(%{"result" => "pass"}, by_name["contract-registered"])
+
+    hash_ok = fn v, required ->
+      (is_binary(v) and Regex.match?(~r/\Asha256:[0-9a-f]{64}\z/, v)) or (not required and is_nil(v))
+    end
+
+    pass = cert["verdict"] == "pass"
+    hashes_ok = Enum.all?(["schema_sha256", "data_hash", "contract_sha256"], &hash_ok.(detail[&1], pass))
+    row_count_ok = is_nil(detail["row_count"]) or (is_integer(detail["row_count"]) and detail["row_count"] >= 0)
+    {product, dataset} = node_product_dataset(node_id)
+
+    node_ok =
+      is_binary(node_id) and is_binary(product) and detail["node_id"] == node_id and
+        detail["product_id"] == product and detail["dataset"] == dataset
+
+    mandatory_ok =
+      match?(%{"result" => r, "measured" => m} when r in ["pass", "fail"], by_name["schema-hash"]) and
+        by_name["schema-hash"]["measured"] == detail["schema_sha256"] and
+        by_name["data-hash"]["measured"] == detail["data_hash"] and
+        by_name["contract-registered"]["measured"] == detail["contract_sha256"]
+
+    contract_checks_ok =
+      Enum.all?(checks, fn c ->
+        cond do
+          c["name"] in ["schema-hash", "data-hash", "contract-registered"] ->
+            c["result"] in ["pass", "fail"]
+
+          true ->
+            is_binary(c["name"]) and c["name"] != "" and is_number(c["measured"]) and
+              is_number(c["threshold"]) and c["op"] in [">=", "<=", ">", "<", "=="] and
+              (c["result"] == "pass") == compare(c["op"], c["measured"], c["threshold"])
+        end
+      end)
+
+    is_list(cert["checks"]) and all_maps and cert["tool"] == @tool and
+      cert["verdict"] in ["pass", "fail"] and cert["outcome"] == cert["verdict"] and
+      pass == (expected_failing == []) and is_list(cert["failing"]) and expected_failing == cert["failing"] and
+      detail["checks"] == cert["checks"] and mandatory_ok and contract_checks_ok and
+      "schema-hash" in names and "data-hash" in names and "contract-registered" in names and
+      (detail["contract_verified"] != true or registered_pass) and hashes_ok and node_ok and
+      row_count_ok and parse_iso(cert["at"]) != :error and parse_iso(detail["certified_at"]) != :error
+  rescue
+    _ -> false
+  end
+
+  # ------------------------------------------------------------------
+  # The plane-writing seam (production writer)
+
+  @doc """
+  Write a certification's evidence to the plane: the
+  `continuum_receipts` receipt (`tool: "data-mesh.certify"`) and the
+  `continuum_outcomes` row whose id is the receipt id. Written by
+  the checker, never the publisher. With the plane disabled this is
+  a no-op `:ok` (the unit suite's posture, as in
+  `CosmoHost.Learning.record_outcome/1`); live, any write failure is
+  an error, never a silent pass.
+  """
+  def seed_evidence(receipt_id, cert, node_id) do
+    # F-53: disabled plane without explicit test opt-in never mints
+    # verifier-stamped evidence.
+    if not Ledger.enabled?() and not test_seams_allowed?() do
+      {:error, "data-mesh ledger plane is disabled: seeding evidence requires the enabled plane or explicit test seams"}
+    else
+    if Ledger.enabled?() do
+      # F-1: provenance is recomputed from the registry at write
+      # time — contract_verified is replaced by a fresh lookup for
+      # the node-derived product/dataset, so a forged cert map
+      # claiming verified=true is downgraded to self-scored here.
+      # F-36: capture pre-recompute provenance; if recompute flips
+      # contract_verified the original proof (bound to the old value)
+      # must not carry over — clear it so the stamp downgrades.
+      orig_verified = (cert["detail"] || {})["contract_verified"]
+      orig_proof_valid = proof_valid?(cert)
+      cert = recompute_contract_verified(cert, node_id)
+
+      cert =
+        if (cert["detail"] || {})["contract_verified"] == orig_verified and orig_proof_valid,
+          do: cert,
+          else: Map.put(cert, "_proof", "")
+
+      # F-70: a true->false flip must downgrade the stored checks/
+      # verdict too, so the receipt never carries pass checks beside
+      # a cleared proof / self-scored outcome.
+      cert =
+        if orig_verified == true and (cert["detail"] || {})["contract_verified"] == false,
+          do: downgrade_unregistered(cert),
+          else: cert
+
+      # F-2: carry the certify proof into the stored receipt detail
+      # so ledger readers can re-validate provenance offline.
+      receipt_detail = Map.put(cert["detail"] || %{}, "_proof", cert["_proof"])
+
+      with {:ok, validated} <- Outcome.validate(outcome_attrs(cert, receipt_id, node_id)),
+           :ok <- Store.ensure_tables(),
+           {:ok, _seeded} <-
+             Driver.seed_receipt(receipt_id, @tool, cert["outcome"], Jason.encode!(receipt_detail), node_id) do
+        case Store.insert_outcome(validated) do
+          :ok -> :ok
+          {:error, _} = error -> _ = revoke_evidence(receipt_id); error
+        end
+      else
+        {:error, reasons} when is_list(reasons) -> {:error, reasons}
+        {:error, _} = error -> error
+      end
+    else
+      :ok
+    end
+    end
+  end
+
+  defp downgrade_unregistered(cert) do
+    checks =
+      Enum.map(cert["checks"] || [], fn c ->
+        if is_map(c) and c["name"] == "contract-registered", do: %{c | "result" => "fail"}, else: c
+      end)
+
+    synthetic = Enum.filter(cert["failing"] || [], &(&1 in ["vacuous-contract-check", "measurements-untrusted"]))
+    failing = (for c <- checks, is_map(c) and c["result"] == "fail", do: c["name"]) ++ synthetic
+    verdict = if failing == [], do: "pass", else: "fail"
+    detail = Map.put(cert["detail"] || %{}, "checks", checks)
+    %{cert | "checks" => checks, "detail" => detail, "failing" => failing, "verdict" => verdict, "outcome" => verdict}
+  end
+
+  # F-1 write-time recompute: replace detail["contract_verified"]
+  # with a fresh registry lookup bound to the node-derived
+  # product/dataset (never caller-chosen values, F-2).
+  defp recompute_contract_verified(cert, node_id) do
+    detail = cert["detail"] || %{}
+    {product, dataset} = node_product_dataset(node_id)
+
+    expected_hex =
+      detail["contract_sha256"] |> to_string() |> String.replace_prefix("sha256:", "") |> String.downcase()
+
+    verified =
+      with true <- is_binary(product) and is_binary(dataset) and is_binary(detail["contract_id"]),
+           true <- is_binary(detail["contract_version"]) or is_integer(detail["contract_version"]),
+           {:ok, path, hex} <- parse_contract_ref(to_string(detail["contract_ref"] || "")),
+           true <- hex == expected_hex and Regex.match?(~r/\A[0-9a-f]{64}\z/, expected_hex),
+           true <-
+             verify_registered_contract(
+               [],
+               detail["contract_id"],
+               detail["contract_version"],
+               "sha256:" <> expected_hex,
+               product,
+               dataset,
+               path
+             ),
+           true <- detail["node_id"] == node_id and detail["product_id"] == product and detail["dataset"] == dataset do
+        true
+      else
+        _ -> false
+      end
+
+    Map.put(cert, "detail", Map.put(detail, "contract_verified", verified))
+  end
+
+  @doc "Delete a seeded receipt + outcome (single-use: a refused LAND consumes its evidence)."
+  def revoke_evidence(receipt_id) do
+    if Ledger.enabled?() do
+      lit = "'#{Ledger.esc(to_string(receipt_id))}'"
+
+      with :ok <- Ledger.exec("DELETE FROM continuum_outcomes WHERE outcome_id = #{lit}"),
+           :ok <- Ledger.exec("DELETE FROM continuum_receipts WHERE receipt_id = #{lit}") do
+        :ok
+      end
+    else
+      :ok
+    end
+  rescue
+    _ -> {:error, :revoke_failed}
+  end
+
+  @doc "Delete only the outcome row (consumes the replayable credential; the receipt may still resolve for the Driver pre-check)."
+  def revoke_outcome(receipt_id) do
+    if Ledger.enabled?() do
+      Ledger.exec("DELETE FROM continuum_outcomes WHERE outcome_id = '#{Ledger.esc(to_string(receipt_id))}'")
+    else
+      :ok
+    end
+  rescue
+    _ -> {:error, :revoke_failed}
+  end
+
+  @doc "Delete only the receipt row (cleanup after the outcome is consumed and the node has landed)."
+  def revoke_receipt(receipt_id) do
+    if Ledger.enabled?() do
+      Ledger.exec("DELETE FROM continuum_receipts WHERE receipt_id = '#{Ledger.esc(to_string(receipt_id))}'")
+    else
+      :ok
+    end
+  rescue
+    _ -> {:error, :revoke_failed}
+  end
+
+  # ------------------------------------------------------------------
+  # The LAND guard, composed over a pure machine (the conformance
+  # core — the same three layers, in the same order, that the live
+  # path applies: machine guard, ledger resolution, outcome-typed
+  # guard; the lookups are injected so the plane-disabled suite can
+  # prove each layer)
+
+  @doc """
+  Attempt a LAND on a pure machine under all three evidence layers:
+
+    1. machine layer — an empty ref is refused before anything else;
+    2. driver layer — the ref must resolve (`:resolve_fun`, default
+       `Ledger.resolve_evidence/1`): a fabricated ref is refused;
+    3. mesh layer (proposed K11) — `LandGuard.check/3` with the
+       injected `:policy_fun` / `:outcome_fun` (defaults: the
+       learning store): on an outcome-typed graph a fail outcome, a
+       self-scored pass, or a bare receipt is refused.
+
+  Returns `{:ok, machine, record}`, or `{:refused, why, machine}`
+  with the machine unchanged — a refusal is never mirrored
+  (SPEC §3).
+  """
+  def land(machine, evidence_ref, opts \\ []) do
+    node_id = machine["context"]["nodeId"]
+    # F-8: caller guard seams are honoured only on the plane-disabled
+    # conformance path; live, resolution always hits the ledger.
+    resolve_fun =
+      if(seams_allowed?(), do: Keyword.get(opts, :resolve_fun, &Ledger.resolve_evidence/1), else: &Ledger.resolve_evidence/1)
+    # F-29: caller :at is a disabled-plane seam only; live land uses now.
+    at = if(seams_allowed?(), do: Keyword.get(opts, :at, Continuum.iso_now()), else: Continuum.iso_now())
+
+    cond do
+      not CosmoHost.DataMesh.release_node?(node_id) ->
+        {:refused, "only release nodes LAND in the data mesh (#{node_id})", machine}
+
+      not is_binary(evidence_ref) or evidence_ref == "" ->
+        {:refused, "empty evidence ref", machine}
+
+      resolve_fun.(evidence_ref) == :unresolvable ->
+        {:refused, "evidence ref does not resolve", machine}
+
+      Machine.state(machine) != "active" ->
+        # F-65: a non-landable machine refuses before any consuming
+        # check, so its evidence stays retryable after RESUME/ACTIVATE.
+        {:refused, "machine refused LAND in state #{Machine.state(machine)}", machine}
+
+      true ->
+        # F-30: bound check first (same order as the live facade),
+        # then LandGuard; either refusal consumes the single-use
+        # evidence (checked). A non-landable machine state refuses
+        # BEFORE consumption so the attempt stays retryable (F-28).
+        case bound_mismatch(evidence_ref, node_id, opts) do
+          nil ->
+            case LandGuard.check(node_id, evidence_ref, guard_opts(opts)) do
+              :ok ->
+                if Machine.state(machine) != "active" do
+                  {:refused, "machine refused LAND in state #{Machine.state(machine)}", machine}
+                else
+                  # F-24/F-28: consume before Machine.send only after
+                  # every pre-check (incl. landable state) passed, so
+                  # the send cannot refuse with evidence destroyed.
+                  case consume_evidence(evidence_ref, opts) do
+                    :ok ->
+                      case Machine.send(machine, %{"type" => "LAND", "evidenceRef" => evidence_ref, "at" => at}) do
+                        {:ok, landed, record} -> {:ok, landed, record}
+                        :refused -> {:refused, "machine refused LAND in state #{Machine.state(machine)}", machine}
+                      end
+
+                    {:error, _} = e ->
+                      {:error, e, machine}
+                  end
+                end
+
+              {:refused, why} ->
+                refuse_consuming(evidence_ref, opts, why, machine)
+            end
+
+          why ->
+            refuse_consuming(evidence_ref, opts, why, machine)
+        end
+    end
+  end
+
+  # F-1/F-6: single-use consumption after a successful LAND — the
+  # default revoke is always applied (plane-disabled it is a no-op
+  # :ok), and a revoke failure is never silently discarded.
+  defp consume_evidence(evidence_ref, opts) do
+    fun =
+      if seams_allowed?(),
+        do: Keyword.get(opts, :revoke_fun, &revoke_evidence/1),
+        else: &revoke_evidence/1
+
+    case LandGuard.outcome_id_from_ref(evidence_ref) do
+      id when is_binary(id) -> revoke_checked(fun, id)
+      _ -> {:error, :revoke_failed}
+    end
+  end
+
+  # F-30: a guard/binding refusal consumes single-use evidence;
+  # a consume failure surfaces as an error, never a silent refusal.
+  defp refuse_consuming(evidence_ref, opts, why, machine) do
+    case consume_evidence(evidence_ref, opts) do
+      :ok -> {:refused, why, machine}
+      {:error, _} = e -> {:error, e, machine}
+    end
+  end
+
+  @doc """
+  nil when `outcome`'s cited data/schema hashes match the expected
+  hashes (from `opts[:expected_data_hash]`/`[:expected_schema_hash]`
+  or computed from `opts[:data_content]`/`[:schema_content]`), else
+  a refusal reason — a pass minted for one candidate cannot land
+  different content (F-6). No expected hash supplied: no comparison.
+  """
+  def outcome_hash_mismatch(outcome, opts) do
+    refs = outcome["evidence_refs"] || []
+    refs = if is_list(refs), do: Enum.map(refs, &normalize_hash/1), else: []
+
+    expected = [
+      {"data_hash", :expected_data_hash, :data_content},
+      {"schema_hash", :expected_schema_hash, :schema_content}
+    ]
+
+    Enum.find_value(expected, fn {label, exp_key, content_key} ->
+      cited = outcome[label] || outcome[String.replace(label, "_hash", "_sha256")]
+
+      case expected_hash_status(opts, exp_key, content_key) do
+        :invalid ->
+          "evidence outcome is not bound to the expected #{label}: supplied expected hash/content is invalid"
+
+        :absent ->
+          nil
+
+        {:ok, exp} ->
+          # F-11: a present cited hash that disagrees refuses even if the
+          # expected hash appears somewhere in evidence_refs.
+          if (is_binary(cited) and normalize_hash(cited) != exp) or exp not in refs do
+            "evidence outcome is not bound to the expected #{label} #{exp}"
+          end
+      end
+    end)
+  end
+
+  def missing_expected_hash(opts) do
+    case {expected_hash_status(opts, :expected_data_hash, :data_content),
+          expected_hash_status(opts, :expected_schema_hash, :schema_content)} do
+      {{:ok, _}, {:ok, _}} ->
+        nil
+
+      {:invalid, _} ->
+        "expected_data_hash must be a sha256 hash string to bind LAND evidence"
+
+      {_, :invalid} ->
+        "expected_schema_hash must be a sha256 hash string to bind LAND evidence"
+
+      _ ->
+        "expected data_hash and schema_hash (or content) are required to bind LAND evidence to the content being released"
+    end
+  end
+
+  # {:ok, normalized} | :absent | :invalid — a present-but-invalid
+  # expected hash/content is never silently treated as absent (F-18).
+  def expected_hash_status(opts, exp_key, content_key) do
+    cond do
+      opt_present?(opts, exp_key) ->
+        case normalize_hash(opt_value(opts, exp_key)) do
+          h when is_binary(h) -> if valid_hash_string?(h), do: {:ok, h}, else: :invalid
+          _ -> :invalid
+        end
+
+      opt_present?(opts, content_key) ->
+        case opt_value(opts, content_key) do
+          c when is_binary(c) and c != "" -> {:ok, hash_or_nil(c)}
+          _ -> :invalid
+        end
+
+      true ->
+        :absent
+    end
+  end
+
+  def opt_present?(opts, key) when is_list(opts), do: Keyword.has_key?(opts, key)
+  def opt_present?(opts, key) when is_map(opts), do: Map.has_key?(opts, key)
+  def opt_present?(_, _), do: false
+
+  def opt_value(opts, key) when is_list(opts) or is_map(opts), do: opts[key]
+  def opt_value(_, _), do: nil
+
+  def valid_hash_string?(value) when is_binary(value) do
+    case normalize_hash(value) do
+      "sha256:" <> hex -> Regex.match?(~r/\A[0-9a-fA-F]{64}\z/, hex)
+      _ -> false
+    end
+  end
+
+  def valid_hash_string?(_), do: false
+
+  def outcome_verdict_mismatch(outcome) do
+    cond do
+      outcome["verdict"] != "pass" -> "evidence outcome verdict is not pass"
+      outcome["scorer_kind"] not in ["verifier", "gate"] -> "evidence outcome scorer_kind is not verifier/gate"
+      true -> nil
+    end
+  end
+
+  @doc """
+  nil when `outcome` is fresh at `opts[:at]` (default now) within
+  `opts[:evidence_ttl_seconds]` (default 3600s) of its `scored_at`,
+  else an expiry refusal. Absent/unparseable timestamps: no expiry
+  claim is made (the binding checks still apply) (F-6).
+  """
+  def outcome_expired(outcome, opts \\ []) do
+    ttl = effective_ttl(opts)
+    # F-29/F-41: caller :at honoured only on the disabled plane;
+    # structs/DateTimes parse directly (no to_string coercion).
+    at = if(seams_allowed?(), do: Keyword.get(opts, :at, Continuum.iso_now()), else: Continuum.iso_now())
+
+    with {:ok, scored, _} <- parse_iso(outcome["scored_at"]),
+         {:ok, now, _} <- parse_iso(at) do
+      diff = DateTime.diff(now, scored, :second)
+
+      cond do
+        # F-7: far-future scored_at (beyond a 48h clock-skew
+        # allowance) never expires on its own terms — refuse it.
+        diff < -172_800 ->
+          "evidence outcome scored_at #{outcome["scored_at"]} is in the future"
+
+        diff > ttl ->
+          "evidence outcome expired (scored_at #{outcome["scored_at"]}, ttl #{ttl}s)"
+
+        true ->
+          nil
+      end
+    else
+      _ -> "evidence outcome expired: scored_at is missing or unparseable"
+    end
+  rescue
+    _ -> "evidence outcome expired: scored_at could not be verified"
+  end
+
+  # Caller-supplied TTL is capped at the default maximum: an
+  # arbitrarily large TTL must never disable expiry (F-21). A
+  # trusted app-env ceiling may only lower/raise within 1..86400
+  # via :data_mesh_evidence_ttl_seconds handled by cap below.
+  defp effective_ttl(opts) do
+    max_ttl = trusted_ttl_cap()
+    # F-29/F-41: caller TTL is a disabled-plane seam only; live uses
+    # the trusted cap. Requested 0/invalid never means "always expired".
+    requested = if(seams_allowed?(), do: Keyword.get(opts, :evidence_ttl_seconds, max_ttl), else: max_ttl)
+    if is_integer(requested) and requested >= 1, do: min(requested, max_ttl), else: max_ttl
+  end
+
+  defp trusted_ttl_cap do
+    case Application.get_env(:cosmo_host, :data_mesh_evidence_ttl_seconds) do
+      n when is_integer(n) and n >= 1 and n <= 86_400 -> n
+      _ -> 3600
+    end
+  end
+
+  defp valid_scored_at(at) do
+    # F-66: live, scored_at is seeding time (now), never cert["at"].
+    if seams_allowed?() do
+      case parse_iso(at) do
+        {:ok, _, _} -> at
+        _ -> Continuum.iso_now()
+      end
+    else
+      Continuum.iso_now()
+    end
+  end
+
+  defp parse_iso(value) when is_binary(value) do
+    case DateTime.from_iso8601(value) do
+      {:ok, dt, _} -> {:ok, dt, 0}
+      _ -> :error
+    end
+  end
+
+  defp parse_iso(%DateTime{} = dt), do: {:ok, dt, 0}
+
+  defp parse_iso(%NaiveDateTime{} = ndt) do
+    case DateTime.from_naive(ndt, "Etc/UTC") do
+      {:ok, dt} -> {:ok, dt, 0}
+      _ -> :error
+    end
+  end
+
+  defp parse_iso(_), do: :error
+
+  defp guard_opts(opts) do
+    # F-8: live, LandGuard always uses the production Store lookups.
+    if seams_allowed?() do
+      []
+      |> maybe_put(:policy_fun, Keyword.get(opts, :policy_fun))
+      |> maybe_put(:outcome_fun, Keyword.get(opts, :outcome_fun))
+    else
+      []
+    end
+  end
+
+  defp maybe_put(keywords, _key, nil), do: keywords
+  defp maybe_put(keywords, key, fun), do: Keyword.put(keywords, key, fun)
+
+  # Fail-closed binding check (F-1/F-6/F-8): mesh releases always
+  # require a bound verifier/gate pass outcome, whatever the graph
+  # policy — a bare receipt never lands a release.
+  defp bound_mismatch(evidence_ref, node_id, opts) do
+    outcome_fun =
+      if seams_allowed?(), do: Keyword.get(opts, :outcome_fun, &Store.fetch_outcome/1), else: &Store.fetch_outcome/1
+
+    case LandGuard.outcome_id_from_ref(evidence_ref) do
+      nil ->
+        "evidence ref does not name an outcome bound to #{node_id}"
+
+      id ->
+        case outcome_fun.(id) do
+          {:ok, outcome} ->
+            # F-14: content binding is mandatory in the pure path too.
+            missing_expected_hash(opts) || outcome_binding_mismatch(outcome, node_id) ||
+              outcome_verdict_mismatch(outcome) || outcome_hash_mismatch(outcome, opts) ||
+              outcome_expired(outcome, opts)
+
+          _ ->
+            "evidence outcome #{id} could not be verified as bound to #{node_id}"
+        end
+    end
+  rescue
+    _ -> "evidence outcome could not be verified as bound to #{node_id}"
+  end
+
+  # ------------------------------------------------------------------
+  # Certify + land (or block), over a pure machine
+
+  @doc """
+  Certify a release candidate and drive its machine accordingly:
+
+    * **pass** — the evidence is seeded (`:seed_fun`, default
+      `seed_evidence/3`) and the release LANDs under the three-layer
+      guard (`land/3`, same opts): `{:ok, machine, %{record,
+      evidence_ref, certification}}`;
+    * **fail** — the evidence is seeded (a fail is evidence too) and
+      the release is `BLOCK`ed with the failing checks as the
+      reason — held with its origin recorded, never a failed state:
+      `{:blocked, machine, %{record, evidence_ref, certification}}`;
+    * a guard refusal on the pass path, or a machine refusal of the
+      BLOCK, is `{:refused, why, machine}` with nothing landed.
+
+  The machine must be the release node's machine in `active` state
+  (LAND and BLOCK both leave from `active`/`gated`).
+  """
+  def certify_and_land(machine, input, opts \\ []) do
+    node_id = machine["context"]["nodeId"]
+
+    if not CosmoHost.DataMesh.release_node?(node_id) do
+      {:refused, "only release nodes are certified and landed in the data mesh (#{node_id})", machine}
+    else
+      cert = certify(input, Keyword.put(opts, :node_id, node_id))
+      receipt_id = receipt_id()
+      ref = evidence_ref(receipt_id)
+      # F-8: opts are sanitized before land/3 — caller guard seams
+      # never reach the guard live; the expected hashes are forced
+      # from the certification just computed (F-6), never caller-set.
+      default_seed = fn id, c -> seed_evidence(id, c, node_id) end
+      default_revoke = &revoke_evidence/1
+      seed_fun = if(seams_allowed?(), do: Keyword.get(opts, :seed_fun, default_seed), else: default_seed)
+      revoke_fun = if(seams_allowed?(), do: Keyword.get(opts, :revoke_fun, default_revoke), else: default_revoke)
+
+      # F-40: expected hashes derive independently from caller opts /
+      # input content hashes — never copied from the cert just minted.
+      expected_data =
+        if opt_present?(opts, :expected_data_hash), do: opts[:expected_data_hash], else: hash_or_nil(input["data_content"])
+
+      expected_schema =
+        if opt_present?(opts, :expected_schema_hash),
+          do: opts[:expected_schema_hash],
+          else: hash_or_nil(input["schema_content"])
+
+      land_opts =
+        if seams_allowed?() do
+          Keyword.take(opts, [:resolve_fun, :policy_fun, :outcome_fun, :revoke_fun, :at, :evidence_ttl_seconds])
+        else
+          [revoke_fun: default_revoke]
+        end
+        |> Keyword.merge(expected_data_hash: expected_data, expected_schema_hash: expected_schema)
+        # F-56/F-58: present-but-invalid stays :invalid; absent with
+        # no content hash is omitted rather than merged as nil.
+        |> drop_absent_expected(opts, :expected_data_hash)
+        |> drop_absent_expected(opts, :expected_schema_hash)
+
+      case seed_fun.(receipt_id, cert) do
+        :ok ->
+          if cert["verdict"] == "pass" do
+            case land(machine, ref, land_opts) do
+              {:ok, landed, record} ->
+                {:ok, landed, %{"record" => record, "evidence_ref" => ref, "certification" => cert}}
+
+              {:refused, why, unchanged} ->
+                case revoke_checked(revoke_fun, receipt_id) do
+                  :ok -> {:refused, why, unchanged}
+                  {:error, _} = e -> {:error, e, unchanged}
+                end
+
+              {:error, _why, unchanged} = error ->
+                error
+            end
+          else
+            block = %{"type" => "BLOCK", "reason" => block_reason(cert), "at" => cert["at"]}
+
+            case Machine.send(machine, block) do
+              {:ok, held, record} ->
+                # F-23: fail evidence is consumed, never left resolvable.
+                case revoke_checked(revoke_fun, receipt_id) do
+                  :ok -> {:blocked, held, %{"record" => record, "certification" => cert}}
+                  {:error, _} = e -> {:error, e, held}
+                end
+
+              :refused ->
+                case revoke_checked(revoke_fun, receipt_id) do
+                  :ok -> {:refused, "machine refused BLOCK in state #{Machine.state(machine)}", machine}
+                  {:error, _} = e -> {:error, e, machine}
+                end
+            end
+          end
+
+        {:error, reason} ->
+          case revoke_checked(revoke_fun, receipt_id) do
+            :ok -> {:error, reason, machine}
+            {:error, _} -> {:error, {:seed_and_revoke_failed, reason}, machine}
+          end
+    end
+  end
+  end
+
+  defp drop_absent_expected(land_opts, opts, key) do
+    if opt_present?(opts, key) or not is_nil(land_opts[key]),
+      do: land_opts,
+      else: Keyword.delete(land_opts, key)
+  end
+
+  defp revoke_checked(revoke_fun, receipt_id) do
+    case revoke_fun.(receipt_id) do
+      :ok -> :ok
+      {:error, _} = e -> e
+      _ -> {:error, :revoke_failed}
+    end
+  rescue
+    _ -> {:error, :revoke_failed}
+  end
+end

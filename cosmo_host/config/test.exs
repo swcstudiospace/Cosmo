@@ -24,6 +24,7 @@ config :phoenix,
 # Continuum bindings are proven live, not in the unit suite: the test
 # env runs the OTP layer with the plane clients disabled.
 config :cosmo_host, CosmoHost.Continuum.Ledger, enabled: false
+config :cosmo_host, :data_mesh_allow_test_seams, true
 config :cosmo_host, CosmoHost.Continuum.Flow, enabled: false
 config :cosmo_host, CosmoHost.Continuum.Reconciler, enabled: false
 
