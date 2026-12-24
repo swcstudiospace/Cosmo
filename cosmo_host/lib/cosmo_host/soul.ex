@@ -28,7 +28,11 @@ defmodule CosmoHost.Soul do
                |> Enum.reject(&is_nil/1)
              )
 
-  for path <- @candidates, do: @external_resource path
+  # Only existing files are declared external: a missing candidate
+  # raises below (compile fails, so it is retried rather than served
+  # degraded) and declaring it would only cause Mix recompile-loop
+  # warnings for a file that can never be served anyway.
+  for path <- @candidates, File.regular?(path), do: @external_resource path
 
   # An explicitly set COSMO_SOUL_PATH that is missing is an operator
   # error, not a cue to fall back to the repo-root sibling.

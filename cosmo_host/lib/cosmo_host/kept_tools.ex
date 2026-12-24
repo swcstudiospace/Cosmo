@@ -404,8 +404,9 @@ defmodule CosmoHost.KeptTools do
       # Never forward a caller-supplied "bot" argument: gated-pack
       # identity is the host-configured seat principal only.
       if args["bot"] not in [nil, ""] do
+        bot = args["bot"] |> inspect(limit: 20) |> String.slice(0, 200)
         Logger.warning(
-          "CosmoHost.KeptTools: ignoring caller-supplied bot #{inspect(args["bot"])} for skill_read; gate identity comes from host configuration"
+          "CosmoHost.KeptTools: ignoring caller-supplied bot #{bot} for skill_read; gate identity comes from host configuration"
         )
       end
 
@@ -418,13 +419,15 @@ defmodule CosmoHost.KeptTools do
             ""
 
           other ->
-            # Do not silently drop structured correlation: log it and
-            # preserve an inspected form for telemetry correlation.
+            # Do not silently drop structured correlation: log and keep a
+            # bounded (sliced before logging) inspected form only.
+            inspected = other |> inspect(limit: 20) |> String.slice(0, 200)
+
             Logger.warning(
-              "CosmoHost.KeptTools: non-binary correlation #{inspect(other)} for skill_read; preserving inspected form"
+              "CosmoHost.KeptTools: non-binary correlation #{inspected} for skill_read; preserving inspected form"
             )
 
-            other |> inspect() |> String.slice(0, 200)
+            inspected
         end
 
       case CosmoHost.Skills.read(id, correlation, nil) do

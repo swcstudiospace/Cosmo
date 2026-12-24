@@ -42,9 +42,13 @@ defmodule CosmoHost.Skills do
       {:ok, entries, raw} ->
         visible = visible_entries(entries)
 
-        # No "filtered"/"visible_count" marker: count is rewritten to
-        # the visible length so a gated pack is indistinguishable from
-        # an absent one (count == length(entries) either way).
+        # Integrity is checked on the RAW manifest in
+        # manifest_with_raw/0 (count == raw entries) before this
+        # rewrite, so tampering with gated entries still fails there;
+        # only after that validation is count rewritten to the visible
+        # length so a gated pack is indistinguishable from an absent
+        # one (count == length(visible) either way, and counts/0 uses
+        # the same visible list so no raw-visible difference leaks).
         visible_manifest =
           raw
           |> Map.put("entries", visible)
@@ -156,11 +160,13 @@ defmodule CosmoHost.Skills do
     end
   end
 
-  @doc "Entry counts per pack."
+  @doc "Entry counts per pack (visible packs only)."
   def counts do
+    # list/0 is already the filtered view; reject again so counts can
+    # never leak a gated pack (or a raw-vs-visible difference via manifest/0).
     case list() do
       {:ok, entries} ->
-        {:ok, Enum.frequencies_by(entries, & &1["pack"])}
+        {:ok, entries |> Enum.reject(&gated?/1) |> Enum.frequencies_by(& &1["pack"])}
 
       {:error, _} = error ->
         error
@@ -189,8 +195,9 @@ defmodule CosmoHost.Skills do
         value when is_binary(value) -> value
         nil -> ""
         other ->
-          Logger.warning("CosmoHost.Skills: non-binary correlation #{inspect(other)}; preserving inspected form")
-          other |> inspect() |> String.slice(0, 200)
+          inspected = other |> inspect(limit: 20) |> String.slice(0, 200)
+          Logger.warning("CosmoHost.Skills: non-binary correlation #{inspected}; preserving inspected form")
+          inspected
       end
     case manifest_entries() do
       {:ok, entries} ->
@@ -375,6 +382,11 @@ defmodule CosmoHost.Skills do
   # forms) restore their pre-de-prefix target; `commands`/`prime`
   # were collisions before too, so they keep unique-only semantics.
   defp bare_entry(entries, name) do
+    # Bare resolution considers visible entries only: a gated twin must
+    # neither block a visible match (unique_by over all entries) nor be
+    # returned here; gated pack-scoped reads still fail via gated?/1 in read/3.
+    entries = Enum.reject(entries, &gated?/1)
+
     cond do
       String.contains?(name, "/") ->
         # Pack-scoped ids miss here only after the exact/canonical
@@ -542,12 +554,10 @@ defmodule CosmoHost.Skills do
          {:ok, seat} <- prompt_xml("prompts/bot-00-prime"),
          {:ok, soul_text} <-
            CosmoHost.Soul.text() |> String.trim_trailing() |> soul_without_unavailable_modules() do
-      # SOUL is plain text inside <soul>: escape every "<" so no
-      # wrapper breakout (</soul> variants or other tags) survives.
-      # Directives/seat are intentional XML after </soul>, but escape
-      # any literal <soul>/</soul> variants there too so trailing
-      # prompt text cannot create a second/confusing soul wrapper.
-      soul = String.replace(soul_text, "<", "&lt;")
+      # Escape only <soul>/</soul> variants in SOUL: that is the sole
+      # wrapper-breakout vector, and escaping every "<" would corrupt
+      # intended XML examples in SOUL.md. Same for directives/seat.
+      soul = escape_soul_wrapper_tags(soul_text)
       directives = directives |> String.trim_trailing() |> escape_soul_wrapper_tags()
       seat = seat |> String.trim_leading() |> escape_soul_wrapper_tags()
 
@@ -621,9 +631,12 @@ defmodule CosmoHost.Skills do
   # Escape <soul>/</soul> variants (attributes/whitespace/case) in
   # trailing prompt XML so it cannot open/close a second soul wrapper.
   defp escape_soul_wrapper_tags(text) do
+    # \s* between "<", "/" and "soul" covers newline/space variants
+    # (e.g. "<\n/soul\n>"); [^>]* allows attributes/newlines to ">",
+    # and the optional ">" also catches an unterminated tag at EOF.
     text
-    |> then(&Regex.replace(~r/<\/\s*soul\b[^>]*>/i, &1, "&lt;/soul&gt;"))
-    |> then(&Regex.replace(~r/<\s*soul\b[^>]*>/i, &1, "&lt;soul&gt;"))
+    |> then(&Regex.replace(~r/<\s*\/\s*soul\b[^>]*>?/i, &1, "&lt;/soul&gt;"))
+    |> then(&Regex.replace(~r/<\s*soul\b[^>]*>?/i, &1, "&lt;soul&gt;"))
   end
 
   @doc "sha256 hex of a binary — the manifest's hash form."

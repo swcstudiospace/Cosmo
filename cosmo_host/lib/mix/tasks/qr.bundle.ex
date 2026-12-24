@@ -689,23 +689,22 @@ defmodule Mix.Tasks.Qr.Bundle do
           # the probe and the rename would otherwise be reclaimed.
           # Identity (inode+owner) distinguishes the probed stale lock
           # from a fresh lock moved by mistake.
-          if lock_stale?(aside) do
+          if lock_stale?(aside) and (is_nil(probed) or lock_identity(aside) == probed) do
             remove_tree_quiet(aside)
             true
           else
-            case File.rename(aside, lock) do
+            case restore_lock_aside(aside, lock) do
               :ok ->
                 false
 
               {:error, reason} ->
-                # EEXIST (a newer lock now occupies lock/): never delete
-                # the live aside and never claim reclaim — leave it
-                # named for an operator and fail this acquire.
+                # Restore failed even after clearing a just-created
+                # empty lock dir: never delete the live aside and
+                # never claim reclaim — leave it named for an operator.
                 Mix.shell().error(
                   "qr.bundle: stale-lock reclaim could not restore live lock #{aside} -> #{lock} (#{:file.format_error(reason)}); leaving #{aside} in place"
                 )
 
-                _ = probed
                 false
             end
           end
@@ -715,6 +714,29 @@ defmodule Mix.Tasks.Qr.Bundle do
       end
     else
       false
+    end
+  end
+
+  # Restore a mistakenly-moved live lock: if a newer run has just
+  # mkdir'd lock/ (still empty, owner not yet written), removing that
+  # empty dir lets the rename back succeed instead of orphaning aside.
+  defp restore_lock_aside(aside, lock) do
+    case File.rename(aside, lock) do
+      :ok ->
+        :ok
+
+      {:error, _} ->
+        case File.ls(lock) do
+          {:ok, []} ->
+            _ = File.rmdir(lock)
+            File.rename(aside, lock)
+
+          {:error, _} ->
+            File.rename(aside, lock)
+
+          _ ->
+            {:error, :eexist}
+        end
     end
   end
 
