@@ -59,7 +59,7 @@ All in the Rust crate `cosmo_host/native/trading_core/`:
 
 - The governor is a library layer inside `trading_core`; no Elixir/NIF surface exposes it yet — host integration is W5's surface, as in W2's receipt for the broker.
 - Stale/disagreement checks are explicit governor calls over an event set (`check_stale` / `check_disagreement`); the backtest engine's governed session applies the on-tick equity limits and the pre-trade gate per execution, and the sample/worked-example paths never trip them. A streaming session driver that feeds every tick through all three checks is the caller's composition — the checks, halts and receipts are all here and fault-proven.
-- The disagreement tolerance (500bps / 300s window) is the W1 quality gate's default: `risk_limits.json` fixes the disagreement *rule* and the lesson-candidate `on_halt`, but carries no numeric tolerance field, so the governor reuses the gate default rather than inventing a number. If a numeric tolerance should be config-owned, that is a one-field config amendment for the owner/coordinator to ratify.
+- The disagreement tolerance (500bps / 300s window) is config-owned: `risk_limits.json`'s `source_disagreement_halt` carries `tolerance_bps` and `window_secs`, and `RiskLimits::from_json` reads those config values first. The W1 quality-gate defaults apply only as a fallback for pre-field configs that state neither field.
 - The receipts log is in-crate and in-memory; Databend receipt persistence is W5's integration surface (same limit as W2's ledger).
 
 ## Coordinator addendum — leverage pass (post-restoration, 2026-12-25)

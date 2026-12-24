@@ -82,9 +82,10 @@ pub struct RiskLimits {
     /// Max-drawdown halt threshold, percent from peak (config: −10;
     /// stored as the positive magnitude 10).
     max_drawdown_threshold_pct: u32,
-    /// Cross-source disagreement tolerance, basis points (the W1
-    /// quality gate's default; the config fixes the rule, the gate
-    /// fixes this default).
+    /// Cross-source disagreement tolerance, basis points (config-owned
+    /// via `source_disagreement_halt.tolerance_bps` when the config
+    /// states it; the W1 quality-gate default is only the fallback
+    /// for pre-field configs — see `from_json`).
     disagreement_tolerance_bps: u32,
     /// Window, seconds, within which two ticks count as simultaneous
     /// for the disagreement check.
@@ -827,9 +828,6 @@ impl Governor {
         fired
     }
 
-    /// Clear an instrument halt (e.g. a fresh feed arrived and the
-    /// operator re-admits the instrument). Halts receipted stay in
-    /// the log; clearing is an admission decision, not an erasure.
     /// Halt an instrument for marked-equity arithmetic overflow
     /// (F-6), receipted once per distinct fault. Pending orders on
     /// the instrument are then rejected through the pre-trade gate
@@ -858,6 +856,9 @@ impl Governor {
         ))
     }
 
+    /// Clear an instrument halt (e.g. a fresh feed arrived and the
+    /// operator re-admits the instrument). Halts receipted stay in
+    /// the log; clearing is an admission decision, not an erasure.
     pub fn clear_instrument_halt(&mut self, instrument: &str, ts: i64) -> Option<HaltReceipt> {
         // Clearing re-admits the instrument for every fault kind:
         // drop its receipted-fault keys so a later fault receipts again.

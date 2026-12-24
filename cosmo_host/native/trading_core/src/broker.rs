@@ -183,10 +183,13 @@ pub struct ExecutionPermit {
 
 impl ExecutionPermit {
     /// Wrap the governor module's unforgeable token, bound to the
-    /// exact intent and execution tick the governor approved. The
-    /// token can only be minted inside `crate::governor`, so no other
-    /// in-crate module can mint a permit; this constructor is visible
-    /// only inside `crate::governor` itself.
+    /// exact intent and execution tick the governor approved. This
+    /// constructor is `pub(crate)` — visible to every module in the
+    /// crate — but minting a permit requires a `GovernorToken`, and
+    /// that token's private constructor (in `crate::governor`, plus
+    /// its `cfg(test)`-only test minter) is the actual boundary: no
+    /// other in-crate module can mint a token, hence no permit, in
+    /// a production build.
     pub(crate) fn from_governor_token(
         token: crate::governor::GovernorToken,
         intent: &OrderIntent,
