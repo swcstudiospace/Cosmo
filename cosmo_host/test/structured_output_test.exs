@@ -303,6 +303,23 @@ defmodule CosmoHost.StructuredOutputTest do
     assert Enum.sort(Map.values(value)) == [1, 2]
   end
 
+  test "CESU-8 lone surrogates are replaced, not passed through to Jason/XML (F-1/F-2/F-3)" do
+    surrogate = <<0xED, 0xA0, 0x80>>
+    assert CosmoHost.SafeText.sanitize_binary("a" <> surrogate <> "b") == "a?b"
+    assert CosmoHost.SafeText.reason("x" <> surrogate) == "x?"
+    assert is_binary(Jason.encode!(%{"e" => CosmoHost.SafeText.reason(surrogate)}))
+
+    value = KeptTools.jsonable(%{surrogate => surrogate, "list" => [surrogate]})
+    assert is_binary(Jason.encode!(value))
+    assert value["?"] == "?"
+    assert value["list"] == ["?"]
+    refute inspect(value) =~ "237"
+
+    assert {:error, why} = KeptTools.run(surrogate, %{})
+    assert is_binary(Jason.encode!(%{"error" => why}))
+    refute why =~ surrogate
+  end
+
   test "jsonable keeps a nil key distinct from an empty-string key in either order" do
     for value <- [KeptTools.jsonable(%{nil => "nil-val", "" => "empty-val"}), KeptTools.jsonable(%{"" => "empty-val", nil => "nil-val"})] do
       assert map_size(value) == 2

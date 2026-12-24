@@ -338,6 +338,12 @@ defmodule CosmoHost.DispatchTest do
              Dispatch.structure_prompt("dispatch", "bad" <> <<0x01>> <> "char", @meta)
 
     assert why =~ "XML 1.0 cannot represent"
+
+    assert {:error, why} =
+             Dispatch.structure_prompt("dispatch", "bad" <> <<0xED, 0xA0, 0x80>> <> "char", @meta)
+
+    assert why =~ "XML 1.0 cannot represent"
+    assert {:error, _} = Dispatch.canonicalize_result("<prompt>" <> <<0xED, 0xA0, 0x80>> <> "</prompt>")
   end
 
   test "structure_prompt flags directive-shaped content with a quarantine element" do

@@ -811,38 +811,43 @@ defmodule CosmoHost.Dispatch do
   # entities. Reject NUL bytes (UTF-16/32 encodings of ASCII),
   # invalid UTF-8, and any non-UTF-8 declared encoding.
   defp check_utf8_only(doc) do
-    encoding =
-      doc
-      |> String.trim_leading()
-      |> then(fn trimmed ->
-        if xml_declaration?(trimmed) do
-          # Only the declaration itself (up to "?>"): an
-          # encoding="..." later in the body is not a declaration.
-          decl =
-            case String.split(trimmed, "?>", parts: 2) do
-              [decl, _rest] -> decl
-              _ -> trimmed
-            end
-
-          case Regex.run(~r/encoding\s*=\s*["']([^"']+)["']/i, decl) do
-            [_, enc] -> enc |> String.trim() |> String.downcase()
-            _ -> nil
-          end
-        end
-      end)
-
     cond do
       String.contains?(doc, <<0>>) ->
         {:error, "xmerl scan failed: document contains NUL byte (possible non-UTF-8 encoding), forbidden"}
 
-      not String.valid?(doc) ->
+      # String.valid?/1 accepts CESU-8 lone surrogates; they are not
+      # Unicode scalars, not XML 1.0 chars, and not JSON-encodable,
+      # so refuse them here (before any Regex/string surgery on the
+      # declaration) under the same UTF-8 refusal.
+      not String.valid?(doc) or contains_surrogate?(doc) ->
         {:error, "xmerl scan failed: document is not valid UTF-8, forbidden"}
 
-      encoding not in [nil, "utf-8", "utf8"] ->
-        {:error, "xmerl scan failed: declared encoding #{encoding} is not UTF-8, forbidden"}
-
       true ->
-        :ok
+        encoding =
+          doc
+          |> String.trim_leading()
+          |> then(fn trimmed ->
+            if xml_declaration?(trimmed) do
+              # Only the declaration itself (up to "?>"): an
+              # encoding="..." later in the body is not a declaration.
+              decl =
+                case String.split(trimmed, "?>", parts: 2) do
+                  [decl, _rest] -> decl
+                  _ -> trimmed
+                end
+
+              case Regex.run(~r/encoding\s*=\s*["']([^"']+)["']/i, decl) do
+                [_, enc] -> enc |> String.trim() |> String.downcase()
+                _ -> nil
+              end
+            end
+          end)
+
+        if encoding in [nil, "utf-8", "utf8"] do
+          :ok
+        else
+          {:error, "xmerl scan failed: declared encoding #{encoding} is not UTF-8, forbidden"}
+        end
     end
   end
 
@@ -1280,22 +1285,69 @@ defmodule CosmoHost.Dispatch do
     end
   end
 
-  defp check_representable_chars(text, what) do
-    text
-    |> String.codepoints()
-    |> Enum.with_index()
-    |> Enum.reduce_while(:ok, fn {ch, i}, :ok ->
-      <<o::utf8>> = ch
+  # Byte-wise decode by arithmetic, never `String.codepoints/1` +
+  # `<<o::utf8>> = ch`: that match raises MatchError on CESU-8 lone
+  # surrogates (String.valid?/1 accepts <<0xED, 0xA0, 0x80>> but the
+  # utf8 segment refuses surrogates) and on multi-codepoint grapheme
+  # clusters. Surrogates are XML-unrepresentable, so they must come
+  # back as {:error, _}, upholding xml_event_envelope/6's
+  # never-raise contract. Position is the codepoint index.
+  defp check_representable_chars(text, what),
+    do: check_representable_chars(text, what, 0)
 
-      if (o < 0x20 and ch not in ["\t", "\n", "\r"]) or o in [0xFFFE, 0xFFFF] or
-           (o >= 0xD800 and o <= 0xDFFF) do
-        {:halt,
-         {:error,
-          "#{what} contains character U+#{Integer.to_string(o, 16) |> String.pad_leading(4, "0")} at position #{i}, which XML 1.0 cannot represent"}}
-      else
-        {:cont, :ok}
-      end
-    end)
+  defp check_representable_chars(<<>>, _what, _i), do: :ok
+
+  defp check_representable_chars(rest, what, i) do
+    case decode_utf8(rest) do
+      {:ok, o, _len, tail} ->
+        if (o < 0x20 and o not in [0x9, 0xA, 0xD]) or o in [0xFFFE, 0xFFFF] or
+             (o >= 0xD800 and o <= 0xDFFF) or o > 0x10FFFF do
+          {:error,
+           "#{what} contains character U+#{Integer.to_string(o, 16) |> String.pad_leading(4, "0")} at position #{i}, which XML 1.0 cannot represent"}
+        else
+          check_representable_chars(tail, what, i + 1)
+        end
+
+      :error ->
+        {:error, "#{what} is not valid UTF-8, which XML 1.0 cannot represent"}
+    end
+  end
+
+  # Strict UTF-8 decode by arithmetic (see SafeText.decode_utf8/1):
+  # lead-byte ranges, continuations, overlongs rejected; surrogates
+  # decode (as their codepoint) so the caller can refuse them by
+  # name instead of crashing on a utf8-segment match.
+  defp decode_utf8(<<c, rest::binary>>) when c < 0x80, do: {:ok, c, 1, rest}
+
+  defp decode_utf8(<<c1, c2, rest::binary>>)
+       when c1 in 0xC2..0xDF and c2 in 0x80..0xBF,
+       do: {:ok, Bitwise.bsl(c1 - 0xC0, 6) + (c2 - 0x80), 2, rest}
+
+  defp decode_utf8(<<c1, c2, c3, rest::binary>>)
+       when c1 in 0xE0..0xEF and c2 in 0x80..0xBF and c3 in 0x80..0xBF do
+    cp = Bitwise.bsl(c1 - 0xE0, 12) + Bitwise.bsl(c2 - 0x80, 6) + (c3 - 0x80)
+    if cp < 0x800, do: :error, else: {:ok, cp, 3, rest}
+  end
+
+  defp decode_utf8(<<c1, c2, c3, c4, rest::binary>>)
+       when c1 in 0xF0..0xF4 and c2 in 0x80..0xBF and c3 in 0x80..0xBF and c4 in 0x80..0xBF do
+    cp =
+      Bitwise.bsl(c1 - 0xF0, 18) + Bitwise.bsl(c2 - 0x80, 12) + Bitwise.bsl(c3 - 0x80, 6) +
+        (c4 - 0x80)
+
+    if cp < 0x10000, do: :error, else: {:ok, cp, 4, rest}
+  end
+
+  defp decode_utf8(_other), do: :error
+
+  defp contains_surrogate?(<<>>), do: false
+
+  defp contains_surrogate?(rest) do
+    case decode_utf8(rest) do
+      {:ok, cp, _len, _tail} when cp >= 0xD800 and cp <= 0xDFFF -> true
+      {:ok, _cp, _len, tail} -> contains_surrogate?(tail)
+      :error -> contains_surrogate?(binary_part(rest, 1, byte_size(rest) - 1))
+    end
   end
 
   defp check_value(value, what) when is_binary(value), do: check_representable(value, what)

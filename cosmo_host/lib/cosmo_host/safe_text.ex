@@ -22,10 +22,72 @@ defmodule CosmoHost.SafeText do
   @max_depth 5
   @max_parts 100
 
-  @doc "Replace invalid UTF-8 sequences so `Jason.encode!/1` never raises."
+  @doc """
+  Replace invalid UTF-8 sequences so `Jason.encode!/1` never raises.
+  CESU-8 lone surrogates (U+D800-U+DFFF, e.g. `<<0xED, 0xA0, 0x80>>`)
+  pass `String.valid?/1` in Erlang but are refused by `<<_::utf8>>`
+  matches and by Jason, so each surrogate sequence is also replaced
+  with `"?"` (one per surrogate codepoint).
+  """
   def sanitize_binary(value) when is_binary(value) do
-    if String.valid?(value), do: value, else: String.replace_invalid(value, "?")
+    cleaned = if String.valid?(value), do: value, else: String.replace_invalid(value, "?")
+    replace_surrogates(cleaned)
   end
+
+  # Byte-wise scan of a structurally-valid UTF-8 binary (the
+  # replace_invalid pass above guarantees this), decoding each
+  # codepoint by arithmetic — never `<<o::utf8>>`, which refuses
+  # surrogates. Valid sequences are copied verbatim; only a
+  # surrogate sequence is rewritten. Returns the original binary
+  # untouched when no surrogate is present.
+  defp replace_surrogates(binary), do: replace_surrogates(binary, binary, [], false)
+
+  defp replace_surrogates(<<>>, original, acc, found?) do
+    if found?, do: acc |> Enum.reverse() |> IO.iodata_to_binary(), else: original
+  end
+
+  defp replace_surrogates(rest, original, acc, found?) do
+    case decode_utf8(rest) do
+      {:ok, cp, len, tail} ->
+        chunk = binary_part(rest, 0, len)
+
+        if cp >= 0xD800 and cp <= 0xDFFF do
+          replace_surrogates(tail, original, ["?" | acc], true)
+        else
+          replace_surrogates(tail, original, [chunk | acc], found?)
+        end
+
+      :error ->
+        <<_byte, tail::binary>> = rest
+        replace_surrogates(tail, original, ["?" | acc], true)
+    end
+  end
+
+  # Strict UTF-8 decode by arithmetic: lead-byte ranges, `10xxxxxx`
+  # continuations, and overlong encodings rejected. Returns
+  # `{:ok, codepoint, byte_len, rest}` or `:error`.
+  defp decode_utf8(<<c, rest::binary>>) when c < 0x80, do: {:ok, c, 1, rest}
+
+  defp decode_utf8(<<c1, c2, rest::binary>>)
+       when c1 in 0xC2..0xDF and c2 in 0x80..0xBF,
+       do: {:ok, Bitwise.bsl(c1 - 0xC0, 6) + (c2 - 0x80), 2, rest}
+
+  defp decode_utf8(<<c1, c2, c3, rest::binary>>)
+       when c1 in 0xE0..0xEF and c2 in 0x80..0xBF and c3 in 0x80..0xBF do
+    cp = Bitwise.bsl(c1 - 0xE0, 12) + Bitwise.bsl(c2 - 0x80, 6) + (c3 - 0x80)
+    if cp < 0x800, do: :error, else: {:ok, cp, 3, rest}
+  end
+
+  defp decode_utf8(<<c1, c2, c3, c4, rest::binary>>)
+       when c1 in 0xF0..0xF4 and c2 in 0x80..0xBF and c3 in 0x80..0xBF and c4 in 0x80..0xBF do
+    cp =
+      Bitwise.bsl(c1 - 0xF0, 18) + Bitwise.bsl(c2 - 0x80, 12) + Bitwise.bsl(c3 - 0x80, 6) +
+        (c4 - 0x80)
+
+    if cp < 0x10000 or cp > 0x10FFFF, do: :error, else: {:ok, cp, 4, rest}
+  end
+
+  defp decode_utf8(_other), do: :error
 
   defp bounded_text(value) when is_binary(value) do
     value

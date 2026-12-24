@@ -294,14 +294,25 @@ defmodule CosmoHost.KeptTools do
   defp safe_tool_text(tool) when is_binary(tool), do: SafeText.reason(tool)
   defp safe_tool_text(tool), do: SafeText.bounded_inspect(tool)
 
-  # Iterate Unicode codepoints (not grapheme clusters, which can
-  # span several codepoints and would not match <<o::utf8>>).
+  # Byte-wise decode by arithmetic, never `<<o::utf8>>`: that
+  # segment refuses CESU-8 lone surrogates, which previously fell
+  # through to the per-byte branch ("???" per surrogate) while
+  # Dispatch's codepoints-based check crashed on the same bytes.
+  # Now the layers agree — Dispatch refuses a surrogate with
+  # {:error, _} and this fallback replaces the whole sequence with
+  # a single "?", matching SafeText.sanitize_binary/1.
   defp xml_safe_text_chars(<<>>, acc), do: acc
 
-  defp xml_safe_text_chars(<<o::utf8, rest::binary>>, acc) do
-    ch = <<o::utf8>>
-    repl = if xml10_char?(o), do: ch, else: "?"
-    xml_safe_text_chars(rest, acc <> repl)
+  defp xml_safe_text_chars(rest, acc) do
+    case decode_utf8(rest) do
+      {:ok, o, len, tail} ->
+        repl = if xml10_char?(o), do: binary_part(rest, 0, len), else: "?"
+        xml_safe_text_chars(tail, acc <> repl)
+
+      :error ->
+        <<_byte, tail::binary>> = rest
+        xml_safe_text_chars(tail, acc <> "?")
+    end
   end
 
   # XML 1.0 Char production; excludes surrogates and >U+10FFFF.
@@ -310,7 +321,31 @@ defmodule CosmoHost.KeptTools do
       (o >= 0xE000 and o <= 0xFFFD) or (o >= 0x10000 and o <= 0x10FFFF)
   end
 
-  defp xml_safe_text_chars(<<_byte, rest::binary>>, acc), do: xml_safe_text_chars(rest, acc <> "?")
+  # Strict UTF-8 decode by arithmetic (see SafeText.decode_utf8/1);
+  # surrogates decode as their codepoint so xml10_char?/1 rejects
+  # them here instead of a utf8-segment match failing.
+  defp decode_utf8(<<c, rest::binary>>) when c < 0x80, do: {:ok, c, 1, rest}
+
+  defp decode_utf8(<<c1, c2, rest::binary>>)
+       when c1 in 0xC2..0xDF and c2 in 0x80..0xBF,
+       do: {:ok, Bitwise.bsl(c1 - 0xC0, 6) + (c2 - 0x80), 2, rest}
+
+  defp decode_utf8(<<c1, c2, c3, rest::binary>>)
+       when c1 in 0xE0..0xEF and c2 in 0x80..0xBF and c3 in 0x80..0xBF do
+    cp = Bitwise.bsl(c1 - 0xE0, 12) + Bitwise.bsl(c2 - 0x80, 6) + (c3 - 0x80)
+    if cp < 0x800, do: :error, else: {:ok, cp, 3, rest}
+  end
+
+  defp decode_utf8(<<c1, c2, c3, c4, rest::binary>>)
+       when c1 in 0xF0..0xF4 and c2 in 0x80..0xBF and c3 in 0x80..0xBF and c4 in 0x80..0xBF do
+    cp =
+      Bitwise.bsl(c1 - 0xF0, 18) + Bitwise.bsl(c2 - 0x80, 12) + Bitwise.bsl(c3 - 0x80, 6) +
+        (c4 - 0x80)
+
+    if cp < 0x10000 or cp > 0x10FFFF, do: :error, else: {:ok, cp, 4, rest}
+  end
+
+  defp decode_utf8(_other), do: :error
 
   # Walk a value into JSON shape: the controllers' presentation
   # rule, applied here so the envelope is JSON-shaped at the
