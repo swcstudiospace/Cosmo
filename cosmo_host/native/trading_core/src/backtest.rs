@@ -161,7 +161,13 @@ pub fn run_backtest(events: &[MarketEvent], spec: &BacktestSpec) -> Result<Backt
                 event.event_id, price.quote
             ));
         }
-        Decimal::parse(&price.price)?;
+        let parsed = Decimal::parse(&price.price)?;
+        if !parsed.is_positive() {
+            return Err(format!(
+                "price tick {} has non-positive price {parsed}",
+                event.event_id
+            ));
+        }
         ticks.push(event);
     }
 
@@ -249,7 +255,12 @@ pub fn run_backtest(events: &[MarketEvent], spec: &BacktestSpec) -> Result<Backt
                     pending.push(Pending {
                         outcome_index: outcomes.len() - 1,
                         intent,
-                        execute_at: index + spec.latency_events,
+                        // An overflowing latency can never land on a tick
+                        // in this replay; clamp to usize::MAX so the
+                        // order expires via the pending drain below.
+                        execute_at: index
+                            .checked_add(spec.latency_events)
+                            .unwrap_or(usize::MAX),
                     });
                 }
             }
@@ -436,5 +447,26 @@ mod tests {
         event.price.as_mut().unwrap().quote = "EUR".to_string();
         let err = run_backtest(&[event], &spec()).unwrap_err();
         assert!(err.contains("quoted in EUR"), "got: {err}");
+    }
+
+    #[test]
+    fn non_positive_ticks_are_rejected() {
+        for price in ["0", "-1"] {
+            let err = run_backtest(&[tick(price, 1)], &spec()).unwrap_err();
+            assert!(err.contains("non-positive price"), "got: {err}");
+        }
+    }
+
+    #[test]
+    fn huge_latency_expires_instead_of_overflowing() {
+        let mut bad = spec();
+        bad.latency_events = usize::MAX;
+        let result = run_backtest(&worked_example_events(), &bad).unwrap();
+        assert!(!result.outcomes.is_empty());
+        assert!(result
+            .outcomes
+            .iter()
+            .all(|o| o.status == OrderStatus::Expired));
+        assert!(result.fills.is_empty());
     }
 }

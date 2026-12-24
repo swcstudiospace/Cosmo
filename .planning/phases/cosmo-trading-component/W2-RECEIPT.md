@@ -29,7 +29,7 @@ All in the Rust crate `cosmo_host/native/trading_core/`:
 **Worked example (PLUME, end-to-end):** test `worked_example_plume_end_to_end` — a 9-tick PLUME path produces one buy (signal ts 103 @ 12, executed next tick ts 104 @ 14 — no lookahead, asserted for every fill) and one sell (executed @ 16), gross realised PnL 200, total fees 3, final position flat, ledger trial balance zero.
 
 **Suites (Texas, this worktree):**
-- `cargo test` (trading_core): **exit 0 — 61 lib + 3 bin passed** (47 W1 + 17 new W2 tests across money/ledger/broker/backtest).
+- `cargo test` (trading_core): **exit 0 — 66 lib + 3 bin passed** (44 W1 lib + 22 new W2 tests across money/ledger/broker/backtest: 5+2+7+8; plus 3 W1 bin tests = 69 total).
 - `cargo clippy --all-targets -- -D warnings`: clean.
 - New files are `rustfmt`-clean (the W1 files predate a fmt pass; untouched).
 - `mix test` (full host suite): **exit 0 — 616 passed**.
