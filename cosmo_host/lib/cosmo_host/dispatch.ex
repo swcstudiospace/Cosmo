@@ -250,7 +250,7 @@ defmodule CosmoHost.Dispatch do
        }}
     else
       {:error, reason} when is_binary(reason) -> {:error, "dispatch: " <> reason}
-      {:error, reason} -> {:error, "dispatch: #{inspect(reason)}"}
+      {:error, _reason} -> {:error, "dispatch: tool error"}
     end
   end
 

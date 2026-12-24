@@ -34,12 +34,29 @@ defmodule CosmoHostWeb.ConnectorController do
     conn |> put_status(422) |> json(present(envelope))
   end
 
-  defp respond(conn, {:error, reason}) do
-    conn |> put_status(422) |> json(%{ok: false, error: present(reason)})
+  defp respond(conn, {:ok, value}) do
+    json(conn, %{ok: true, result: present(value)})
   end
 
+  defp respond(conn, {:error, reason}) do
+    conn |> put_status(422) |> json(%{ok: false, error: safe_error(reason)})
+  end
+
+  defp respond(conn, other) do
+    json(conn, %{ok: true, result: present(other)})
+  end
+
+  defp safe_error(reason) when is_binary(reason), do: reason
+  defp safe_error(_reason), do: "tool error"
+
+  defp present(%DateTime{} = value), do: DateTime.to_iso8601(value)
+  defp present(%NaiveDateTime{} = value), do: NaiveDateTime.to_iso8601(value)
+  defp present(%Date{} = value), do: Date.to_iso8601(value)
+  defp present(%Time{} = value), do: Time.to_iso8601(value)
+  defp present(%_{} = value), do: value |> Map.from_struct() |> present()
+
   defp present(value) when is_map(value) do
-    Map.new(value, fn {k, v} -> {to_string(k), present(v)} end)
+    Map.new(value, fn {k, v} -> {present_key(k), present(v)} end)
   end
 
   defp present(value) when is_list(value), do: Enum.map(value, &present/1)
@@ -49,4 +66,13 @@ defmodule CosmoHostWeb.ConnectorController do
     do: Atom.to_string(value)
 
   defp present(value), do: value
+
+  defp present_key(key) when is_binary(key), do: key
+  defp present_key(key) when is_atom(key), do: to_string(key)
+
+  defp present_key(key) do
+    to_string(key)
+  rescue
+    Protocol.UndefinedError -> inspect(key)
+  end
 end

@@ -55,6 +55,8 @@ defmodule CosmoHost.KeptTools do
   alias CosmoHost.Continuum.{Ledger, Reconciler}
   alias CosmoHost.Telemetry
 
+  require Logger
+
   @gate_trio ["qua_gates_run", "qua_secret_scan", "qua_supply_chain_check"]
   @desk_reads [
     "lead_roster_status",
@@ -170,7 +172,7 @@ defmodule CosmoHost.KeptTools do
   end
 
   defp envelope(tool, {:error, reason}) do
-    reason = if is_binary(reason), do: reason, else: inspect(reason)
+    reason = safe_error_reason(reason)
     payload = %{"tool" => tool, "ok" => false, "error" => reason}
     {:error, Map.put(payload, "xml", tool_xml(tool, payload))}
   end
@@ -186,15 +188,20 @@ defmodule CosmoHost.KeptTools do
         xml
 
       {:error, why} ->
-        note = "tool output could not be XML-rendered in full: " <> xml_safe_text(why)
+        Logger.warning("kept tool #{inspect(tool)} output not XML-renderable in full: #{inspect(why)}")
+        note = "tool output could not be XML-rendered in full"
 
         case CosmoHost.Dispatch.xml_tool_envelope(tool, %{
                "tool" => tool,
                "ok" => payload["ok"],
                "note" => note
              }) do
-          {:ok, xml} -> xml
-          {:error, _} -> ""
+          {:ok, xml} ->
+            xml
+
+          {:error, fallback_why} ->
+            Logger.warning("kept tool #{inspect(tool)} fallback XML also failed: #{inspect(fallback_why)}")
+            literal_tool_envelope(tool, payload["ok"], note)
         end
     end
   end
@@ -215,8 +222,46 @@ defmodule CosmoHost.KeptTools do
   # Walk a value into JSON shape: the controllers' presentation
   # rule, applied here so the envelope is JSON-shaped at the
   # choke point itself.
+  defp safe_error_reason(reason) when is_binary(reason), do: reason
+
+  defp safe_error_reason(reason) do
+    Logger.warning("kept tool error (sanitized for clients): #{inspect(reason)}")
+    "tool error"
+  end
+
+  defp literal_tool_envelope(tool, ok, note) do
+    ok_str = if ok == true, do: "true", else: "false"
+
+    ~s(<event class="#{xml_attr(tool)}" dispatch_id="tool-output" seq="0" author="omega-host">) <>
+      ~s(<field name="ok" type="boolean">#{ok_str}</field>) <>
+      ~s(<field name="note" type="string">#{xml_text(note)}</field></event>)
+  end
+
+  defp xml_attr(s) do
+    s
+    |> to_string()
+    |> xml_safe_text()
+    |> String.replace("&", "&amp;")
+    |> String.replace("<", "&lt;")
+    |> String.replace("\"", "&quot;")
+  end
+
+  defp xml_text(s) do
+    s
+    |> xml_safe_text()
+    |> String.replace("&", "&amp;")
+    |> String.replace("<", "&lt;")
+    |> String.replace(">", "&gt;")
+  end
+
+  defp jsonable(%DateTime{} = value), do: DateTime.to_iso8601(value)
+  defp jsonable(%NaiveDateTime{} = value), do: NaiveDateTime.to_iso8601(value)
+  defp jsonable(%Date{} = value), do: Date.to_iso8601(value)
+  defp jsonable(%Time{} = value), do: Time.to_iso8601(value)
+  defp jsonable(%_{} = value), do: value |> Map.from_struct() |> jsonable()
+
   defp jsonable(value) when is_map(value) do
-    Map.new(value, fn {k, v} -> {to_string(k), jsonable(v)} end)
+    Map.new(value, fn {k, v} -> {jsonable_key(k), jsonable(v)} end)
   end
 
   defp jsonable(value) when is_list(value), do: Enum.map(value, &jsonable/1)
@@ -226,6 +271,15 @@ defmodule CosmoHost.KeptTools do
     do: Atom.to_string(value)
 
   defp jsonable(value), do: value
+
+  defp jsonable_key(key) when is_binary(key), do: key
+  defp jsonable_key(key) when is_atom(key), do: to_string(key)
+
+  defp jsonable_key(key) do
+    to_string(key)
+  rescue
+    Protocol.UndefinedError -> inspect(key)
+  end
 
   # ------------------------------------------------------------------
   # The gate trio (K6)
