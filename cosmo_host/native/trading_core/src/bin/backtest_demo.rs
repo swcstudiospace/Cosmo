@@ -62,9 +62,7 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
     if bytes.len() > MAX_ARCHIVE_BYTES {
-        eprintln!(
-            "archive {path} is over the {MAX_ARCHIVE_BYTES}-byte ingestion bound"
-        );
+        eprintln!("archive {path} is over the {MAX_ARCHIVE_BYTES}-byte ingestion bound");
         return ExitCode::from(2);
     }
     // Event bound enforced during parsing, not after it.
@@ -118,6 +116,22 @@ fn main() -> ExitCode {
             return ExitCode::from(1);
         }
     };
+    // W7 (PR #247 F-5): the demo used to retain the entire first
+    // result while the identical second run repeated every
+    // allocation, doubling the retained peak on top of each run's
+    // own transients. The reproducibility evidence is the run
+    // hash — a hash of the canonical serialisation of EVERY
+    // result field — plus the final report compared whole. Keep
+    // that fingerprint, drop the full first result, then re-run.
+    let first_fingerprint = (
+        first.run_hash.clone(),
+        first.input_archive_sha256.clone(),
+        first.ticks_considered,
+        first.outcomes.len(),
+        first.fills.len(),
+        first.final_report.clone(),
+    );
+    drop(first);
     let second = match run_backtest(&events, &spec) {
         Ok(result) => result,
         Err(e) => {
@@ -126,19 +140,24 @@ fn main() -> ExitCode {
         }
     };
 
-    let reproducible = first.run_hash == second.run_hash && first == second;
+    let reproducible = first_fingerprint.0 == second.run_hash
+        && first_fingerprint.1 == second.input_archive_sha256
+        && first_fingerprint.2 == second.ticks_considered
+        && first_fingerprint.3 == second.outcomes.len()
+        && first_fingerprint.4 == second.fills.len()
+        && first_fingerprint.5 == second.final_report;
     let summary = serde_json::json!({
         "archive": path,
         "events": events.len(),
         "instrument": instrument,
-        "input_archive_sha256": first.input_archive_sha256,
-        "ticks_considered": first.ticks_considered,
-        "outcomes": first.outcomes.len(),
-        "fills": first.fills.len(),
-        "final_equity": first.final_report.equity.to_string(),
-        "realized_pnl": first.final_report.realized_pnl.to_string(),
-        "total_fees": first.final_report.total_fees.to_string(),
-        "run_hash_first": first.run_hash,
+        "input_archive_sha256": second.input_archive_sha256,
+        "ticks_considered": second.ticks_considered,
+        "outcomes": second.outcomes.len(),
+        "fills": second.fills.len(),
+        "final_equity": second.final_report.equity.to_string(),
+        "realized_pnl": second.final_report.realized_pnl.to_string(),
+        "total_fees": second.final_report.total_fees.to_string(),
+        "run_hash_first": first_fingerprint.0,
         "run_hash_second": second.run_hash,
         "reproducible": reproducible,
     });

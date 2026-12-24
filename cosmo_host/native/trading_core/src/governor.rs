@@ -214,11 +214,7 @@ fn expand_exponent_notation(text: &str) -> Result<String, String> {
             format!("0.{}{digits}", "0".repeat((-pos) as usize))
         }
     };
-    Ok(if negative {
-        format!("-{plain}")
-    } else {
-        plain
-    })
+    Ok(if negative { format!("-{plain}") } else { plain })
 }
 
 impl RiskLimits {
@@ -286,7 +282,10 @@ impl RiskLimits {
                 ));
             }
             text.parse::<i64>().map_err(|_| {
-                format!("risk_limits.json {} is not an integer: {text}", path.join("."))
+                format!(
+                    "risk_limits.json {} is not an integer: {text}",
+                    path.join(".")
+                )
             })
         };
         let get_positive_pct = |path: &[&str]| -> Result<u32, String> {
@@ -319,11 +318,7 @@ impl RiskLimits {
             .ok_or_else(|| "risk_limits.json missing paper_book.amount".to_string())?;
         let book_text = match book_value {
             serde_json::Value::Number(n) => n.to_string(),
-            _ => {
-                return Err(
-                    "risk_limits.json paper_book.amount is not a number".to_string()
-                )
-            }
+            _ => return Err("risk_limits.json paper_book.amount is not a number".to_string()),
         };
         // Exponent form expands exactly (digit shifting, never f64):
         // `arbitrary_precision` keeps the JSON number text intact, so
@@ -336,7 +331,10 @@ impl RiskLimits {
             book_text
         };
         let book_text = if book_text.contains('.') {
-            book_text.trim_end_matches('0').trim_end_matches('.').to_string()
+            book_text
+                .trim_end_matches('0')
+                .trim_end_matches('.')
+                .to_string()
         } else {
             book_text
         };
@@ -531,6 +529,15 @@ pub struct Governor {
     // Receipts log.
     receipts: Vec<HaltReceipt>,
     next_receipt_seq: u64,
+    /// Latest price tick seen per (source, instrument), retained
+    /// from `execute` calls (W7, PR #250 F-4): `execute` evaluates
+    /// staleness and cross-source disagreement over this retained
+    /// set itself, so the data halts latch on the execution path
+    /// without the caller having to drive `check_stale` /
+    /// `check_disagreement` first. One entry per (source,
+    /// instrument) pair — bounded by the feed universe, never by
+    /// tick count.
+    recent_ticks: BTreeMap<(String, String), MarketEvent>,
 }
 
 impl Governor {
@@ -556,6 +563,7 @@ impl Governor {
             halted_faults: BTreeSet::new(),
             receipts: Vec::new(),
             next_receipt_seq: 1,
+            recent_ticks: BTreeMap::new(),
         }
     }
 
@@ -994,18 +1002,39 @@ impl Governor {
     /// Clear an instrument halt (e.g. a fresh feed arrived and the
     /// operator re-admits the instrument). Halts receipted stay in
     /// the log; clearing is an admission decision, not an erasure.
-    pub fn clear_instrument_halt(&mut self, instrument: &str, ts: i64) -> Option<HaltReceipt> {
+    ///
+    /// W7 (PR #250 F-3): clearing a latched halt is an operator
+    /// act and names its owner, exactly like
+    /// `owner_reset_drawdown` — an empty `owner_id` is refused
+    /// (nothing is cleared, no fault keys are dropped), and the
+    /// clearing receipt records who cleared it. Before this, the
+    /// reset surface was callable by any holder of `&mut Governor`
+    /// — including the executing path itself — with no identity
+    /// at all.
+    pub fn clear_instrument_halt(
+        &mut self,
+        instrument: &str,
+        owner_id: &str,
+        ts: i64,
+    ) -> Option<HaltReceipt> {
+        if owner_id.is_empty() {
+            return None;
+        }
         // Clearing re-admits the instrument for every fault kind:
         // drop its receipted-fault keys so a later fault receipts again.
         self.halted_faults
             .retain(|k| k.split('|').nth(1) != Some(instrument));
         if self.halted_instruments.remove(instrument) {
+            let mut values = BTreeMap::new();
+            values.insert("owner".to_string(), owner_id.to_string());
             Some(self.record(
                 HaltKind::InstrumentHaltCleared,
                 Some(instrument.to_string()),
                 None,
-                format!("instrument halt cleared for {instrument} by operator decision"),
-                BTreeMap::new(),
+                format!(
+                    "instrument halt cleared for {instrument} by operator decision (owner {owner_id})"
+                ),
+                values,
                 ts,
                 None,
             ))
@@ -1062,7 +1091,13 @@ impl Governor {
     /// resume via this path is auditable — including the stale-data
     /// kill tripped by a non-monotonic stream. A no-op reset (nothing
     /// tripped) records nothing and returns `None`.
-    pub fn reset_kill_switches(&mut self, ts: i64) -> Option<HaltReceipt> {
+    pub fn reset_kill_switches(&mut self, owner_id: &str, ts: i64) -> Option<HaltReceipt> {
+        // W7 (PR #250 F-3): an empty owner is refused before any
+        // switch is touched — resetting kill switches is an
+        // operator act and the receipt names who did it.
+        if owner_id.is_empty() {
+            return None;
+        }
         let mut cleared: Vec<String> = Vec::new();
         if self.global_kill {
             cleared.push("global".to_string());
@@ -1080,6 +1115,7 @@ impl Governor {
         self.strategy_kills.clear();
         self.stale_data_kill = false;
         let mut values = BTreeMap::new();
+        values.insert("owner".to_string(), owner_id.to_string());
         values.insert("cleared_kill_switches".to_string(), cleared.join(","));
         Some(self.record(
             HaltKind::KillSwitchesReset,
@@ -1292,6 +1328,48 @@ impl Governor {
         execution: &MarketEvent,
         slippage_tolerance_bps: u32,
     ) -> Result<Fill, OrderRejection> {
+        // W7 (PR #250 F-4): the data halts used to latch only when
+        // a caller drove `check_stale` / `check_disagreement`
+        // before executing — a caller that only executed traded
+        // through stale and disagreeing feeds, because the
+        // pre-trade gate reads latched state that nothing had
+        // latched. `execute` now retains the latest tick per
+        // (source, instrument) and evaluates both checks over the
+        // retained set for the intent's instrument itself, before
+        // the gate: the halt latches (and receipts) on the
+        // execution path, and `pre_trade_with_modelled` then
+        // refuses. Callers that also drive the checks themselves
+        // (the backtest) are unaffected — the episode keying in
+        // `halted_faults` keeps re-checks silent.
+        if execution.kind == crate::event::EventKind::PriceTick {
+            // The comparison set is the retained latest tick per
+            // source, floored at the executing feed's PREVIOUS
+            // tick: once a feed has republished, cross-source
+            // comparisons anchor at that republication — an older
+            // tick from another feed that the stream has already
+            // moved past (and that feed's own newer tick, seen by
+            // the caller's per-tick checks, superseded) must not
+            // re-latch a disagreement the stream resolved. With no
+            // previous tick from this feed, every retained tick
+            // counts.
+            let floor = self
+                .recent_ticks
+                .get(&(execution.source.clone(), execution.instrument.clone()))
+                .map(|e| e.event_ts);
+            self.recent_ticks.insert(
+                (execution.source.clone(), execution.instrument.clone()),
+                execution.clone(),
+            );
+            let retained: Vec<MarketEvent> = self
+                .recent_ticks
+                .values()
+                .filter(|e| e.instrument == intent.instrument)
+                .filter(|e| floor.is_none_or(|f| e.event_ts >= f))
+                .cloned()
+                .collect();
+            self.check_stale(&retained, execution.event_ts);
+            self.check_disagreement(&retained);
+        }
         // F-2: the broker's configured slippage is authoritative —
         // never this governor's constructor copy — so composing a
         // governor modelled at 0 with a high-slippage broker cannot
@@ -1388,6 +1466,104 @@ mod tests {
         let err =
             expect_reject(gov.pre_trade(&intent("s1", Side::Buy, "10"), &exec, Decimal::ZERO, 100));
         assert_eq!(err.code, "governor_instrument_halt");
+    }
+
+    /// W7 (PR #250 F-3): the reset surface names an accountable
+    /// owner — an empty owner id clears nothing at all.
+    #[test]
+    fn w7_resets_require_a_named_owner() {
+        let mut gov = governor(5);
+        gov.trip_global_kill(NOW);
+        assert!(gov.reset_kill_switches("", NOW + 1).is_none());
+        // Still tripped: the empty-owner attempt changed nothing.
+        let exec = tick("dia", "PLUME", "10", NOW + 2);
+        let err =
+            expect_reject(gov.pre_trade(&intent("s1", Side::Buy, "10"), &exec, Decimal::ZERO, 100));
+        assert_eq!(err.code, "governor_kill_switch_global");
+        let reset = gov.reset_kill_switches("operator-1", NOW + 3).unwrap();
+        assert_eq!(
+            reset.triggering_values.get("owner").map(String::as_str),
+            Some("operator-1")
+        );
+
+        // Same for instrument halts.
+        let events = vec![
+            tick("coinmarketcap", "PLUME", "10", NOW),
+            tick("pyth_hermes", "PLUME", "11", NOW + 5),
+        ];
+        assert_eq!(gov.check_disagreement(&events).len(), 1);
+        assert!(gov.is_instrument_halted("PLUME"));
+        assert!(gov.clear_instrument_halt("PLUME", "", NOW + 6).is_none());
+        assert!(gov.is_instrument_halted("PLUME"));
+        let cleared = gov
+            .clear_instrument_halt("PLUME", "operator-1", NOW + 7)
+            .unwrap();
+        assert_eq!(
+            cleared.triggering_values.get("owner").map(String::as_str),
+            Some("operator-1")
+        );
+        assert!(!gov.is_instrument_halted("PLUME"));
+    }
+
+    /// W7 (PR #250 F-5): a sustained disagreement re-checked with
+    /// fresh event ids receipts exactly once per episode; after
+    /// an owner clears the halt, a new episode receipts anew.
+    #[test]
+    fn w7_persistent_disagreement_receipts_once_per_episode() {
+        let mut gov = governor(5);
+        for i in 0..3 {
+            let base = NOW + i * 60;
+            let events = vec![
+                tick("coinmarketcap", "PLUME", "10", base),
+                tick("pyth_hermes", "PLUME", "11", base + 5),
+            ];
+            gov.check_disagreement(&events);
+        }
+        let disagreement_receipts = gov
+            .receipts()
+            .iter()
+            .filter(|r| r.kind == HaltKind::SourceDisagreement)
+            .count();
+        assert_eq!(disagreement_receipts, 1);
+        // Owner clears; the same sustained disagreement is a new
+        // episode and receipts again.
+        assert!(gov
+            .clear_instrument_halt("PLUME", "operator-1", NOW + 200)
+            .is_some());
+        let events = vec![
+            tick("coinmarketcap", "PLUME", "10", NOW + 300),
+            tick("pyth_hermes", "PLUME", "11", NOW + 305),
+        ];
+        assert_eq!(gov.check_disagreement(&events).len(), 1);
+    }
+
+    /// W7 (PR #250 F-4): execute() evaluates disagreement itself
+    /// over the ticks it has seen — no caller-driven check_*
+    /// calls — and the second execution is refused by the halt
+    /// the first one latched.
+    #[test]
+    fn w7_execute_self_evaluates_disagreement() {
+        let mut gov = governor(5);
+        let mut broker = PaperBroker::new(
+            BrokerConfig {
+                fee_bps: 0,
+                slippage_bps: 0,
+            },
+            dec("100000"),
+        )
+        .unwrap();
+        // First execution: CMC tick at 10 — retained, trades.
+        let t1 = tick("coinmarketcap", "PLUME", "10", NOW);
+        let first = gov.execute(&mut broker, &intent("s1", Side::Buy, "1"), &t1, 100);
+        assert!(first.is_ok(), "first execution must trade: {first:?}");
+        // Second execution: Pyth tick at 11 within the window —
+        // execute itself sees the disagreement across the retained
+        // CMC tick, latches the instrument halt, and refuses.
+        let t2 = tick("pyth_hermes", "PLUME", "11", NOW + 5);
+        let second = gov.execute(&mut broker, &intent("s1", Side::Buy, "1"), &t2, 100);
+        let err = second.expect_err("disagreeing execution must be refused");
+        assert_eq!(err.code, "governor_instrument_halt");
+        assert!(gov.is_instrument_halted("PLUME"));
     }
 
     #[test]
@@ -1517,11 +1693,14 @@ mod tests {
         let err =
             expect_reject(gov.pre_trade(&intent("s1", Side::Buy, "10"), &exec, Decimal::ZERO, 100));
         assert_eq!(err.code, "governor_kill_switch_global");
-        let reset = gov.reset_kill_switches(NOW + 20).unwrap();
+        let reset = gov.reset_kill_switches("operator-1", NOW + 20).unwrap();
         assert_eq!(reset.kind, HaltKind::KillSwitchesReset);
         assert_eq!(reset.timestamp, NOW + 20);
         assert_eq!(
-            reset.triggering_values.get("cleared_kill_switches").map(String::as_str),
+            reset
+                .triggering_values
+                .get("cleared_kill_switches")
+                .map(String::as_str),
             Some("global")
         );
         assert_eq!(gov.receipts().len(), 2);
@@ -1601,11 +1780,20 @@ mod tests {
 
     #[test]
     fn f6_negative_or_huge_limits_are_rejected() {
-        let bad = RISK_LIMITS_JSON.replace("\"max_position_pct_of_book\":2", "\"max_position_pct_of_book\":-2");
+        let bad = RISK_LIMITS_JSON.replace(
+            "\"max_position_pct_of_book\":2",
+            "\"max_position_pct_of_book\":-2",
+        );
         assert!(RiskLimits::from_json(&bad).is_err());
-        let bad = RISK_LIMITS_JSON.replace("\"threshold_pct_of_book\":-2", "\"threshold_pct_of_book\":2");
+        let bad = RISK_LIMITS_JSON.replace(
+            "\"threshold_pct_of_book\":-2",
+            "\"threshold_pct_of_book\":2",
+        );
         assert!(RiskLimits::from_json(&bad).is_err());
-        let bad = RISK_LIMITS_JSON.replace("\"max_position_pct_of_book\":2", "\"max_position_pct_of_book\":50000000");
+        let bad = RISK_LIMITS_JSON.replace(
+            "\"max_position_pct_of_book\":2",
+            "\"max_position_pct_of_book\":50000000",
+        );
         assert!(RiskLimits::from_json(&bad).is_err());
     }
 
@@ -1614,10 +1802,16 @@ mod tests {
         let gov = governor(50); // modelled 50bps: effective price 10.05
         let exec = tick("dia", "PLUME", "10", NOW + 10);
         // 200 x 10.05 = 2010 > 2000 cap, though raw value is at the cap.
-        let err = expect_reject(gov.pre_trade(&intent("s1", Side::Buy, "200"), &exec, Decimal::ZERO, 100));
+        let err = expect_reject(gov.pre_trade(
+            &intent("s1", Side::Buy, "200"),
+            &exec,
+            Decimal::ZERO,
+            100,
+        ));
         assert_eq!(err.code, "governor_position_cap");
         // 199 x 10.05 = 1999.95 <= cap.
-        gov.pre_trade(&intent("s1", Side::Buy, "199"), &exec, Decimal::ZERO, 100).unwrap();
+        gov.pre_trade(&intent("s1", Side::Buy, "199"), &exec, Decimal::ZERO, 100)
+            .unwrap();
     }
 
     #[test]
@@ -1625,13 +1819,20 @@ mod tests {
         let mut gov = governor(5);
         let stale = tick("dia", "PLUME", "10", NOW - 5_000);
         assert_eq!(gov.check_stale(std::slice::from_ref(&stale), NOW).len(), 1);
-        assert!(gov.check_stale(std::slice::from_ref(&stale), NOW).is_empty());
+        assert!(gov
+            .check_stale(std::slice::from_ref(&stale), NOW)
+            .is_empty());
         // Same stale tick at a later now_ts: detail embeds age/now_ts,
         // so dedup must key on event_ids, not detail.
-        assert!(gov.check_stale(std::slice::from_ref(&stale), NOW + 60).is_empty());
+        assert!(gov
+            .check_stale(std::slice::from_ref(&stale), NOW + 60)
+            .is_empty());
         assert_eq!(gov.receipts().len(), 1);
         let mut gov = governor(5);
-        let events = vec![tick("coinmarketcap", "PLUME", "10", NOW), tick("pyth_hermes", "PLUME", "11", NOW + 5)];
+        let events = vec![
+            tick("coinmarketcap", "PLUME", "10", NOW),
+            tick("pyth_hermes", "PLUME", "11", NOW + 5),
+        ];
         assert_eq!(gov.check_disagreement(&events).len(), 1);
         assert!(gov.check_disagreement(&events).is_empty());
         assert_eq!(gov.receipts().len(), 1);
@@ -1639,7 +1840,8 @@ mod tests {
 
     #[test]
     fn f4_exponent_amount_parses_exactly_without_f64() {
-        let text = RISK_LIMITS_JSON.replace("\"amount\":100000", "\"amount\":123456789012345678e-3");
+        let text =
+            RISK_LIMITS_JSON.replace("\"amount\":100000", "\"amount\":123456789012345678e-3");
         let limits = RiskLimits::from_json(&text).unwrap();
         assert_eq!(limits.paper_book.to_string(), "123456789012345.678");
         let text = RISK_LIMITS_JSON.replace("\"amount\":100000", "\"amount\":1e999999999");
@@ -1657,7 +1859,8 @@ mod tests {
         assert!(gov.on_tick(NOW - DAY, dec("90000")).is_empty());
         assert_eq!(gov.receipts().len(), 1);
         let exec = tick("dia", "PLUME", "10", NOW + 10);
-        let err = expect_reject(gov.pre_trade(&intent("s1", Side::Buy, "10"), &exec, Decimal::ZERO, 100));
+        let err =
+            expect_reject(gov.pre_trade(&intent("s1", Side::Buy, "10"), &exec, Decimal::ZERO, 100));
         assert_eq!(err.code, "governor_kill_switch_stale_data");
     }
 
@@ -1671,7 +1874,7 @@ mod tests {
         // The regressed tick moved nothing: after the receipted kill
         // reset, a fall to 97,500 is still measured from the 100,000
         // day start (daily-loss fires), not from the regressed 90,000.
-        let reset = gov.reset_kill_switches(NOW + 30).unwrap();
+        let reset = gov.reset_kill_switches("operator-1", NOW + 30).unwrap();
         assert_eq!(reset.kind, HaltKind::KillSwitchesReset);
         assert_eq!(reset.timestamp, NOW + 30);
         let fired = gov.on_tick(NOW + 60, dec("97500"));
@@ -1685,7 +1888,10 @@ mod tests {
         // slippage-adjusted cap must run at the broker's 50bps.
         let mut gov = governor(0);
         let mut broker = PaperBroker::new(
-            BrokerConfig { fee_bps: 0, slippage_bps: 50 },
+            BrokerConfig {
+                fee_bps: 0,
+                slippage_bps: 50,
+            },
             dec("100000"),
         )
         .unwrap();
@@ -1706,9 +1912,8 @@ mod tests {
     fn f5_negative_current_position_mints_no_permit() {
         let gov = governor(5);
         let exec = tick("dia", "PLUME", "10", NOW + 10);
-        let err = expect_reject(
-            gov.pre_trade(&intent("s1", Side::Buy, "10"), &exec, dec("-1"), 100),
-        );
+        let err =
+            expect_reject(gov.pre_trade(&intent("s1", Side::Buy, "10"), &exec, dec("-1"), 100));
         assert_eq!(err.code, "governor_invalid_position");
     }
 
@@ -1739,10 +1944,7 @@ mod tests {
         );
         assert!(RiskLimits::from_json(&bad).is_err());
         let limits = RiskLimits::from_json(
-            &RISK_LIMITS_JSON.replace(
-                "\"window_secs\":300",
-                "\"window_secs\":9007199254740993",
-            ),
+            &RISK_LIMITS_JSON.replace("\"window_secs\":300", "\"window_secs\":9007199254740993"),
         )
         .unwrap();
         assert_eq!(limits.disagreement_window_secs(), 9007199254740993);
@@ -1755,9 +1957,12 @@ mod tests {
         // 2100 > 2000 cap, rejected) — governor must match the broker.
         let gov = governor(1);
         let exec = tick("dia", "PLUME", "0.000000000000000019", NOW + 10);
-        let err = expect_reject(
-            gov.pre_trade(&intent("s1", Side::Buy, "105000000000000000000"), &exec, Decimal::ZERO, 100),
-        );
+        let err = expect_reject(gov.pre_trade(
+            &intent("s1", Side::Buy, "105000000000000000000"),
+            &exec,
+            Decimal::ZERO,
+            100,
+        ));
         assert_eq!(err.code, "governor_position_cap");
     }
 
@@ -1780,10 +1985,17 @@ mod tests {
             Some("owner-1")
         );
         assert_eq!(
-            reset.triggering_values.get("daily_halted_at_reset").map(String::as_str),
+            reset
+                .triggering_values
+                .get("daily_halted_at_reset")
+                .map(String::as_str),
             Some("true")
         );
-        assert!(reset.detail.contains("daily-loss halt untouched"), "got: {}", reset.detail);
+        assert!(
+            reset.detail.contains("daily-loss halt untouched"),
+            "got: {}",
+            reset.detail
+        );
     }
 
     #[test]
@@ -1805,7 +2017,9 @@ mod tests {
         ];
         assert!(gov.check_disagreement(&sustained2).is_empty());
         assert_eq!(gov.receipts().len(), 1);
-        assert!(gov.clear_instrument_halt("PLUME", NOW + 30).is_some());
+        assert!(gov
+            .clear_instrument_halt("PLUME", "operator-1", NOW + 30)
+            .is_some());
         assert_eq!(gov.check_disagreement(&sustained2).len(), 1);
         assert_eq!(
             gov.receipts()
@@ -1856,12 +2070,8 @@ mod tests {
         assert!(fired[1].detail.contains("failing closed"));
         assert!(gov.is_daily_halted() && gov.is_drawdown_latched());
         let exec = tick("dia", "PLUME", "10", NOW + 70);
-        let err = expect_reject(gov.pre_trade(
-            &intent("s1", Side::Buy, "10"),
-            &exec,
-            Decimal::ZERO,
-            100,
-        ));
+        let err =
+            expect_reject(gov.pre_trade(&intent("s1", Side::Buy, "10"), &exec, Decimal::ZERO, 100));
         assert_eq!(err.code, "governor_drawdown_halt");
     }
 }
