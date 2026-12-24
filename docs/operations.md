@@ -61,8 +61,8 @@ host itself: no model, no plane, just the BEAM):
 }
 ```
 
-`native` must read `loaded` (the `cosmo_native` NIF answering
-`echo(:loaded)`); `error` / `not_loaded` means the host is up but
+`native` must read `loaded` (the `cosmo_native` NIF reporting its
+kernel version); `error` / `not_loaded` means the host is up but
 its Rust core is not — treat that as not healthy.
 
 ## Stop-before-pull — the standing rule
