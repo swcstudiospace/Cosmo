@@ -94,6 +94,12 @@ defmodule CosmoHostWeb.HarnessController do
     end
   end
 
+  defp refuse_principal(conn) do
+    conn
+    |> put_status(401)
+    |> json(%{"ok" => false, "error" => "unauthenticated: no principal"})
+  end
+
   def graphs(conn, _params) do
     respond(conn, Harness.graphs())
   end
