@@ -57,7 +57,7 @@ impl GovernorToken {
         Self(())
     }
     #[cfg(test)]
-    pub(crate) fn mint_for_tests() -> Self {
+    pub(in crate::broker) fn mint_for_tests() -> Self {
         Self(())
     }
 }
@@ -107,7 +107,20 @@ impl RiskLimits {
                     .get(key)
                     .ok_or_else(|| format!("risk_limits.json missing {}", path.join(".")))?;
             }
+            // Accept integral floats (`2.0`) as well as integers
+            // (F-7): JSON numbers are not obliged to spell integers
+            // without a fraction. Non-integral / out-of-range values
+            // still fail closed.
             cur.as_i64()
+                .or_else(|| {
+                    cur.as_f64().and_then(|f| {
+                        if f.is_finite() && f.fract() == 0.0 && f >= i64::MIN as f64 && f < 9.223372036854776e18 {
+                            Some(f as i64)
+                        } else {
+                            None
+                        }
+                    })
+                })
                 .ok_or_else(|| format!("risk_limits.json {} is not an integer", path.join(".")))
         };
         let get_positive_pct = |path: &[&str]| -> Result<u32, String> {
@@ -130,18 +143,82 @@ impl RiskLimits {
             }
             Ok(n.unsigned_abs() as u32)
         };
-        let book = value
+        // Fractional / >i64 amounts are accepted (F-7): parse the
+        // JSON number text through `Decimal` (exponent form via f64
+        // formatting, trailing fraction zeros trimmed) instead of
+        // `as_i64` + `Decimal::from_i64`, which rejected both.
+        let book_value = value
             .get("paper_book")
             .and_then(|b| b.get("amount"))
-            .and_then(|a| a.as_i64())
             .ok_or_else(|| "risk_limits.json missing paper_book.amount".to_string())?;
-        if book <= 0 {
+        let book_text = match book_value {
+            serde_json::Value::Number(n) => n.to_string(),
+            _ => {
+                return Err(
+                    "risk_limits.json paper_book.amount is not a number".to_string()
+                )
+            }
+        };
+        let book_text = if book_text.contains(['e', 'E']) {
+            match book_text.parse::<f64>() {
+                Ok(f) if f.is_finite() => format!("{f}"),
+                _ => {
+                    return Err(format!(
+                        "risk_limits.json paper_book.amount is not a finite number: {book_text}"
+                    ))
+                }
+            }
+        } else {
+            book_text
+        };
+        let book_text = if book_text.contains('.') {
+            book_text.trim_end_matches('0').trim_end_matches('.').to_string()
+        } else {
+            book_text
+        };
+        let book = Decimal::parse(&book_text).map_err(|e| {
+            format!("risk_limits.json paper_book.amount is not a decimal number: {e}")
+        })?;
+        if !book.is_positive() {
             return Err(format!(
                 "risk_limits.json paper_book.amount must be positive, got {book}"
             ));
         }
+        // Disagreement tolerance/window are config-owned when the
+        // config states them (F-7); absent fields fall back to the
+        // quality-gate defaults for pre-field configs.
+        let disagreement_tolerance_bps = if value
+            .get("source_disagreement_halt")
+            .and_then(|d| d.get("tolerance_bps"))
+            .is_some()
+        {
+            let n = get_signed(&["source_disagreement_halt", "tolerance_bps"])?;
+            if !(0..=10_000).contains(&n) {
+                return Err(format!(
+                    "risk_limits.json source_disagreement_halt.tolerance_bps must be in 0..=10000, got {n}"
+                ));
+            }
+            n as u32
+        } else {
+            quality::DEFAULT_PRICE_TOLERANCE_BPS
+        };
+        let disagreement_window_secs = if value
+            .get("source_disagreement_halt")
+            .and_then(|d| d.get("window_secs"))
+            .is_some()
+        {
+            let n = get_signed(&["source_disagreement_halt", "window_secs"])?;
+            if n <= 0 {
+                return Err(format!(
+                    "risk_limits.json source_disagreement_halt.window_secs must be positive, got {n}"
+                ));
+            }
+            n
+        } else {
+            quality::DEFAULT_PRICE_WINDOW_SECS
+        };
         Ok(RiskLimits {
-            paper_book: Decimal::from_i64(book),
+            paper_book: book,
             max_position_pct_of_book: get_positive_pct(&["max_position_pct_of_book"])?,
             daily_loss_threshold_pct: get_negative_pct_magnitude(&[
                 "daily_loss_halt",
@@ -151,8 +228,8 @@ impl RiskLimits {
                 "max_drawdown_halt",
                 "threshold_pct_from_peak",
             ])?,
-            disagreement_tolerance_bps: quality::DEFAULT_PRICE_TOLERANCE_BPS,
-            disagreement_window_secs: quality::DEFAULT_PRICE_WINDOW_SECS,
+            disagreement_tolerance_bps,
+            disagreement_window_secs,
         })
     }
 
@@ -200,6 +277,8 @@ pub enum HaltKind {
     DrawdownReset,
     StaleData,
     SourceDisagreement,
+    /// An operator cleared an instrument halt (F-6 audit trail).
+    InstrumentHaltCleared,
     KillSwitchGlobal,
     KillSwitchStrategy,
     KillSwitchStaleData,
@@ -360,10 +439,13 @@ impl Governor {
                 self.peak_equity = Some(equity);
             }
             Some(day) if today > day => {
-                // Next-day reset: the daily-loss halt clears and the
-                // day re-bases. The drawdown latch does not clear.
+                // Next-day reset: re-base at the *prior close*
+                // (the last equity of the previous day, F-5) so an
+                // overnight gap counts in today's loss instead of
+                // being absorbed into the new day's start. The
+                // daily-loss halt clears; the drawdown latch does not.
                 self.current_day = Some(today);
-                self.day_start_equity = Some(equity);
+                self.day_start_equity = Some(self.last_equity.unwrap_or(equity));
                 self.daily_halted = false;
             }
             _ => {}
@@ -498,7 +580,11 @@ impl Governor {
                 .find(|e| e.event_id == *first_id)
                 .map(|e| e.instrument.clone());
             if let Some(instrument) = instrument {
-                if self.halted_instruments.insert(instrument.clone()) {
+                // Every distinct fault receipts (F-6), even on an
+                // already-halted instrument — the insert is idempotent
+                // state, not the receipt guard.
+                {
+                    self.halted_instruments.insert(instrument.clone());
                     let mut values = BTreeMap::new();
                     values.insert("now_ts".to_string(), now_ts.to_string());
                     values.insert("flag_detail".to_string(), flag.detail.clone());
@@ -536,7 +622,10 @@ impl Governor {
             let first_event = events.iter().find(|e| e.event_id == *first_id);
             let instrument = first_event.map(|e| e.instrument.clone());
             if let Some(instrument) = instrument {
-                if self.halted_instruments.insert(instrument.clone()) {
+                // Every distinct fault receipts (F-6), even on an
+                // already-halted instrument.
+                {
+                    self.halted_instruments.insert(instrument.clone());
                     let ts = first_event.map(|e| e.event_ts).unwrap_or(0);
                     let lesson = LessonCandidate {
                         instrument: instrument.clone(),
@@ -571,8 +660,20 @@ impl Governor {
     /// Clear an instrument halt (e.g. a fresh feed arrived and the
     /// operator re-admits the instrument). Halts receipted stay in
     /// the log; clearing is an admission decision, not an erasure.
-    pub fn clear_instrument_halt(&mut self, instrument: &str) {
-        self.halted_instruments.remove(instrument);
+    pub fn clear_instrument_halt(&mut self, instrument: &str, ts: i64) -> Option<HaltReceipt> {
+        if self.halted_instruments.remove(instrument) {
+            Some(self.record(
+                HaltKind::InstrumentHaltCleared,
+                Some(instrument.to_string()),
+                None,
+                format!("instrument halt cleared for {instrument} by operator decision"),
+                BTreeMap::new(),
+                ts,
+                None,
+            ))
+        } else {
+            None
+        }
     }
 
     /// Trip the global kill switch. Receipts the trip.
@@ -754,7 +855,7 @@ impl Governor {
     /// the single execution path — the backtest engine and any future
     /// paper session both go through here.
     pub fn execute(
-        &self,
+        &mut self,
         broker: &mut PaperBroker,
         intent: &OrderIntent,
         execution: &MarketEvent,
@@ -1018,7 +1119,7 @@ mod tests {
 
     #[test]
     fn governed_execution_fills_through_the_broker() {
-        let gov = governor(5);
+        let mut gov = governor(5);
         let mut broker = PaperBroker::new(
             BrokerConfig {
                 fee_bps: 10,

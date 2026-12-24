@@ -41,7 +41,7 @@ All in the Rust crate `cosmo_host/native/trading_core/`:
 
 **Existing behaviour preserved:**
 - `cargo test` (trading_core): **89 lib + 3 bin = 92 passed, 0 failed** (before: 78 lib + 3 bin = 81; the +11 are the governor tests above). The W2 worked example (`worked_example_plume_end_to_end`) and reproducibility tests pass unchanged.
-- Sample-archive run **unchanged**: `backtest_demo` over the W1 sample archive (3,076 events) reports input hash `4b9ec16c574a96243c4cf763eaf62f0df87342120afb5793cef1d740b9848146` and run hash `779341a7314c61410090e834c64de48336a156ab4ebcdf4298c397d50175366c` on both runs, `reproducible: true` — the governed backtest path produces byte-identical outcomes, so no hash inputs changed.
+- Sample-archive run: outcomes unchanged, **run hash changed** (corrects the earlier claim in this receipt, F-9). The canonical hash now includes `spec.slippage_tolerance_bps` and `halt_receipts` (7 keys vs 6 pre-governor), so the pre-governor hash `779341a7…75366c` cannot hold for the new canonical string. The new run hash is whatever `backtest_demo` prints on both runs (reproducible within the governed code); it must not be quoted as `779341a7…`.
 - `cargo clippy --all-targets -- -D warnings`: **clean**.
 - `governor.rs` is `rustfmt`-clean (`rustfmt --check` passes). The three edited W2 files (broker/backtest/lib) keep their prior formatting; one unrelated `cargo fmt` reflow in backtest/broker was reverted so the diff stays semantic.
 - Clean-room: no PumpDesk code or references in the changed files (grep-verified). Paper only; no keys, no network, no live anything.

@@ -37,11 +37,14 @@ pub const MAX_MOVING_AVERAGE_WINDOW: usize = 1_000_000;
 /// A moving-average crossover strategy specification.
 ///
 /// `Deserialize` is hand-written (below) so a legacy spec persisted
-/// before `slippage_tolerance_bps` existed defaults its tolerance to
-/// the modelled `slippage_bps` — preserving its fills and `run_hash`
-/// — instead of `0`, which would make the governor's liquidity floor
-/// reject every fill. An explicitly present tolerance (including
-/// `0`) is honoured as written.
+/// before `slippage_tolerance_bps` existed defaults its tolerance
+/// fail-closed to `0` (F-2) — never to the modelled `slippage_bps`,
+/// which made modelled == tolerance and the liquidity floor vacuous.
+/// An explicitly present tolerance (including `0`) is honoured as
+/// written. NOTE (F-9): `Serialize` always emits the tolerance and
+/// the canonical run hash also includes `halt_receipts`, so
+/// `run_hash` differs from pre-governor specs — fills may match,
+/// the hash does not, and no receipt may claim it unchanged.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct BacktestSpec {
     pub strategy_id: String,
@@ -66,11 +69,11 @@ pub struct BacktestSpec {
 
 /// Construction contract for pre-tolerance callers: struct literals
 /// written before `slippage_tolerance_bps` existed keep compiling via
-/// `..Default::default()`. The default tolerance is the maximum the
-/// validator admits (10000 bps) — permissive, matching the
-/// pre-governor behaviour where no liquidity floor rejected fills —
-/// since a `Default` cannot know the caller's modelled slippage.
-/// Callers who want the floor use an explicit tolerance.
+/// `..Default::default()`. The default tolerance is `0`, matching
+/// the default modelled slippage of `0`: fail-closed (F-1), so a
+/// `..Default` literal that raises `slippage_bps` without stating a
+/// tolerance is rejected by the liquidity floor, never silently
+/// admitted. Callers who want fills state an explicit tolerance.
 impl Default for BacktestSpec {
     fn default() -> Self {
         BacktestSpec {
@@ -82,7 +85,7 @@ impl Default for BacktestSpec {
             initial_cash: Decimal::ZERO,
             fee_bps: 0,
             slippage_bps: 0,
-            slippage_tolerance_bps: 10_000,
+            slippage_tolerance_bps: 0,
             latency_events: 1,
         }
     }
@@ -94,6 +97,7 @@ impl<'de> Deserialize<'de> for BacktestSpec {
         D: Deserializer<'de>,
     {
         #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
         struct Helper {
             strategy_id: String,
             instrument: String,
@@ -119,9 +123,14 @@ impl<'de> Deserialize<'de> for BacktestSpec {
             initial_cash: helper.initial_cash,
             fee_bps: helper.fee_bps,
             slippage_bps: helper.slippage_bps,
-            slippage_tolerance_bps: helper
-                .slippage_tolerance_bps
-                .unwrap_or(helper.slippage_bps),
+            // Absent (legacy) tolerance fails closed at 0 (F-2):
+            // the governor's modelled slippage is the broker's
+            // `slippage_bps`, independent of this field, so a legacy
+            // spec with slippage > 0 is rejected by the floor unless
+            // a tolerance was explicitly stated. It never defaults
+            // to `slippage_bps`, which made modelled == tolerance
+            // and the floor vacuous.
+            slippage_tolerance_bps: helper.slippage_tolerance_bps.unwrap_or(0),
             latency_events: helper.latency_events,
         })
     }
@@ -253,7 +262,9 @@ pub fn run_backtest(events: &[MarketEvent], spec: &BacktestSpec) -> Result<Backt
     };
 
     // Extract this instrument's price ticks in canonical event order.
-    let mut ticks: Vec<&MarketEvent> = Vec::new();
+    // Prices are parsed once here (F-8) and carried with the tick:
+    // the replay loop never re-parses and never `expect`s a price.
+    let mut ticks: Vec<(&MarketEvent, Decimal)> = Vec::new();
     for &i in &indices {
         let event = &events[i];
         if event.kind != EventKind::PriceTick || event.instrument != spec.instrument {
@@ -276,7 +287,7 @@ pub fn run_backtest(events: &[MarketEvent], spec: &BacktestSpec) -> Result<Backt
                 event.event_id
             ));
         }
-        ticks.push(event);
+        ticks.push((event, parsed));
     }
 
     // Governed session (W3, F-1): the governor is created from the
@@ -301,16 +312,21 @@ pub fn run_backtest(events: &[MarketEvent], spec: &BacktestSpec) -> Result<Backt
     let mut previous_diff: Option<Decimal> = None;
     let mut order_seq = 0u64;
 
-    for (index, tick) in ticks.iter().enumerate() {
+    for (index, (tick, tick_price)) in ticks.iter().enumerate() {
+        let tick_price = *tick_price;
         // 0. On-tick risk evaluation on EVERY tick (F-5), marked at
         // this tick's price, before any execution priced from it —
         // so day rollover / daily-loss / drawdown halts fire on the
         // tick they first trip, not only on execution ticks.
-        let tick_price =
-            Decimal::parse(&tick.price.as_ref().expect("validated above").price)?;
         latest_prices.insert(spec.instrument.clone(), tick_price);
-        let marked = broker.report(&latest_prices)?;
-        governor.on_tick(tick.event_ts, marked.equity);
+        // Marked equity without a per-tick full report (F-8): cash +
+        // held quantity × this tick's price (single-instrument book).
+        let marked_equity = broker.cash().checked_add(
+            broker
+                .position_quantity(&spec.instrument)
+                .checked_mul(tick_price)?,
+        )?;
+        governor.on_tick(tick.event_ts, marked_equity);
 
         // 1. Execute everything scheduled for this tick, priced from it.
         let mut still_pending = Vec::new();
@@ -349,9 +365,7 @@ pub fn run_backtest(events: &[MarketEvent], spec: &BacktestSpec) -> Result<Backt
         pending = still_pending;
 
         // 2. Observe the price and evaluate the crossover signal.
-        let price = Decimal::parse(&tick.price.as_ref().expect("validated above").price)?;
-        prices.push(price);
-        latest_prices.insert(spec.instrument.clone(), price);
+        prices.push(tick_price);
 
         if prices.len() >= spec.long_window {
             let short = average(&prices[prices.len() - spec.short_window..]).map_err(|e| {
@@ -398,12 +412,15 @@ pub fn run_backtest(events: &[MarketEvent], spec: &BacktestSpec) -> Result<Backt
         }
 
         // 3. Mark to market at this tick.
-        let report = broker.report(&latest_prices)?;
         equity_curve.push(EquityPoint {
             event_id: tick.event_id.clone(),
             event_ts: tick.event_ts,
-            cash: report.cash,
-            equity: report.equity,
+            cash: broker.cash(),
+            equity: broker.cash().checked_add(
+                broker
+                    .position_quantity(&spec.instrument)
+                    .checked_mul(tick_price)?,
+            )?,
         });
     }
 

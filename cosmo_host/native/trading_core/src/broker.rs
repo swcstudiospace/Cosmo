@@ -166,50 +166,58 @@ pub struct PaperBroker {
 /// disposition in W3).
 pub struct ExecutionPermit {
     _token: crate::governor::GovernorToken,
-    /// The intent + execution tick this permit was issued for
-    /// (`None` only for the test-only minter below). A permit minted
-    /// for one intent cannot be redeemed for a different intent.
-    bound_order_id: Option<String>,
-    bound_strategy_id: Option<String>,
-    bound_instrument: Option<String>,
-    bound_side: Option<Side>,
-    bound_quantity: Option<Decimal>,
-    bound_execution_event_id: Option<String>,
+    /// The intent + execution tick this permit was issued for. Every
+    /// field is non-optional (F-3): there is no unbound-permit shape
+    /// to redeem for an arbitrary intent. A permit minted for one
+    /// intent cannot be redeemed for a different intent.
+    bound_order_id: String,
+    bound_strategy_id: String,
+    bound_instrument: String,
+    bound_side: Side,
+    bound_quantity: Decimal,
+    bound_execution_event_id: String,
+    /// True for every production permit. False only for the
+    /// broker-tests-only minter below (F-3).
+    is_bound: bool,
 }
 
 impl ExecutionPermit {
     /// Wrap the governor module's unforgeable token, bound to the
     /// exact intent and execution tick the governor approved. The
     /// token can only be minted inside `crate::governor`, so no other
-    /// in-crate module can mint a permit.
-    pub(crate) fn from_governor_token(
+    /// in-crate module can mint a permit; this constructor is visible
+    /// only inside `crate::governor` itself.
+    pub(in crate::governor) fn from_governor_token(
         token: crate::governor::GovernorToken,
         intent: &OrderIntent,
         execution: &MarketEvent,
     ) -> Self {
         Self {
             _token: token,
-            bound_order_id: Some(intent.order_id.clone()),
-            bound_strategy_id: Some(intent.strategy_id.clone()),
-            bound_instrument: Some(intent.instrument.clone()),
-            bound_side: Some(intent.side),
-            bound_quantity: Some(intent.quantity),
-            bound_execution_event_id: Some(execution.event_id.clone()),
+            bound_order_id: intent.order_id.clone(),
+            bound_strategy_id: intent.strategy_id.clone(),
+            bound_instrument: intent.instrument.clone(),
+            bound_side: intent.side,
+            bound_quantity: intent.quantity,
+            bound_execution_event_id: execution.event_id.clone(),
+            is_bound: true,
         }
     }
 
-    /// Test-only minter for this module's own tests; absent in
-    /// production builds, where only the governor token mints.
+    /// Test-only minter, visible only inside `crate::broker` and its
+    /// `tests` submodule (private `fn`, F-3) — no other module can
+    /// mint an unbound permit. Absent in production builds.
     #[cfg(test)]
-    pub(crate) fn for_backtest() -> Self {
+    fn for_backtest() -> Self {
         Self {
             _token: crate::governor::GovernorToken::mint_for_tests(),
-            bound_order_id: None,
-            bound_strategy_id: None,
-            bound_instrument: None,
-            bound_side: None,
-            bound_quantity: None,
-            bound_execution_event_id: None,
+            bound_order_id: String::new(),
+            bound_strategy_id: String::new(),
+            bound_instrument: String::new(),
+            bound_side: Side::Buy,
+            bound_quantity: Decimal::ZERO,
+            bound_execution_event_id: String::new(),
+            is_bound: false,
         }
     }
 }
@@ -265,26 +273,17 @@ impl PaperBroker {
             code: code.to_string(),
             message,
         };
-        // A bound permit only redeems for the exact intent + execution
-        // tick it was issued for (F-1): no reuse for a different,
-        // oversized or killed intent.
-        // Any bound field present makes this a bound permit: a
-        // partially-bound permit (e.g. only a strategy match) must
-        // still redeem only for its exact intent + tick, never any.
-        let is_bound = permit.bound_order_id.is_some()
-            || permit.bound_strategy_id.is_some()
-            || permit.bound_instrument.is_some()
-            || permit.bound_side.is_some()
-            || permit.bound_quantity.is_some()
-            || permit.bound_execution_event_id.is_some();
-        if is_bound
-            && (permit.bound_order_id.as_deref() != Some(intent.order_id.as_str())
-                || permit.bound_strategy_id.as_deref() != Some(intent.strategy_id.as_str())
-                || permit.bound_instrument.as_deref() != Some(intent.instrument.as_str())
-                || permit.bound_side != Some(intent.side)
-                || permit.bound_quantity != Some(intent.quantity)
-                || permit.bound_execution_event_id.as_deref()
-                    != Some(execution.event_id.as_str()))
+        // A permit only redeems for the exact intent + execution
+        // tick it was issued for (F-1/F-3): every permit is bound
+        // (all fields non-optional), so there is no unbound shape
+        // that redeems for any intent.
+        if permit.is_bound
+            && (permit.bound_order_id != intent.order_id
+            || permit.bound_strategy_id != intent.strategy_id
+            || permit.bound_instrument != intent.instrument
+            || permit.bound_side != intent.side
+            || permit.bound_quantity != intent.quantity
+            || permit.bound_execution_event_id != execution.event_id)
         {
             return Err(reject(
                 "permit_mismatch",
