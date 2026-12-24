@@ -75,6 +75,42 @@ defmodule CosmoHost.KeptTools do
   @doc "The kept tool surface, enumerable live (parity P14's shape)."
   def tools, do: @tools
 
+  # The gate trio's `qua_gates_run` runs tests, so it is not a read.
+  @scans ["qua_secret_scan", "qua_supply_chain_check"]
+  @read_tools @scans ++ @desk_reads ++ @ult_reads ++ ["skill_read"]
+
+  @doc "The kept tools that only read: all a scoped principal holds by default."
+  def read_tools, do: @read_tools
+
+  @doc """
+  `run/2` for a principal holding `read_tools/0` plus the names in `granted`.
+  Any other tool that `run/2` would invoke (a kept or a promoted forged one)
+  is `{:forbidden, tool}` and is not run; other names get `run/2`'s refusal.
+  """
+  def run_scoped(tool, args, granted) do
+    if tool in @read_tools or tool in granted or not served?(tool) do
+      run(tool, args)
+    else
+      if Ledger.enabled?() do
+        Telemetry.record(
+          safe_tool_text(tool),
+          "refused",
+          "outside the principal's tool allowlist",
+          safe_correlation(args)
+        )
+      end
+
+      {:forbidden, safe_tool_text(tool)}
+    end
+  end
+
+  defp served?(tool) when tool in @tools, do: true
+
+  defp served?(tool) when is_binary(tool),
+    do: CosmoHost.Forge.Registry.production_state(tool) == :promoted
+
+  defp served?(_tool), do: false
+
   # Cumulative byte budget for jsonable/1 (F-57): the exact-envelope
   # shortcut must not bypass it, so the predicates below charge
   # every binary (tool/result leaves and keys/error/xml) against it.
@@ -1454,7 +1490,8 @@ defmodule CosmoHost.KeptTools do
           if remaining <= 0 do
             %{"leg" => name, "status" => "unreachable", "reason" => "overall deadline exhausted"}
           else
-            task = Task.async(fun)
+            # Not linked: a crashing leg is this leg's error, never the caller's.
+            task = Task.Supervisor.async_nolink(CosmoHost.Agent.TaskSupervisor, fun)
 
             case Task.yield(task, remaining) do
               {:ok, value} ->
@@ -1496,12 +1533,12 @@ defmodule CosmoHost.KeptTools do
   defp ledger_leg do
     case Ledger.query("SELECT 1") do
       {:ok, _} -> %{"reachable" => true}
-      {:error, reason} -> %{"reachable" => false, "error" => to_string(reason)}
+      {:error, reason} -> %{"reachable" => false, "error" => SafeText.reason(reason)}
     end
   end
 
   defp ledger_counts_view({:ok, counts}), do: counts
-  defp ledger_counts_view({:error, reason}), do: %{"error" => to_string(reason)}
+  defp ledger_counts_view({:error, reason}), do: %{"error" => SafeText.reason(reason)}
 
   defp reconciler_view do
     case Reconciler.last_report() do

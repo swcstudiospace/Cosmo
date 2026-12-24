@@ -27,7 +27,7 @@ defmodule CosmoHost.Agent.BuiltinToolsTest do
       assert class in ["read", "write", "execute", "external"]
 
       sensitive =
-        ~w(qua_secret_scan lead_doctor ult_session_get ult_sessions_list ult_status lead_roster_status durable_status)
+        ~w(qua_secret_scan lead_doctor ult_session_get ult_sessions_list ult_status lead_roster_status durable_status lead_brief ult_ship_assess)
 
       assert decision == if(class == "read" and name not in sensitive, do: "allow", else: "ask")
       assert is_boolean(interruptible) and is_boolean(ends_turn)
@@ -45,6 +45,15 @@ defmodule CosmoHost.Agent.BuiltinToolsTest do
 
     lead = Enum.find(Builtin.tools(), &(&1.name == "lead_doctor"))
     assert {:error, _} = lead.run.(%{}, Map.put(@ctx, :kind, "child"))
+  end
+
+  test "composites of sensitive reads are as sensitive as what they read" do
+    for name <- ["lead_brief", "ult_ship_assess"] do
+      tool = Enum.find(Builtin.tools(), &(&1.name == name))
+      assert tool.decision == "ask"
+      assert {:error, why} = tool.run.(%{}, Map.put(@ctx, :kind, "child"))
+      assert why =~ "primary_only"
+    end
   end
 
   test "object arguments may contain lists and nested maps" do

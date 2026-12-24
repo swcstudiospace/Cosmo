@@ -1,8 +1,9 @@
 defmodule CosmoHost.Agent.Tools.Delegate do
   @moduledoc """
   The `delegate` tool: one task run by a child session, whose final reply is the
-  result. A child gets no tool its parent does not hold, children go two deep,
-  and a parent has at most four running.
+  result. A child gets no tool its parent does not hold and none that writes
+  persistent memory, children go two deep, and a parent has at most four
+  running.
   """
 
   alias CosmoHost.Agent
@@ -12,6 +13,8 @@ defmodule CosmoHost.Agent.Tools.Delegate do
   @max_depth 2
   @max_children 4
   @max_model_calls 8
+  # Persistent notes and lessons reach later sessions: never a child's to write.
+  @parent_only ["memory", "lesson_mint"]
 
   @spec tools() :: [Tools.tool()]
   def tools do
@@ -108,7 +111,7 @@ defmodule CosmoHost.Agent.Tools.Delegate do
 
   # The parent's own definitions, so a child never gets a looser one.
   defp child_tools(granted, depth) do
-    Enum.filter(granted, &(depth < @max_depth or &1.name != @name))
+    Enum.reject(granted, &(&1.name in @parent_only or (depth >= @max_depth and &1.name == @name)))
   end
 
   # This process is killed on timeout and cancellation, so another one has to

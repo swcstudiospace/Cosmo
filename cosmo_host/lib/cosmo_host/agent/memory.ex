@@ -3,7 +3,8 @@ defmodule CosmoHost.Agent.Memory do
   The agent's curated notes: two bounded stores, `"user"` (facts about the
   operator) and `"memory"` (facts about the environment), each a short list
   of entries. Writes that would overflow a store, carry a secret or read like
-  a prompt injection are refused.
+  a prompt injection are refused. Each entry records which session wrote it,
+  and the prompt text shows that beside the entry.
 
   With the ledger enabled the latest version of each store is one receipt,
   overwritten on every write; otherwise the process holds it. A store that
@@ -35,13 +36,15 @@ defmodule CosmoHost.Agent.Memory do
   def start_link(opts \\ []),
     do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
 
-  @doc "Add an entry. `{:ok, usage}` or `{:error, why}`."
-  @spec add(store(), String.t()) :: {:ok, String.t()} | {:error, String.t()}
-  def add(store, content), do: write(store, {:add, content})
+  @doc "Add an entry written by `source`. `{:ok, usage}` or `{:error, why}`."
+  @spec add(store(), String.t(), String.t()) :: {:ok, String.t()} | {:error, String.t()}
+  def add(store, content, source \\ "unknown"), do: write(store, {:add, content, source})
 
-  @doc "Replace the one entry containing `old` with `content`."
-  @spec replace(store(), String.t(), String.t()) :: {:ok, String.t()} | {:error, String.t()}
-  def replace(store, old, content), do: write(store, {:replace, old, content})
+  @doc "Replace the one entry containing `old` with `content`, written by `source`."
+  @spec replace(store(), String.t(), String.t(), String.t()) ::
+          {:ok, String.t()} | {:error, String.t()}
+  def replace(store, old, content, source \\ "unknown"),
+    do: write(store, {:replace, old, content, source})
 
   @doc "Remove the one entry containing `old`."
   @spec remove(store(), String.t()) :: {:ok, String.t()} | {:error, String.t()}
@@ -92,8 +95,11 @@ defmodule CosmoHost.Agent.Memory do
       [{"user", "USER (about the operator)"}, {"memory", "NOTES (about the environment)"}]
       |> Enum.flat_map(fn {store, title} ->
         case state[store] do
-          [_ | _] = entries -> [title <> "\n" <> Enum.join(entries, @separator)]
-          _ -> []
+          [_ | _] = entries ->
+            [title <> "\n" <> Enum.map_join(entries, @separator, &labelled/1)]
+
+          _ ->
+            []
         end
       end)
       |> Enum.join("\n\n")
@@ -116,16 +122,20 @@ defmodule CosmoHost.Agent.Memory do
     end
   end
 
-  defp apply_op(entries, {:add, content}) do
-    with {:ok, entry} <- clean(content) do
-      if entry in entries, do: {:ok, entries}, else: {:ok, entries ++ [entry]}
+  defp labelled(%{"text" => text, "source" => source}), do: "[from #{source}] #{text}"
+
+  defp apply_op(entries, {:add, content, source}) do
+    with {:ok, text} <- clean(content) do
+      if Enum.any?(entries, &(&1["text"] == text)),
+        do: {:ok, entries},
+        else: {:ok, entries ++ [%{"text" => text, "source" => source}]}
     end
   end
 
-  defp apply_op(entries, {:replace, old, content}) do
+  defp apply_op(entries, {:replace, old, content, source}) do
     with {:ok, index} <- find(entries, old),
-         {:ok, entry} <- clean(content) do
-      {:ok, List.replace_at(entries, index, entry)}
+         {:ok, text} <- clean(content) do
+      {:ok, List.replace_at(entries, index, %{"text" => text, "source" => source})}
     end
   end
 
@@ -148,7 +158,9 @@ defmodule CosmoHost.Agent.Memory do
 
   defp find(entries, old) when is_binary(old) and old != "" do
     matches =
-      for {entry, index} <- Enum.with_index(entries), String.contains?(entry, old), do: index
+      for {%{"text" => text}, index} <- Enum.with_index(entries),
+          String.contains?(text, old),
+          do: index
 
     case matches do
       [index] -> {:ok, index}
@@ -173,7 +185,8 @@ defmodule CosmoHost.Agent.Memory do
     end
   end
 
-  defp size(entries), do: entries |> Enum.join(@separator) |> String.length()
+  defp size(entries),
+    do: entries |> Enum.map_join(@separator, & &1["text"]) |> String.length()
 
   # ------------------------------------------------------------------
   # Persistence
@@ -187,10 +200,11 @@ defmodule CosmoHost.Agent.Memory do
           Map.put(state, store, [])
 
         {:ok, [%{"detail" => detail} | _]} ->
-          case Jason.decode(detail) do
-            {:ok, %{"entries" => entries}} when is_list(entries) ->
-              Map.put(state, store, entries)
-
+          with {:ok, %{"entries" => entries}} when is_list(entries) <- Jason.decode(detail),
+               entries = Enum.map(entries, &note/1),
+               false <- nil in entries do
+            Map.put(state, store, entries)
+          else
             _ ->
               Logger.warning("agent memory: unreadable #{store} receipt")
               state
@@ -204,6 +218,15 @@ defmodule CosmoHost.Agent.Memory do
       Map.put(state, store, [])
     end
   end
+
+  # Entries saved before provenance was recorded are plain strings.
+  defp note(text) when is_binary(text), do: %{"text" => text, "source" => "unknown"}
+
+  defp note(%{"text" => text, "source" => source} = note)
+       when is_binary(text) and is_binary(source),
+       do: note
+
+  defp note(_other), do: nil
 
   defp persist(store, entries) do
     if Ledger.enabled?() do

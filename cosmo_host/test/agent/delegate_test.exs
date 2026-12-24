@@ -70,6 +70,17 @@ defmodule CosmoHost.Agent.Tools.DelegateTest do
     assert second == ["echo"]
   end
 
+  test "a child is never given the persistent memory tools", %{delegate: delegate} do
+    scripted([reply("a")])
+    memory = CosmoHost.Agent.Tools.Memory.tools()
+
+    assert {:ok, _} =
+             delegate.run.(%{"task" => "go"}, context(tools: ["echo"] ++ memory ++ ["delegate"]))
+
+    assert [request] = Scripted.requests()
+    assert Enum.map(request.tools, & &1.name) == ["echo", "delegate"]
+  end
+
   test "a child keeps the parent's stricter tool definition", %{delegate: delegate} do
     scripted([reply("a")])
     denied = %{granted("echo") | decision: "deny"}

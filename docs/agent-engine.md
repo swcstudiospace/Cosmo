@@ -24,6 +24,11 @@ The built-in tools wrap the served kept tools plus `skill_read`. Read tools run
 unasked; execute and external tools wait for the operator, who answers through
 the API or the console. Nothing approves itself.
 
+`memory` and `lesson_mint` also wait for the operator, because what they save
+reaches later sessions; this includes the writes of a review session, which
+stays open until answered. `lead_brief` and `ult_ship_assess` ask first and run
+only for a primary session, like the reads they compose.
+
 ## Restarts
 
 Sessions are temporary processes. A crashed one is revived from its journal
@@ -37,8 +42,8 @@ Every primary turn is an episode in the learning continuum, so the existing
 session review drafts lessons and forge proposals behind the forge's gates.
 Every tenth primary turn a review session (tools: `memory`, `lesson_mint`; six
 model calls) saves what will matter later. Two bounded note stores, `user` and
-`memory`, are shown to the model as data; secrets and instruction-like text are
-refused.
+`memory`, are shown to the model as data, each entry labelled with the session
+that wrote it; secrets and instruction-like text are refused.
 
 ## Between turns
 
@@ -54,7 +59,8 @@ refused.
 ## Delegation and search
 
 `delegate` runs a task in a child session and returns its reply: two levels deep,
-four per parent, never more tools than the parent. `session_search` finds past
+four per parent, never more tools than the parent and never `memory` or
+`lesson_mint`. `session_search` finds past
 inputs, replies and summaries. Idle sessions stop after ten minutes and are
 revived by the next call.
 
