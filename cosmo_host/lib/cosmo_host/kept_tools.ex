@@ -745,17 +745,6 @@ defmodule CosmoHost.KeptTools do
     do: temporal_leaf(safe_temporal_iso8601(value, fn -> Time.to_iso8601(value) end), nodes, bytes)
 
   # Forged temporals (e.g. %Date{year: "x"}) raise in to_iso8601/1
-  # (F-6): degrade only this leaf to bounded_inspect, mirroring
-  # Dispatch.safe_chars_text/1, instead of the public rescue
-  # discarding every structured sibling.
-  defp safe_temporal_iso8601(value, fun) do
-    fun.()
-  rescue
-    _ -> SafeText.bounded_inspect(value)
-  catch
-    _, _ -> SafeText.bounded_inspect(value)
-  end
-
   # F-1: %_{} only matches an atom-valued __struct__, so
   # Map.from_struct/1 cannot raise here; a forged non-atom
   # __struct__ lands in the plain-map clause below, which drops
@@ -845,6 +834,17 @@ defmodule CosmoHost.KeptTools do
   defp jsonable_bounded(value, _depth, nodes, bytes) do
     {text, left} = bounded_binary_leaf(SafeText.bounded_inspect(value), bytes)
     {text, nodes - 1, left}
+  end
+
+  # (F-6): degrade only this leaf to bounded_inspect, mirroring
+  # Dispatch.safe_chars_text/1, instead of the public rescue
+  # discarding every structured sibling.
+  defp safe_temporal_iso8601(value, fun) do
+    fun.()
+  rescue
+    _ -> SafeText.bounded_inspect(value)
+  catch
+    _, _ -> SafeText.bounded_inspect(value)
   end
 
   defp temporal_leaf(text, nodes, bytes) do
