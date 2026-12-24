@@ -1491,7 +1491,11 @@ defmodule CosmoHost.Dispatch do
   # shared-DAG payload (%{"a" => x, "b" => x} nested repeatedly)
   # must hit this cap in check_value/2 instead of expanding
   # exponentially in traversal and rendering.
-  @xml_max_depth 100
+  # 101, not 100: xml_tool_envelope/2 wraps the result under a
+  # "result" key, so a result nested 100 levels deep (the maximum
+  # KeptTools.jsonable/1 produces, leaf at depth 100) is charged at
+  # depth 101 — the same bound strict_json_node/3 allows (F-6).
+  @xml_max_depth 101
   @xml_max_nodes 100_000
   # Cumulative rendered-byte ceiling (F-3): binaries charge their
   # byte_size (not 1 node), so a payload of huge binaries is

@@ -554,9 +554,20 @@ defmodule CosmoHost.StructuredOutputTest do
     walked_deep = KeptTools.jsonable(deep)
     assert KeptTools.ok_envelope?(%{"tool" => "x", "ok" => true, "result" => walked_deep, "xml" => elem(CosmoHost.Dispatch.xml_tool_envelope("x", %{"tool" => "x", "ok" => true, "result" => walked_deep}), 1)})
 
-    near = KeptTools.jsonable(%{"v" => String.duplicate("a", 15_000_000), "w" => "b", "f" => 1.5, "t" => true, "n" => nil})
+    # Near-budget under the cumulative accounting (F-5): result and
+    # its XML twin are charged together against the one 16M budget
+    # (see ok_result_within_bytes?/1), so a 15M value plus its ~15M
+    # twin cannot pass — that shape is the F-33 refute case below.
+    near = KeptTools.jsonable(%{"v" => String.duplicate("a", 7_000_000), "w" => "b", "f" => 1.5, "t" => true, "n" => nil})
     assert KeptTools.ok_envelope?(%{"tool" => "x", "ok" => true, "result" => near, "xml" => elem(CosmoHost.Dispatch.xml_tool_envelope("x", %{"tool" => "x", "ok" => true, "result" => near}), 1)})
     Process.delete(:cosmo_jsonable_truncated)
+  end
+
+  test "SafeText.reason/1 fails closed on slash-segment text that exhausts the Regex match limit (F-7)" do
+    crafted = String.duplicate("a/", 3_000)
+    assert CosmoHost.SafeText.reason(crafted) == "tool error"
+    assert CosmoHost.SafeText.reason(%{"detail" => crafted}) == "tool error"
+    assert CosmoHost.SafeText.reason([crafted]) == "tool error"
   end
 
   test "-0.0 keys render identically in JSON and XML twins (F-27)" do

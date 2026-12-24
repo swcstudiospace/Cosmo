@@ -364,7 +364,19 @@ defmodule CosmoHost.SafeText do
   # credentials, absolute paths, source locations and long opaque
   # tokens collapse to "tool error" rather than echoing. Checked
   # on the already-bounded (<=500 char) text, so cost is trivial.
+  # Fail closed on any Regex error (e.g. match-limit SystemLimitError
+  # from quadratic backtracking in the source-location pattern on
+  # crafted slash-segment text): reason/1 must return "tool error",
+  # never raise into callers outside safe_invoke/1 (F-7).
   defp sensitive_diagnostic?(text) do
+    sensitive_diagnostic_inner?(text)
+  rescue
+    _ -> true
+  catch
+    _, _ -> true
+  end
+
+  defp sensitive_diagnostic_inner?(text) do
     down = String.downcase(text)
 
     # Leading anchor is (?:^|[^a-z0-9]), not \b: "_" is a word char, so
