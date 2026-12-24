@@ -113,42 +113,6 @@ defmodule CosmoHost.KeptTools do
   defp envelope_xml?(xml, tool, payload),
     do: CosmoHost.Dispatch.tool_envelope_xml?(xml, tool, payload)
 
-  defp event_xml_for_tool?(xml, tool) do
-    # Match against the opening tag only: running the class regex
-    # over a whole (possibly 16MB) xml string hits the regex
-    # match limit and raises SystemLimitError instead of
-    # returning false (F-57). The class attribute of a generated
-    # envelope sits at the start of its opening tag; if no ">"
-    # closes a tag within the bounded window, it is not one.
-    case opening_tag(xml) do
-      nil ->
-        false
-
-      opening ->
-        case Regex.run(~r/^<event\b[^>]*\bclass="([^"]*)"/, opening) do
-          [_, klass] -> klass == xml_attr_escape(tool)
-          _other -> false
-        end
-    end
-  end
-
-  defp opening_tag(xml) do
-    head = binary_part(xml, 0, min(byte_size(xml), 4096))
-
-    case :binary.match(head, ">") do
-      {idx, 1} -> binary_part(xml, 0, idx + 1)
-      :nomatch -> nil
-    end
-  end
-
-  defp xml_attr_escape(s) do
-    s
-    |> String.replace("&", "&amp;")
-    |> String.replace("<", "&lt;")
-    |> String.replace(">", "&gt;")
-    |> String.replace("\"", "&quot;")
-  end
-
   # Cumulative cap (F-23): tool + result walk + xml together must
   # fit the one byte budget — a 16M result plus a 16M xml twin is
   # a 32M response, double the intended cap. An over-budget

@@ -45,19 +45,26 @@ defmodule CosmoHostWeb.ConnectorController do
       # truncated flag.
       walked = KeptTools.jsonable(envelope)
 
-      # Render the walked value when the original was
-      # envelope-shaped: the walker already bounded/sanitized it
-      # against the shared budget. Requiring ok_envelope?/1 on
-      # the walked value re-charges tool+xml+result, double-
-      # charging generation's separate result walk (16M) and xml
-      # render (16M), and 500s legitimate near-budget generated
-      # envelopes whose twins approach the cap (F-33). A
-      # non-envelope {:ok, value} still fails envelope_shaped?/1
-      # here and 500s below — never wrapped unshaped.
-      if envelope_shaped?(envelope) and walked_envelope?(walked) do
-        json(conn, walked)
-      else
-        unexpected_shape(conn, {:ok, envelope})
+      # Render the walked value only when its xml twin survived
+      # the shared-budget walk intact (== the proven original):
+      # a sliced xml ("...", no </event>) is not renderable.
+      # Genuine near-budget envelopes (F-33) whose xml was sliced
+      # fall back to a small note envelope instead of shipping
+      # the malformed twin. A non-envelope {:ok, value} still
+      # fails envelope_shaped?/1 and 500s — never unshaped.
+      cond do
+        envelope_shaped?(envelope) and walked_envelope?(walked) and
+            walked["xml"] == envelope["xml"] ->
+          json(conn, stamp_truncated(walked))
+
+        envelope_shaped?(envelope) ->
+          case note_envelope(envelope) do
+            nil -> unexpected_shape(conn, {:ok, envelope})
+            note -> json(conn, note)
+          end
+
+        true ->
+          unexpected_shape(conn, {:ok, envelope})
       end
     end
   end
@@ -101,6 +108,40 @@ defmodule CosmoHostWeb.ConnectorController do
        do: map_size(e) == 4
 
   defp walked_envelope?(_other), do: false
+
+  # Small well-formed replacement for a near-budget envelope
+  # whose xml twin the shared-budget walk sliced: the client
+  # gets a truncated marker, never a malformed <event>.
+  defp note_envelope(%{"tool" => tool}) do
+    payload = %{
+      "tool" => tool,
+      "ok" => true,
+      "result" => %{
+        "note" => "tool output exceeded the response size budget and was truncated",
+        "truncated" => true
+      }
+    }
+
+    case CosmoHost.Dispatch.xml_tool_envelope(tool, payload) do
+      {:ok, xml} -> Map.put(payload, "xml", xml)
+      _other -> nil
+    end
+  end
+
+  defp note_envelope(_other), do: nil
+
+  # A result sliced by the fallback walk must carry the same
+  # marker generation stamps (jsonable/1's process flag).
+  defp stamp_truncated(%{"result" => result} = walked) when is_map(result) do
+    if Process.get(:cosmo_jsonable_truncated, false) == true do
+      Process.delete(:cosmo_jsonable_truncated)
+      Map.put(walked, "result", Map.put_new(result, "truncated", true))
+    else
+      walked
+    end
+  end
+
+  defp stamp_truncated(walked), do: walked
 
   defp unexpected_shape(conn, other) do
     Logger.warning("connector: unexpected KeptTools result shape: #{SafeText.bounded_inspect(other)}")

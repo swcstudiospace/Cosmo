@@ -145,16 +145,30 @@ defmodule CosmoHostWeb.HarnessController do
           # Walk once (F-30).
           walked = KeptTools.jsonable(envelope)
 
-          # Render the walked value when the original was
-          # envelope-shaped: re-requiring ok_envelope?/1 on it
-          # double-charges tool+xml+result vs generation's
-          # separate budgets and 500s near-budget generated
-          # envelopes (F-33, see ConnectorController).
-          if envelope_shaped?(envelope) and walked_envelope?(walked) do
-            json(conn, walked)
-          else
-            Logger.warning("harness: unexpected KeptTools result shape: #{SafeText.bounded_inspect({:ok, envelope})}")
-            conn |> put_status(500) |> json(%{ok: false, error: "tool error: unexpected result shape"})
+          # Render the walked value only when its xml twin
+          # survived the shared-budget walk intact (== the
+          # proven original): a sliced xml ("...", no </event>)
+          # is malformed. Genuine near-budget envelopes (F-33,
+          # see ConnectorController) whose xml was sliced fall
+          # back to a small note envelope instead.
+          cond do
+            envelope_shaped?(envelope) and walked_envelope?(walked) and
+                walked["xml"] == envelope["xml"] ->
+              json(conn, stamp_truncated(walked))
+
+            envelope_shaped?(envelope) ->
+              case note_envelope(envelope) do
+                nil ->
+                  Logger.warning("harness: unexpected KeptTools result shape: #{SafeText.bounded_inspect({:ok, envelope})}")
+                  conn |> put_status(500) |> json(%{ok: false, error: "tool error: unexpected result shape"})
+
+                note ->
+                  json(conn, note)
+              end
+
+            true ->
+              Logger.warning("harness: unexpected KeptTools result shape: #{SafeText.bounded_inspect({:ok, envelope})}")
+              conn |> put_status(500) |> json(%{ok: false, error: "tool error: unexpected result shape"})
           end
         end
 
@@ -193,6 +207,38 @@ defmodule CosmoHostWeb.HarnessController do
        do: map_size(e) == 4
 
   defp walked_envelope?(_other), do: false
+
+  # Small well-formed replacement for a near-budget envelope
+  # whose xml twin the shared-budget walk sliced (see
+  # ConnectorController): truncated marker, never malformed xml.
+  defp note_envelope(%{"tool" => tool}) do
+    payload = %{
+      "tool" => tool,
+      "ok" => true,
+      "result" => %{
+        "note" => "tool output exceeded the response size budget and was truncated",
+        "truncated" => true
+      }
+    }
+
+    case CosmoHost.Dispatch.xml_tool_envelope(tool, payload) do
+      {:ok, xml} -> Map.put(payload, "xml", xml)
+      _other -> nil
+    end
+  end
+
+  defp note_envelope(_other), do: nil
+
+  defp stamp_truncated(%{"result" => result} = walked) when is_map(result) do
+    if Process.get(:cosmo_jsonable_truncated, false) == true do
+      Process.delete(:cosmo_jsonable_truncated)
+      Map.put(walked, "result", Map.put_new(result, "truncated", true))
+    else
+      walked
+    end
+  end
+
+  defp stamp_truncated(walked), do: walked
 
   # ------------------------------------------------------------------
   # Skills as data
@@ -467,7 +513,23 @@ defmodule CosmoHostWeb.HarnessController do
   # Atom.to_string(nil) is "nil"; nil keys keep the "" wire shape.
   defp present_key(nil), do: ""
   defp present_key(key) when is_atom(key), do: key |> Atom.to_string() |> SafeText.sanitize_binary()
+  # Pre-W4 used to_string/1: charlist keys (~c"hi") rendered as
+  # "hi", not inspect's ~c"hi". Non-charlist lists keep the
+  # bounded_inspect/1 fallback below.
+  defp present_key(key) when is_list(key) do
+    if present_charlist?(key),
+      do: key |> List.to_string() |> SafeText.sanitize_binary(),
+      else: SafeText.bounded_inspect(key)
+  end
+
   defp present_key(key), do: SafeText.bounded_inspect(key)
+
+  defp present_charlist?(key) do
+    Enum.all?(key, fn
+      cp when is_integer(cp) and cp >= 0 and cp <= 0x10FFFF and not (cp in 0xD800..0xDFFF) -> true
+      _other -> false
+    end)
+  end
 
   defp unique_present_key(acc, reserved, key), do: unique_present_key(acc, reserved, key, 1)
 
