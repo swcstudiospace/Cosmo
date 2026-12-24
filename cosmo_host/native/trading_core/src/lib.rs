@@ -31,10 +31,19 @@
 //!   `iceberg-replay`) - load a dataset by Iceberg snapshot ID from
 //!   the archive.trading_events table and feed it to the same replay API.
 //!
-//! Paper only. This crate holds no production keys - the learning
-//! module's lesson keyring is provisioned by the host (W5); until
-//! then it runs under a publicly known development key (see
-//! `learning::LessonKeyring`) - and, in its default build,
+//! - [`host`]: the W5 host-integration seam - key provisioning,
+//!   custody split, run attestation, and the live gate policy
+//!   decision surface (W4 addendum-9 carry list).
+//!
+//! Paper only. This crate holds no production keys. The learning
+//! module's lesson keyring is provisioned by the host through the
+//! [`host`] seam (a secret file or a named environment variable
+//! on the host); the crate itself ships no production secret, and
+//! until the host provisions one the keyring runs under a publicly
+//! known, labelled development key that status surfaces can detect
+//! via `host::KeyPosture` (F-47 wording: the seam is the
+//! provisioning mechanism; the dev default is a test posture, not
+//! a production key story) - and, in its default build,
 //! performs no network IO except in the `build_sample` binary, which
 //! shells out to `curl` against the egress-allowlisted data sources
 //! (see `docs/trading/CHARTER-AND-SAFETY-SPEC.md`). When the
@@ -50,6 +59,7 @@ pub mod backtest;
 pub mod broker;
 pub mod event;
 pub mod governor;
+pub mod host;
 #[cfg(feature = "iceberg-replay")]
 pub mod iceberg_archive;
 pub mod learning;
