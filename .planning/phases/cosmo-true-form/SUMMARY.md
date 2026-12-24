@@ -115,3 +115,46 @@ all answered.
   was left as written. Skills content hits
   (cosmo_host/priv/skills/**) inventoried and left untouched —
   deepening programme surface, named remainder.
+
+## W3 — Documentation rewrite (2026-12-24)
+
+The system documentation set: eleven new docs under `docs/`
+describing Cosmo as a system, each written against the tree at
+`origin/main` (`66929317`) — census claims in them are recorded,
+not receipted in this PR (see the unverified list at the end of
+this section) — indexed from `docs/README.md`:
+
+- `architecture.md`, `graph-phase-continuum.md` (machine as read
+  in code: five states proposed/active/gated/held/landed, nine
+  events — asserted in `machine_test.exs`, not re-run for this PR),
+  `provider-in-reverse.md`, `session-provider.md`
+  (summarises + links the component README/contracts; the Python
+  transparency exception stated), `continuums-not-loops.md`.
+- `quantum-rainforest.md` + `supercompute-integration.md` —
+  GATED: deepening W5 was `pending` in
+  `cosmo-superlean-deepening.state.json` at write time; both docs
+  carry the prominent marker "Specified, not yet served — Cosmo
+  consumes zero Quantum Rainforest content today."
+- `operations.md` (Texas runbook: env.sh toolchain rule, health,
+  stop-before-pull, relaunch/rollback, connector token contract,
+  Realm pre-flight), `gates-and-receipts.md`, `skills-system.md`.
+- `structured-output.md` — GATED: deepening W4 was `running` at
+  write time; the doc names the pending state plainly.
+
+No mermaid anywhere in the set; per-doc "Visual documentation
+planned" notes name the W4 visual assets instead of linking files
+that do not exist. Leverage pass at W3: qua_gates_run ok:true
+(339 Elixir tests passed, cargo 1 passed), receipt Muse-side at
+`~/workspace/programmes/cosmo-true-form/w3/qua_gates_run.json` —
+that receipt lives outside this repo and is **not included in this
+PR**, so it does not verify anything from the PR alone (PD-1).
+
+Unverified from this PR alone (per PD-1 — re-run the cited
+tests/commands before relying on any of these): the 115
+`SKILL.json` / six-pack census, the 17-served-tools count, the
+five-states/nine-events vocabulary (asserted in
+`cosmo_host/test/continuum/machine_test.exs`), the connector
+`token_path` in `cosmo_host/config/config.exs` and the
+`ConnectorAuth` default, the absence of a dedicated
+output-structurer module in `cosmo_host/lib` (asserted in
+`docs/structured-output.md`), and the W3 `qua_gates_run` result above.
