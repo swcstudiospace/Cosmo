@@ -318,7 +318,9 @@ jobs:
       # PR's node_modules and package.json. actions/checkout cannot write outside
       # the workspace, so move it out afterwards.
       - name: Move reviewer source out of the PR tree
-        run: mv .muse-reviewer "$RUNNER_TEMP/muse-reviewer"
+        run: |
+          rm -rf "$RUNNER_TEMP/muse-reviewer"
+          mv .muse-reviewer "$RUNNER_TEMP/muse-reviewer"
 
       # The caller's model fallbacks (in the review step's env below) name
       # the pinned driver's documented defaults; enforce that match on
