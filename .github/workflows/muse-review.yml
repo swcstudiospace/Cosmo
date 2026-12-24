@@ -458,6 +458,17 @@ jobs:
       # cwd = this repository's root): review, fix loop to 5/5 with pushes to
       # the PR branch, verdict check run, then GitHub auto-merge. Exit 0 only
       # when the PR merged or auto-merge is armed on a passing gate.
+      # Report-only reviews: the driver skips its fix loop on a PR carrying
+      # muse:no-fix, so it never pushes commits; the review, verdict check and
+      # merge gate are unchanged.
+      - name: Make the review report-only
+        working-directory: ${{ runner.temp }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ steps.pr.outputs.number }}
+        run: gh api --method POST "repos/$REPO/issues/$PR_NUMBER/labels" -f 'labels[]=muse:no-fix'
+
       - name: Run Muse review + fix loop
         # Admission is enforced once, at the job level: the muse-review
         # job's `if:` (top of this file) admits a pull_request only when
