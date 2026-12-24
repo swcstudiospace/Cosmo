@@ -692,6 +692,7 @@ defmodule CosmoHost.Dispatch do
     # opaque parse_ok failure discovered downstream.
     with {:ok, tool_name} <- tool_name(tool),
          {:ok, tool_name} <- envelope_text(tool_name, "tool name"),
+         :ok <- check_tool_name_budget(tool_name),
          {:ok, body} <- tool_payload_body(payload),
          :ok <- check_envelope_budget(body, "tool payload"),
          :ok <- check_value(body, "tool payload") do
@@ -1815,6 +1816,19 @@ defmodule CosmoHost.Dispatch do
 
   defp attr_escaped_byte_size(text) when is_binary(text) do
     escaped_byte_size(text) + 5 * length(:binary.matches(text, "\""))
+  end
+
+  # The tool name ships twice in the served pair — raw as the
+  # JSON "tool" field and attribute-escaped as the XML class —
+  # so both forms are charged against the envelope byte budget
+  # pre-render (F-38): a name of escapable characters can be
+  # several times its raw size once escaped.
+  defp check_tool_name_budget(tool_name) do
+    if attr_escaped_byte_size(tool_name) + byte_size(tool_name) > @xml_max_bytes do
+      byte_budget_error("tool name")
+    else
+      :ok
+    end
   end
 
   defp check_envelope_budget(value, what) do

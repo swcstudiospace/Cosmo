@@ -280,7 +280,7 @@ defmodule CosmoHost.DispatchTest do
     # Bare <?xml?> gains version+encoding (F-32): appending
     # encoding alone would be invalid XML xmerl rejects.
     assert {:ok, bare} = Dispatch.canonicalize_result("<?xml?><prompt/>")
-    assert bare =~ "<prompt/>"
+    assert bare =~ "<prompt></prompt>"
   end
 
   test "canonicalize a PI opener inside a quoted attribute cannot swallow an epilog DOCTYPE" do

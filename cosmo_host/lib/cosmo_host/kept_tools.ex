@@ -108,9 +108,30 @@ defmodule CosmoHost.KeptTools do
   defp envelope_xml?(xml, tool), do: event_xml_for_tool?(xml, tool)
 
   defp event_xml_for_tool?(xml, tool) do
-    case Regex.run(~r/^<event\b[^>]*\bclass="([^"]*)"/, xml) do
-      [_, klass] -> klass == xml_attr_escape(tool)
-      _other -> false
+    # Match against the opening tag only: running the class regex
+    # over a whole (possibly 16MB) xml string hits the regex
+    # match limit and raises SystemLimitError instead of
+    # returning false (F-57). The class attribute of a generated
+    # envelope sits at the start of its opening tag; if no ">"
+    # closes a tag within the bounded window, it is not one.
+    case opening_tag(xml) do
+      nil ->
+        false
+
+      opening ->
+        case Regex.run(~r/^<event\b[^>]*\bclass="([^"]*)"/, opening) do
+          [_, klass] -> klass == xml_attr_escape(tool)
+          _other -> false
+        end
+    end
+  end
+
+  defp opening_tag(xml) do
+    head = binary_part(xml, 0, min(byte_size(xml), 4096))
+
+    case :binary.match(head, ">") do
+      {idx, 1} -> binary_part(xml, 0, idx + 1)
+      :nomatch -> nil
     end
   end
 
