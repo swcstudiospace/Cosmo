@@ -29,18 +29,19 @@ defmodule CosmoHost.Continuum.Ledger do
   defp database, do: Keyword.get(cfg(), :database, "kanbanos_bridge")
   defp role, do: Keyword.get(cfg(), :role, "omega_plane")
 
+  # Fail fast without raising: a missing/unreadable password file
+  # surfaces as {:error, {:password_read_failed, _, _}} per query/1's
+  # contract — never as an empty-password query against Databend.
   defp password do
     path =
       System.get_env("OMEGA_DATABEND_PASSWORD_PATH") ||
         Keyword.get(cfg(), :password_path, "~/.omega-bridge/databend-omega.pass")
 
-    # Fail closed without raising: a missing/unreadable password
-    # file must surface as query errors ({:error, _}), per query/1's
-    # contract — not as a File.Error through callers that expect
-    # tuples (e.g. the data-mesh enabled-plane paths).
-    case path |> Path.expand() |> File.read() do
-      {:ok, contents} -> String.trim(contents)
-      {:error, _} -> ""
+    expanded = Path.expand(path)
+
+    case File.read(expanded) do
+      {:ok, contents} -> {:ok, String.trim(contents)}
+      {:error, reason} -> {:error, {:password_read_failed, reason, expanded}}
     end
   end
 
@@ -68,6 +69,12 @@ defmodule CosmoHost.Continuum.Ledger do
   end
 
   defp do_query(sql) do
+    with {:ok, password} <- password() do
+      do_query_with_password(sql, password)
+    end
+  end
+
+  defp do_query_with_password(sql, password) do
     body =
       Jason.encode!(%{
         sql: sql,
@@ -76,7 +83,7 @@ defmodule CosmoHost.Continuum.Ledger do
       })
 
     headers = [
-      {~c"authorization", "Basic " <> Base.encode64(user() <> ":" <> password())},
+      {~c"authorization", "Basic " <> Base.encode64(user() <> ":" <> password)},
       {~c"content-type", ~c"application/json"}
     ]
 
@@ -106,12 +113,36 @@ defmodule CosmoHost.Continuum.Ledger do
     end
   end
 
-  @doc "Escape a string literal for Databend SQL (the kernel driver's convention)."
-  def esc(value) do
-    value
-    |> String.replace("\\", "\\\\")
-    |> String.replace("'", "\\'")
+  @doc """
+  Escape a string literal for Databend SQL (the kernel driver's
+  convention). Single-pass replacement: backslashes and quotes in
+  the input are escaped atomically, so a trailing backslash can
+  never escape the closing quote and the result does not depend
+  on replacement order.
+  """
+  def esc(value) when is_binary(value) do
+    Regex.replace(~r/[\\']/, value, fn
+      "\\" -> "\\\\"
+      "'" -> "\\'"
+    end)
   end
+
+  def esc(value), do: esc(to_string(value))
+
+  @doc """
+  Whether `receipt_id` is a single safe path/SQL segment: non-empty,
+  bounded, and free of quotes, backslashes, semicolons, whitespace,
+  controls and `..`. Public revoke/delete paths must validate
+  before interpolating an id into SQL — escaping alone is not the
+  only guard.
+  """
+  def valid_receipt_id?(receipt_id) when is_binary(receipt_id) do
+    byte_size(receipt_id) >= 1 and byte_size(receipt_id) <= 128 and
+      not String.contains?(receipt_id, "..") and
+      Regex.match?(~r/\A[A-Za-z0-9][A-Za-z0-9._-]*\z/, receipt_id)
+  end
+
+  def valid_receipt_id?(_), do: false
 
   defp lit(nil), do: "NULL"
   defp lit(value), do: "'#{esc(to_string(value))}'"
@@ -139,6 +170,14 @@ defmodule CosmoHost.Continuum.Ledger do
 
   @doc "Seed (or re-seed) an evidence receipt — the reference driver's delete + insert."
   def seed_receipt(receipt_id, tool, outcome, detail, correlation \\ "") do
+    if not valid_receipt_id?(receipt_id) do
+      {:error, :invalid_receipt_id}
+    else
+      seed_receipt_checked(receipt_id, tool, outcome, detail, correlation)
+    end
+  end
+
+  defp seed_receipt_checked(receipt_id, tool, outcome, detail, correlation) do
     with :ok <- exec("DELETE FROM continuum_receipts WHERE receipt_id = #{lit(receipt_id)}") do
       exec(
         "INSERT INTO continuum_receipts (receipt_id, ts, correlation_id, caller, tool, outcome, detail) " <>

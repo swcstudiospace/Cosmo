@@ -226,7 +226,12 @@ defmodule CosmoHost.DataMesh do
     end
   end
 
-  def correction_release(product, dataset, version), do: release_node(product, dataset, version + 1)
+  def correction_release(product, dataset, version) when is_integer(version) and version >= 1,
+    do: release_node(product, dataset, version + 1)
+
+  def correction_release(_product, _dataset, version) do
+    raise ArgumentError, "invalid version #{inspect(version)}: must be a positive integer"
+  end
 
   @doc """
   A driver-scenario node spec for a mesh node: the id, a title that
@@ -829,19 +834,19 @@ defmodule CosmoHost.DataMesh do
       ref = Certifier.evidence_ref(receipt_id)
 
       # F-5: expected hashes are derived independently from the
-      # caller-supplied content/expected opts — never copied from
-      # the cert being checked (self-referential binding).
-      # F-33: never fall back to the cert's own hashes — absent
-      # caller/content hashes stay absent and bound_outcome_mismatch
-      # refuses via missing_expected_hash.
+      # caller's separate opts (:expected_*_hash / :*_content) —
+      # never copied from the cert being checked and never from
+      # the same `input` passed to certify/2 (self-referential).
+      # F-33: absent caller hashes stay absent and
+      # bound_outcome_mismatch refuses via missing_expected_hash.
       # F-58: a present-but-invalid caller expected hash stays raw
       # (:invalid through bound_outcome_mismatch/3, as binding_ok?/3
-      # does) — never silently replaced by the content hash. Absent
+      # does) — never silently replaced by a content hash. Absent
       # keys with no content hash are omitted, not merged as nil.
       hash_opts =
         Keyword.merge(opts,
-          expected_data_hash: expected_hash_for(opts, :expected_data_hash, hash_content(input["data_content"])),
-          expected_schema_hash: expected_hash_for(opts, :expected_schema_hash, hash_content(input["schema_content"]))
+          expected_data_hash: expected_hash_for(opts, :expected_data_hash, hash_content(opts[:data_content])),
+          expected_schema_hash: expected_hash_for(opts, :expected_schema_hash, hash_content(opts[:schema_content]))
         )
         |> drop_absent_expected(opts, :expected_data_hash)
         |> drop_absent_expected(opts, :expected_schema_hash)

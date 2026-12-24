@@ -25,6 +25,10 @@ config :phoenix,
 # env runs the OTP layer with the plane clients disabled.
 config :cosmo_host, CosmoHost.Continuum.Ledger, enabled: false
 config :cosmo_host, :data_mesh_allow_test_seams, true
+# Durable test-only certifier proof secret: production must supply
+# DATA_MESH_CERTIFIER_SECRET; without a durable secret the certifier
+# fails closed (self-scored, never verifier-stamped).
+config :cosmo_host, :data_mesh_certifier_secret, "data-mesh-test-certifier-secret"
 config :cosmo_host, CosmoHost.Continuum.Flow, enabled: false
 config :cosmo_host, CosmoHost.Continuum.Reconciler, enabled: false
 

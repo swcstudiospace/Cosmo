@@ -107,4 +107,15 @@ defmodule CosmoHost.DataMesh.EnabledPlaneTest do
     assert {:refused, why2} = DataMesh.certify_and_land(@node, %{"data_content" => "data"}, land_token: "enabled-test-land")
     assert why2 =~ "not registered"
   end
+
+  test "F-4: an unreadable ledger password file fails fast, never an empty-password query" do
+    prior = System.get_env("OMEGA_DATABEND_PASSWORD_PATH")
+    System.put_env("OMEGA_DATABEND_PASSWORD_PATH", "/nonexistent/databend-omega.pass")
+
+    on_exit(fn ->
+      if prior, do: System.put_env("OMEGA_DATABEND_PASSWORD_PATH", prior), else: System.delete_env("OMEGA_DATABEND_PASSWORD_PATH")
+    end)
+
+    assert {:error, {:password_read_failed, _, _}} = CosmoHost.Continuum.Ledger.query("SELECT 1")
+  end
 end

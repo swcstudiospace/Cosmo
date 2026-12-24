@@ -334,40 +334,16 @@ defmodule CosmoHost.DataMesh.Certifier do
     Enum.find([measurements["row_count"], measurements["record_count"]], &(is_integer(&1) and &1 >= 0))
   end
 
-  # F-2: fail closed — no fresh random secret per call (certify and
-  # seed in one call must share one secret, and an unavailable secret
-  # must never mint a valid proof). Configure
-  # :data_mesh_certifier_secret in app env for durable proofs; the
-  # ephemeral Agent secret is per-boot only. Note: any in-process
-  # (BEAM VM) caller is inside the trust boundary — app env/Agent
-  # secrets stop out-of-process forgery, not same-VM callers.
+  # Fail closed: only a durable, operator-configured app-env secret
+  # may mint a verifier-stamped proof. With no such secret this
+  # returns nil, cert_proof/1 yields "", proof_valid?/1 is false,
+  # and evidence is stamped self-scored — never verifier. There is
+  # deliberately no per-boot Agent fallback: any in-process caller
+  # could read that Agent and forge pass proofs.
   defp proof_secret do
     case Application.get_env(:cosmo_host, :data_mesh_certifier_secret) do
-      s when is_binary(s) and s != "" ->
-        s
-
-      _ ->
-        # F-73: a durable app-env secret is preferred, but its absence
-        # must not make the live pass path unreachable — fall back to
-        # a per-boot strong-random secret (proofs minted and consumed
-        # by seed_evidence/3 in the same boot stay valid; after a
-        # restart old cert maps simply fail proof validation and are
-        # stamped self-scored, never silently trusted).
-        name = __MODULE__.SecretAgent
-
-        pid =
-          case Process.whereis(name) do
-            nil ->
-              case Agent.start(fn -> :crypto.strong_rand_bytes(32) end, name: name) do
-                {:ok, pid} -> pid
-                {:error, {:already_started, pid}} -> pid
-              end
-
-            pid ->
-              pid
-          end
-
-        Agent.get(pid, & &1)
+      s when is_binary(s) and s != "" -> s
+      _ -> nil
     end
   rescue
     _ -> nil
@@ -1141,15 +1117,20 @@ defmodule CosmoHost.DataMesh.Certifier do
 
   @doc "Delete a seeded receipt + outcome (single-use: a refused LAND consumes its evidence)."
   def revoke_evidence(receipt_id) do
-    if Ledger.enabled?() do
-      lit = "'#{Ledger.esc(to_string(receipt_id))}'"
+    cond do
+      not Ledger.valid_receipt_id?(receipt_id) ->
+        {:error, :revoke_failed}
 
-      with :ok <- Ledger.exec("DELETE FROM continuum_outcomes WHERE outcome_id = #{lit}"),
-           :ok <- Ledger.exec("DELETE FROM continuum_receipts WHERE receipt_id = #{lit}") do
+      Ledger.enabled?() ->
+        lit = "'#{Ledger.esc(receipt_id)}'"
+
+        with :ok <- Ledger.exec("DELETE FROM continuum_outcomes WHERE outcome_id = #{lit}"),
+             :ok <- Ledger.exec("DELETE FROM continuum_receipts WHERE receipt_id = #{lit}") do
+          :ok
+        end
+
+      true ->
         :ok
-      end
-    else
-      :ok
     end
   rescue
     _ -> {:error, :revoke_failed}
@@ -1157,10 +1138,10 @@ defmodule CosmoHost.DataMesh.Certifier do
 
   @doc "Delete only the outcome row (consumes the replayable credential; the receipt may still resolve for the Driver pre-check)."
   def revoke_outcome(receipt_id) do
-    if Ledger.enabled?() do
-      Ledger.exec("DELETE FROM continuum_outcomes WHERE outcome_id = '#{Ledger.esc(to_string(receipt_id))}'")
-    else
-      :ok
+    cond do
+      not Ledger.valid_receipt_id?(receipt_id) -> {:error, :revoke_failed}
+      Ledger.enabled?() -> Ledger.exec("DELETE FROM continuum_outcomes WHERE outcome_id = '#{Ledger.esc(receipt_id)}'")
+      true -> :ok
     end
   rescue
     _ -> {:error, :revoke_failed}
@@ -1168,10 +1149,10 @@ defmodule CosmoHost.DataMesh.Certifier do
 
   @doc "Delete only the receipt row (cleanup after the outcome is consumed and the node has landed)."
   def revoke_receipt(receipt_id) do
-    if Ledger.enabled?() do
-      Ledger.exec("DELETE FROM continuum_receipts WHERE receipt_id = '#{Ledger.esc(to_string(receipt_id))}'")
-    else
-      :ok
+    cond do
+      not Ledger.valid_receipt_id?(receipt_id) -> {:error, :revoke_failed}
+      Ledger.enabled?() -> Ledger.exec("DELETE FROM continuum_receipts WHERE receipt_id = '#{Ledger.esc(receipt_id)}'")
+      true -> :ok
     end
   rescue
     _ -> {:error, :revoke_failed}
@@ -1399,9 +1380,10 @@ defmodule CosmoHost.DataMesh.Certifier do
       diff = DateTime.diff(now, scored, :second)
 
       cond do
-        # F-7: far-future scored_at (beyond a 48h clock-skew
-        # allowance) never expires on its own terms — refuse it.
-        diff < -172_800 ->
+        # Any future scored_at is refused: minting and checking run
+        # on the same host clock, so no skew allowance is granted —
+        # a future timestamp must never extend the effective TTL.
+        diff < 0 ->
           "evidence outcome scored_at #{outcome["scored_at"]} is in the future"
 
         diff > ttl ->
@@ -1544,15 +1526,25 @@ defmodule CosmoHost.DataMesh.Certifier do
       seed_fun = if(seams_allowed?(), do: Keyword.get(opts, :seed_fun, default_seed), else: default_seed)
       revoke_fun = if(seams_allowed?(), do: Keyword.get(opts, :revoke_fun, default_revoke), else: default_revoke)
 
-      # F-40: expected hashes derive independently from caller opts /
-      # input content hashes — never copied from the cert just minted.
+      # F-40: expected hashes derive independently from caller opts
+      # only (:expected_*_hash or the separate :*_content opts) —
+      # never from the cert just minted and never from the same
+      # `input` passed to certify/2, which would be self-referential.
+      # Absent in opts, the binding stays absent and land/3 refuses
+      # via missing_expected_hash/1.
       expected_data =
-        if opt_present?(opts, :expected_data_hash), do: opts[:expected_data_hash], else: hash_or_nil(input["data_content"])
+        cond do
+          opt_present?(opts, :expected_data_hash) -> opts[:expected_data_hash]
+          opt_present?(opts, :data_content) -> hash_or_nil(opts[:data_content])
+          true -> nil
+        end
 
       expected_schema =
-        if opt_present?(opts, :expected_schema_hash),
-          do: opts[:expected_schema_hash],
-          else: hash_or_nil(input["schema_content"])
+        cond do
+          opt_present?(opts, :expected_schema_hash) -> opts[:expected_schema_hash]
+          opt_present?(opts, :schema_content) -> hash_or_nil(opts[:schema_content])
+          true -> nil
+        end
 
       land_opts =
         if seams_allowed?() do

@@ -339,4 +339,12 @@ defmodule CosmoHost.DataMeshTest do
     assert DataMesh.correction_release(product, dataset, version) == "data-mesh/orders/release-events-v2"
     assert DataMesh.correction_release(@product, "events", "1") == "data-mesh/orders/release-events-v2"
   end
+
+  test "F-5: correction_release/3 raises ArgumentError for every invalid version shape" do
+    for bad <- [nil, [], %{}, 0, -1, 1.5, "0", "x", "1x"] do
+      assert_raise ArgumentError, ~r/invalid version/, fn ->
+        DataMesh.correction_release(@product, "events", bad)
+      end
+    end
+  end
 end

@@ -128,7 +128,11 @@ defmodule CosmoHost.DataMesh.CertifierTest do
       outcome_fun: outcome_fun,
       policy_fun: fn _graph -> "outcome-typed" end,
       contract_fun: fn _contract_id -> {:ok, registered_row()} end,
-      measurement_fun: fn _data_content -> measurements end
+      measurement_fun: fn _data_content -> measurements end,
+      # Independent content binding supplied via opts (never derived
+      # from the certify input itself).
+      expected_data_hash: Certifier.schema_hash("the-data"),
+      expected_schema_hash: Certifier.schema_hash(@schema)
     ]
   end
 
@@ -645,5 +649,32 @@ defmodule CosmoHost.DataMesh.CertifierTest do
     cert = Certifier.certify(Map.put(input(), "contract_content", content), opts)
     assert cert["verdict"] == "pass"
     assert Certifier.outcome_attrs(cert, "mesh-cert-f4", @node)["scorer_kind"] == "verifier"
+  end
+
+  test "F-1: receipt ids are validated before SQL interpolation; esc is single-pass" do
+    assert {:error, :revoke_failed} = Certifier.revoke_evidence("bad'id\\")
+    assert {:error, :revoke_failed} = Certifier.revoke_outcome("bad;id")
+    assert {:error, :revoke_failed} = Certifier.revoke_receipt("..")
+    assert CosmoHost.Continuum.Ledger.valid_receipt_id?("mesh-cert-1-abc")
+    refute CosmoHost.Continuum.Ledger.valid_receipt_id?("")
+    assert CosmoHost.Continuum.Ledger.esc("a\\") == "a\\\\"
+    assert CosmoHost.Continuum.Ledger.esc("a'b") == "a\\'b"
+  end
+
+  test "F-2: certify_and_land without independent expected hashes in opts is refused" do
+    m = active_machine()
+
+    opts =
+      memory_seams()
+      |> Keyword.delete(:expected_data_hash)
+      |> Keyword.delete(:expected_schema_hash)
+
+    assert {:refused, why, ^m} = Certifier.certify_and_land(m, input(), opts)
+    assert why =~ "expected"
+  end
+
+  test "F-6: any future scored_at is refused, never extending the TTL" do
+    outcome = %{"scored_at" => "2026-12-24T01:00:00.000Z"}
+    assert Certifier.outcome_expired(outcome, at: "2026-12-24T00:00:00.000Z") =~ "future"
   end
 end

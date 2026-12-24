@@ -21,7 +21,9 @@ if System.get_env("PHX_SERVER") do
 end
 
 # Data-mesh live certification wiring (F-73): a durable certifier
-# proof secret when set. No default measurer is wired as trusted:
+# proof secret when set; when unset the certifier fails closed
+# (self-scored evidence, never verifier-stamped) — there is no
+# ephemeral fallback secret. No default measurer is wired as trusted:
 # default_measurer/2 derives values solely from caller-supplied
 # content, so the operator must configure an independent trusted
 # :data_mesh_measurement_fun or certification fails closed.
