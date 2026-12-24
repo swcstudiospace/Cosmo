@@ -57,7 +57,37 @@ defmodule Mix.Tasks.Qr.Bundle do
 
     source = Path.expand(required!(opts, :source))
     commit = required!(opts, :commit)
-    out = Path.expand(Keyword.get(opts, :out, @default_out))
+
+    out_raw = Keyword.get(opts, :out, @default_out)
+
+    if not is_binary(out_raw) or out_raw == "" do
+      Mix.raise("qr.bundle: --out is required and must not be empty")
+    end
+
+    out = Path.expand(out_raw)
+    cwd = Path.expand(File.cwd!())
+
+    within? = fn path, dir ->
+      prefix = if dir == "/", do: "/", else: dir <> "/"
+      path == dir or String.starts_with?(path, prefix)
+    end
+
+    # Refuse before any write: write_bundle/2 renames <out> aside and
+    # recursively deletes the backup, so an empty (expands to the cwd),
+    # cwd/root, or source-overlapping <out> would destroy that tree.
+    cond do
+      out == "/" ->
+        Mix.raise("qr.bundle: --out must not be the filesystem root")
+
+      within?.(cwd, out) ->
+        Mix.raise("qr.bundle: --out must not be the current directory or an ancestor of it: #{out}")
+
+      within?.(out, source) or within?.(source, out) ->
+        Mix.raise("qr.bundle: --out must not overlap the source tree #{source}: #{out}")
+
+      true ->
+        :ok
+    end
 
     files =
       (@single_skills ++ level_skills(source))
@@ -367,7 +397,12 @@ defmodule Mix.Tasks.Qr.Bundle do
   # mentions are NOT links skills.build resolves, so they are carried
   # verbatim (the bundled pack's prose paths stay untouched).
   defp delink_bare_paths(text, normalized) do
-    Regex.replace(~r/\b(file|path|href|src)(\s*=\s*")([^"]*)(")/, text, fn whole, attr, pre, target, post ->
+    text =
+      Regex.replace(~r/\b(file|path|href|src)(\s*=\s*")([^"]*)(")/, text, fn whole, attr, pre, target, post ->
+        if dangling?(target, normalized), do: attr <> pre <> post, else: whole
+      end)
+
+    Regex.replace(~r/\b(file|path|href|src)(\s*=\s*')([^']*)(')/, text, fn whole, attr, pre, target, post ->
       if dangling?(target, normalized), do: attr <> pre <> post, else: whole
     end)
   end
