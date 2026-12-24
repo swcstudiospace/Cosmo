@@ -3,7 +3,7 @@
 A local sandbox for running omp + GSD-Core 1.18.0. The layers are:
 
 - a Rust access layer built on the real Anda engine (anda_engine 0.17.4 + anda_engine_server 0.17.0): every request into the sandbox is a signed Anda `tool_call`
-- a TypeScript core
+- a Rust core (crates/omp-sandbox-core; ported from TypeScript in W3 tranche 2 of cosmo-superlean-deepening — the only Node piece left is the vm-shim seam described in docs/ARCHITECTURE.md)
 - an agentOS VM
 - a sandbox tier
 - omp RPC
@@ -15,7 +15,7 @@ omp-sandbox-anda client (stdin/stdout JSON lines; tools: up, run_gsd_stage, answ
   │   signs each request: ICP envelope (Ed25519, SHA3-256 of the body) + meta {engine id, nonce, ts_ms}
   └─ omp-sandbox-anda serve: anda_engine_server on 127.0.0.1 (HTTP POST /default, method tool_call)
      │   Anda Engine "omp_sandbox": Private, controller = client principal, nothing exported; replay guard
-     └─ node src/core/server.ts (TS core; receipts record access {via:"anda", caller principal})
+     └─ omp-sandbox-core (Rust core; receipts record access {via:"anda", caller principal})
        ├─ omp auth-broker (host, loopback; the sandbox only ever gets an access-token client URL + bearer)
        ├─ sandbox tier: openshell-podman → openshell (MicroVM, opt-in) → bwrap → agentos-local   [first that works; skips recorded]
        │    ├─ openshell-podman: OpenShell 0.1.4 gateway (loopback mTLS) + rootless Podman driver,
@@ -39,15 +39,13 @@ For the preferred **openshell-podman** tier you also need:
 The tier starts the Podman API socket, the gateway (podman driver) and builds `localhost/omp-sandbox:0.1` from `sandbox/image/Containerfile` on first use if they are missing, and stops what it started on `down`.
 
 ```sh
-npm ci
+npm ci                                            # vm-shim deps only (@rivet-dev/agentos-* for crates/omp-sandbox-core/src/vm-shim.mjs)
 cargo build --release
-cargo test --release                              # unit tests + in-process Anda auth test
-npm test                                          # hermetic node tests (fakes only)
-OMP_SANDBOX_REAL_MOUNT_TESTS=1 npm test           # opt-in: also drives the host bwrap for the pinned-mount check
+cargo test --release                              # full suite: core unit/integration tests (the TS suites, ported) + in-process Anda auth test
 ./target/release/omp-sandbox-anda keygen          # once: identities (0600) in ~/.local/state/omp-sandbox-anda; prints principals only
 ./target/release/omp-sandbox-anda --list-tools
 python3 tests/e2e.py          # full real run: Sol plan, Luna execute, ask/stale, abort, down
-node --experimental-transform-types src/cli.ts up    # up + down smoke
+./target/release/omp-sandbox up                   # up + down smoke (Rust CLI)
 ```
 
 Wrapper protocol: in `{"id":"1","tool":"run_gsd_stage","args":{"stage":"plan","gsd_command":"gsd-plan-phase","task":"1 ..."}}`.

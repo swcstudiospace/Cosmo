@@ -1,5 +1,7 @@
-//! Async bridge to the TypeScript core (src/core/server.ts, newline JSON over stdio).
-//! Responses are matched by id; unsolicited events are queued for `poll_events`.
+//! Async bridge to the Rust core (crates/omp-sandbox-core, binary `omp-sandbox-core`,
+//! newline JSON over stdio). Responses are matched by id; unsolicited events are queued
+//! for `poll_events`. The core was ported from TypeScript to Rust in W3 tranche 2; the
+//! wire protocol is unchanged.
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
@@ -23,18 +25,8 @@ pub struct Core {
 
 impl Core {
     pub fn spawn(root: &Path) -> std::io::Result<(Arc<Core>, Child)> {
-        let node = std::env::var("OMP_SANDBOX_NODE").unwrap_or_else(|_| {
-            format!(
-                "{}/tools/node24/bin/node",
-                std::env::var("HOME").unwrap_or_default()
-            )
-        });
-        let mut child = Command::new(node)
-            .args([
-                "--experimental-transform-types",
-                "--no-warnings",
-                "src/core/server.ts",
-            ])
+        let core_bin = core_binary(root);
+        let mut child = Command::new(&core_bin)
             .current_dir(root)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -112,4 +104,28 @@ impl Core {
         }
         self.events.lock().await.drain(..).collect()
     }
+}
+
+/// Locate the Rust core binary: $OMP_SANDBOX_CORE_BIN wins; then the binary next to this
+/// executable (both ship from the same cargo workspace); then the workspace target dirs
+/// under the omp-sandbox root (dev checkouts).
+fn core_binary(root: &Path) -> std::path::PathBuf {
+    if let Ok(p) = std::env::var("OMP_SANDBOX_CORE_BIN") {
+        if !p.is_empty() {
+            return p.into();
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        let sibling = exe.with_file_name("omp-sandbox-core");
+        if sibling.exists() {
+            return sibling;
+        }
+    }
+    for profile in ["release", "debug"] {
+        let p = root.join("target").join(profile).join("omp-sandbox-core");
+        if p.exists() {
+            return p;
+        }
+    }
+    "omp-sandbox-core".into()
 }

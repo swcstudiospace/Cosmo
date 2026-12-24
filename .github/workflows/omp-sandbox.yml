@@ -1,11 +1,16 @@
 name: omp-sandbox
 
-# The engine's execution tier (omp-sandbox/): Node 24 TypeScript core and the
-# Rust Anda wrapper. Separate from ci.yml so the Python jobs stay unchanged.
-# Hermetic: no Podman, no OpenShell gateway, no model logins. The live e2e
+# The engine's execution tier (omp-sandbox/): the Rust core
+# (crates/omp-sandbox-core) and the Rust Anda wrapper
+# (crates/omp-sandbox-anda). The TypeScript core was ported to Rust in W3
+# tranche 2 of cosmo-superlean-deepening; the only Node piece left is
+# crates/omp-sandbox-core/src/vm-shim.mjs, the thin seam hosting the
+# TypeScript-only @rivet-dev/agentos-* libraries (see vm.rs there).
+# Separate from ci.yml so the Python jobs stay unchanged. Hermetic: no
+# Podman, no OpenShell gateway, no model logins. The live e2e
 # (tests/e2e.py) needs those and runs locally only.
 #
-# Both jobs run on the omega-ci pool, never on
+# The job runs on the omega-ci pool, never on
 # GitHub-hosted runners. Fork pull requests never reach the pool. Rust comes
 # from the runner image's read-only toolchains (no rustup install), the same
 # way rust-parity.yml selects it.
@@ -35,27 +40,6 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  node:
-    name: omp-sandbox node (tsc + node --test)
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
-    timeout-minutes: 15
-    defaults:
-      run:
-        working-directory: omp-sandbox
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "24"
-          cache: npm
-          cache-dependency-path: omp-sandbox/package-lock.json
-      - name: npm ci (no scripts)
-        run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: typecheck
-        run: npm run check
-      - name: unit tests
-        run: npm test
   rust:
     name: omp-sandbox rust (cargo build + test)
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
@@ -66,8 +50,11 @@ jobs:
         working-directory: omp-sandbox
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      # The signed-access test drives the real Node core, so the rust job needs Node and the npm deps too.
-      # OMP_SANDBOX_REQUIRE_NODE=1 makes that test fail (not skip) if Node is missing.
+      # Node is still needed, but no longer for a TS core: the test suites drive
+      # tests/fake-omp.mjs (the omp test double) and the Anda signed-access test
+      # stub with it, and npm ci installs the vm-shim's @rivet-dev/agentos-*
+      # deps. OMP_SANDBOX_REQUIRE_NODE=1 makes the signed-access test fail
+      # (not skip) if Node is missing.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
