@@ -106,8 +106,8 @@ defmodule CosmoHost.DataMesh do
   # quotes, SQL metachars and ".." are refused at construction too.
   defp valid_segment!(segment, label) when is_binary(segment) and segment != "" do
     if String.contains?(segment, "/") or segment in [".", ".."] or
-         String.contains?(segment, "..") or String.ends_with?(segment, [".", "-"]) or
-         not Regex.match?(~r/\A[A-Za-z0-9][A-Za-z0-9._-]*\z/, segment) do
+         String.contains?(segment, "..") or
+         not Regex.match?(~r/\A[^\s'";\\\x00-\x1F\x7F]+\z/, segment) do
       raise ArgumentError,
             "invalid #{label} segment #{inspect(segment)}: must be a single segment without \"/\", whitespace, quotes, SQL metachars or \"..\""
     end
@@ -151,8 +151,7 @@ defmodule CosmoHost.DataMesh do
   # constructor alphabet; version parses from the final -v<n> (greedy).
   def valid_dataset_segment?(s) when is_binary(s) and s != "" do
     not String.contains?(s, "/") and s not in [".", ".."] and not String.contains?(s, "..") and
-      not String.ends_with?(s, [".", "-"]) and
-      Regex.match?(~r/\A[A-Za-z0-9][A-Za-z0-9._-]*\z/, s)
+      Regex.match?(~r/\A[^\s'";\\\x00-\x1F\x7F]+\z/, s)
   end
 
   def valid_dataset_segment?(_), do: false
@@ -221,11 +220,8 @@ defmodule CosmoHost.DataMesh do
   at `v<n+1>` — never a reopening of the landed node.
   """
   def correction_release(product, dataset, version) when is_binary(version) do
-    # F-3: only the canonical [1-9][0-9]* form (as valid_version!/1 and
-    # release_node_parts/1 require); Integer.parse/1 alone would accept
-    # non-canonical "01"/"+1" and silently map them to the next version.
-    case Regex.run(~r/\A[1-9][0-9]*\z/, version) do
-      [_] -> release_node(product, dataset, String.to_integer(version) + 1)
+    case Integer.parse(version) do
+      {n, ""} when n >= 1 -> release_node(product, dataset, n + 1)
       _ -> raise ArgumentError, "invalid version #{inspect(version)}: must be a positive integer"
     end
   end
@@ -273,9 +269,13 @@ defmodule CosmoHost.DataMesh do
     is_binary(token) and token != "" and is_binary(supplied) and secure_compare(supplied, token)
   end
 
-  # F-3: single shared constant-time comparison (Certifier), length-checked.
-  defp secure_compare(a, b) when is_binary(a) and is_binary(b), do: Certifier.secure_compare(a, b)
-  defp secure_compare(_, _), do: false
+  defp secure_compare(a, b) do
+    da = :crypto.hash(:sha256, a)
+    db = :crypto.hash(:sha256, b)
+    Enum.reduce(:binary.bin_to_list(da), {0, :binary.bin_to_list(db)}, fn x, {acc, [y | rest]} -> {:erlang.bxor(acc, :erlang.bxor(x, y)), rest} end) |> elem(0) == 0
+  rescue
+    _ -> false
+  end
 
   # F-53/F-59/F-75: explicit test-only opt-in (app env + :test build,
   # mirroring Registry.test_seams_allowed?/0), never inferred from a
@@ -393,20 +393,6 @@ defmodule CosmoHost.DataMesh do
   def drive_machine(node_id, title, owner, events) do
     machine = Machine.new(node_id, title, owner)
 
-    land_event =
-      Enum.find(events, fn e ->
-        is_map(e) and (e["type"] || e[:type]) in ["LAND", :LAND]
-      end)
-
-    if land_event && not test_seams_allowed?() do
-      {:refused, land_event, machine}
-    else
-      drive_machine_events(machine, events)
-    end
-  end
-
-  defp drive_machine_events(machine, events) do
-
     Enum.reduce_while(events, {:ok, machine, []}, fn event, {:ok, m, records} ->
       event = Map.put_new(event, "at", Continuum.iso_now())
 
@@ -434,9 +420,6 @@ defmodule CosmoHost.DataMesh do
     type = event_type(event)
 
     cond do
-      type == nil ->
-        {:refused, "event type is required"}
-
       type == "LAND" ->
         {:refused, "only land/3 may LAND a data-mesh release node (land token, content binding and single-use evidence required)"}
 
@@ -444,52 +427,34 @@ defmodule CosmoHost.DataMesh do
         {:refused, "transition authorization required: a land/registrar credential is required for every data-mesh event"}
 
       type == "BLOCK" ->
-        block(node_id, field(event, "reason"), opts)
+        # F-3: BLOCK forwards only the reason (block/3 builds a fresh
+        # event) — its "at"/extra fields are dropped, consistently
+        # with the sanitized non-BLOCK path below.
+        block(node_id, event["reason"] || event[:reason], opts)
 
       true ->
         Driver.transition(node_id, sanitized_event(event, type))
     end
   end
 
-  # F-2: presence-based field access on maps only (no `||` fallthrough
-  # over legitimate falsey values, no Access on non-maps, no
-  # String.to_atom/1 on caller keys — fixed atom table only).
-  defp field(event, key) when is_map(event) do
-    if Map.has_key?(event, key), do: event[key], else: Map.get(event, atom_for(key))
-  end
-
-  defp field(_, _), do: nil
-
-  defp atom_for("type"), do: :type
-  defp atom_for("at"), do: :at
-  defp atom_for("question"), do: :question
-  defp atom_for("note"), do: :note
-  defp atom_for("reason"), do: :reason
-  defp atom_for("evidenceRef"), do: :evidenceRef
-  defp atom_for(_), do: nil
-
   # F-3: never forward the caller event verbatim on the live plane:
   # "at" is replaced with now (a forged past/future time shifts
   # history/expiry — the certifier's F-29/F-66 discipline; a caller
   # "at" survives only behind the disabled-plane test seam) and only
   # the payload fields the kernel machine reads are kept.
-  defp sanitized_event(event, type) when is_map(event) do
-    caller_at = field(event, "at")
-
+  defp sanitized_event(event, type) do
     at =
-      if test_seams_allowed?() and is_binary(caller_at),
-        do: caller_at,
+      if test_seams_allowed?() and is_binary(event["at"] || event[:at]),
+        do: event["at"] || event[:at],
         else: Continuum.iso_now()
 
     base = %{"type" => type, "at" => at}
 
     Enum.reduce(~w(question note reason evidenceRef), base, fn key, acc ->
-      value = field(event, key)
+      value = event[key] || event[String.to_atom(key)]
       if is_binary(value), do: Map.put(acc, key, value), else: acc
     end)
   end
-
-  defp sanitized_event(_, type), do: %{"type" => type, "at" => Continuum.iso_now()}
 
   defp event_type(event) when is_map(event) do
     case event["type"] || event[:type] do
@@ -512,21 +477,25 @@ defmodule CosmoHost.DataMesh do
 
   def block(node_id, reason, opts) do
     if land_authorized?(opts) do
-      Driver.transition(node_id, %{"type" => "BLOCK", "reason" => reason, "at" => Continuum.iso_now()})
+      Driver.transition(node_id, %{"type" => "BLOCK", "reason" => reason})
     else
       {:refused, "block authorization required"}
     end
   end
 
-  # F-11: single @doc for land/2 (a second @doc would overwrite it);
-  # the three-layer LAND description lives on land/3 below.
   @doc """
-  Deprecated always-refusing stub for LAND: forwards empty opts to
-  `land/3` (the three-layer LAND: machine guard, ledger resolution,
-  outcome-typed guard), where the mandatory content binding is
-  absent, so it can never succeed on a release node. Retained only
-  for call-shape compatibility — new callers must use `land/3` with
-  independent content binding and a land credential.
+  LAND a live mesh **release** node under the three evidence layers
+  (machine guard in the Driver's pre-check order, ledger resolution
+  in the Driver, and the outcome-typed guard here, evaluated before
+  the node is touched — the harness `land` composition). Any other
+  node type is refused outright: only release nodes LAND.
+  """
+  @doc """
+  Deprecated always-refusing stub: forwards empty opts to `land/3`,
+  where the mandatory content binding is absent, so it can never
+  succeed on a release node. Retained only for call-shape
+  compatibility — new callers must use `land/3` with independent
+  content binding and a land credential.
   """
   # F-31/F-52: land/2 must not derive owner/hashes from the receipt or
   # registry itself (self-referential binding is no binding).
@@ -577,20 +546,21 @@ defmodule CosmoHost.DataMesh do
                 {:refused, why}
 
               nil ->
-                # F-1: resolve FIRST (non-consuming refusal if
-                # unresolvable — a not-yet-visible/transient outcome
-                # must stay retryable), then bound check, then
-                # LandGuard. Only definite bound/guard refusals
-                # consume single-use evidence; transient fetch
-                # failures refuse without consuming.
-                if Ledger.resolve_evidence(evidence_ref) == :unresolvable do
-                  {:refused, "evidence ref does not resolve"}
-                else
-                  case bound_outcome_mismatch(node_id, evidence_ref, opts) do
-                    nil ->
-                      case LandGuard.check(node_id, evidence_ref) do
-                        :ok ->
-                          case Driver.transition(node_id, %{"type" => "LAND", "evidenceRef" => evidence_ref, "at" => Continuum.iso_now()}) do
+                # F-28/F-30: bound check first, then LandGuard (same
+                # order everywhere); either refusal consumes the
+                # single-use evidence (checked). Driver LAND needs
+                # only the receipt (verified just above), so the
+                # outcome+receipt are consumed AFTER a successful
+                # Driver transition, checked — a Driver refusal
+                # leaves evidence retryable, a consume failure is loud.
+                case bound_outcome_mismatch(node_id, evidence_ref, opts) do
+                  nil ->
+                    case LandGuard.check(node_id, evidence_ref) do
+                      :ok ->
+                        if Ledger.resolve_evidence(evidence_ref) == :unresolvable do
+                          refuse_consuming_live(evidence_ref, "evidence ref does not resolve")
+                        else
+                          case Driver.transition(node_id, %{"type" => "LAND", "evidenceRef" => evidence_ref}) do
                             {:ok, record} ->
                               case consume_evidence_ref(evidence_ref) do
                                 :ok -> {:ok, record}
@@ -600,17 +570,14 @@ defmodule CosmoHost.DataMesh do
                             other ->
                               other
                           end
+                        end
 
-                        {:refused, why} ->
-                          refuse_consuming_live(evidence_ref, why)
-                      end
+                      {:refused, why} ->
+                        refuse_consuming_live(evidence_ref, why)
+                    end
 
-                    {:transient, why} ->
-                      {:refused, why}
-
-                    {:definite, why} ->
-                      refuse_consuming_live(evidence_ref, why)
-                  end
+                  why ->
+                    refuse_consuming_live(evidence_ref, why)
                 end
             end
         end
@@ -711,35 +678,25 @@ defmodule CosmoHost.DataMesh do
   # LAND evidence must be bound to this node: any episode/node/
   # artefact binding (or mesh node ref in evidence_refs) naming a
   # different node refuses the replay of another node's receipt.
-  # F-1: {:definite, why} consumes evidence; {:transient, why} (fetch/
-  # decode/read failures) refuses without consuming so a retry can land.
-  # receipt_mismatch/3 returns {:definite,_}|{:transient,_}|nil likewise.
   defp bound_outcome_mismatch(node_id, evidence_ref, opts \\ []) do
     case LandGuard.outcome_id_from_ref(evidence_ref) do
       nil ->
-        {:definite, "evidence ref does not name an outcome bound to #{node_id}"}
+        "evidence ref does not name an outcome bound to #{node_id}"
 
       id ->
         case Store.fetch_outcome(id) do
           {:ok, outcome} ->
-            definite =
-              Certifier.outcome_binding_mismatch(outcome, node_id) ||
-                Certifier.outcome_verdict_mismatch(outcome) ||
-                Certifier.missing_expected_hash(opts) ||
-                Certifier.outcome_hash_mismatch(outcome, opts) ||
-                Certifier.outcome_expired(outcome, opts)
-
-            cond do
-              is_binary(definite) -> {:definite, definite}
-              true -> receipt_mismatch(id, node_id, opts)
-            end
+            Certifier.outcome_binding_mismatch(outcome, node_id) ||
+              Certifier.outcome_verdict_mismatch(outcome) ||
+              Certifier.missing_expected_hash(opts) ||
+              Certifier.outcome_hash_mismatch(outcome, opts) ||
+              Certifier.outcome_expired(outcome, opts) ||
+              receipt_mismatch(id, node_id, opts)
 
           _ ->
-            {:transient, "evidence outcome #{id} could not be verified as bound to #{node_id}"}
+            "evidence outcome #{id} could not be verified as bound to #{node_id}"
         end
     end
-  rescue
-    _ -> {:transient, "evidence outcome could not be verified as bound to #{node_id}"}
   end
 
   # F-6: the receipt detail behind the outcome must agree with the
@@ -752,26 +709,26 @@ defmodule CosmoHost.DataMesh do
             cond do
               # F-16: receipt detail must name this node — nil is not a binding.
               detail["node_id"] != node_id ->
-                {:definite, "evidence receipt is bound to #{inspect(detail["node_id"])}, not #{node_id}"}
+                "evidence receipt is bound to #{inspect(detail["node_id"])}, not #{node_id}"
 
               mismatch_hash(detail["data_hash"], expected_for(opts, :expected_data_hash, :data_content)) ->
-                {:definite, "evidence receipt data_hash does not match the content being released"}
+                "evidence receipt data_hash does not match the content being released"
 
               mismatch_hash(detail["schema_sha256"], expected_for(opts, :expected_schema_hash, :schema_content)) ->
-                {:definite, "evidence receipt schema_sha256 does not match the content being released"}
+                "evidence receipt schema_sha256 does not match the content being released"
 
               true ->
                 nil
             end
           else
-            _ -> {:transient, "evidence receipt detail could not be verified for #{node_id}"}
+            _ -> "evidence receipt detail could not be verified for #{node_id}"
           end
 
         _ ->
-          {:transient, "evidence receipt #{receipt_id} could not be verified for #{node_id}"}
+          "evidence receipt #{receipt_id} could not be verified for #{node_id}"
       end
     else
-      {:transient, "evidence receipt #{receipt_id} could not be verified for #{node_id}: ledger plane is disabled"}
+      "evidence receipt #{receipt_id} could not be verified for #{node_id}: ledger plane is disabled"
     end
   end
 
@@ -903,11 +860,11 @@ defmodule CosmoHost.DataMesh do
                   :ok ->
                     # Consume only after a successful Driver LAND (as
                     # land/3): Driver's pre-check re-checks the outcome.
-                    case Driver.transition(node_id, %{"type" => "LAND", "evidenceRef" => ref, "at" => Continuum.iso_now()}) do
+                    case Driver.transition(node_id, %{"type" => "LAND", "evidenceRef" => ref}) do
                       {:ok, record} ->
                         case revoke_checked(receipt_id) do
                           :ok -> {:ok, record, %{"evidence_ref" => ref, "certification" => cert}}
-                          {:error, _} -> {:landed_cleanup_failed, record, %{"certification" => cert, "cleanup_failed" => true}}
+                          {:error, _} -> {:landed_cleanup_failed, record, %{"evidence_ref" => ref, "certification" => cert, "cleanup_failed" => true}}
                         end
 
                       other ->
@@ -918,15 +875,11 @@ defmodule CosmoHost.DataMesh do
                     revoke_or(receipt_id, refused)
                 end
 
-              {:transient, why} ->
-                revoke_or(receipt_id, {:refused, why})
-
-              {:definite, why} ->
+              why ->
                 revoke_or(receipt_id, {:refused, why})
             end
           else
-            # F-8: stamp "at" explicitly like every other live event.
-            case Driver.transition(node_id, %{"type" => "BLOCK", "reason" => Certifier.block_reason(cert), "at" => Continuum.iso_now()}) do
+            case Driver.transition(node_id, %{"type" => "BLOCK", "reason" => Certifier.block_reason(cert)}) do
               {:ok, record} ->
                 # F-23/F-57: fail evidence is consumed, never left
                 # resolvable; a cleanup failure after a successful

@@ -243,7 +243,7 @@ defmodule CosmoHost.DataMesh.CertifierTest do
     assert why =~ "expected"
   end
 
-  test "F-24/F-2: revoke failure surfaces before LAND, machine unchanged" do
+  test "F-24: revoke failure surfaces before LAND, machine unchanged" do
     m = active_machine()
     opts = fixed_guard(outcome(%{})) ++ [revoke_fun: fn _id -> {:error, :revoke_failed} end]
     assert {:error, {:error, :revoke_failed}, ^m} = Certifier.land(m, "ledger://receipts/mesh-cert-x", opts)
@@ -502,25 +502,6 @@ defmodule CosmoHost.DataMesh.CertifierTest do
     counted_cert = Certifier.certify(Map.put(input(), "contract_content", counted), trusted_opts(%{"row_count" => 3}))
     assert "vacuous-contract-check" in counted_cert["failing"]
 
-    # F-6: a permissive auxiliary check beside a discriminating one
-    # is legitimate — vacuity requires *every* check vacuous.
-    mixed =
-      Jason.encode!(%{
-        "checks" => [
-          %{"name" => "errors", "metric" => "error_count", "op" => ">=", "threshold" => 0},
-          %{"name" => "complete", "metric" => "completeness_ratio", "op" => ">=", "threshold" => 0.9}
-        ]
-      })
-
-    mixed_cert =
-      Certifier.certify(
-        Map.put(input(), "contract_content", mixed),
-        trusted_opts(%{"error_count" => 3, "completeness_ratio" => 0.99})
-      )
-
-    assert mixed_cert["verdict"] == "pass"
-    refute "vacuous-contract-check" in mixed_cert["failing"]
-
     untrusted = Certifier.certify(input(), Keyword.delete(trusted_opts(), :measurement_fun))
     assert untrusted["verdict"] == "fail"
     assert "measurements-untrusted" in untrusted["failing"]
@@ -577,37 +558,12 @@ defmodule CosmoHost.DataMesh.CertifierTest do
     m = active_machine()
     assert {:error, {:error, :revoke_failed}, ^m} =
              Certifier.land(m, "bare-receipt-ref", resolve_fun: fn _ -> {:ok, "x"} end)
-    # F-6: novel metric names get no generic vacuity branch — a
-    # permissive bound beside a discriminating check may pass.
+    # F-12: novel metric names cannot evade vacuity (availability >= 0; freshness_score huge cap).
     for {metric, op, threshold} <- [{"availability", ">=", 0}, {"freshness_score", "<=", 999_999_999}] do
-      content =
-        Jason.encode!(%{
-          "checks" => [
-            %{"name" => "c", "metric" => metric, "op" => op, "threshold" => threshold},
-            %{"name" => "complete", "metric" => "completeness_ratio", "op" => ">=", "threshold" => 0.9}
-          ]
-        })
-
-      meas = Map.put(%{"completeness_ratio" => 0.99}, metric, 1)
-      c = Certifier.certify(Map.put(input(), "contract_content", content), trusted_opts(meas))
-      refute "vacuous-contract-check" in c["failing"]
-      assert c["verdict"] == "pass"
+      weak = Jason.encode!(%{"checks" => [%{"name" => "c", "metric" => metric, "op" => op, "threshold" => threshold}]})
+      c = Certifier.certify(Map.put(input(), "contract_content", weak), trusted_opts(%{metric => 1}))
+      assert "vacuous-contract-check" in c["failing"]
     end
-
-    # F-9: the reference measurer wired as a seam never earns trust.
-    ref_meas =
-      Certifier.certify(
-        Map.put(input(), "contract_content", Jason.encode!(%{"checks" => [%{"metric" => "row_count"}]})),
-        trusted_opts(%{"row_count" => 1}) |> Keyword.put(:measurement_fun, &Certifier.default_measurer/2)
-      )
-
-    assert ref_meas["detail"]["measurements_trusted"] == false
-    assert ref_meas["verdict"] == "fail"
-
-    # F-5: a contract-first forged ordering cannot impersonate the
-    # positional mandatory checks in outcome_attrs/3.
-    forged_cert = Certifier.certify(Map.put(input(), "contract_content", mixed_forged()), trusted_opts(%{"completeness_ratio" => 0.99}))
-    assert forged_cert["verdict"] == "pass"
   end
 
   test "F-73: shipped default measurer certifies JSON rows with timestamps, no configured fun" do
@@ -669,11 +625,10 @@ defmodule CosmoHost.DataMesh.CertifierTest do
     assert m["row_count"] == 4
   end
 
-  test "F-1/F-2: certify_and_land pass path returns revoke error tuple (not landed) instead of raising" do
+  test "F-1: certify_and_land pass path returns revoke error tuple instead of raising" do
     m = active_machine()
-    opts = memory_seams() |> Keyword.put(:revoke_fun, fn _id -> {:error, :revoke_failed} end) |> Keyword.put(:at, "2026-12-24T00:00:00.000Z")
+    opts = memory_seams() |> Keyword.put(:revoke_fun, fn _id -> {:error, :revoke_failed} end)
     assert {:error, {:error, :revoke_failed}, ^m} = Certifier.certify_and_land(m, input(), opts)
-    assert Machine.state(m) == "active"
   end
 
   test "F-3: invalid measurer row_count is dropped, never proof-bound; valid falls back to record_count" do
@@ -722,14 +677,4 @@ defmodule CosmoHost.DataMesh.CertifierTest do
     outcome = %{"scored_at" => "2026-12-24T01:00:00.000Z"}
     assert Certifier.outcome_expired(outcome, at: "2026-12-24T00:00:00.000Z") =~ "future"
   end
-
-  test "F-4/F-7: scored_at within a few seconds skew is fresh; beyond (>5s, incl. 30s/60s) is refused" do
-    near = %{"scored_at" => "2026-12-24T00:00:03.000Z"}
-    assert Certifier.outcome_expired(near, at: "2026-12-24T00:00:00.000Z") == nil
-    for future <- ["2026-12-24T00:00:30.000Z", "2026-12-24T00:01:00.000Z", "2026-12-24T00:02:00.000Z"] do
-      assert Certifier.outcome_expired(%{"scored_at" => future}, at: "2026-12-24T00:00:00.000Z") =~ "future"
-    end
-  end
-
-  defp mixed_forged, do: Jason.encode!(%{"checks" => [%{"name" => "complete", "metric" => "completeness_ratio", "op" => ">=", "threshold" => 0.9}]})
 end

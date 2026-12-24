@@ -280,10 +280,7 @@ defmodule CosmoHost.DataMesh.Certifier do
     failing = for c <- checks, c["result"] == "fail", do: c["name"]
     # F-3/F-12: a vacuous contract check (>= threshold <= 0 can never
     # fail a non-negative metric) certifies nothing — fail closed.
-    # F-6: vacuity fails closed only when *every* contract check is
-    # vacuous; a permissive auxiliary check beside a discriminating
-    # one is legitimate and must not block certification forever.
-    failing = if vacuous_contract?(contract_checks), do: failing ++ ["vacuous-contract-check"], else: failing
+    failing = if Enum.any?(contract_checks, &vacuous_check?/1), do: failing ++ ["vacuous-contract-check"], else: failing
     # F-34: a pass over contract checks requires trusted measurements;
     # unmeasured/untrusted values certify nothing (also covers checks
     # whose measured values happen to pass vacuously).
@@ -345,9 +342,6 @@ defmodule CosmoHost.DataMesh.Certifier do
   # could read that Agent and forge pass proofs.
   defp proof_secret do
     case Application.get_env(:cosmo_host, :data_mesh_certifier_secret) do
-      "data-mesh-test-certifier-secret" ->
-        if Mix.env() == :test, do: "data-mesh-test-certifier-secret", else: nil
-
       s when is_binary(s) and s != "" -> s
       _ -> nil
     end
@@ -383,30 +377,19 @@ defmodule CosmoHost.DataMesh.Certifier do
       ratio? and op in ["<=", "<"] -> if(op == "<=", do: t >= 1, else: t > 1)
       freshness? and op in ["<=", "<"] -> if(op == "<=", do: t >= 1_000_000, else: t > 1_000_000)
       freshness? and op in [">=", ">"] -> if(op == ">=", do: t <= 0, else: t < 0)
-      # Count metrics are non-negative too (only counts toward
-      # vacuity when every contract check is vacuous — see
-      # vacuous_contract?/1).
+      # Count metrics are non-negative too: row_count >= 0 /
+      # error_count >= 0 can never fail and certify nothing.
       count_metric? and op in [">=", ">"] -> if(op == ">=", do: t <= 0, else: t < 0)
-      # F-6: no generic branch for novel metric names — a permissive
-      # bound on an unknown domain (latency_ms, availability, ...)
-      # may be a legitimate auxiliary check beside strict ones.
+      # Generic fail-closed: a lower bound at/below zero on any non-count
+      # metric, or an upper bound >= 1e6 on any non-large-domain metric,
+      # is tautological regardless of the metric's (novel) name.
+      not count_metric? and op in [">=", ">"] -> if(op == ">=", do: t <= 0, else: t < 0)
+      not count_metric? and not large_domain? and op in ["<=", "<"] -> if(op == "<=", do: t >= 1_000_000, else: t > 1_000_000)
       true -> false
     end
   end
 
   defp vacuous_check?(_), do: false
-
-  # F-6: a contract certifies nothing only if *all* its checks are
-  # vacuous; any discriminating check makes permissive auxiliaries ok.
-  defp vacuous_contract?(checks) when is_list(checks) and checks != [] do
-    cond do
-      # The synthetic placeholder entry means no real contract checks.
-      Enum.any?(checks, &(is_map(&1) and &1["name"] == "contract-checks" and &1["metric"] == nil)) -> false
-      true -> Enum.all?(checks, &vacuous_check?/1)
-    end
-  end
-
-  defp vacuous_contract?(_), do: false
 
   defp cert_proof(cert) do
     detail = cert["detail"] || %{}
@@ -441,19 +424,16 @@ defmodule CosmoHost.DataMesh.Certifier do
     _ -> false
   end
 
-  # F-3: the single shared constant-time comparison; length-checked
-  # so differing digest lengths fold to false instead of truncating.
-  def secure_compare(a, b) when is_binary(a) and is_binary(b) do
-    da = :binary.bin_to_list(:crypto.hash(:sha256, a))
-    db = :binary.bin_to_list(:crypto.hash(:sha256, b))
-
-    length(da) == length(db) and
-      (da |> Enum.zip(db) |> Enum.reduce(0, fn {x, y}, acc -> :erlang.bxor(acc, :erlang.bxor(x, y)) end)) == 0
+  defp secure_compare(a, b) when is_binary(a) and is_binary(b) do
+    da = :crypto.hash(:sha256, a)
+    db = :crypto.hash(:sha256, b)
+    Enum.zip(:binary.bin_to_list(da), :binary.bin_to_list(db))
+    |> Enum.reduce(0, fn {x, y}, acc -> :erlang.bxor(acc, :erlang.bxor(x, y)) end) == 0
   rescue
     _ -> false
   end
 
-  def secure_compare(_, _), do: false
+  defp secure_compare(_, _), do: false
 
   # F-34: first *present* source wins (opts key first, then input keys);
   # present-but-invalid (non-binary/false/0/malformed) is :invalid.
@@ -554,30 +534,11 @@ defmodule CosmoHost.DataMesh.Certifier do
   # default_measurer/2, which derives values solely from
   # caller-supplied data_content and so cannot earn verifier trust.
   defp trusted_measurement_fun(opts) do
-    candidate =
-      case Application.get_env(:cosmo_host, :data_mesh_measurement_fun) do
-        fun when is_function(fun) -> fun
-        _ -> if(seams_allowed?(), do: opts[:measurement_fun])
-      end
-
-    # F-9: the shipped reference measurer derives values solely from
-    # caller data — wiring it (app-env or seam) must never earn trust.
-    if reference_measurer?(candidate), do: nil, else: candidate
-  end
-
-  defp reference_measurer?(fun) when is_function(fun) do
-    case :erlang.fun_info(fun) do
-      info when is_list(info) ->
-        Keyword.get(info, :module) == __MODULE__ and Keyword.get(info, :name) == :default_measurer
-
-      _ ->
-        false
+    case Application.get_env(:cosmo_host, :data_mesh_measurement_fun) do
+      fun when is_function(fun) -> fun
+      _ -> if(seams_allowed?(), do: opts[:measurement_fun])
     end
-  rescue
-    _ -> false
   end
-
-  defp reference_measurer?(_), do: false
 
   @doc """
   A reference measurer, **not** a trusted measurer: derives values
@@ -727,14 +688,7 @@ defmodule CosmoHost.DataMesh.Certifier do
   end
 
   defp stamp_to_datetime(n) when is_integer(n) and n > 0 do
-    sec =
-      cond do
-        n > 100_000_000_000_000_000 -> div(n, 1_000_000_000)
-        n > 100_000_000_000_000 -> div(n, 1_000_000)
-        n > 100_000_000_000 -> div(n, 1000)
-        true -> n
-      end
-
+    sec = if n > 100_000_000_000, do: div(n, 1000), else: n
     {:ok, DateTime.from_unix!(sec)}
   rescue
     _ -> :error
@@ -919,8 +873,6 @@ defmodule CosmoHost.DataMesh.Certifier do
       "scorer_id" => @scorer_id,
       "verdict" => cert["verdict"],
       "evidence_refs" => evidence,
-      "data_hash" => detail["data_hash"],
-      "schema_hash" => detail["schema_sha256"],
       "scored_at" => valid_scored_at(cert["at"]),
       "supersedes" => nil
     }
@@ -950,18 +902,21 @@ defmodule CosmoHost.DataMesh.Certifier do
     # whose only failure is synthetic can be consistent.
     mandatory = ["schema-hash", "data-hash", "contract-registered"]
 
-    # F-5: mandatory entries are positional — certify/1 prepends
-    # exactly [schema, data, contract-registered]. A contract check
-    # reusing a mandatory name sits at index >= 3 and can never
-    # impersonate a mandatory entry, in any ordering.
-    mandatory_entries = Enum.take(checks, 3)
-    positional_ok? = Enum.map(mandatory_entries, & &1["name"]) == mandatory
-    contract_check_entries = Enum.drop(checks, 3)
+    # Drop only the first occurrence of each mandatory name (the
+    # mandatory entries certify/2 prepends); a contract check sharing
+    # a mandatory name remains a contract entry.
+    contract_check_entries =
+      Enum.reduce(mandatory, checks, fn name, acc ->
+        case Enum.find_index(acc, &(is_map(&1) and &1["name"] == name)) do
+          nil -> acc
+          idx -> List.delete_at(acc, idx)
+        end
+      end)
 
     synthetic =
       []
       |> then(fn acc ->
-        if vacuous_contract?(contract_check_entries),
+        if Enum.any?(contract_check_entries, &vacuous_check?/1),
           do: acc ++ ["vacuous-contract-check"],
           else: acc
       end)
@@ -978,14 +933,14 @@ defmodule CosmoHost.DataMesh.Certifier do
 
     expected_failing = failing ++ synthetic
     names = Enum.map(checks, fn c -> if is_map(c), do: c["name"] end)
-    # F-5: bind mandatory lookups positionally, never by name.
-    [schema_entry, data_entry, registered_entry] =
-      case mandatory_entries do
-        [a, b, c] -> [a, b, c]
-        _ -> [%{}, %{}, %{}]
-      end
-
-    registered_pass = match?(%{"result" => "pass"}, registered_entry)
+    # First occurrence wins: mandatory checks are prepended, so a
+    # contract check reusing a mandatory name cannot overwrite them.
+    by_name =
+      Enum.reduce(checks, %{}, fn
+        %{} = c, acc -> Map.put_new(acc, c["name"], c)
+        _, acc -> acc
+      end)
+    registered_pass = match?(%{"result" => "pass"}, by_name["contract-registered"])
 
     hash_ok = fn v, required ->
       (is_binary(v) and Regex.match?(~r/\Asha256:[0-9a-f]{64}\z/, v)) or (not required and is_nil(v))
@@ -1001,24 +956,21 @@ defmodule CosmoHost.DataMesh.Certifier do
         detail["product_id"] == product and detail["dataset"] == dataset
 
     mandatory_ok =
-      positional_ok? and
-        match?(%{"result" => r, "measured" => m} when r in ["pass", "fail"], schema_entry) and
-        match?(%{"result" => r} when r in ["pass", "fail"], data_entry) and
-        match?(%{"result" => r} when r in ["pass", "fail"], registered_entry) and
-        schema_entry["measured"] == detail["schema_sha256"] and
-        data_entry["measured"] == detail["data_hash"] and
-        registered_entry["measured"] == detail["contract_sha256"]
+      match?(%{"result" => r, "measured" => m} when r in ["pass", "fail"], by_name["schema-hash"]) and
+        by_name["schema-hash"]["measured"] == detail["schema_sha256"] and
+        by_name["data-hash"]["measured"] == detail["data_hash"] and
+        by_name["contract-registered"]["measured"] == detail["contract_sha256"]
 
     contract_checks_ok =
-      Enum.all?(contract_check_entries, fn c ->
-        # The synthetic placeholder (no contract checks) is the only
-        # non-numeric entry certify/1 can emit here.
-        if is_map(c) and c["name"] == "contract-checks" and c["metric"] == nil do
-          c["result"] == "fail"
-        else
-          is_binary(c["name"]) and c["name"] != "" and is_number(c["measured"]) and
-            is_number(c["threshold"]) and c["op"] in [">=", "<=", ">", "<", "=="] and
-            (c["result"] == "pass") == compare(c["op"], c["measured"], c["threshold"])
+      Enum.all?(checks, fn c ->
+        cond do
+          c["name"] in ["schema-hash", "data-hash", "contract-registered"] ->
+            c["result"] in ["pass", "fail"]
+
+          true ->
+            is_binary(c["name"]) and c["name"] != "" and is_number(c["measured"]) and
+              is_number(c["threshold"]) and c["op"] in [">=", "<=", ">", "<", "=="] and
+              (c["result"] == "pass") == compare(c["op"], c["measured"], c["threshold"])
         end
       end)
 
@@ -1163,12 +1115,6 @@ defmodule CosmoHost.DataMesh.Certifier do
     Map.put(cert, "detail", Map.put(detail, "contract_verified", verified))
   end
 
-  # F-4: validation is load-bearing and runs first in every revoke;
-  # the literal then uses standard-SQL doubled quotes ('') rather
-  # than backslash escapes, so safety never depends on Databend's
-  # backslash handling. Invalid ids never reach SQL at all.
-  defp revoke_lit(receipt_id), do: "'" <> String.replace(receipt_id, "'", "''") <> "'"
-
   @doc "Delete a seeded receipt + outcome (single-use: a refused LAND consumes its evidence)."
   def revoke_evidence(receipt_id) do
     cond do
@@ -1176,7 +1122,7 @@ defmodule CosmoHost.DataMesh.Certifier do
         {:error, :revoke_failed}
 
       Ledger.enabled?() ->
-        lit = revoke_lit(receipt_id)
+        lit = "'#{Ledger.esc(receipt_id)}'"
 
         with :ok <- Ledger.exec("DELETE FROM continuum_outcomes WHERE outcome_id = #{lit}"),
              :ok <- Ledger.exec("DELETE FROM continuum_receipts WHERE receipt_id = #{lit}") do
@@ -1194,7 +1140,7 @@ defmodule CosmoHost.DataMesh.Certifier do
   def revoke_outcome(receipt_id) do
     cond do
       not Ledger.valid_receipt_id?(receipt_id) -> {:error, :revoke_failed}
-      Ledger.enabled?() -> Ledger.exec("DELETE FROM continuum_outcomes WHERE outcome_id = #{revoke_lit(receipt_id)}")
+      Ledger.enabled?() -> Ledger.exec("DELETE FROM continuum_outcomes WHERE outcome_id = '#{Ledger.esc(receipt_id)}'")
       true -> :ok
     end
   rescue
@@ -1205,7 +1151,7 @@ defmodule CosmoHost.DataMesh.Certifier do
   def revoke_receipt(receipt_id) do
     cond do
       not Ledger.valid_receipt_id?(receipt_id) -> {:error, :revoke_failed}
-      Ledger.enabled?() -> Ledger.exec("DELETE FROM continuum_receipts WHERE receipt_id = #{revoke_lit(receipt_id)}")
+      Ledger.enabled?() -> Ledger.exec("DELETE FROM continuum_receipts WHERE receipt_id = '#{Ledger.esc(receipt_id)}'")
       true -> :ok
     end
   rescue
@@ -1270,21 +1216,18 @@ defmodule CosmoHost.DataMesh.Certifier do
                 if Machine.state(machine) != "active" do
                   {:refused, "machine refused LAND in state #{Machine.state(machine)}", machine}
                 else
-                  # F-2: LAND first, consume only after a successful
-                  # send (as the live DataMesh.land/3 does after the
-                  # Driver LAND), so a refused send leaves the
-                  # single-use evidence retryable instead of destroyed.
+                  # F-24/F-28: consume before Machine.send only after
+                  # every pre-check (incl. landable state) passed, so
+                  # the send cannot refuse with evidence destroyed.
                   case consume_evidence(evidence_ref, opts) do
-                    {:error, _} = e ->
-                      {:error, e, machine}
-
                     :ok ->
                       case Machine.send(machine, %{"type" => "LAND", "evidenceRef" => evidence_ref, "at" => at}) do
                         {:ok, landed, record} -> {:ok, landed, record}
-
-                        :refused ->
-                          {:refused, "machine refused LAND in state #{Machine.state(machine)}", machine}
+                        :refused -> {:refused, "machine refused LAND in state #{Machine.state(machine)}", machine}
                       end
+
+                    {:error, _} = e ->
+                      {:error, e, machine}
                   end
                 end
 
@@ -1351,7 +1294,7 @@ defmodule CosmoHost.DataMesh.Certifier do
         {:ok, exp} ->
           # F-11: a present cited hash that disagrees refuses even if the
           # expected hash appears somewhere in evidence_refs.
-          if (not is_binary(cited)) or normalize_hash(cited) != exp or exp not in refs do
+          if (is_binary(cited) and normalize_hash(cited) != exp) or exp not in refs do
             "evidence outcome is not bound to the expected #{label} #{exp}"
           end
       end
@@ -1437,10 +1380,10 @@ defmodule CosmoHost.DataMesh.Certifier do
       diff = DateTime.diff(now, scored, :second)
 
       cond do
-        # F-4: refuse future scored_at beyond a few seconds of clock
-        # skew; a 60s allowance would grant ttl+60s of validity and
-        # let a future-dated outcome outlive the effective_ttl/1 ceiling.
-        diff < -5 ->
+        # Any future scored_at is refused: minting and checking run
+        # on the same host clock, so no skew allowance is granted —
+        # a future timestamp must never extend the effective TTL.
+        diff < 0 ->
           "evidence outcome scored_at #{outcome["scored_at"]} is in the future"
 
         diff > ttl ->

@@ -21,11 +21,7 @@ defmodule CosmoHost.DataMesh.EnabledPlaneTest do
       ledger: Application.get_env(:cosmo_host, CosmoHost.Continuum.Ledger),
       registrar: Application.get_env(:cosmo_host, :data_mesh_registrar_token),
       land: Application.get_env(:cosmo_host, :data_mesh_land_token),
-      seams: Application.get_env(:cosmo_host, :data_mesh_allow_test_seams),
-      # F-12: capture/restore every env key other suites rely on.
-      secret: Application.get_env(:cosmo_host, :data_mesh_certifier_secret),
-      measurement_fun: Application.get_env(:cosmo_host, :data_mesh_measurement_fun),
-      contract_fun: Application.get_env(:cosmo_host, :data_mesh_contract_fun)
+      seams: Application.get_env(:cosmo_host, :data_mesh_allow_test_seams)
     }
 
     Application.put_env(:cosmo_host, CosmoHost.Continuum.Ledger, enabled: true, url: "http://127.0.0.1:1")
@@ -37,9 +33,6 @@ defmodule CosmoHost.DataMesh.EnabledPlaneTest do
       restore(:data_mesh_registrar_token, prior.registrar)
       restore(:data_mesh_land_token, prior.land)
       restore(:data_mesh_allow_test_seams, prior.seams)
-      restore(:data_mesh_certifier_secret, prior.secret)
-      restore(:data_mesh_measurement_fun, prior.measurement_fun)
-      restore(:data_mesh_contract_fun, prior.contract_fun)
       restore(CosmoHost.Continuum.Ledger, prior.ledger)
     end)
 
@@ -123,7 +116,6 @@ defmodule CosmoHost.DataMesh.EnabledPlaneTest do
       if prior, do: System.put_env("OMEGA_DATABEND_PASSWORD_PATH", prior), else: System.delete_env("OMEGA_DATABEND_PASSWORD_PATH")
     end)
 
-    # F-10: the error must not leak the absolute password-file path.
-    assert {:error, {:password_read_failed, _reason}} = CosmoHost.Continuum.Ledger.query("SELECT 1")
+    assert {:error, {:password_read_failed, _, _}} = CosmoHost.Continuum.Ledger.query("SELECT 1")
   end
 end

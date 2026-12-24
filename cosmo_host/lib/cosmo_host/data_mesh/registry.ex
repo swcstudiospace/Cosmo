@@ -102,7 +102,7 @@ defmodule CosmoHost.DataMesh.Registry do
       "domain" => valid_text!(attrs["domain"] || "", "domain"),
       "description" => valid_text!(attrs["description"] || "", "description"),
       "graph_id" => graph_id,
-      "registered_at" => valid_iso!(attrs["registered_at"] || Continuum.iso_now(), "registered_at")
+      "registered_at" => valid_text!(attrs["registered_at"] || Continuum.iso_now(), "registered_at")
     }
   end
 
@@ -112,8 +112,8 @@ defmodule CosmoHost.DataMesh.Registry do
   # than relying on lit() escaping alone (F-9/F-10).
   defp valid_segment!(segment, label) when is_binary(segment) and segment != "" do
     if String.contains?(segment, "/") or segment in [".", ".."] or
-         String.contains?(segment, "..") or String.ends_with?(segment, [".", "-"]) or
-         not Regex.match?(~r/\A[A-Za-z0-9][A-Za-z0-9._-]*\z/, segment) do
+         String.contains?(segment, "..") or
+         not Regex.match?(~r/\A[^\s'";\\\x00-\x1F\x7F]+\z/, segment) do
       raise ArgumentError,
             "invalid #{label} segment #{inspect(segment)}: must be a single segment without \"/\", whitespace, quotes, SQL metachars or \"..\""
     end
@@ -136,15 +136,6 @@ defmodule CosmoHost.DataMesh.Registry do
   end
 
   defp valid_text!(value, label), do: raise(ArgumentError, "invalid #{label} #{inspect(value)}: must be a string")
-
-  defp valid_iso!(value, label) do
-    text = valid_text!(value, label)
-
-    case DateTime.from_iso8601(text) do
-      {:ok, _, _} -> text
-      _ -> raise ArgumentError, "invalid #{label} #{inspect(value)}: must be ISO-8601"
-    end
-  end
 
   defp valid_version!(version) when is_integer(version) and version >= 1, do: Integer.to_string(version)
 
@@ -243,11 +234,13 @@ defmodule CosmoHost.DataMesh.Registry do
 
   defp registrar_token_ok?(_), do: false
 
-  # F-3: single shared constant-time comparison (Certifier), length-checked.
-  defp secure_compare(a, b) when is_binary(a) and is_binary(b),
-    do: CosmoHost.DataMesh.Certifier.secure_compare(a, b)
-
-  defp secure_compare(_, _), do: false
+  defp secure_compare(a, b) do
+    da = :crypto.hash(:sha256, a)
+    db = :crypto.hash(:sha256, b)
+    Enum.reduce(:binary.bin_to_list(da), {0, :binary.bin_to_list(db)}, fn x, {acc, [y | rest]} -> {:erlang.bxor(acc, :erlang.bxor(x, y)), rest} end) |> elem(0) == 0
+  rescue
+    _ -> false
+  end
 
   # F-22: the owner string is not a credential (it is stored and
   # returned by fetch_product/1), so owner-only authorization never
@@ -277,12 +270,7 @@ defmodule CosmoHost.DataMesh.Registry do
     case insert_authorized?(row, opts, :product) do
       :ok ->
         case rebuild_product(row) do
-          # F-1: create tables before fetch/insert on the live plane
-          # (as insert_contract/2 does), so a first direct insert on a
-          # fresh database succeeds instead of failing in fetch_product/1.
-          {:ok, row} ->
-            with :ok <- (if Ledger.enabled?(), do: ensure_tables(), else: :ok),
-              do: do_insert_product(row)
+          {:ok, row} -> do_insert_product(row)
           {:error, _} = error -> error
         end
 
@@ -292,11 +280,7 @@ defmodule CosmoHost.DataMesh.Registry do
   end
 
   defp rebuild_product(row) when is_map(row) do
-    if not is_binary(row["registered_at"]) or row["registered_at"] == "" do
-      {:error, "registered_at is required on a hand-built product row"}
-    else
-      {:ok, product_row(row)}
-    end
+    {:ok, product_row(row)}
   rescue
     e in ArgumentError -> {:error, e.message}
   end
@@ -373,7 +357,7 @@ defmodule CosmoHost.DataMesh.Registry do
             "declared_at" => row["declared_at"]
           })
 
-        if String.downcase(rebuilt["contract_ref"]) == String.downcase(ref) and
+        if rebuilt["contract_ref"] == ref and
              rebuilt["contract_id"] == row["contract_id"] and
              rebuilt["product_id"] == row["product_id"] and
              rebuilt["dataset"] == row["dataset"] and
@@ -563,5 +547,5 @@ defmodule CosmoHost.DataMesh.Registry do
   # ------------------------------------------------------------------
 
   defp lit(nil), do: "NULL"
-  defp lit(value), do: "'#{Ledger.esc(value)}'"
+  defp lit(value), do: "'#{Ledger.esc(to_string(value))}'"
 end
