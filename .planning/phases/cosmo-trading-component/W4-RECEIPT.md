@@ -92,3 +92,54 @@ test — 122 lib + 3 bin passed, 0 failed; cargo clippy --all-targets
 verdict comment on this PR already reads Muse Code Review: 5/5
 (rounds: 1, 0 outstanding) against head 068ef3b8; the verdict for the
 current head is the one that counts and is awaited at the gate.
+
+## Gate-fix addendum 3 — PR #255 review findings F-1..F-12 disposition (2026-12-25)
+
+The current-head verdict on 51be14e7 (driver 0/5, 12 findings) is answered
+in-branch. An 11-edit patch to `learning.rs` (recovered intact from the
+original executor's record after the Texas disk event, md5-verified) plus
+8 regression tests:
+
+- F-8: lesson ids are now domain-separated and versioned
+  (`cosmo.trading.lesson/v2` enters the id hash).
+- F-5: one `effective_instrument` definition shared by capture and
+  verify; a strategy kill scopes to `strategy:<id>`, never BOOK.
+- F-3: `validate_lesson` enforces the closed canonical regime vocabulary,
+  well-formed evidence refs, and at least one `halt_receipt:` ref.
+- F-11: ledger query live window is [recorded_ts, expires_ts) — a
+  future-dated lesson is not live before its own recorded_ts.
+- F-4/F-12: the ledger tracks supersession — `apply_clearing` supersedes
+  lessons cleared by a DrawdownReset / KillSwitchesReset /
+  InstrumentHaltCleared receipt (kept for audit, never recalled), and
+  `capture_into` composes clearing-then-capture for session drivers.
+- F-2/F-6: `verify_lesson` binds content — the lesson's observation and
+  recorded_ts must match a cited receipt, and a cited receipt's lesson
+  candidate event ids must all be cited (no dropped evidence).
+- F-1: gate tie-break iterates in ledger order and replaces only on a
+  strictly better (confidence, recorded_ts) pair — no filtered-index
+  mixing.
+- F-7: no code change (reviewer-resolved non-bug). F-9: this addendum.
+
+**ID NOTICE (consequence of F-8):** the v2 domain separator changes
+EVERY lesson id. Lesson ids cited in the receipt body and addenda 1–2
+were computed under the v1 scheme and will not reproduce under the
+current code; they stand as the historical record of those runs. The
+exam's attribution property (a block names the exact lesson that caused
+it) is unchanged and re-verified by the suite.
+
+**Corrected counts (F-9):** `cargo test` (trading_core, this worktree,
+this head): **130 lib + 3 bin = 133 passed, 0 failed** — the delta over
+addendum 2's 122 lib is exactly the 8 new regression tests
+(`fix_f1_*`, `fix_f2_*`, `fix_f3_*`, `fix_f4_f12_*`, `fix_f5_*`,
+`fix_f6_*`, `fix_f8_*`, `fix_f11_*`), each named for the finding it
+pins. `cargo clippy --all-targets -- -D warnings`: clean.
+`learning.rs` rustfmt-clean.
+
+**Honest residual — F-10 NOT closed by this patch:** the ai-security
+finding (lesson id is an unkeyed, self-referential content hash, and the
+gate path itself never calls `verify_lesson`) is architectural. The
+patch narrows it (record now requires well-formed halt refs; verify now
+binds content and candidate completeness), but a determined in-process
+caller can still mint a self-consistent lesson. Closing F-10 needs a
+keyed id / gate-side verification decision beyond this fix round; it is
+carried openly to the gate re-drive.
