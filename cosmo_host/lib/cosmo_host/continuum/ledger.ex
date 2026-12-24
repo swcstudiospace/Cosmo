@@ -486,6 +486,22 @@ defmodule CosmoHost.Continuum.Ledger do
 
   def receipts_for_correlation(_correlation, _limit), do: {:error, :invalid_input}
 
+  @doc """
+  The receipts one tool filed under a correlation, newest first. `limit`
+  counts that tool's rows only, so other tools' receipts cannot push them
+  out of the window.
+  """
+  @spec receipts_for_tool(String.t(), String.t(), pos_integer()) ::
+          {:ok, [map()]} | {:error, term()}
+  def receipts_for_tool(correlation, tool, limit) when is_integer(limit) and limit > 0 do
+    with {:ok, [correlation_lit, tool_lit, limit_lit]} <- lits([correlation, tool, limit]) do
+      select_receipts(
+        "WHERE correlation_id = #{correlation_lit} AND tool = #{tool_lit} ORDER BY ts DESC",
+        limit_lit
+      )
+    end
+  end
+
   @doc "Receipts of `correlation` with an id after `after_id`, in id order (keyset paging)."
   @spec receipts_after(String.t(), String.t(), pos_integer()) ::
           {:ok, [map()]} | {:error, term()}

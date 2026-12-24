@@ -78,6 +78,12 @@ defmodule CosmoHost.Forge.IntegrityTest do
       receipt("fspec-1", "learning.forge.spec", "recorded", job)
     ]
 
+    newer =
+      for n <- 1..Keyword.get(opts, :newer, 0)//1,
+          do: receipt("frun-#{n}", "learning.forge.run", "keep", %{})
+
+    receipts = newer ++ receipts
+
     registry =
       [
         "tool",
@@ -111,7 +117,7 @@ defmodule CosmoHost.Forge.IntegrityTest do
           {:error, "ledger read failed"}
 
         String.contains?(sql, "WHERE correlation_id = '#{@graph}'") ->
-          receipts
+          select(receipts, sql)
 
         String.contains?(sql, "FROM continuum_snapshots") ->
           snapshot_rows(sql, states)
@@ -141,6 +147,18 @@ defmodule CosmoHost.Forge.IntegrityTest do
     )
 
     on_exit(fn -> restore(Ledger, previous) end)
+  end
+
+  # The ledger's `tool =` filter and `LIMIT`, over rows already newest first.
+  defp select(receipts, sql) do
+    rows =
+      case Regex.run(~r/AND tool = '([^']+)'/, sql) do
+        [_, tool] -> Enum.filter(receipts, &(Enum.at(&1, 4) == tool))
+        nil -> receipts
+      end
+
+    [_, limit] = Regex.run(~r/LIMIT (\d+)/, sql)
+    Enum.take(rows, String.to_integer(limit))
   end
 
   defp receipt(id, tool, outcome, detail),
@@ -208,8 +226,33 @@ defmodule CosmoHost.Forge.IntegrityTest do
 
     send(request, :release)
     assert {:error, "ledger read failed"} = Task.await(register, 15_000)
-    Task.await(discard, 15_000)
-    assert File.read!(staged()) == module_source("kept")
+    assert {:error, {:stage_order, "write", _}} = Task.await(discard, 15_000)
+    assert File.read!(staged()) == module_source("verified")
+  end
+
+  test "a candidate path with an empty segment is refused", ctx do
+    ledger(ctx.tmp_dir, ctx.verified, @writing_states)
+
+    for path <- ["", "a//b.ex", "lib/"] do
+      files = %{@file_name => module_source("verified"), path => ""}
+      assert {:error, "candidate paths" <> _} = Forge.write(@graph, files)
+    end
+  end
+
+  test "promotion reports a filesystem fault instead of raising", ctx do
+    ledger(ctx.tmp_dir, ctx.verified, @verified_states)
+    File.write!(Forge.promoted_root(), "not a directory")
+
+    assert {:error, "promotion copy failed" <> _} = Forge.promote_answer(@graph, "approve")
+  end
+
+  test "newer receipts of other tools do not hide the verify verdict", ctx do
+    ledger(ctx.tmp_dir, ctx.verified, @verified_states,
+      newer: 501,
+      fail: "FROM continuum_efficacy"
+    )
+
+    assert {:error, "ledger read failed"} = Forge.register_answer(@graph, "approve")
   end
 
   test "register refuses bytes that differ from the verified candidate", ctx do
@@ -242,7 +285,7 @@ defmodule CosmoHost.Forge.IntegrityTest do
   end
 
   test "an unreadable verify history does not reset the attempt cap", ctx do
-    ledger(ctx.tmp_dir, ctx.verified, @writing_states, fail: "LIMIT 500")
+    ledger(ctx.tmp_dir, ctx.verified, @writing_states, fail: "tool = 'learning.forge.verify'")
 
     assert {:error, "ledger read failed"} = Forge.verify(@graph)
   end
