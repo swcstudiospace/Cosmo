@@ -83,7 +83,8 @@ defmodule CosmoHost.KeptTools do
   @doc "True only for the exact success envelope `%{\"tool\", \"ok\" => true, \"result\", \"xml\"}`."
   def ok_envelope?(%{"tool" => tool, "ok" => true, "result" => result, "xml" => xml} = envelope)
       when is_binary(tool) and is_binary(xml) and is_map(result) do
-    map_size(envelope) == 4 and String.valid?(tool) and String.valid?(xml) and
+    map_size(envelope) == 4 and SafeText.json_safe_binary?(tool) and
+      SafeText.json_safe_binary?(xml) and
       envelope_xml?(xml) and ok_result_within_bytes?(tool, xml, result)
   end
 
@@ -119,8 +120,9 @@ defmodule CosmoHost.KeptTools do
   def error_envelope?(%{"tool" => tool, "ok" => false, "error" => error, "xml" => xml} = envelope)
       when is_binary(tool) and is_binary(error) and is_binary(xml),
       do:
-        map_size(envelope) == 4 and String.valid?(tool) and String.valid?(error) and
-          String.valid?(xml) and envelope_xml?(xml) and
+        map_size(envelope) == 4 and SafeText.json_safe_binary?(tool) and
+          SafeText.json_safe_binary?(error) and
+          SafeText.json_safe_binary?(xml) and envelope_xml?(xml) and
           byte_size(tool) + byte_size(error) + byte_size(xml) <= @jsonable_max_bytes
 
   def error_envelope?(_other), do: false
@@ -479,13 +481,17 @@ defmodule CosmoHost.KeptTools do
     end
   end
 
-  defp strict_json_node(_value, depth, _budget) when depth > 100, do: :error
+  # jsonable_bounded collapses depth>100 nodes to "..." leaves at
+  # depth 101, so generated envelopes legitimately reach 101.
+  defp strict_json_node(_value, depth, _budget) when depth > 101, do: :error
   defp strict_json_node(_value, _depth, {nodes, _bytes}) when nodes <= 0, do: :error
   defp strict_json_node(_value, _depth, {_nodes, bytes}) when bytes < 0, do: :error
 
   defp strict_json_node(value, _d, {nodes, bytes}) when is_binary(value) do
     cost = byte_size(value)
-    if String.valid?(value) and cost <= bytes, do: {:ok, {nodes - 1, bytes - cost}}, else: :error
+    if SafeText.json_safe_binary?(value) and cost <= bytes,
+      do: {:ok, {nodes - 1, bytes - cost}},
+      else: :error
   end
 
   defp strict_json_node(value, _d, {nodes, bytes}) when is_integer(value) do
@@ -493,19 +499,23 @@ defmodule CosmoHost.KeptTools do
     if cost <= bytes, do: {:ok, {nodes - 1, bytes - cost}}, else: :error
   end
 
+  # Charge the actual encoded lengths jsonable_bounded charges, so
+  # a generated envelope accounts identically under both walks.
   defp strict_json_node(value, _d, {nodes, bytes}) when is_float(value) do
-    if non_finite_float?(value) or bytes < 8, do: :error, else: {:ok, {nodes - 1, bytes - 8}}
+    cost = float_cost(value)
+    if non_finite_float?(value) or cost > bytes, do: :error, else: {:ok, {nodes - 1, bytes - cost}}
   end
 
   defp strict_json_node(value, _d, {nodes, bytes}) when is_boolean(value) or is_nil(value) do
-    if bytes < 5, do: :error, else: {:ok, {nodes - 1, bytes - 5}}
+    cost = if value == false, do: 5, else: 4
+    if cost > bytes, do: :error, else: {:ok, {nodes - 1, bytes - cost}}
   end
 
   defp strict_json_node(%_{}, _d, _budget), do: :error
 
   defp strict_json_node(value, depth, {nodes, bytes}) when is_map(value) do
     Enum.reduce_while(value, {:ok, {nodes - 1, bytes}}, fn {k, v}, {:ok, {rn, rb}} ->
-      if is_binary(k) and String.valid?(k) and byte_size(k) <= rb do
+      if is_binary(k) and SafeText.json_safe_binary?(k) and byte_size(k) <= rb do
         case strict_json_node(v, depth + 1, {rn, rb - byte_size(k)}) do
           {:ok, left} -> {:cont, {:ok, left}}
           :error -> {:halt, :error}
@@ -590,19 +600,62 @@ defmodule CosmoHost.KeptTools do
     exp == 2047
   end
 
-  defp jsonable_bounded(_value, depth, nodes, bytes)
-       when depth > @jsonable_max_depth do
+  # Shared by strict_json_node/3 and jsonable_bounded/4 so a
+  # generated envelope accounts identically under both walks.
+  defp float_cost(value), do: byte_size(:erlang.float_to_binary(value, [:short]))
+
+  defp integer_cost(value), do: div(integer_bit_length(abs(value)) * 30103, 100_000) + 1
+
+  # A "..." collapse only while it fits the remaining budget;
+  # otherwise "" — a marker beyond budget re-breaks strict accounting.
+  defp collapse_leaf(bytes) when bytes >= 3, do: {"...", bytes - 3}
+  defp collapse_leaf(bytes), do: {"", max(bytes, 0)}
+
+  defp collapsed(nodes, bytes) do
     mark_truncated()
-    {"...", nodes, bytes}
+    {text, left} = collapse_leaf(bytes)
+    {text, nodes - 1, left}
   end
 
-  defp jsonable_bounded(_value, _depth, nodes, bytes) when nodes <= 0 do
-    mark_truncated()
-    {"...", nodes, bytes}
+  # Slice before sanitize; reserve 3 bytes for the "..." marker so
+  # the emitted text never exceeds the remaining budget.
+  defp bounded_binary_leaf(value, bytes) when is_binary(value) do
+    cond do
+      byte_size(value) <= bytes ->
+        text = SafeText.sanitize_binary(value)
+        {text, max(bytes - byte_size(text), 0)}
+
+      bytes >= 3 ->
+        mark_truncated()
+        kept = value |> binary_part(0, bytes - 3) |> SafeText.sanitize_binary()
+        text = kept <> "..."
+        {text, max(bytes - byte_size(text), 0)}
+
+      true ->
+        mark_truncated()
+        {"", max(bytes, 0)}
+    end
   end
+
+  defp jsonable_bounded(_value, depth, nodes, bytes)
+       when depth > @jsonable_max_depth,
+       do: collapsed(nodes, bytes)
+
+  defp jsonable_bounded(_value, _depth, nodes, bytes) when nodes <= 0,
+    do: collapsed(nodes, bytes)
 
   defp jsonable_bounded(value, _depth, nodes, bytes) when is_float(value) do
-    {if(non_finite_float?(value), do: inspect(value), else: value), nodes - 1, bytes}
+    cond do
+      non_finite_float?(value) ->
+        {text, left} = bounded_binary_leaf(inspect(value), bytes)
+        {text, nodes - 1, left}
+
+      float_cost(value) > bytes ->
+        collapsed(nodes, bytes)
+
+      true ->
+        {value, nodes - 1, bytes - float_cost(value)}
+    end
   end
 
   defp jsonable_bounded(value, _depth, nodes, bytes)
@@ -612,16 +665,22 @@ defmodule CosmoHost.KeptTools do
   end
 
   defp jsonable_bounded(%DateTime{} = value, _depth, nodes, bytes),
-    do: {DateTime.to_iso8601(value), nodes - 1, bytes}
+    do: temporal_leaf(DateTime.to_iso8601(value), nodes, bytes)
 
   defp jsonable_bounded(%NaiveDateTime{} = value, _depth, nodes, bytes),
-    do: {NaiveDateTime.to_iso8601(value), nodes - 1, bytes}
+    do: temporal_leaf(NaiveDateTime.to_iso8601(value), nodes, bytes)
 
   defp jsonable_bounded(%Date{} = value, _depth, nodes, bytes),
-    do: {Date.to_iso8601(value), nodes - 1, bytes}
+    do: temporal_leaf(Date.to_iso8601(value), nodes, bytes)
 
   defp jsonable_bounded(%Time{} = value, _depth, nodes, bytes),
-    do: {Time.to_iso8601(value), nodes - 1, bytes}
+    do: temporal_leaf(Time.to_iso8601(value), nodes, bytes)
+
+  defp temporal_leaf(text, nodes, bytes) do
+    if byte_size(text) > bytes,
+      do: collapsed(nodes, bytes),
+      else: {text, nodes - 1, bytes - byte_size(text)}
+  end
 
   # F-1: Map.from_struct/1 raises ArgumentError when __struct__ is
   # not an atom module (forged %{__struct__: 123}); treat forged
@@ -686,70 +745,52 @@ defmodule CosmoHost.KeptTools do
     # F-3: slice to the remaining byte budget like the binary
     # clause — charging the budget without slicing let a long
     # atom name emit more bytes than the budget allows.
-    raw = Atom.to_string(value)
-    take = min(byte_size(raw), max(bytes, 0))
-    kept = raw |> binary_part(0, take) |> SafeText.sanitize_binary()
-    text = if byte_size(raw) > take, do: (mark_truncated(); kept <> "..."), else: kept
-    {text, nodes - 1, max(bytes - byte_size(text), 0)}
+    {text, left} = bounded_binary_leaf(Atom.to_string(value), bytes)
+    {text, nodes - 1, left}
   end
 
   # F-3: slice to the remaining byte budget BEFORE sanitize copies
   # the binary; a truncated binary gains a "..." marker and drains
   # the shared budget so later siblings collapse too.
   defp jsonable_bounded(value, _depth, nodes, bytes) when is_binary(value) do
-    take = min(byte_size(value), max(bytes, 0))
-    kept = value |> binary_part(0, take) |> SafeText.sanitize_binary()
-    text = if byte_size(value) > take, do: (mark_truncated(); kept <> "..."), else: kept
-    {text, nodes - 1, max(bytes - byte_size(text), 0)}
+    {text, left} = bounded_binary_leaf(value, bytes)
+    {text, nodes - 1, left}
   end
 
   defp jsonable_bounded(value, _depth, nodes, bytes) when is_integer(value) do
     # Preserve numeric type within the shared byte budget (F-8):
     # refuse-by-magnitude only beyond it, matching Dispatch.
-    if integer_over_budget?(value, bytes) do
-      mark_truncated()
-      {"...", nodes - 1, max(bytes - 3, 0)}
+    if integer_cost(value) > bytes do
+      collapsed(nodes, bytes)
     else
-      digits = Integer.to_string(value)
-      {value, nodes - 1, max(bytes - byte_size(digits), 0)}
+      {value, nodes - 1, bytes - integer_cost(value)}
     end
   end
 
-  defp jsonable_bounded(value, _depth, nodes, bytes) when is_boolean(value) or is_nil(value),
-    do: {value, nodes - 1, bytes}
+  defp jsonable_bounded(value, _depth, nodes, bytes) when is_boolean(value) or is_nil(value) do
+    cost = if value == false, do: 5, else: 4
+    if cost > bytes, do: collapsed(nodes, bytes), else: {value, nodes - 1, bytes - cost}
+  end
 
   defp jsonable_bounded(value, _depth, nodes, bytes) do
-    text = SafeText.bounded_inspect(value)
-    {text, nodes - 1, max(bytes - byte_size(text), 0)}
+    {text, left} = bounded_binary_leaf(SafeText.bounded_inspect(value), bytes)
+    {text, nodes - 1, left}
   end
 
   # Keys charge the shared byte budget too, and binary keys are
   # sliced before sanitize/1 copies them (F-3).
-  defp bounded_jsonable_key(key, bytes) when is_binary(key) do
-    take = min(byte_size(key), max(bytes, 0))
-    text = key |> binary_part(0, take) |> SafeText.sanitize_binary()
-    text = if byte_size(key) > take, do: (mark_truncated(); text <> "..."), else: text
-    {text, max(bytes - byte_size(text), 0)}
-  end
+  defp bounded_jsonable_key(key, bytes) when is_binary(key),
+    do: bounded_binary_leaf(key, bytes)
 
-  defp bounded_jsonable_key(key, bytes) do
-    text = jsonable_key(key)
-    take = min(byte_size(text), max(bytes, 0))
-
-    kept =
-      text
-      |> binary_part(0, take)
-      |> SafeText.sanitize_binary()
-
-    text = if byte_size(text) > take, do: (mark_truncated(); kept <> "..."), else: kept
-    {text, max(bytes - byte_size(text), 0)}
-  end
+  defp bounded_jsonable_key(key, bytes),
+    do: bounded_binary_leaf(jsonable_key(key), bytes)
 
   defp jsonable_list_bounded([], _depth, nodes, bytes), do: {[], nodes, bytes}
 
   defp jsonable_list_bounded(_rest, _depth, nodes, bytes) when nodes <= 0 do
     mark_truncated()
-    {["..."], nodes, bytes}
+    {text, left} = collapse_leaf(bytes)
+    {[text], nodes, left}
   end
 
   defp jsonable_list_bounded([head | tail], depth, nodes, bytes) when is_list(tail) do
@@ -845,9 +886,15 @@ defmodule CosmoHost.KeptTools do
     budget <= 0 or div(integer_bit_length(abs(term)) * 30103, 100_000) > budget
   end
 
-  defp integer_bit_length(n), do: integer_bit_length(n, 0)
-  defp integer_bit_length(n, acc) when n < 1_048_576, do: acc + small_bit_length(n)
-  defp integer_bit_length(n, acc), do: integer_bit_length(Bitwise.bsr(n, 20), acc + 20)
+  # O(size): one C-level binary_encode_unsigned pass, then the
+  # leading byte — never repeated 20-bit bsr copies of a huge bignum.
+  defp integer_bit_length(0), do: 1
+
+  defp integer_bit_length(n) do
+    bin = :erlang.binary_encode_unsigned(n)
+    <<first::8, _rest::binary>> = bin
+    (byte_size(bin) - 1) * 8 + small_bit_length(first)
+  end
 
   defp small_bit_length(0), do: 1
   defp small_bit_length(n), do: small_bit_length(n, 0)

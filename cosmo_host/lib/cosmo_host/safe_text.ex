@@ -44,6 +44,15 @@ defmodule CosmoHost.SafeText do
     replace_surrogates(value)
   end
 
+  @doc """
+  True only when `value` ships verbatim through Jason: valid
+  UTF-8 with no CESU-8 lone surrogates. `String.valid?/1` accepts
+  surrogates (e.g. `<<0xED, 0xA0, 0x80>>`) that Jason rejects, so
+  envelope predicates must compare against the sanitized form.
+  """
+  def json_safe_binary?(value) when is_binary(value), do: sanitize_binary(value) == value
+  def json_safe_binary?(_value), do: false
+
   # Byte-wise scan of an arbitrary binary, decoding each codepoint
   # by arithmetic — never `<<o::utf8>>`, which refuses surrogates.
   # Valid sequences are copied verbatim; a CESU-8 surrogate
@@ -436,9 +445,15 @@ defmodule CosmoHost.SafeText do
     budget <= 0 or div(integer_bit_length(abs(term)) * 30103, 100_000) > budget
   end
 
-  defp integer_bit_length(n), do: integer_bit_length(n, 0)
-  defp integer_bit_length(n, acc) when n < 1_048_576, do: acc + small_bit_length(n)
-  defp integer_bit_length(n, acc), do: integer_bit_length(Bitwise.bsr(n, 20), acc + 20)
+  # O(size): one C-level binary_encode_unsigned pass, then the
+  # leading byte — never repeated 20-bit bsr copies of a huge bignum.
+  defp integer_bit_length(0), do: 1
+
+  defp integer_bit_length(n) do
+    bin = :erlang.binary_encode_unsigned(n)
+    <<first::8, _rest::binary>> = bin
+    (byte_size(bin) - 1) * 8 + small_bit_length(first)
+  end
 
   defp small_bit_length(0), do: 1
   defp small_bit_length(n), do: small_bit_length(n, 0)

@@ -35,12 +35,28 @@ defmodule CosmoHostWeb.ConnectorController do
   # through to the unexpected-shape 500 below (enveloped or errored,
   # never unshaped).
   defp respond(conn, {:ok, envelope}) do
-    if KeptTools.ok_envelope?(envelope) do
-      json(conn, KeptTools.jsonable(envelope))
-    else
-      unexpected_shape(conn, {:ok, envelope})
+    cond do
+      KeptTools.ok_envelope?(envelope) ->
+        json(conn, KeptTools.jsonable(envelope))
+
+      # A generated envelope that fails strict accounting (near
+      # budget/depth) re-walks bounded instead of 500ing; only a
+      # walked value passing ok_envelope?/1 renders.
+      envelope_shaped?(envelope) and KeptTools.ok_envelope?(KeptTools.jsonable(envelope)) ->
+        json(conn, KeptTools.jsonable(envelope))
+
+      true ->
+        unexpected_shape(conn, {:ok, envelope})
     end
   end
+
+  defp envelope_shaped?(%{"tool" => tool, "ok" => true, "result" => result, "xml" => xml} = e)
+       when is_binary(tool) and is_binary(xml) and is_map(result) do
+    map_size(e) == 4 and String.starts_with?(xml, "<") and
+      not Regex.match?(~r/^<script\b/i, xml)
+  end
+
+  defp envelope_shaped?(_other), do: false
 
   defp respond(conn, {:error, %{} = envelope}) do
     if KeptTools.error_envelope?(envelope) do

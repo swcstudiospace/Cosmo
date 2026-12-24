@@ -1601,7 +1601,9 @@ defmodule CosmoHost.Dispatch do
   defp field_name(k) when is_binary(k), do: k
   defp field_name(k) when is_atom(k), do: Atom.to_string(k)
   defp field_name(k) when is_integer(k), do: if(integer_over_budget?(k, 2000), do: "...", else: Integer.to_string(k))
-  defp field_name(k) when is_float(k), do: to_string(k)
+  # Mirror KeptTools.jsonable_key/1: -0.0 canonicalises to "0.0"
+  # so the XML and JSON twins render the same key identically.
+  defp field_name(k) when is_float(k), do: if(k == 0.0, do: "0.0", else: to_string(k))
   defp field_name(k) when is_list(k), do: if(charlist_string?(k), do: List.to_string(k), else: SafeText.bounded_inspect(k))
   defp field_name(k), do: SafeText.bounded_inspect(k)
 
@@ -2044,9 +2046,15 @@ defmodule CosmoHost.Dispatch do
     budget <= 0 or integer_digit_estimate(term) > budget
   end
 
-  defp integer_bit_length(n), do: integer_bit_length(n, 0)
-  defp integer_bit_length(n, acc) when n < 1_048_576, do: acc + small_bit_length(n)
-  defp integer_bit_length(n, acc), do: integer_bit_length(Bitwise.bsr(n, 20), acc + 20)
+  # O(size): one C-level binary_encode_unsigned pass, then the
+  # leading byte — never repeated 20-bit bsr copies of a huge bignum.
+  defp integer_bit_length(0), do: 1
+
+  defp integer_bit_length(n) do
+    bin = :erlang.binary_encode_unsigned(n)
+    <<first::8, _rest::binary>> = bin
+    (byte_size(bin) - 1) * 8 + small_bit_length(first)
+  end
 
   defp small_bit_length(0), do: 1
   defp small_bit_length(n), do: small_bit_length(n, 0)

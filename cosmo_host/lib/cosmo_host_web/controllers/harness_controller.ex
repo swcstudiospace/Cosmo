@@ -112,11 +112,18 @@ defmodule CosmoHostWeb.HarnessController do
       # non-envelope {:ok, value} is NOT wrapped unshaped: it
       # falls through to the unexpected-shape 500 below.
       {:ok, envelope} ->
-        if KeptTools.ok_envelope?(envelope) do
-          json(conn, KeptTools.jsonable(envelope))
-        else
-          Logger.warning("harness: unexpected KeptTools result shape: #{SafeText.bounded_inspect({:ok, envelope})}")
-          conn |> put_status(500) |> json(%{ok: false, error: "tool error: unexpected result shape"})
+        cond do
+          KeptTools.ok_envelope?(envelope) ->
+            json(conn, KeptTools.jsonable(envelope))
+
+          # Generated near-budget envelopes re-walk bounded (see
+          # ConnectorController) instead of 500ing on strict failure.
+          envelope_shaped?(envelope) and KeptTools.ok_envelope?(KeptTools.jsonable(envelope)) ->
+            json(conn, KeptTools.jsonable(envelope))
+
+          true ->
+            Logger.warning("harness: unexpected KeptTools result shape: #{SafeText.bounded_inspect({:ok, envelope})}")
+            conn |> put_status(500) |> json(%{ok: false, error: "tool error: unexpected result shape"})
         end
 
       {:error, %{} = envelope} ->
@@ -137,6 +144,14 @@ defmodule CosmoHostWeb.HarnessController do
         conn |> put_status(500) |> json(%{ok: false, error: "tool error: unexpected result shape"})
     end
   end
+
+  defp envelope_shaped?(%{"tool" => tool, "ok" => true, "result" => result, "xml" => xml} = e)
+       when is_binary(tool) and is_binary(xml) and is_map(result) do
+    map_size(e) == 4 and String.starts_with?(xml, "<") and
+      not Regex.match?(~r/^<script\b/i, xml)
+  end
+
+  defp envelope_shaped?(_other), do: false
 
   # ------------------------------------------------------------------
   # Skills as data
@@ -366,9 +381,15 @@ defmodule CosmoHostWeb.HarnessController do
     budget <= 0 or div(present_integer_bit_length(abs(term)) * 30103, 100_000) > budget
   end
 
-  defp present_integer_bit_length(n), do: present_integer_bit_length(n, 0)
-  defp present_integer_bit_length(n, acc) when n < 1_048_576, do: acc + present_small_bit_length(n)
-  defp present_integer_bit_length(n, acc), do: present_integer_bit_length(Bitwise.bsr(n, 20), acc + 20)
+  # O(size): one C-level binary_encode_unsigned pass, then the
+  # leading byte — never repeated 20-bit bsr copies of a huge bignum.
+  defp present_integer_bit_length(0), do: 1
+
+  defp present_integer_bit_length(n) do
+    bin = :erlang.binary_encode_unsigned(n)
+    <<first::8, _rest::binary>> = bin
+    (byte_size(bin) - 1) * 8 + present_small_bit_length(first)
+  end
   defp present_small_bit_length(0), do: 1
   defp present_small_bit_length(n), do: present_small_bit_length(n, 0)
   defp present_small_bit_length(0, acc), do: acc

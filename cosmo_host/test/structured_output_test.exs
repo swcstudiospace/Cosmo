@@ -522,6 +522,39 @@ defmodule CosmoHost.StructuredOutputTest do
     Process.delete(:cosmo_jsonable_truncated)
   end
 
+  test "surrogate binaries fail envelope predicates and are sanitized by the walker (F-25)" do
+    surrogate = <<0xED, 0xA0, 0x80>>
+    refute KeptTools.ok_envelope?(%{"tool" => "x", "ok" => true, "result" => %{"v" => surrogate}, "xml" => "<e/>"})
+    refute KeptTools.ok_envelope?(%{"tool" => "x", "ok" => true, "result" => %{surrogate => 1}, "xml" => "<e/>"})
+    refute KeptTools.error_envelope?(%{"tool" => "x", "ok" => false, "error" => surrogate, "xml" => "<e/>"})
+    walked = KeptTools.jsonable(%{"v" => surrogate})
+    assert walked == %{"v" => "?"}
+    assert is_binary(Jason.encode!(walked))
+  end
+
+  test "generated deep and near-budget envelopes pass ok_envelope? (F-26)" do
+    deep = Enum.reduce(1..100, "x", fn _, acc -> %{"k" => acc} end)
+    walked_deep = KeptTools.jsonable(deep)
+    assert KeptTools.ok_envelope?(%{"tool" => "x", "ok" => true, "result" => walked_deep, "xml" => "<e/>"})
+
+    near = KeptTools.jsonable(%{"v" => String.duplicate("a", 16_000_000), "w" => "b", "f" => 1.5, "t" => true, "n" => nil})
+    assert KeptTools.ok_envelope?(%{"tool" => "x", "ok" => true, "result" => near, "xml" => "<e/>"})
+    Process.delete(:cosmo_jsonable_truncated)
+  end
+
+  test "-0.0 keys render identically in JSON and XML twins (F-27)" do
+    assert KeptTools.jsonable(%{-0.0 => 1}) == %{"0.0" => 1}
+    assert {:ok, xml} = CosmoHost.Dispatch.xml_tool_envelope("t", %{-0.0 => 1})
+    assert xml =~ ~s(name="0.0")
+    refute xml =~ ~s(name="-0.0")
+  end
+
+  test "huge integers collapse by magnitude without materializing digits (F-28)" do
+    huge = Integer.pow(10, 20_000)
+    assert KeptTools.jsonable(%{"v" => huge})["v"] == "..."
+    assert String.length(CosmoHost.SafeText.bounded_inspect(huge)) <= 500
+  end
+
   test "jsonable truncation flag reflects only its own walk (F-56)" do
     Process.delete(:cosmo_jsonable_truncated)
     _ = KeptTools.jsonable(%{"v" => String.duplicate("a", 17_000_000)})
