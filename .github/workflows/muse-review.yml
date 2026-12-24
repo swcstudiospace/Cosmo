@@ -246,7 +246,11 @@ jobs:
       # build). Pin version AND artifact hash: the manifest entry must match
       # MUSE_SHA256 before anything is downloaded (no trust-on-first-use).
       # Bump both together, deliberately, like REVIEWER_REF.
+      # The installer and credential steps run outside the PR tree: `python3 -`
+      # imports from the working directory, and code run there could set PATH or
+      # NODE_OPTIONS (GITHUB_ENV) for the review step.
       - name: Install Muse binary
+        working-directory: ${{ runner.temp }}
         env:
           MUSE_VERSION: "1.4.18-R8587.1"
           MUSE_SHA256: "57732db89e25a58196c923b3790aa3e2a85b8d1ad5094492384792260e65b538"
@@ -297,6 +301,10 @@ jobs:
       # the pinned ref. The repo is public, so the default token reads it; if
       # it ever goes private, provision a read-only contents token as a repo
       # secret and pass it as this step's `token:` input (ADR-0021 gate).
+      # A symlink or files the PR committed at the checkout path must not steer it.
+      - name: Clear the reviewer checkout path
+        run: rm -rf .muse-reviewer
+
       - name: Checkout reviewer source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -304,6 +312,15 @@ jobs:
           ref: ${{ steps.reviewer.outputs.ref }}
           path: .muse-reviewer
           persist-credentials: false
+
+      # Bun resolves packages, tsconfig and workspaces from the importing file's
+      # directory upwards, so inside the PR tree the reviewer would pick up the
+      # PR's node_modules and package.json. actions/checkout cannot write outside
+      # the workspace, so move it out afterwards.
+      - name: Move reviewer source out of the PR tree
+        run: |
+          rm -rf "$RUNNER_TEMP/muse-reviewer"
+          mv .muse-reviewer "$RUNNER_TEMP/muse-reviewer"
 
       # The caller's model fallbacks (in the review step's env below) name
       # the pinned driver's documented defaults; enforce that match on
@@ -313,7 +330,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          driver=.muse-reviewer/src/review/api-providers.ts
+          driver="$RUNNER_TEMP/muse-reviewer/src/review/api-providers.ts"
           caller=.github/workflows/muse-review.yml
           d_claude=$(grep -oP 'CLAUDE_REVIEW_API_DEFAULT_MODEL\s*=\s*"\K[^"]+' "$driver" | head -1)
           d_deepseek=$(grep -oP 'DEEPSEEK_REVIEW_API_DEFAULT_MODEL\s*=\s*"\K[^"]+' "$driver" | head -1)
@@ -329,15 +346,15 @@ jobs:
           fi
           echo "caller model fallbacks match the pinned driver defaults (claude=$d_claude, deepseek=$d_deepseek)"
 
-      # The fix loop stages with `git add -A`: the reviewer checkout and the
-      # driver's verdict file must never be swept into a fix commit or counted
-      # as fixer changes, so both are excluded from this clone's git status.
+      # The fix loop stages with `git add -A`: the driver's verdict file must
+      # never be swept into a fix commit or counted as a fixer change, so it is
+      # excluded from this clone's git status.
       - name: Exclude reviewer artifacts from the target tree
         run: |
-          printf '.muse-reviewer/\nmuse-review.json\nmanifest.json\nmuse-download\nmuse-sha.txt\n' >> .git/info/exclude
+          printf 'muse-review.json\n' >> .git/info/exclude
 
       - name: Install reviewer dependencies
-        working-directory: .muse-reviewer
+        working-directory: ${{ runner.temp }}/muse-reviewer
         run: bun install --frozen-lockfile
 
       # Fallback review bots (five-bot hierarchy: Muse > Claude > DeepSeek >
@@ -349,6 +366,7 @@ jobs:
       # these steps write lands in the workspace, so the exclude list above
       # needs no additions.
       - name: Install Qwen CLI
+        working-directory: ${{ runner.temp }}
         env:
           QWEN_VERSION: "0.28.6"
         run: |
@@ -359,6 +377,7 @@ jobs:
       # Pinned binary install: the installer verifies the sha256 against
       # the release signed manifest for v19.4.11 before installing.
       - name: Install Omp CLI
+        working-directory: ${{ runner.temp }}
         run: |
           set -euo pipefail
           curl -fsSL https://omp.sh/install | sh -s -- --binary --ref v19.4.11
@@ -379,6 +398,7 @@ jobs:
       # secret the step is a no-op note and the driver still fails closed
       # (REQ-MR-04). MUSE_OAUTH_TOKEN remains the driver's own token gate.
       - name: Install Muse credentials
+        working-directory: ${{ runner.temp }}
         env:
           MUSE_AUTH_JSON: ${{ secrets.MUSE_AUTH_JSON }}
         run: |
@@ -403,6 +423,7 @@ jobs:
       # race the host's rotation; qwen transport failures fall through to
       # OpenRouter in the driver instead.
       - name: Install Qwen credentials
+        working-directory: ${{ runner.temp }}
         env:
           QWEN_AUTH_JSON: ${{ secrets.QWEN_AUTH_JSON }}
         run: |
@@ -508,4 +529,11 @@ jobs:
           # Set only when the executing caller's pin differed from the
           # base branch's: the driver prints it on the verdict.
           MUSE_REVIEW_CONFIG_DRIFT: ${{ steps.reviewer.outputs.drift }}
-        run: bun ./.muse-reviewer/src/ship/muse-ci.ts
+        run: |
+          set -euo pipefail
+          # cwd is the PR tree, whose bunfig.toml (`preload` runs code) and .env files Bun would load
+          # into this step beside every secret above. --config names an empty bunfig.toml instead,
+          # --env-file=/dev/null skips the .env files and --no-install stops Bun fetching packages.
+          # The driver's imports resolve from its own directory, outside this tree.
+          : > "$RUNNER_TEMP/bunfig.toml"
+          bun --config="$RUNNER_TEMP/bunfig.toml" --env-file=/dev/null --no-install "$RUNNER_TEMP/muse-reviewer/src/ship/muse-ci.ts"
