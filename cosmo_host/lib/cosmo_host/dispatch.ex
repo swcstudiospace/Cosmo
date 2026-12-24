@@ -64,6 +64,8 @@ defmodule CosmoHost.Dispatch do
   @roster_seats ["ember", "wonder", "haiku", "spark"]
   @caller "operator"
   @contract_version "1.0.0"
+  @lock_timeout_ms 30_000
+  @lock_attempts 3
 
   def max_in_flight, do: @max_in_flight
   def max_per_hour, do: @max_per_hour
@@ -116,13 +118,33 @@ defmodule CosmoHost.Dispatch do
   end
 
   # The dedupe check and both bounds are read, then written: originations run
-  # one at a time on this node, so concurrent callers cannot both pass them.
+  # one at a time across the cluster (every connected node participates in
+  # the lock, not only this node), so concurrent callers cannot both pass
+  # them. The critical section performs slow ledger reads/writes, which can
+  # outlast the default 5s lock-acquisition timeout, so acquisition uses an
+  # explicit timeout and retries an :aborted outcome before returning an
+  # error tuple — callers only ever see {:ok, _} / {:error, _}.
   defp do_originate(seat, task, idem) do
-    :global.trans(
-      __MODULE__,
-      fn -> originate_exclusively(seat, task, idem) end,
-      [node()]
-    )
+    originate_with_lock(@lock_attempts, fn -> originate_exclusively(seat, task, idem) end)
+  end
+
+  defp originate_with_lock(attempts_left, fun) do
+    case :global.trans(__MODULE__, fun, lock_nodes(Node.list()), @lock_timeout_ms) do
+      :aborted when attempts_left > 1 ->
+        originate_with_lock(attempts_left - 1, fun)
+
+      :aborted ->
+        {:error,
+         "dispatch: could not acquire the origination lock — no work order was originated"}
+
+      result ->
+        result
+    end
+  end
+
+  @doc false
+  def lock_nodes(peers) do
+    Enum.uniq([node() | peers])
   end
 
   defp originate_exclusively(seat, task, idem) do

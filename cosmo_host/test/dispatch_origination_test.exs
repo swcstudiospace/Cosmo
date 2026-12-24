@@ -150,4 +150,37 @@ defmodule CosmoHost.DispatchOriginationTest do
 
     assert Agent.get(rows, & &1) == ["dup"]
   end
+
+  test "the origination lock spans every connected node, not only this one" do
+    assert Dispatch.lock_nodes([:peer@host]) == [node(), :peer@host]
+    assert Dispatch.lock_nodes([node(), :peer@host]) == [node(), :peer@host]
+    assert Dispatch.lock_nodes(Node.list()) == Enum.uniq([node() | Node.list()])
+  end
+
+  # Hold the global lock longer than OTP's default 5s acquisition timeout:
+  # originate must wait/retry and return {:ok, receipt}, never :aborted.
+  test "an origination queued behind a slow lock holder still originates", %{rows: rows} do
+    test_pid = self()
+
+    holder =
+      Task.async(fn ->
+        :global.trans(
+          Dispatch,
+          fn ->
+            send(test_pid, :lock_held)
+            Process.sleep(6_000)
+            :ok
+          end,
+          [node()]
+        )
+      end)
+
+    assert_receive :lock_held, 1_000
+
+    assert {:ok, receipt} = Dispatch.originate("haiku", "waits for the lock", "lock-wait-key")
+    Task.await(holder)
+
+    assert receipt["idempotency_key"] == "lock-wait-key"
+    assert Agent.get(rows, & &1) == ["lock-wait-key"]
+  end
 end
