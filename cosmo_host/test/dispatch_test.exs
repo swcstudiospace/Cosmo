@@ -383,6 +383,15 @@ defmodule CosmoHost.DispatchTest do
     assert {:error, _} = Dispatch.xml_event_envelope("dsp-1", "job.stage", "bridge", self(), "t", %{"x" => "y"})
     assert {:error, _} = Dispatch.xml_event_envelope("dsp-1", "job.stage", "bridge", 1, "t", "not-a-map")
     assert {:error, _} = Dispatch.xml_event_envelope("dsp-1", "job.stage", "bridge", 1, "t", nil)
+    # Struct payloads are not plain maps: reject at the top level so a
+    # String.Chars struct (%DateTime{}, %Regex{}) fails closed with
+    # {:error, _} instead of crashing when its fields are rendered.
+    assert {:error, _} =
+             Dispatch.xml_event_envelope("dsp-1", "job.stage", "bridge", 1, "t", ~U[2026-12-24 00:00:00Z])
+
+    assert {:error, _} = Dispatch.xml_event_envelope("dsp-1", "job.stage", "bridge", 1, "t", ~r/foo/)
+    assert {:error, _} = Dispatch.xml_tool_envelope("cron_jobs_list", ~U[2026-12-24 00:00:00Z])
+    assert {:error, _} = Dispatch.xml_tool_envelope("cron_jobs_list", ~r/foo/)
   end
 
   test "the event envelope renders non-ASCII payloads" do

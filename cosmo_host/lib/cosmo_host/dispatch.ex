@@ -1292,7 +1292,8 @@ defmodule CosmoHost.Dispatch do
   one event payload — keys sorted, values typed, objects nested,
   arrays as items. Parse-verified before return.
   """
-  def xml_event_envelope(dispatch_id, class, author, seq, ts, payload) when is_map(payload) do
+  def xml_event_envelope(dispatch_id, class, author, seq, ts, payload)
+      when is_map(payload) and not is_struct(payload) do
     body = payload |> Map.delete("xml") |> Map.delete(:xml)
 
     with {:ok, dispatch_id} <- envelope_text(dispatch_id, "event dispatch_id"),
