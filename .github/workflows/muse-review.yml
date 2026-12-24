@@ -305,6 +305,17 @@ jobs:
           path: .muse-reviewer
           persist-credentials: false
 
+      # The reviewer sits inside the PR tree and runs beside every review secret: go on only
+      # if it is exactly the pinned commit, not a symlink or files the PR left there.
+      - name: Verify the reviewer checkout
+        env:
+          PINNED_REF: ${{ steps.reviewer.outputs.ref }}
+        run: |
+          set -euo pipefail
+          [ ! -L .muse-reviewer ]
+          [ "$(git -C .muse-reviewer rev-parse HEAD)" = "$PINNED_REF" ]
+          [ -z "$(git -C .muse-reviewer status --porcelain --untracked-files=all)" ]
+
       # The caller's model fallbacks (in the review step's env below) name
       # the pinned driver's documented defaults; enforce that match on
       # every run so a REVIEWER_REF bump cannot drift from them silently.
