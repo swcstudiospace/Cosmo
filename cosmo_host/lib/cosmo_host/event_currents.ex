@@ -111,6 +111,9 @@ defmodule CosmoHost.EventCurrents do
   def epoch_node(stream, consumer, n) when is_integer(n) and n >= 0,
     do: graph_id(stream) <> "/epoch-" <> consumer_segment!(consumer) <> "-" <> Integer.to_string(n)
 
+  def epoch_node(_stream, _consumer, n),
+    do: raise(ArgumentError, "epoch number must be a non-negative integer: #{inspect(n)}")
+
   # F-23: consumers ending in -<digits> would make the epoch split ambiguous.
   defp consumer_segment!(value) do
     if Registry.valid_consumer_segment?(value) do
@@ -119,9 +122,6 @@ defmodule CosmoHost.EventCurrents do
       raise ArgumentError, "invalid consumer segment for event-currents id: #{inspect(value)}"
     end
   end
-
-  def epoch_node(_stream, _consumer, n),
-    do: raise(ArgumentError, "epoch number must be a non-negative integer: #{inspect(n)}")
 
   def relay_node(stream, name), do: graph_id(stream) <> "/relay-" <> segment!(name, "name")
 
@@ -298,7 +298,7 @@ defmodule CosmoHost.EventCurrents do
     end
   end
 
-  defp default_define_stream(row, opts \\ []) do
+  defp default_define_stream(row, opts) do
     # Insert the registry row first: a failure (incl. already-defined)
     # leaves no graph/policy/receipt side effects behind, and nothing
     # is compensated — a duplicate define must preserve the
@@ -729,7 +729,7 @@ defmodule CosmoHost.EventCurrents do
         {:refused, "checkpoint input must be a map, got: #{inspect(input)}"}
 
       epoch_node?(node_id) ->
-        case independent_observed(node_id, input, opts) do
+        case independent_observed(node_id, opts) do
           {:refused, _why} = refused ->
             refused
 
@@ -742,7 +742,7 @@ defmodule CosmoHost.EventCurrents do
     end
   end
 
-  defp independent_observed(node_id, input, opts) do
+  defp independent_observed(node_id, opts) do
     # Live, the caller-supplied fun is ignored entirely: only the
     # internally configured observer is invoked (inside Checkpoint),
     # so presenting a copyable trusted fun authenticates nothing.
@@ -1077,12 +1077,12 @@ defmodule CosmoHost.EventCurrents do
     owner_authenticated?(%{"owner" => owner, "stream_id" => stream_id}, opts) == :ok
   end
 
-  defp do_undefine_stream(stream_id, owner, opts \\ []) do
+  defp do_undefine_stream(stream_id, owner, opts) do
     gid = graph_id(stream_id)
 
     graph_owner =
       case Ledger.graphs() do
-        {:ok, rows} -> rows |> Enum.find(&(&1["graph_id"] == gid)) |> case do row -> row && row["owner"]; _ -> nil end
+        {:ok, rows} -> rows |> Enum.find(&(&1["graph_id"] == gid)) |> then(&(&1 && &1["owner"]))
         _ -> nil
       end
 
