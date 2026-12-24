@@ -50,8 +50,9 @@ change or a session restart, read the file again.
 
 `shell` and `job_start` also wait for the operator, and exist only when `bwrap`
 (`:agent_bwrap`, else found on `PATH`) can build the jail: the workspace bound
-read-write with its top `.git` read-only (so commands cannot commit or plant
-hooks; a `.git` that is a symlink stops them), `/usr` read-only, an empty
+read-write with its top `.git` read-only, made empty when there is none (so
+commands cannot commit or plant hooks; a `.git` that is a symlink stops them),
+`/usr` read-only, an empty
 `/tmp`, no network, a cleared environment. Repositories nested below the root
 are writable like other files: do not run git in them on the host without
 looking. There is no unsandboxed fallback. `shell` waits for the command

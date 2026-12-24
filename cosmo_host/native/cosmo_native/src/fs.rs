@@ -283,7 +283,9 @@ fn fs_create(root: Binary, parts: Vec<Binary>, content: Binary, mode: u32) -> Re
     }
 }
 
-/// Renames new content over a file that still holds `expected`.
+/// Swaps new content in for a file that still holds `expected`. The swap is atomic
+/// and the displaced file is checked, so a change made after the first check is put
+/// back rather than lost.
 #[rustler::nif(schedule = "DirtyIo")]
 fn fs_replace(
     root: Binary,
@@ -295,13 +297,39 @@ fn fs_replace(
     let (dir, last) = parent(root.as_slice(), &parts, false)?;
     let temp = Temp::write(&dir, content.as_slice(), mode)?;
     let fd = dir.as_raw_fd();
-    // Again, as late as possible, for changes made outside this process.
-    match read_at(fd, &last, expected.len() as u64) {
-        Ok((data, _)) if data == expected.as_slice() => {}
-        Ok(_) | Err(Fault::TooLarge(_)) => return Err(Fault::Changed),
-        Err(fault) => return Err(fault),
+    // Refused before swapping, so a stale edit never touches the file.
+    let unchanged = |name: &CStr| match read_at(fd, name, expected.len() as u64) {
+        Ok((data, _)) if data == expected.as_slice() => Ok(()),
+        Ok(_) | Err(Fault::TooLarge(_)) => Err(Fault::Changed),
+        Err(fault) => Err(fault),
+    };
+    unchanged(&last)?;
+    let exchange = || {
+        // SAFETY: both names are NUL-terminated.
+        check(unsafe {
+            libc::renameat2(
+                fd,
+                temp.name.as_ptr(),
+                fd,
+                last.as_ptr(),
+                libc::RENAME_EXCHANGE,
+            )
+        })
+    };
+    match exchange() {
+        Ok(_) => {}
+        // A filesystem without exchange: rename over, with only the check above.
+        Err(error) if matches!(error.raw_os_error(), Some(libc::EINVAL | libc::ENOSYS)) => {
+            // SAFETY: both names are NUL-terminated.
+            check(unsafe { libc::renameat(fd, temp.name.as_ptr(), fd, last.as_ptr()) })?;
+            return Ok(atoms::done());
+        }
+        Err(error) => return Err(error.into()),
     }
-    // SAFETY: both names are NUL-terminated.
-    check(unsafe { libc::renameat(fd, temp.name.as_ptr(), fd, last.as_ptr()) })?;
+    // The temporary name now holds what was displaced.
+    if let Err(fault) = unchanged(&temp.name) {
+        exchange()?;
+        return Err(fault);
+    }
     Ok(atoms::done())
 }

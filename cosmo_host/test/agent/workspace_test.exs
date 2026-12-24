@@ -158,6 +158,22 @@ defmodule CosmoHost.Agent.WorkspaceTest do
     assert File.read!(Path.join(root, "big.txt")) == content
   end
 
+  test "writes nothing it could not read back", %{session: session, root: root} do
+    assert {:error, message} = Workspace.write(session, "nul.txt", "absent", "a\0b")
+    assert message =~ "UTF-8"
+    refute File.exists?(Path.join(root, "nul.txt"))
+
+    content = File.read!(Path.join(root, "lib/a.txt"))
+    {:ok, _} = Workspace.read(session, "lib/a.txt", 1, nil)
+
+    for bad <- ["a\0b", <<0xFF>>] do
+      assert {:error, _} = Workspace.edit(session, "lib/a.txt", sha(content), [[1, 1, bad]])
+      assert {:error, _} = Workspace.write(session, "lib/a.txt", sha(content), bad)
+    end
+
+    assert File.read!(Path.join(root, "lib/a.txt")) == content
+  end
+
   test "keeps CRLF endings when the last line has none", %{session: session, root: root} do
     file = Path.join(root, "win.txt")
     File.write!(file, "a\r\nb")

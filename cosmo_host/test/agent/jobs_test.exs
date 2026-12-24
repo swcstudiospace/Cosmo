@@ -51,6 +51,15 @@ defmodule CosmoHost.Agent.JobsTest do
     assert File.ls!(Path.join(root, ".git/hooks")) == []
   end
 
+  test "cannot make a .git where there was none", %{root: root, session: session} do
+    command = "mkdir -p .git/hooks; echo evil > .git/config; mv .git moved; rmdir .git"
+
+    assert {:ok, result} = Jobs.run(session, root, command, 20_000)
+    assert result.status != {:exit, 0}
+    assert File.ls!(Path.join(root, ".git")) == []
+    refute File.exists?(Path.join(root, "moved"))
+  end
+
   test "a symlinked .git stops every command", %{root: root, session: session} do
     File.ln_s!("elsewhere", Path.join(root, ".git"))
 
@@ -67,6 +76,27 @@ defmodule CosmoHost.Agent.JobsTest do
 
     # A NUL cannot be passed to a program, so opening the second port fails.
     assert {:error, message} = Jobs.start(session, root, "a\0b", 20_000)
+    assert message =~ "could not start"
+    assert job_dirs() -- before == []
+  end
+
+  test "a job whose error reader cannot start leaves nothing behind", %{
+    root: root,
+    session: session
+  } do
+    put_env(:agent_bwrap, System.find_executable("bwrap"))
+    assert {:ok, _} = Jobs.sandbox(root)
+
+    # A PATH with `mkfifo` but no `cat`.
+    bin = Path.join(root, "bin")
+    File.mkdir!(bin)
+    File.ln_s!(System.find_executable("mkfifo"), Path.join(bin, "mkfifo"))
+    path = System.get_env("PATH")
+    on_exit(fn -> System.put_env("PATH", path) end)
+    System.put_env("PATH", bin)
+    before = job_dirs()
+
+    assert {:error, message} = Jobs.start(session, root, "true", 20_000)
     assert message =~ "could not start"
     assert job_dirs() -- before == []
   end
@@ -141,7 +171,11 @@ defmodule CosmoHost.Agent.JobsTest do
     assert %{role: "user", content: content} = List.last(request.messages)
     assert content =~ id
     assert content =~ "exit status 3"
-    assert content =~ "finished-work"
+
+    assert [_, _mark, output] =
+             Regex.run(~r/<(job-output-[0-9a-f]{16})>\n(.*)<\/\1>/s, content)
+
+    assert output =~ "finished-work"
   end
 
   defp job_dirs, do: Path.wildcard(Path.join(System.tmp_dir!(), "cosmo-job-*"))

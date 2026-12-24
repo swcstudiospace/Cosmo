@@ -9,7 +9,8 @@ defmodule CosmoHost.Agent.Workspace do
   renames things in the same directory. A file is changed only by
   compare-and-swap on the hash the model read, only on lines it was shown
   (decided by the proved kernel's edit check), and through a temporary file that
-  is renamed over it.
+  is renamed over it. The system has no conditional rename, so what a shell job
+  writes between the last comparison and the rename is lost.
 
   Shown lines live in this process and die with the session process: after a
   restart the model reads again.
@@ -183,7 +184,7 @@ defmodule CosmoHost.Agent.Workspace do
              lines = lines(data),
              :ok <- check_edit(session_id, abs, hash, length(lines), edits),
              new = splice(data, lines, edits),
-             :ok <- within_limit(new),
+             :ok <- storable(new),
              :ok <- replace(root, parts, new, mode, data) do
           {:ok, "edited #{rel}\nsha256: #{hash(new)}\nRead it again before editing further."}
         end
@@ -212,14 +213,18 @@ defmodule CosmoHost.Agent.Workspace do
   end
 
   defp create(root, parts, rel, content) do
-    case Native.fs_create(root, parts, content, 0o644) do
-      {:ok, :done} -> {:ok, "created #{rel}\nsha256: #{hash(content)}"}
+    with :ok <- storable(content),
+         {:ok, :done} <- Native.fs_create(root, parts, content, 0o644) do
+      {:ok, "created #{rel}\nsha256: #{hash(content)}"}
+    else
+      {:error, message} when is_binary(message) -> {:error, message}
       {:error, fault} -> {:error, explain("write", fault)}
     end
   end
 
   defp overwrite(session_id, root, parts, rel, hash, content) do
-    with {:ok, data, mode} <- load(root, parts),
+    with :ok <- storable(content),
+         {:ok, data, mode} <- load(root, parts),
          :ok <- unchanged(data, hash),
          total = length(lines(data)),
          abs = Path.join(root, rel),
@@ -281,9 +286,16 @@ defmodule CosmoHost.Agent.Workspace do
     end
   end
 
-  # A larger file could never be read, and so never changed, again.
-  defp within_limit(data) when byte_size(data) <= @max_file, do: :ok
-  defp within_limit(data), do: {:error, explain("write", {:too_large, byte_size(data)})}
+  # A larger file, or one that is not text, could never be read, and so never
+  # changed, again.
+  defp storable(data) when byte_size(data) > @max_file,
+    do: {:error, explain("write", {:too_large, byte_size(data)})}
+
+  defp storable(data) do
+    if text?(data),
+      do: :ok,
+      else: {:error, "refused: the content must be UTF-8 text without NUL"}
+  end
 
   defp explain(_action, :symlink), do: "refused: the path goes through a symlink"
   defp explain(action, :not_directory), do: "cannot #{action}: not a directory"
