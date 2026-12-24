@@ -81,6 +81,8 @@ defmodule CosmoHost.Application do
 
   @impl true
   def start(_type, _args) do
+    if Application.get_env(:cosmo_host, :boot_check, true), do: CosmoHost.BootCheck.run()
+
     children = [
       CosmoHostWeb.Telemetry,
       {DNSCluster, query: Application.get_env(:cosmo_host, :dns_cluster_query) || :ignore},
