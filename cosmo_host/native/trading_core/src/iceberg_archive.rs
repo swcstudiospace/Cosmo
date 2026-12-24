@@ -1261,14 +1261,6 @@ mod tests {
             9_000
         );
         // Second/milli/micro/nanosecond whole-second timestamps.
-        for (sec, ms, us, ns) in [(
-            StdArc::new(TimestampSecondArray::from(vec![2])),
-            StdArc::new(TimestampMillisecondArray::from(vec![2_000])),
-            StdArc::new(TimestampMicrosecondArray::from(vec![2_000_000])),
-            StdArc::new(TimestampNanosecondArray::from(vec![2_000_000_000])),
-        )] {
-            let _ = (sec, ms, us, ns);
-        }
         let ts_variants: Vec<(ArrayRef, ArrayRef)> = vec![
             (
                 StdArc::new(TimestampSecondArray::from(vec![2])),
