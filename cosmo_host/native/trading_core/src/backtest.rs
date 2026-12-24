@@ -37,11 +37,12 @@ pub const MAX_MOVING_AVERAGE_WINDOW: usize = 1_000_000;
 /// A moving-average crossover strategy specification.
 ///
 /// `Deserialize` is hand-written (below) so a legacy spec persisted
-/// before `slippage_tolerance_bps` existed defaults its tolerance
-/// fail-closed to `0` (F-2) — never to the modelled `slippage_bps`,
-/// which made modelled == tolerance and the liquidity floor vacuous.
-/// An explicitly present tolerance (including `0`) is honoured as
-/// written. NOTE (F-9): `Serialize` always emits the tolerance and
+/// before `slippage_tolerance_bps` existed migrates its absent
+/// tolerance to the modelled `slippage_bps`, flagged via
+/// `legacy_slippage_tolerance_defaulted` (F-5) — stored specs keep
+/// running instead of failing validation outright. An explicitly
+/// present tolerance (including `0`) is honoured as written and
+/// still fails closed in `validate`. NOTE (F-9): `Serialize` always emits the tolerance and
 /// the canonical run hash also includes `halt_receipts`, so
 /// `run_hash` differs from pre-governor specs — fills may match,
 /// the hash does not, and no receipt may claim it unchanged.
@@ -66,6 +67,13 @@ pub struct BacktestSpec {
     /// tolerance is rejected by `validate`/`governor_slippage_floor`
     /// until a tolerance ≥ `slippage_bps` is stated explicitly.
     pub slippage_tolerance_bps: u32,
+    /// True only when this spec was deserialized from a legacy
+    /// (pre-tolerance) persisted spec and the tolerance was migrated
+    /// to `slippage_bps` at the boundary (F-5). Not serialized: a
+    /// migrated spec re-serializes with its explicit tolerance and
+    /// hashes identically to the equivalent explicit spec.
+    #[serde(skip)]
+    pub legacy_slippage_tolerance_defaulted: bool,
     /// Ticks between signal and execution. Must be ≥ 1 (no lookahead).
     pub latency_events: usize,
 }
@@ -89,6 +97,7 @@ impl Default for BacktestSpec {
             fee_bps: 0,
             slippage_bps: 0,
             slippage_tolerance_bps: 0,
+            legacy_slippage_tolerance_defaulted: false,
             latency_events: 1,
         }
     }
@@ -126,14 +135,18 @@ impl<'de> Deserialize<'de> for BacktestSpec {
             initial_cash: helper.initial_cash,
             fee_bps: helper.fee_bps,
             slippage_bps: helper.slippage_bps,
-            // Absent (legacy) tolerance fails closed at 0 (F-2):
-            // the governor's modelled slippage is the broker's
-            // `slippage_bps`, independent of this field, so a legacy
-            // spec with slippage > 0 is rejected by the floor unless
-            // a tolerance was explicitly stated. It never defaults
-            // to `slippage_bps`, which made modelled == tolerance
-            // and the floor vacuous.
-            slippage_tolerance_bps: helper.slippage_tolerance_bps.unwrap_or(0),
+            // Absent (legacy) tolerance migrates to `slippage_bps`
+            // (F-5): pre-W3 persisted specs carried no tolerance and
+            // ran under the modelled slippage as the de-facto floor,
+            // so defaulting to 0 would break every stored spec with
+            // slippage > 0 at validation. The migration is explicit:
+            // `legacy_slippage_tolerance_defaulted` records it, and
+            // an explicitly stated tolerance (including 0) is honoured
+            // exactly as written and still fails closed in `validate`.
+            slippage_tolerance_bps: helper
+                .slippage_tolerance_bps
+                .unwrap_or(helper.slippage_bps),
+            legacy_slippage_tolerance_defaulted: helper.slippage_tolerance_bps.is_none(),
             latency_events: helper.latency_events,
         })
     }
@@ -177,11 +190,14 @@ impl BacktestSpec {
         }
         // Fail at validation, not as a vacuous run of per-order
         // governor_slippage_floor rejections (F-6): a tolerance below
-        // the modelled slippage can never fill, including the legacy
-        // absent-tolerance default of 0 with slippage_bps > 0.
-        // Breaking change for pre-W3 `..Default::default()` callers
-        // that raised slippage_bps without a tolerance: state an
-        // explicit tolerance >= slippage_bps.
+        // the modelled slippage can never fill. Legacy persisted
+        // specs are exempt by migration, not by this check: their
+        // absent tolerance was defaulted to `slippage_bps` (flagged
+        // via `legacy_slippage_tolerance_defaulted`, F-5) at
+        // deserialization, so they validate and run as before.
+        // Programmatic specs (including `..Default::default()`
+        // literals that raise slippage_bps) must state an explicit
+        // tolerance >= slippage_bps.
         if self.slippage_tolerance_bps < self.slippage_bps {
             return Err(format!(
                 "slippage_tolerance_bps {} is below slippage_bps {}: the liquidity floor would reject every order; state a tolerance at least the modelled slippage",
@@ -319,6 +335,7 @@ pub fn run_backtest(events: &[MarketEvent], spec: &BacktestSpec) -> Result<Backt
         spec.initial_cash,
     )?;
 
+    let mut last_marked_equity: Option<Decimal> = None;
     let mut prices: Vec<Decimal> = Vec::new();
     let mut latest_prices: BTreeMap<String, Decimal> = BTreeMap::new();
     let mut outcomes: Vec<Option<OrderOutcome>> = Vec::new();
@@ -334,15 +351,26 @@ pub fn run_backtest(events: &[MarketEvent], spec: &BacktestSpec) -> Result<Backt
         // this tick's price, before any execution priced from it —
         // so day rollover / daily-loss / drawdown halts fire on the
         // tick they first trip, not only on execution ticks.
-        latest_prices.insert(spec.instrument.clone(), tick_price);
         // Marked equity without a per-tick full report (F-8): cash +
         // held quantity × this tick's price (single-instrument book).
-        let marked_equity = broker.cash().checked_add(
-            broker
-                .position_quantity(&spec.instrument)
-                .checked_mul(tick_price)?,
-        )?;
-        governor.on_tick(tick.event_ts, marked_equity);
+        // F-6: a marking overflow (price spike on a held position)
+        // halts + receipts the instrument instead of aborting the
+        // whole run — pending orders due this tick are then rejected
+        // through the governor gate, and prior fills/equity survive.
+        let marked_equity = broker
+            .position_quantity(&spec.instrument)
+            .checked_mul(tick_price)
+            .and_then(|v| broker.cash().checked_add(v));
+        match marked_equity {
+            Ok(equity) => {
+                latest_prices.insert(spec.instrument.clone(), tick_price);
+                last_marked_equity = Some(equity);
+                governor.on_tick(tick.event_ts, equity);
+            }
+            Err(e) => {
+                governor.record_marking_overflow(&spec.instrument, tick.event_ts, e);
+            }
+        }
 
         // 1. Execute everything scheduled for this tick, priced from it.
         let mut still_pending = Vec::new();
@@ -427,16 +455,29 @@ pub fn run_backtest(events: &[MarketEvent], spec: &BacktestSpec) -> Result<Backt
             previous_diff = Some(diff);
         }
 
-        // 3. Mark to market at this tick.
+        // 3. Mark to market at this tick. Overflow here takes the
+        // same F-6 halt path (already receipted at step 0 when the
+        // position is unchanged) and carries the last good mark, so
+        // the curve and the session survive the spike tick.
+        let marked_equity = broker
+            .position_quantity(&spec.instrument)
+            .checked_mul(tick_price)
+            .and_then(|v| broker.cash().checked_add(v));
+        let equity = match marked_equity {
+            Ok(equity) => {
+                last_marked_equity = Some(equity);
+                equity
+            }
+            Err(e) => {
+                governor.record_marking_overflow(&spec.instrument, tick.event_ts, e);
+                last_marked_equity.unwrap_or_else(|| broker.cash())
+            }
+        };
         equity_curve.push(EquityPoint {
             event_id: tick.event_id.clone(),
             event_ts: tick.event_ts,
             cash: broker.cash(),
-            equity: broker.cash().checked_add(
-                broker
-                    .position_quantity(&spec.instrument)
-                    .checked_mul(tick_price)?,
-            )?,
+            equity,
         });
     }
 
@@ -520,6 +561,7 @@ mod tests {
             fee_bps: 10,
             slippage_bps: 0,
             slippage_tolerance_bps: 0,
+            legacy_slippage_tolerance_defaulted: false,
             latency_events: 1,
         }
     }
@@ -672,6 +714,40 @@ mod tests {
             .iter()
             .all(|o| o.status == OrderStatus::Expired));
         assert!(result.fills.is_empty());
+    }
+
+    #[test]
+    fn f5_legacy_spec_without_tolerance_migrates_and_runs() {
+        let legacy = r#"{"strategy_id":"sma-demo","instrument":"PLUME","short_window":2,"long_window":3,"order_quantity":"100","initial_cash":"100000","fee_bps":0,"slippage_bps":50,"latency_events":1}"#;
+        let spec: BacktestSpec = serde_json::from_str(legacy).unwrap();
+        assert_eq!(spec.slippage_tolerance_bps, 50);
+        assert!(spec.legacy_slippage_tolerance_defaulted);
+        spec.validate().unwrap();
+        let result = run_backtest(&worked_example_events(), &spec).unwrap();
+        assert_eq!(result.fills.len(), 2, "outcomes: {:?}", result.outcomes);
+        let explicit: BacktestSpec = serde_json::from_str(
+            &legacy.replace("\"latency_events\"", "\"slippage_tolerance_bps\":50,\"latency_events\""),
+        )
+        .unwrap();
+        assert!(!explicit.legacy_slippage_tolerance_defaulted);
+    }
+
+    #[test]
+    fn f6_marking_overflow_on_spike_tick_halts_instead_of_aborting() {
+        let mut events = worked_example_events();
+        events.last_mut().unwrap().price.as_mut().unwrap().price =
+            "10000000000000000000".to_string();
+        let result = run_backtest(&events, &spec()).unwrap();
+        assert_eq!(result.fills.len(), 1, "outcomes: {:?}", result.outcomes);
+        assert_eq!(result.outcomes[1].status, OrderStatus::Rejected);
+        assert_eq!(
+            result.outcomes[1].rejection.as_ref().unwrap().code,
+            "governor_instrument_halt"
+        );
+        assert!(result
+            .halt_receipts
+            .iter()
+            .any(|r| r.kind == crate::governor::HaltKind::MarkingOverflow));
     }
 
     #[test]

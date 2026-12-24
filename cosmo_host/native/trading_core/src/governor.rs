@@ -194,21 +194,27 @@ impl RiskLimits {
                     .get(key)
                     .ok_or_else(|| format!("risk_limits.json missing {}", path.join(".")))?;
             }
-            // Accept integral floats (`2.0`) as well as integers
-            // (F-7): JSON numbers are not obliged to spell integers
-            // without a fraction. Non-integral / out-of-range values
-            // still fail closed.
-            cur.as_i64()
-                .or_else(|| {
-                    cur.as_f64().and_then(|f| {
-                        if f.is_finite() && f.fract() == 0.0 && f >= i64::MIN as f64 && f < 9.223372036854776e18 {
-                            Some(f as i64)
-                        } else {
-                            None
-                        }
-                    })
-                })
-                .ok_or_else(|| format!("risk_limits.json {} is not an integer", path.join(".")))
+            // Exact JSON-number text only (F-4): `arbitrary_precision`
+            // preserves the spelling, so parse it as `i64` directly
+            // and reject every non-integer spelling (`2.0`, `2e0`,
+            // `50000000.5`). No float ever enters — an f64 round-trip
+            // would silently coerce large integers past 2^53.
+            let serde_json::Value::Number(number) = cur else {
+                return Err(format!(
+                    "risk_limits.json {} is not an integer",
+                    path.join(".")
+                ));
+            };
+            let text = number.to_string();
+            if text.contains(['.', 'e', 'E']) {
+                return Err(format!(
+                    "risk_limits.json {} is not an integer: {text}",
+                    path.join(".")
+                ));
+            }
+            text.parse::<i64>().map_err(|_| {
+                format!("risk_limits.json {} is not an integer: {text}", path.join("."))
+            })
         };
         let get_positive_pct = |path: &[&str]| -> Result<u32, String> {
             let n = get_signed(path)?;
@@ -374,6 +380,10 @@ pub enum HaltKind {
     /// is non-monotonic, so the governor halts (stale-data kill)
     /// instead of silently ignoring the tick (F-5).
     NonMonotonicStream,
+    /// Marked-equity arithmetic overflowed on a tick (F-6): the
+    /// instrument is halted and receipted instead of aborting the
+    /// session, so pending orders are rejected through the gate.
+    MarkingOverflow,
 }
 
 /// A source disagreement, recorded as a lesson candidate per the
@@ -431,6 +441,13 @@ pub struct Governor {
     stale_data_kill: bool,
     // Instrument halts (stale data / disagreement).
     halted_instruments: BTreeSet<String>,
+    /// Receipted instrument faults, keyed `"{kind:?}|{instrument}|{fault}"`
+    /// (F-3): dedup is per (kind, instrument, fault), not per
+    /// instrument — a disagreement arriving after a stale-data halt
+    /// on the same instrument is a different fault and must still
+    /// receipt (with its lesson candidate), while re-checking the
+    /// identical fault stays silent.
+    halted_faults: BTreeSet<String>,
     // Receipts log.
     receipts: Vec<HaltReceipt>,
     next_receipt_seq: u64,
@@ -456,6 +473,7 @@ impl Governor {
             strategy_kills: BTreeSet::new(),
             stale_data_kill: false,
             halted_instruments: BTreeSet::new(),
+            halted_faults: BTreeSet::new(),
             receipts: Vec::new(),
             next_receipt_seq: 1,
         }
@@ -709,10 +727,19 @@ impl Governor {
                 .find(|e| e.event_id == *first_id)
                 .map(|e| e.instrument.clone());
             if let Some(instrument) = instrument {
-                // Receipt only on the newly-halted transition (F-3):
-                // re-checking the same fault on an already-halted
-                // instrument must not append duplicate receipts.
-                if self.halted_instruments.insert(instrument.clone()) {
+                // F-3: halt the instrument, but receipt per
+                // (kind, instrument, fault) — re-checking the
+                // identical fault is silent, a different fault kind
+                // on an already-halted instrument still receipts.
+                self.halted_instruments.insert(instrument.clone());
+                let fault_key = format!(
+                    "{:?}|{}|{}|{}",
+                    HaltKind::StaleData,
+                    instrument,
+                    flag.detail,
+                    flag.event_ids.join(",")
+                );
+                if self.halted_faults.insert(fault_key) {
                     let mut values = BTreeMap::new();
                     values.insert("now_ts".to_string(), now_ts.to_string());
                     values.insert("flag_detail".to_string(), flag.detail.clone());
@@ -750,11 +777,21 @@ impl Governor {
             let first_event = events.iter().find(|e| e.event_id == *first_id);
             let instrument = first_event.map(|e| e.instrument.clone());
             if let Some(instrument) = instrument {
-                // Receipt only on the newly-halted transition (F-3):
-                // re-checking the same disagreement on an
-                // already-halted instrument must not append
-                // duplicate receipts or lesson candidates.
-                if self.halted_instruments.insert(instrument.clone()) {
+                // F-3: halt the instrument, but receipt per
+                // (kind, instrument, fault): a disagreement on an
+                // instrument already halted for stale data is a new
+                // fault and must still receipt with its lesson
+                // candidate; re-checking the identical disagreement
+                // appends nothing.
+                self.halted_instruments.insert(instrument.clone());
+                let fault_key = format!(
+                    "{:?}|{}|{}|{}",
+                    HaltKind::SourceDisagreement,
+                    instrument,
+                    flag.detail,
+                    flag.event_ids.join(",")
+                );
+                if self.halted_faults.insert(fault_key) {
                     let ts = first_event.map(|e| e.event_ts).unwrap_or(0);
                     let lesson = LessonCandidate {
                         instrument: instrument.clone(),
@@ -789,7 +826,39 @@ impl Governor {
     /// Clear an instrument halt (e.g. a fresh feed arrived and the
     /// operator re-admits the instrument). Halts receipted stay in
     /// the log; clearing is an admission decision, not an erasure.
+    /// Halt an instrument for marked-equity arithmetic overflow
+    /// (F-6), receipted once per distinct fault. Pending orders on
+    /// the instrument are then rejected through the pre-trade gate
+    /// instead of the session aborting.
+    pub fn record_marking_overflow(
+        &mut self,
+        instrument: &str,
+        ts: i64,
+        detail: String,
+    ) -> Option<HaltReceipt> {
+        self.halted_instruments.insert(instrument.to_string());
+        let fault_key = format!("{:?}|{}|{detail}", HaltKind::MarkingOverflow, instrument);
+        if !self.halted_faults.insert(fault_key) {
+            return None;
+        }
+        let mut values = BTreeMap::new();
+        values.insert("detail".to_string(), detail.clone());
+        Some(self.record(
+            HaltKind::MarkingOverflow,
+            Some(instrument.to_string()),
+            None,
+            format!("marking-overflow halt for {instrument}: {detail}"),
+            values,
+            ts,
+            None,
+        ))
+    }
+
     pub fn clear_instrument_halt(&mut self, instrument: &str, ts: i64) -> Option<HaltReceipt> {
+        // Clearing re-admits the instrument for every fault kind:
+        // drop its receipted-fault keys so a later fault receipts again.
+        self.halted_faults
+            .retain(|k| k.splitn(4, '|').nth(1) != Some(instrument));
         if self.halted_instruments.remove(instrument) {
             Some(self.record(
                 HaltKind::InstrumentHaltCleared,
@@ -890,10 +959,19 @@ impl Governor {
     /// On success, mints the broker's `ExecutionPermit` — the only
     /// way a permit now comes to exist outside this module's tests.
     ///
+    /// Crate-visible only (F-1): this method prices the floor/cap at
+    /// `self.modelled_slippage_bps` and trusts the caller-supplied
+    /// `current_position`, so it must never be reachable by external
+    /// callers — one could otherwise mint a permit under lax
+    /// self-chosen inputs (e.g. slippage 0, a fake zero position)
+    /// that the real broker-configured checks would fail. External
+    /// callers execute only through [`Governor::execute`], which
+    /// derives both slippage and position from the broker itself.
+    ///
     /// `current_position` is the broker's held quantity for the
     /// intent's instrument; `slippage_tolerance_bps` is the strategy's
     /// stated tolerance for the liquidity floor.
-    pub fn pre_trade(
+    pub(crate) fn pre_trade(
         &self,
         intent: &OrderIntent,
         execution: &MarketEvent,
@@ -1029,15 +1107,14 @@ impl Governor {
             let projected_qty = current_position
                 .checked_add(intent.quantity)
                 .map_err(|e| reject("arithmetic", e))?;
-            let slippage_factor = 10_000u32
-                .checked_add(modelled_slippage_bps)
-                .ok_or_else(|| reject("arithmetic", "modelled slippage overflows bps conversion".to_string()))?;
-            let effective_price = raw_price
-                .mul_ratio_ceil(slippage_factor, 10_000)
-                .map_err(|e| reject("arithmetic", e))?;
-            let projected_value = effective_price
-                .checked_mul_ceil(projected_qty)
-                .map_err(|e| reject("arithmetic", e))?;
+            // F-2: price the projection through the broker's own
+            // `buy_pricing` helper — the identical adjusted-price /
+            // notional arithmetic `execute` will post for the fill —
+            // instead of a governor-side copy that can drift from it
+            // at a cap boundary.
+            let (effective_price, projected_value) =
+                PaperBroker::buy_pricing(raw_price, projected_qty, modelled_slippage_bps)
+                    .map_err(|e| reject("arithmetic", e))?;
             let cap = self
                 .limits
                 .position_cap()
@@ -1482,6 +1559,55 @@ mod tests {
             gov.pre_trade(&intent("s1", Side::Buy, "10"), &exec, dec("-1"), 100),
         );
         assert_eq!(err.code, "governor_invalid_position");
+    }
+
+    #[test]
+    fn f3_disagreement_after_stale_still_receipts_with_lesson() {
+        let mut gov = governor(5);
+        let stale = tick("dia", "PLUME", "10", NOW - 5_000);
+        assert_eq!(gov.check_stale(std::slice::from_ref(&stale), NOW).len(), 1);
+        let events = vec![
+            tick("coinmarketcap", "PLUME", "10", NOW),
+            tick("pyth_hermes", "PLUME", "11", NOW + 5),
+        ];
+        let fired = gov.check_disagreement(&events);
+        assert_eq!(fired.len(), 1);
+        assert_eq!(fired[0].kind, HaltKind::SourceDisagreement);
+        assert!(fired[0].lesson_candidate.is_some());
+        assert_eq!(gov.receipts().len(), 2);
+        // Re-checking the identical disagreement stays silent.
+        assert!(gov.check_disagreement(&events).is_empty());
+        assert_eq!(gov.receipts().len(), 2);
+    }
+
+    #[test]
+    fn f4_integer_fields_reject_float_spellings_and_parse_large_exactly() {
+        let bad = RISK_LIMITS_JSON.replace(
+            "\"max_position_pct_of_book\":2",
+            "\"max_position_pct_of_book\":2.0",
+        );
+        assert!(RiskLimits::from_json(&bad).is_err());
+        let limits = RiskLimits::from_json(
+            &RISK_LIMITS_JSON.replace(
+                "\"window_secs\":300",
+                "\"window_secs\":9007199254740993",
+            ),
+        )
+        .unwrap();
+        assert_eq!(limits.disagreement_window_secs(), 9007199254740993);
+    }
+
+    #[test]
+    fn f2_shared_buy_pricing_ceils_at_the_cap_boundary() {
+        // 1bp on 19e-18: truncating adjusted price 19e-18 (projected
+        // 1995, admitted) vs the broker's ceiling 20e-18 (projected
+        // 2100 > 2000 cap, rejected) — governor must match the broker.
+        let gov = governor(1);
+        let exec = tick("dia", "PLUME", "0.000000000000000019", NOW + 10);
+        let err = expect_reject(
+            gov.pre_trade(&intent("s1", Side::Buy, "105000000000000000000"), &exec, Decimal::ZERO, 100),
+        );
+        assert_eq!(err.code, "governor_position_cap");
     }
 
     #[test]

@@ -220,6 +220,25 @@ impl ExecutionPermit {
 }
 
 impl PaperBroker {
+    /// Shared buy pricing (F-2): slippage-adjusted price and notional
+    /// exactly as `execute` charges them — ceiling arithmetic in both
+    /// steps. The governor's position-cap projection calls this same
+    /// helper (on the projected quantity), so its projected value can
+    /// never diverge from the fill value the broker will post by a
+    /// truncating-vs-ceiling difference at a boundary.
+    pub(crate) fn buy_pricing(
+        raw_price: Decimal,
+        quantity: Decimal,
+        slippage_bps: u32,
+    ) -> Result<(Decimal, Decimal), String> {
+        let factor = 10_000u32
+            .checked_add(slippage_bps)
+            .ok_or_else(|| "slippage bps overflows bps conversion".to_string())?;
+        let adjusted = raw_price.mul_ratio_ceil(factor, 10_000)?;
+        let notional = adjusted.checked_mul_ceil(quantity)?;
+        Ok((adjusted, notional))
+    }
+
     pub fn new(config: BrokerConfig, initial_cash: Decimal) -> Result<Self, String> {
         config.validate()?;
         if initial_cash.is_zero() || !initial_cash.is_positive() {
@@ -361,12 +380,9 @@ impl PaperBroker {
             Side::Buy => {
                 // Adverse rounding: buy price and notional ceiling, so
                 // slippage never truncates a buy cost down.
-                let adjusted = raw_price
-                    .mul_ratio_ceil(10_000 + self.config.slippage_bps, 10_000)
-                    .map_err(|e| reject("arithmetic", e))?;
-                let notional = adjusted
-                    .checked_mul_ceil(intent.quantity)
-                    .map_err(|e| reject("arithmetic", e))?;
+                let (adjusted, notional) =
+                    Self::buy_pricing(raw_price, intent.quantity, self.config.slippage_bps)
+                        .map_err(|e| reject("arithmetic", e))?;
                 let fee = notional
                     .mul_bps_ceil(self.config.fee_bps)
                     .map_err(|e| reject("arithmetic", e))?;

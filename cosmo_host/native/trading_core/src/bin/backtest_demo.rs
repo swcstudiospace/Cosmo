@@ -107,6 +107,7 @@ fn main() -> ExitCode {
         fee_bps: 10,
         slippage_bps: 5,
         slippage_tolerance_bps: 5,
+        legacy_slippage_tolerance_defaulted: false,
         latency_events: 1,
     };
 
