@@ -878,9 +878,27 @@ defmodule CosmoHost.Dispatch do
       declarations != [] or
         Regex.match?(~r/<!\s*(?:DOCTYPE|ENTITY)\b/i, prolog) or
         Regex.match?(~r/<!ENTITY[^>]*\b(?:SYSTEM|PUBLIC)\b/is, prolog) or
-        Regex.match?(~r/<!DOCTYPE[^>\[]*\b(?:SYSTEM|PUBLIC)\b/i, prolog)
+        Regex.match?(~r/<!DOCTYPE[^>\[]*\b(?:SYSTEM|PUBLIC)\b/i, prolog) or
+        epilog_declaration?(doc)
 
     if forbidden, do: {:error, "xmerl scan failed: external entity forbidden"}, else: :ok
+  end
+
+  # The prolog walk stops at the root element, but :xmerl_scan
+  # tolerates trailing markup after the root (it returns the root
+  # and the rest), so a DOCTYPE/ENTITY in the epilog would slip a
+  # prolog-only check. Scan the whole document with CDATA sections
+  # and comments removed (their text is data, not declarations —
+  # a CDATA lookalike must pass); a raw "<" cannot appear in text
+  # or attribute values in well-formed XML, so any remaining
+  # DOCTYPE/ENTITY opener is a real declaration.
+  defp epilog_declaration?(doc) do
+    stripped =
+      doc
+      |> then(&Regex.replace(~r/<!\[CDATA\[.*?\]\]>/s, &1, ""))
+      |> then(&Regex.replace(~r/<!--.*?-->/s, &1, ""))
+
+    Regex.match?(~r/<!\s*(?:DOCTYPE|ENTITY)\b/i, stripped)
   end
 
   defp prolog_declarations(doc), do: prolog_declarations(doc, [])
