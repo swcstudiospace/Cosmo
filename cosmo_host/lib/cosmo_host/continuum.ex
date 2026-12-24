@@ -28,6 +28,15 @@ defmodule CosmoHost.Continuum do
     |> DateTime.to_iso8601()
   end
 
+  @doc """
+  Whether `id` is usable as a graph, node or node-name id: a non-empty string
+  without whitespace or control characters (ids become flow subjects).
+  """
+  def valid_id?(id) when is_binary(id),
+    do: String.valid?(id) and Regex.match?(~r/\A[^\s\x00-\x1F\x7F]+\z/, id)
+
+  def valid_id?(_id), do: false
+
   @doc "The graph a node belongs to: `<graph>/<node>` — the first segment."
   def graph_of(node_id), do: node_id |> String.split("/") |> hd()
 end

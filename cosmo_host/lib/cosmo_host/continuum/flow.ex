@@ -10,7 +10,13 @@ defmodule CosmoHost.Continuum.Flow do
 
   A publish that is not acked by JetStream fails loudly to the
   caller (taxonomy rule 3: the driver retries the publish, never the
-  transition; there is no dead-letter for transitions).
+  transition; there is no dead-letter for transitions). The driver
+  hands a committed row that failed to publish to `republish_later/3`,
+  which retries it in seq order per node until it is acked. The
+  backlog is in memory; the reconciler reports whatever a restart drops.
+
+  The connection is linked and its exits trapped: losing the plane
+  schedules a reconnect and never takes this process down.
   """
 
   use GenServer
@@ -19,16 +25,18 @@ defmodule CosmoHost.Continuum.Flow do
 
   @stream "CONTINUUM_MACHINES"
   @retry_ms 5_000
+  @max_backlog 10_000
 
   # ------------------------------------------------------------------
   # Client API
 
+  @doc "Options: `:name`, and overrides of the application config (test seam)."
   def start_link(opts \\ []) do
-    GenServer.start_link(__MODULE__, opts, name: __MODULE__)
+    GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
   end
 
-  def connected? do
-    GenServer.call(__MODULE__, :connected?)
+  def connected?(server \\ __MODULE__) do
+    GenServer.call(server, :connected?)
   catch
     :exit, _ -> false
   end
@@ -40,13 +48,12 @@ defmodule CosmoHost.Continuum.Flow do
   consumers dedupe on `(node_id, seq)`).
   """
   def publish_transition(node_id, seq, record) do
-    payload = Map.merge(record, %{"node_id" => node_id, "seq" => seq})
+    GenServer.call(__MODULE__, {:publish_transition, node_id, seq, record}, 30_000)
+  end
 
-    GenServer.call(
-      __MODULE__,
-      {:publish_transition, "continuum.machine." <> node_id, payload},
-      30_000
-    )
+  @doc "Queue a committed transition whose publish failed, to be retried until acked."
+  def republish_later(node_id, seq, record, server \\ __MODULE__) do
+    GenServer.cast(server, {:republish, node_id, seq, record})
   end
 
   @doc """
@@ -93,14 +100,17 @@ defmodule CosmoHost.Continuum.Flow do
   # Server
 
   defp cfg, do: Application.get_env(:cosmo_host, __MODULE__, [])
-  defp enabled?, do: Keyword.get(cfg(), :enabled, true)
 
   @impl true
-  def init(_opts) do
-    if enabled?() do
-      {:ok, %{conn: nil}, {:continue, :connect}}
+  def init(opts) do
+    Process.flag(:trap_exit, true)
+    cfg = Keyword.merge(cfg(), opts)
+    state = %{conn: nil, cfg: cfg, backlog: %{}, flushing?: false}
+
+    if Keyword.get(cfg, :enabled, true) do
+      {:ok, state, {:continue, :connect}}
     else
-      {:ok, %{conn: nil}}
+      {:ok, state}
     end
   end
 
@@ -114,56 +124,106 @@ defmodule CosmoHost.Continuum.Flow do
     {:noreply, connect(state)}
   end
 
-  def handle_info({:DOWN, _ref, :process, pid, _reason}, %{conn: pid} = state) do
-    Logger.warning("continuum flow: NATS connection lost; reconnecting")
-    {:noreply, connect(%{state | conn: nil})}
+  def handle_info({:EXIT, conn, reason}, %{conn: conn} = state) do
+    Logger.warning("continuum flow: NATS connection lost (#{inspect(reason)}); reconnecting")
+    Process.send_after(self(), :connect, @retry_ms)
+    {:noreply, %{state | conn: nil}}
   end
 
+  def handle_info(:republish, state), do: {:noreply, flush(%{state | flushing?: false})}
+
+  # Includes the exit of a connection that failed to start.
   def handle_info(_other, state), do: {:noreply, state}
+
+  @impl true
+  def handle_cast({:republish, node_id, seq, record}, state) do
+    queued = Enum.reduce(state.backlog, 0, fn {_node, rows}, n -> n + map_size(rows) end)
+
+    cond do
+      not Keyword.get(state.cfg, :enabled, true) ->
+        {:noreply, state}
+
+      queued >= @max_backlog ->
+        Logger.error("continuum flow: republish backlog full; dropping #{node_id} seq #{seq}")
+        {:noreply, state}
+
+      true ->
+        rows = Map.put(Map.get(state.backlog, node_id, %{}), seq, record)
+        {:noreply, schedule_flush(%{state | backlog: Map.put(state.backlog, node_id, rows)}, 0)}
+    end
+  end
 
   @impl true
   def handle_call(:connected?, _from, state) do
     {:reply, state.conn != nil, state}
   end
 
-  def handle_call({:publish_transition, _subject, _payload}, _from, %{conn: nil} = state) do
+  def handle_call(_request, _from, %{conn: nil} = state) do
     {:reply, {:error, :flow_unavailable}, state}
   end
 
-  def handle_call({:publish_transition, subject, payload}, _from, %{conn: conn} = state) do
-    {:reply, encoded(payload, &js_publish(conn, subject, &1)), state}
-  end
+  # A node with rows still waiting must not be overtaken by a later one.
+  def handle_call({:publish_transition, node_id, seq, record}, _from, state) do
+    reply =
+      if Map.has_key?(state.backlog, node_id),
+        do: {:error, :republish_pending},
+        else: send_transition(state.conn, node_id, seq, record)
 
-  def handle_call({:publish_event, _subject, _payload}, _from, %{conn: nil} = state) do
-    {:reply, {:error, :flow_unavailable}, state}
+    {:reply, reply, state}
   end
 
   def handle_call({:publish_event, subject, payload}, _from, %{conn: conn} = state) do
-    {:reply, encoded(payload, &js_publish(conn, subject, &1)), state}
-  end
-
-  def handle_call({:publish_bridge_event, _subject, _payload}, _from, %{conn: nil} = state) do
-    {:reply, {:error, :flow_unavailable}, state}
+    {:reply, publish(subject, payload, &js_publish(conn, subject, &1)), state}
   end
 
   def handle_call({:publish_bridge_event, subject, payload}, _from, %{conn: conn} = state) do
-    {:reply, encoded(payload, &js_publish(conn, subject, &1, "KANBANOS_BRIDGE")), state}
-  end
-
-  def handle_call({:announce, _subject, _payload}, _from, %{conn: nil} = state) do
-    {:reply, {:error, :flow_unavailable}, state}
+    {:reply, publish(subject, payload, &js_publish(conn, subject, &1, "KANBANOS_BRIDGE")), state}
   end
 
   def handle_call({:announce, subject, payload}, _from, %{conn: conn} = state) do
-    {:reply, encoded(payload, &Gnat.pub(conn, subject, &1)), state}
-  end
-
-  def handle_call({:subject_count, _subject}, _from, %{conn: nil} = state) do
-    {:reply, {:error, :flow_unavailable}, state}
+    {:reply, publish(subject, payload, &Gnat.pub(conn, subject, &1)), state}
   end
 
   def handle_call({:subject_count, subject}, _from, %{conn: conn} = state) do
-    {:reply, js_subject_count(conn, subject), state}
+    {:reply, guarded(fn -> js_subject_count(conn, subject) end), state}
+  end
+
+  # ------------------------------------------------------------------
+  # Republish backlog: one row per message, so callers are not starved.
+
+  defp schedule_flush(%{flushing?: true} = state, _delay), do: state
+
+  defp schedule_flush(state, delay) do
+    Process.send_after(self(), :republish, delay)
+    %{state | flushing?: true}
+  end
+
+  defp flush(%{backlog: backlog} = state) when map_size(backlog) == 0, do: state
+  defp flush(%{conn: nil} = state), do: schedule_flush(state, @retry_ms)
+
+  defp flush(state) do
+    # Any node: one that JetStream keeps rejecting must not starve the rest.
+    {node_id, rows} = Enum.random(state.backlog)
+    seq = rows |> Map.keys() |> Enum.min()
+
+    case send_transition(state.conn, node_id, seq, rows[seq]) do
+      {:ok, _} ->
+        rest = Map.delete(rows, seq)
+
+        backlog =
+          if rest == %{},
+            do: Map.delete(state.backlog, node_id),
+            else: Map.put(state.backlog, node_id, rest)
+
+        schedule_flush(%{state | backlog: backlog}, 0)
+
+      {:error, reason} ->
+        Logger.warning(
+          "continuum flow: republish of #{node_id} seq #{seq} failed: #{inspect(reason)}"
+        )
+
+        schedule_flush(state, @retry_ms)
+    end
   end
 
   # ------------------------------------------------------------------
@@ -173,15 +233,16 @@ defmodule CosmoHost.Continuum.Flow do
     # The token is passed as a zero-arity function (Gnat's documented
     # preference) so its value never sits in connection state or a
     # supervisor crash report.
+    cfg = state.cfg
+
     settings = %{
-      host: Keyword.get(cfg(), :host, "127.0.0.1"),
-      port: Keyword.get(cfg(), :port, 4422),
-      token: fn -> read_token() end
+      host: Keyword.get(cfg, :host, "127.0.0.1"),
+      port: Keyword.get(cfg, :port, 4422),
+      token: fn -> read_token(cfg) end
     }
 
     case Gnat.start_link(settings) do
       {:ok, pid} ->
-        Process.monitor(pid)
         Logger.info("continuum flow: connected to the Texas plane (JetStream #{@stream})")
         %{state | conn: pid}
 
@@ -192,17 +253,38 @@ defmodule CosmoHost.Continuum.Flow do
     end
   end
 
-  defp read_token do
+  defp read_token(cfg) do
     path =
       System.get_env("OMEGA_NATS_TOKEN_PATH") ||
-        Keyword.get(cfg(), :token_path, "~/.omega-bridge/nats-plane.token")
+        Keyword.get(cfg, :token_path, "~/.omega-bridge/nats-plane.token")
 
     path |> Path.expand() |> File.read!() |> String.trim()
   end
 
-  # JetStream publish with ack: publish to the subject with an inbox
-  # reply; the server's reply is the ack (`{"stream":…, "seq":…}`) or
-  # an API error. A timeout or an error ack is a failed publish.
+  # The message id lets JetStream drop a republish of a row it already stored
+  # (an ack that timed out).
+  defp send_transition(conn, node_id, seq, record) do
+    subject = "continuum.machine." <> node_id
+    payload = Map.merge(record, %{"node_id" => node_id, "seq" => seq})
+    headers = [{"nats-msg-id", "#{node_id}:#{seq}"}]
+
+    publish(subject, payload, &js_publish(conn, subject, &1, @stream, headers))
+  end
+
+  # Gnat raises in the caller on a subject it cannot frame.
+  defp publish(subject, payload, send) do
+    if subject != "" and :binary.match(subject, [" ", "\t", "\r", "\n"]) == :nomatch,
+      do: guarded(fn -> encoded(payload, send) end),
+      else: {:error, :invalid_subject}
+  end
+
+  # The connection can die between the call arriving and Gnat serving it.
+  defp guarded(request) do
+    request.()
+  catch
+    :exit, _ -> {:error, :flow_unavailable}
+  end
+
   # An unencodable payload is the caller's error; it must not take down the
   # connection every other publisher shares.
   defp encoded(payload, publish) do
@@ -212,8 +294,13 @@ defmodule CosmoHost.Continuum.Flow do
     end
   end
 
-  defp js_publish(conn, subject, body, stream \\ @stream) do
-    case Gnat.request(conn, subject, body, receive_timeout: 10_000) do
+  # JetStream publish with ack: publish to the subject with an inbox
+  # reply; the server's reply is the ack (`{"stream":…, "seq":…}`) or
+  # an API error. A timeout or an error ack is a failed publish.
+  defp js_publish(conn, subject, body, stream \\ @stream, headers \\ []) do
+    opts = if headers == [], do: [], else: [headers: headers]
+
+    case Gnat.request(conn, subject, body, [receive_timeout: 10_000] ++ opts) do
       {:ok, %{body: ack}} ->
         case Jason.decode(ack) do
           {:ok, %{"stream" => ^stream, "seq" => seq}} -> {:ok, seq}

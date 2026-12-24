@@ -25,6 +25,8 @@ defmodule CosmoHost.Learning do
   alias CosmoHost.Learning.{Efficacy, Episodes, Outcome, Store}
   alias CosmoHost.Telemetry
 
+  require Logger
+
   @default_version "omega-host-0.1.0"
   def default_version, do: @default_version
 
@@ -74,7 +76,8 @@ defmodule CosmoHost.Learning do
 
   Returns `{:ok, outcome}` with the final (possibly rewritten)
   verdict/score, or `{:error, reasons}` when the attrs fail the
-  contract itself.
+  contract itself, the evidence cannot be checked (nothing is
+  written) or the write fails.
   """
   def record_outcome(attrs) do
     outcome_id =
@@ -84,9 +87,8 @@ defmodule CosmoHost.Learning do
 
     attrs = Map.put(attrs, "outcome_id", outcome_id)
 
-    with {:ok, validated} <- Outcome.validate(attrs) do
-      {verdict, broken} = resolve_or_unverifiable(validated)
-
+    with {:ok, validated} <- Outcome.validate(attrs),
+         {:ok, {verdict, broken}} <- resolve_or_unverifiable(validated) do
       outcome =
         validated
         |> Map.merge(%{
@@ -139,17 +141,13 @@ defmodule CosmoHost.Learning do
 
   defp resolve_or_unverifiable(outcome) do
     if Ledger.enabled?() do
-      broken =
-        Enum.reject(outcome["evidence_refs"], fn ref ->
-          Ledger.resolve_evidence(ref) != :unresolvable
-        end)
-
-      case broken do
-        [] -> {outcome["verdict"], []}
-        _ -> {"unverifiable", broken}
+      case Ledger.unresolved_refs(outcome["evidence_refs"]) do
+        {:ok, []} -> {:ok, {outcome["verdict"], []}}
+        {:ok, broken} -> {:ok, {"unverifiable", broken}}
+        {:error, _} = error -> error
       end
     else
-      {outcome["verdict"], []}
+      {:ok, {outcome["verdict"], []}}
     end
   end
 
@@ -304,29 +302,36 @@ defmodule CosmoHost.Learning do
     if Ledger.enabled?() do
       now = Continuum.iso_now()
 
-      record =
-        case Store.fetch_efficacy(kind, id, version) do
-          {:ok, rec} ->
-            rec
-
-          :none ->
-            case parent_version_record(kind, id, version) do
-              {:ok, parent} -> Efficacy.inherit(parent, version, now)
-              :none -> Efficacy.new(kind, id, version, now)
-            end
-
-          {:error, _} ->
-            Efficacy.new(kind, id, version, now)
-        end
-
-      updated = Efficacy.apply_outcome(record, score, credit, task_class, now)
-
-      case Store.upsert_efficacy(updated) do
-        :ok -> {:ok, updated}
-        {:error, _} = error -> error
+      with {:ok, record} <- current_record(kind, id, version, now),
+           updated = Efficacy.apply_outcome(record, score, credit, task_class, now),
+           :ok <- Store.upsert_efficacy(updated) do
+        {:ok, updated}
+      else
+        {:error, reason} = error ->
+          Logger.warning("learning: #{kind} #{id} not credited: #{inspect(reason)}")
+          error
       end
     else
       {:error, :ledger_disabled}
+    end
+  end
+
+  # A record is only born when the ledger says there is none: a failed read
+  # must never be written back over the history.
+  defp current_record(kind, id, version, now) do
+    case Store.fetch_efficacy(kind, id, version) do
+      {:ok, record} ->
+        {:ok, record}
+
+      :none ->
+        case parent_version_record(kind, id, version) do
+          {:ok, parent} -> {:ok, Efficacy.inherit(parent, version, now)}
+          :none -> {:ok, Efficacy.new(kind, id, version, now)}
+          {:error, _} = error -> error
+        end
+
+      {:error, _} = error ->
+        error
     end
   end
 
@@ -345,8 +350,8 @@ defmodule CosmoHost.Learning do
           [] -> :none
         end
 
-      _ ->
-        :none
+      {:error, _} = error ->
+        error
     end
   end
 

@@ -220,25 +220,67 @@ defmodule CosmoHost.Continuum.DriverTest do
     assert Node.whereis(id) == pid
   end
 
-  test "a publish failure after the insert commits the state and still snapshots" do
+  test "a publish failure after the insert succeeds and queues the row for republish" do
     id = unique_id("flow-down")
-    mirror = recording_mirror(%{publish: fn _, _, _ -> {:error, :flow_unavailable} end})
+    test = self()
 
-    assert {:error, {:mirror_failed, "ACTIVATE", :flow_unavailable}} =
+    mirror =
+      recording_mirror(%{
+        publish: fn _, _, _ -> {:error, :flow_unavailable} end,
+        republish: fn node, seq, record ->
+          send(test, {:republish, node, seq, record["event"]})
+        end
+      })
+
+    assert {:ok, %{"publish_pending" => true}} =
              Driver.transition(id, %{"type" => "ACTIVATE"}, mirror: mirror)
 
     assert Machine.state(Node.machine(id)) == "active"
     assert_received {:snapshot, "active"}
+    assert_received {:republish, ^id, 1, "ACTIVATE"}
   end
 
-  test "a snapshot failure after the insert commits the state" do
+  test "a snapshot failure after the insert succeeds and says so" do
     id = unique_id("snapshot-down")
     mirror = recording_mirror(%{snapshot: fn _, _, _ -> {:error, :disk} end})
 
-    assert {:error, {:mirror_failed, "ACTIVATE", :disk}} =
+    assert {:ok, %{"snapshot_pending" => true}} =
              Driver.transition(id, %{"type" => "ACTIVATE"}, mirror: mirror)
 
     assert Machine.state(Node.machine(id)) == "active"
+  end
+
+  test "a row committed by a failed insert is re-read before the next transition" do
+    id = unique_id("ambiguous")
+    test = self()
+    {:ok, rows} = Agent.start_link(fn -> [] end)
+
+    io = %{
+      snapshot: fn _ -> :none end,
+      transitions: fn _ -> {:ok, Agent.get(rows, & &1)} end,
+      save: fn _, _, _ -> :ok end,
+      republish: fn _, seq, _ -> send(test, {:republish, seq}) end
+    }
+
+    start_supervised!({Node, {id, id, "", io}})
+
+    timed_out = fn _, _, seq, record, _ ->
+      row = Map.merge(%{"note" => ""}, Map.put(record, "seq", seq))
+      Agent.update(rows, &(&1 ++ [row]))
+      {:error, :timeout}
+    end
+
+    assert {:error, {:mirror_failed, "ACTIVATE", :timeout}} =
+             Driver.transition(id, %{"type" => "ACTIVATE"},
+               mirror: recording_mirror(%{insert: timed_out})
+             )
+
+    assert {:ok, _, 2} =
+             Driver.transition_with_seq(id, %{"type" => "HOLD", "reason" => "r"},
+               mirror: recording_mirror()
+             )
+
+    assert_received {:republish, 1}
   end
 
   test "a refusal is never mirrored" do
