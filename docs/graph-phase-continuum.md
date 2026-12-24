@@ -10,7 +10,11 @@ before it is considered to have happened.
 
 ![Graph Phase Continuum phase graph: five states (proposed, active, gated, held, landed) and the nine events on their transitions — ACTIVATE, GATE, GATE_APPROVE, GATE_REJECT, HOLD, BLOCK, RESUME, REPROPOSE and the evidence-guarded LAND; landed is the only terminal state](assets/graph-phase-continuum-phase-graph.png)
 
-*Phase-graph render. SVG source: [assets/graph-phase-continuum-phase-graph.svg](assets/graph-phase-continuum-phase-graph.svg). The continuum-state-movement video remains planned for a later wave.*
+*Phase-graph render. SVG source: [assets/graph-phase-continuum-phase-graph.svg](assets/graph-phase-continuum-phase-graph.svg).*
+
+[![State-movement video poster — the phase-graph render: five states (proposed, active, gated, held, landed); the continuum stays static while one work-item token's state moves through it](assets/graph-phase-continuum-phase-graph.png)](assets/graph-phase-continuum-state-movement.mp4)
+
+*Video: [assets/graph-phase-continuum-state-movement.mp4](assets/graph-phase-continuum-state-movement.mp4) — MP4 (H.264), 1920×1080, 24 fps, 27 s, no audio. Click the poster to open the file view. The token travels proposed → active → gated → (GATE_APPROVE) → active → held → (RESUME, recorded origin) → active → landed, with each event label appearing as its transition fires. Rendered with Blender (EEVEE) from the committed scene script [assets/video-src/graph-phase-continuum-state-movement.py](assets/video-src/graph-phase-continuum-state-movement.py).*
 
 ## Provenance and versions
 
