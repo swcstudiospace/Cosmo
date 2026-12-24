@@ -79,18 +79,27 @@ pub struct Lesson {
     pub expires_ts: Option<i64>,
 }
 
+/// The fields a lesson id covers, borrowed for hashing. Built by
+/// capture (from the values about to be stored) and by
+/// `Lesson::id_is_intact` (from the stored lesson) — one definition,
+/// so the two can never drift.
+pub struct LessonIdParts<'a> {
+    pub scope: &'a LessonScope,
+    pub observation: &'a str,
+    pub hypothesis: &'a str,
+    pub action: &'a str,
+    pub outcome: &'a str,
+    pub evidence: &'a EvidenceRef,
+    pub confidence_bps: u32,
+    pub recorded_ts: i64,
+    pub expires_ts: Option<i64>,
+}
+
 impl Lesson {
-    fn compute_id(
-        scope: &LessonScope,
-        observation: &str,
-        hypothesis: &str,
-        action: &str,
-        outcome: &str,
-        evidence: &EvidenceRef,
-        confidence_bps: u32,
-        recorded_ts: i64,
-        expires_ts: Option<i64>,
-    ) -> String {
+    /// The content an id is computed over: every `Lesson` field
+    /// except the id itself, grouped so the hash input has one
+    /// obvious definition shared by capture and verification.
+    fn compute_id(parts: &LessonIdParts<'_>) -> String {
         // Hash every content field (all Lesson fields except the id
         // itself), length-prefixed so field boundaries cannot blur.
         // Omitting any field would let it be tampered under a still
@@ -100,24 +109,26 @@ impl Lesson {
             hasher.update(bytes);
         }
         let mut hasher = Sha256::new();
-        put(&mut hasher, scope.instrument.as_bytes());
-        put(&mut hasher, scope.regime.as_bytes());
-        put(&mut hasher, observation.as_bytes());
-        put(&mut hasher, hypothesis.as_bytes());
-        put(&mut hasher, action.as_bytes());
-        put(&mut hasher, outcome.as_bytes());
-        put(&mut hasher, evidence.run_id.as_bytes());
-        put(&mut hasher, evidence.data_hash.as_bytes());
+        put(&mut hasher, parts.scope.instrument.as_bytes());
+        put(&mut hasher, parts.scope.regime.as_bytes());
+        put(&mut hasher, parts.observation.as_bytes());
+        put(&mut hasher, parts.hypothesis.as_bytes());
+        put(&mut hasher, parts.action.as_bytes());
+        put(&mut hasher, parts.outcome.as_bytes());
+        put(&mut hasher, parts.evidence.run_id.as_bytes());
+        put(&mut hasher, parts.evidence.data_hash.as_bytes());
         put(
             &mut hasher,
-            (evidence.receipt_refs.len() as u64).to_be_bytes().as_slice(),
+            (parts.evidence.receipt_refs.len() as u64)
+                .to_be_bytes()
+                .as_slice(),
         );
-        for r in &evidence.receipt_refs {
+        for r in &parts.evidence.receipt_refs {
             put(&mut hasher, r.as_bytes());
         }
-        put(&mut hasher, confidence_bps.to_be_bytes().as_slice());
-        put(&mut hasher, recorded_ts.to_be_bytes().as_slice());
-        match expires_ts {
+        put(&mut hasher, parts.confidence_bps.to_be_bytes().as_slice());
+        put(&mut hasher, parts.recorded_ts.to_be_bytes().as_slice());
+        match parts.expires_ts {
             Some(e) => {
                 put(&mut hasher, b"some");
                 put(&mut hasher, e.to_be_bytes().as_slice());
@@ -131,17 +142,17 @@ impl Lesson {
     /// lesson was altered after capture.
     pub fn id_is_intact(&self) -> bool {
         self.lesson_id
-            == Self::compute_id(
-                &self.scope,
-                &self.observation,
-                &self.hypothesis,
-                &self.action,
-                &self.outcome,
-                &self.evidence,
-                self.confidence_bps,
-                self.recorded_ts,
-                self.expires_ts,
-            )
+            == Self::compute_id(&LessonIdParts {
+                scope: &self.scope,
+                observation: &self.observation,
+                hypothesis: &self.hypothesis,
+                action: &self.action,
+                outcome: &self.outcome,
+                evidence: &self.evidence,
+                confidence_bps: self.confidence_bps,
+                recorded_ts: self.recorded_ts,
+                expires_ts: self.expires_ts,
+            })
     }
 }
 
@@ -275,17 +286,17 @@ pub fn capture_from_receipts(
                 5_000
             };
             let expires_ts = Some(receipt.timestamp + LESSON_TTL_SECS);
-            let lesson_id = Lesson::compute_id(
-                &scope,
-                &receipt.detail,
+            let lesson_id = Lesson::compute_id(&LessonIdParts {
+                scope: &scope,
+                observation: &receipt.detail,
                 hypothesis,
                 action,
                 outcome,
-                &evidence,
+                evidence: &evidence,
                 confidence_bps,
-                receipt.timestamp,
+                recorded_ts: receipt.timestamp,
                 expires_ts,
-            );
+            });
             Lesson {
                 lesson_id,
                 observation: receipt.detail.clone(),
@@ -798,17 +809,17 @@ mod tests {
     }
 
     fn reid(l: &mut Lesson) {
-        l.lesson_id = Lesson::compute_id(
-            &l.scope,
-            &l.observation,
-            &l.hypothesis,
-            &l.action,
-            &l.outcome,
-            &l.evidence,
-            l.confidence_bps,
-            l.recorded_ts,
-            l.expires_ts,
-        );
+        l.lesson_id = Lesson::compute_id(&LessonIdParts {
+            scope: &l.scope,
+            observation: &l.observation,
+            hypothesis: &l.hypothesis,
+            action: &l.action,
+            outcome: &l.outcome,
+            evidence: &l.evidence,
+            confidence_bps: l.confidence_bps,
+            recorded_ts: l.recorded_ts,
+            expires_ts: l.expires_ts,
+        });
     }
 
     #[test]
@@ -898,12 +909,19 @@ mod tests {
         assert_eq!(lessons.len(), 2);
         assert_eq!(lessons[0].scope.regime, "drawdown");
         assert_eq!(lessons[1].scope.regime, "kill_switch");
-        assert_ne!(regime_for(HaltKind::DrawdownReset), regime_for(HaltKind::MaxDrawdown));
+        assert_ne!(
+            regime_for(HaltKind::DrawdownReset),
+            regime_for(HaltKind::MaxDrawdown)
+        );
         assert_ne!(
             regime_for(HaltKind::KillSwitchesReset),
             regime_for(HaltKind::KillSwitchGlobal)
         );
-        assert!(!lesson_shape(HaltKind::DrawdownReset).2.contains("halted and latched"));
-        assert!(!lesson_shape(HaltKind::InstrumentHaltCleared).2.contains("halted"));
+        assert!(!lesson_shape(HaltKind::DrawdownReset)
+            .2
+            .contains("halted and latched"));
+        assert!(!lesson_shape(HaltKind::InstrumentHaltCleared)
+            .2
+            .contains("halted"));
     }
 }

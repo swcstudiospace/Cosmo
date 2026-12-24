@@ -49,3 +49,21 @@ The exam harness is the module's test suite (Texas, this worktree). Training run
 - The apply exam's behavioural surface is the lesson gate on (instrument, regime): block/allow with lesson attribution. Sizing modulation (e.g. halving size on a lower-confidence lesson) is not implemented and is not claimed; the measured delta is halts/admissions, one of the three delta classes §7 names (risk decisions, halts, sizing).
 - The training and held-out scenarios are constructed fixtures in the sample-archive conventions (same `price_tick` construction as the W1–W3 suites), not a replay of the committed PLUME sample archive: the archive's governed backtest path never trips a disagreement halt, so it cannot serve as the training run. The exam's training data and held-out data are disjoint by construction (different timestamps, different prices, different data hash).
 - No Elixir/NIF surface exposes the bridge yet — host integration is W5, as in W2/W3.
+
+## Gate-continuation addendum — review round-1 head repaired (2026-12-25)
+
+The Muse Review driver's round-1 push (head 068ef3b8) carried substantive
+findings, all kept entire: (1) `compute_id` now hashes every lesson field
+(length-prefixed) — hypothesis/action/outcome/confidence/expiry could
+previously be altered under an "intact" id; (2) clearing receipts
+(DrawdownReset, KillSwitchesReset, InstrumentHaltCleared) are no longer
+captured as blocking lessons, and reset kinds got their own regime names.
+The pushed head failed host CI at the clippy step: the widened
+`compute_id` took 9 arguments (`clippy::too_many_arguments`, -D warnings).
+Repaired at the root by this seat without touching the findings: the hash
+inputs are grouped into a single `LessonIdParts` struct (one definition
+shared by capture, `id_is_intact`, and the driver's own test call site).
+Verification (Texas, this worktree, before push): cargo test — 121 lib +
+3 bin passed, 0 failed (the round-1 pushes added 3 lib tests over the
+built head's 118); cargo clippy --all-targets -- -D warnings — clean;
+learning.rs rustfmt-clean.
