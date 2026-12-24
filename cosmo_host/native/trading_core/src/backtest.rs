@@ -14,7 +14,10 @@
 //!
 //! Costs are the broker's: fee and slippage models from `BrokerConfig`.
 //! Risk governance is the governor's (W3): the engine runs as a
-//! governed session — every execution goes through
+//! governed session — every tick is fed through the governor's
+//! staleness and source-disagreement checks (over the latest tick
+//! per feed; a data halt clears, receipted, when a later tick
+//! evaluates clean), and every execution goes through
 //! `crate::governor::Governor`, which applies the §6 limits and
 //! issues the broker's execution permits.
 
@@ -325,9 +328,11 @@ pub fn run_backtest(events: &[MarketEvent], spec: &BacktestSpec) -> Result<Backt
     }
 
     // Governed session (W3, F-1): the governor is created from the
-    // §6 config, sees every tick's marked equity, and is the only
-    // path to the broker. The strategy's stated slippage tolerance
-    // for the liquidity floor is the spec's own slippage model.
+    // §6 config, sees every tick's marked equity, every tick's
+    // staleness/disagreement evaluation (step 0b below), and is the
+    // only path to the broker. The strategy's stated slippage
+    // tolerance for the liquidity floor is the spec's own slippage
+    // model.
     let mut governor = crate::governor::Governor::from_embedded_config(spec.slippage_bps)?;
     let mut broker = PaperBroker::new(
         BrokerConfig {
@@ -338,6 +343,15 @@ pub fn run_backtest(events: &[MarketEvent], spec: &BacktestSpec) -> Result<Backt
     )?;
 
     let mut last_marked_equity: Option<Decimal> = None;
+    // Step-0b data-quality state (F-1): the latest tick per source
+    // for this instrument, and which data halts are currently
+    // active. A marking-overflow halt is tracked separately: data
+    // recovery must never clear it (it latches for the session, as
+    // before).
+    let mut latest_by_source: BTreeMap<String, &MarketEvent> = BTreeMap::new();
+    let mut data_halt_active = false;
+    let mut stale_active = false;
+    let mut marking_overflow_active = false;
     let mut prices: Vec<Decimal> = Vec::new();
     let mut latest_prices: BTreeMap<String, Decimal> = BTreeMap::new();
     let mut outcomes: Vec<Option<OrderOutcome>> = Vec::new();
@@ -370,7 +384,54 @@ pub fn run_backtest(events: &[MarketEvent], spec: &BacktestSpec) -> Result<Backt
                 governor.on_tick(tick.event_ts, equity);
             }
             Err(e) => {
-                governor.record_marking_overflow(&spec.instrument, tick.event_ts, e);
+                if governor
+                    .record_marking_overflow(&spec.instrument, tick.event_ts, e)
+                    .is_some()
+                {
+                    marking_overflow_active = true;
+                }
+            }
+        }
+
+        // 0b. Data-quality halts on EVERY tick (F-1): staleness over
+        // the latest tick per feed *before* this tick updates it (a
+        // feed silent past its bound at this tick's timestamp —
+        // a gap tick included — is stale), disagreement over the
+        // latest tick per feed including this one. Both receipt
+        // through the governor and block executions priced from
+        // this tick. A data halt from an earlier tick clears here,
+        // receipted by the governor, once a tick leaves both
+        // evaluations clean; a halt firing on *this* tick clears no
+        // earlier than the next clean tick, and data recovery never
+        // clears a marking-overflow halt.
+        {
+            let was_data_halted = data_halt_active;
+            let mut stale_fired = false;
+            if !stale_active && !latest_by_source.is_empty() {
+                let before: Vec<MarketEvent> =
+                    latest_by_source.values().map(|e| (*e).clone()).collect();
+                stale_fired = !governor.check_stale(&before, tick.event_ts).is_empty();
+            }
+            latest_by_source.insert(tick.source.clone(), *tick);
+            let after: Vec<MarketEvent> =
+                latest_by_source.values().map(|e| (*e).clone()).collect();
+            let disagreement_fired = !governor.check_disagreement(&after).is_empty();
+            let limits = governor.limits();
+            let stale_now =
+                !crate::quality::check_staleness(&after, tick.event_ts).is_empty();
+            let disagree_now = !crate::quality::check_price_disagreement(
+                &after,
+                limits.disagreement_tolerance_bps(),
+                limits.disagreement_window_secs(),
+            )
+            .is_empty();
+            stale_active = stale_fired || stale_now;
+            let clean = !stale_fired && !stale_now && !disagree_now;
+            if was_data_halted && clean && !marking_overflow_active {
+                governor.clear_instrument_halt(&spec.instrument, tick.event_ts);
+                data_halt_active = false;
+            } else if stale_fired || disagreement_fired || stale_now || disagree_now {
+                data_halt_active = true;
             }
         }
 
@@ -471,7 +532,12 @@ pub fn run_backtest(events: &[MarketEvent], spec: &BacktestSpec) -> Result<Backt
                 equity
             }
             Err(e) => {
-                governor.record_marking_overflow(&spec.instrument, tick.event_ts, e);
+                if governor
+                    .record_marking_overflow(&spec.instrument, tick.event_ts, e)
+                    .is_some()
+                {
+                    marking_overflow_active = true;
+                }
                 last_marked_equity.unwrap_or_else(|| broker.cash())
             }
         };
@@ -767,5 +833,97 @@ mod tests {
         s.slippage_bps = 50;
         s.slippage_tolerance_bps = 0;
         assert!(s.validate().is_err());
+    }
+
+    fn tick_src(source: &str, price: &str, ts: i64) -> MarketEvent {
+        MarketEvent::price_tick(
+            source,
+            "ethereum",
+            "PLUME",
+            ts,
+            10_000,
+            PriceData {
+                price: price.to_string(),
+                quote: "USD".to_string(),
+                expo: None,
+                volume_24h: None,
+            },
+            ts,
+        )
+    }
+
+    #[test]
+    fn f1_disagreement_halts_backtest_execution_and_resolving_tick_clears() {
+        // Buy fills @14, then a CMC tick at 30 disagrees with the
+        // latest DIA tick (2): the sell priced from the disagreeing
+        // tick is rejected governor_instrument_halt, receipted with
+        // a lesson candidate. A CMC tick back at 2.1 (5% spread, not
+        // beyond tolerance) evaluates clean, clears the halt, and
+        // the pending buy priced from that tick fills.
+        let events = vec![
+            tick_src("dia", "10", 1000),
+            tick_src("dia", "9", 1010),
+            tick_src("dia", "8", 1020),
+            tick_src("dia", "12", 1030),
+            tick_src("dia", "14", 1040),
+            tick_src("dia", "2", 1050),
+            tick_src("coinmarketcap", "30", 1060),
+            tick_src("coinmarketcap", "2.1", 1070),
+        ];
+        let result = run_backtest(&events, &spec()).unwrap();
+        assert!(result
+            .halt_receipts
+            .iter()
+            .any(|r| r.kind == crate::governor::HaltKind::SourceDisagreement
+                && r.lesson_candidate.is_some()));
+        assert!(result.halt_receipts.iter().any(|r| {
+            r.kind == crate::governor::HaltKind::InstrumentHaltCleared
+        }));
+        assert!(result.outcomes.iter().any(|o| {
+            o.status == OrderStatus::Rejected
+                && o.rejection.as_ref().unwrap().code == "governor_instrument_halt"
+        }));
+        assert_eq!(result.fills.len(), 2, "outcomes: {:?}", result.outcomes);
+        assert_eq!(result.fills[1].execution_ts, 1070);
+    }
+
+    #[test]
+    fn f1_stale_gap_halts_backtest_execution_then_fresh_ticks_clear() {
+        // DIA bound is 900s: the tick at 3000 arrives 1950s after
+        // the previous DIA tick, so the sell priced from it is
+        // rejected governor_instrument_halt with a StaleData
+        // receipt. Timely ticks after it clear the halt and a later
+        // sell fills.
+        let events = vec![
+            tick("10", 1000),
+            tick("9", 1010),
+            tick("8", 1020),
+            tick("12", 1030),
+            tick("14", 1040),
+            tick("2", 1050),
+            tick("3", 3000),
+            tick("1", 3010),
+            tick("0.5", 3020),
+            tick("0.4", 3030),
+        ];
+        let result = run_backtest(&events, &spec()).unwrap();
+        assert_eq!(
+            result
+                .halt_receipts
+                .iter()
+                .filter(|r| r.kind == crate::governor::HaltKind::StaleData)
+                .count(),
+            1
+        );
+        assert!(result.halt_receipts.iter().any(|r| {
+            r.kind == crate::governor::HaltKind::InstrumentHaltCleared
+        }));
+        assert!(result.outcomes.iter().any(|o| {
+            o.status == OrderStatus::Rejected
+                && o.rejection.as_ref().unwrap().code == "governor_instrument_halt"
+        }));
+        assert_eq!(result.fills.len(), 2, "outcomes: {:?}", result.outcomes);
+        assert_eq!(result.fills[1].side, Side::Sell);
+        assert_eq!(result.fills[1].execution_ts, 3030);
     }
 }
