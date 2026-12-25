@@ -90,6 +90,10 @@ if osbox:
     check("tier is OpenShell on rootless Podman", (owned0.get("info") or {}).get("podman", {}).get("rootless") is True and len((owned0.get("info") or {}).get("containers") or []) == 2,
           {k: (owned0.get("info") or {}).get(k) for k in ("podman", "gateway", "containers")})
 
+def confirm_yes(e):
+    # A confirm dialog is only sent for an explicit yes or no.
+    return {"selected": ["yes"]} if e.get("method") == "confirm" else {}
+
 def run_stage(stage, cmd, task, timeout, on_question=None, abort_after=None):
     r = call("run_gsd_stage", {"stage": stage, "gsd_command": cmd, "task": task}, 60)
     sid = r["result"]["stageId"]; t0 = time.time(); aborted = False
@@ -101,7 +105,7 @@ def run_stage(stage, cmd, task, timeout, on_question=None, abort_after=None):
         if e.get("event") == "__eof__": raise SystemExit("wrapper exited mid-stage")
         if e.get("event") == "question" and on_question: on_question(sid, e)
         elif e.get("event") == "question":
-            call("answer_question", {"stage_id": sid, "request_id": e["requestId"]})
+            call("answer_question", {"stage_id": sid, "request_id": e["requestId"], **confirm_yes(e)})
         elif e.get("event") == "stage_done": break
         if abort_after and not aborted and time.time() - t0 > abort_after:
             aborted = True; R["abort_call"] = call("abort", {"stage_id": sid}, 120)
@@ -114,7 +118,7 @@ def on_q(sid, e):
     qs = e.get("questions") or []
     if qa or not any(x.get("id") == "lang" for x in qs):
         R.setdefault("other_questions", []).append(e)
-        call("answer_question", {"stage_id": sid, "request_id": e["requestId"]}); return
+        call("answer_question", {"stage_id": sid, "request_id": e["requestId"], **confirm_yes(e)}); return
     opts = [o.get("label") for o in (qs[0].get("options") or [])] if qs else e.get("options")
     pick = next((o for o in opts or [] if o and "french" in o.lower()), (opts or [None])[0])
     a = call("answer_question", {"stage_id": sid, "request_id": e["requestId"], "selected": [pick] if pick else None})

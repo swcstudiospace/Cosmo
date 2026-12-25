@@ -98,18 +98,40 @@ defmodule CosmoHost.Forge.Verifier do
   bytes of it are hashed.
   """
   def candidate_ref(dir) do
-    case staged_files(dir) do
-      {:ok, files} ->
-        files
-        |> Enum.reduce(:crypto.hash_init(:sha256), fn file, acc ->
-          rel = Path.relative_to(file, dir)
-          :crypto.hash_update(acc, rel <> "\0" <> File.read!(file))
-        end)
-        |> :crypto.hash_final()
-        |> Base.encode16(case: :lower)
+    case read_tree(dir) do
+      {:ok, entries} -> content_ref(entries)
+      {:error, _} -> nil
+    end
+  end
 
-      {:error, _} ->
-        nil
+  @doc """
+  The candidate's bytes, read once: path-sorted `{relative_path, content}`,
+  so a caller can use exactly what it hashed (`content_ref/1`).
+  """
+  @spec read_tree(Path.t()) :: {:ok, [{String.t(), binary()}]} | {:error, String.t()}
+  def read_tree(dir) do
+    with {:ok, files} <- staged_files(dir), do: read_files(files, dir, [])
+  end
+
+  @doc "The `candidate_ref/1` hash of `read_tree/1` entries."
+  @spec content_ref([{String.t(), binary()}]) :: String.t()
+  def content_ref(entries) do
+    entries
+    |> Enum.reduce(:crypto.hash_init(:sha256), fn {rel, content}, acc ->
+      :crypto.hash_update(acc, [rel, 0, content])
+    end)
+    |> :crypto.hash_final()
+    |> Base.encode16(case: :lower)
+  end
+
+  defp read_files([], _dir, entries), do: {:ok, Enum.reverse(entries)}
+
+  defp read_files([file | rest], dir, entries) do
+    rel = Path.relative_to(file, dir)
+
+    case File.read(file) do
+      {:ok, content} -> read_files(rest, dir, [{rel, content} | entries])
+      {:error, reason} -> unsafe("#{inspect(rel)} is unreadable (#{reason})")
     end
   end
 

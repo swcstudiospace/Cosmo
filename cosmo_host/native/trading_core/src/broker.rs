@@ -351,7 +351,10 @@ impl PaperBroker {
                 "execution_before_signal",
                 format!(
                     "execution tick {} at {} is not after signal tick {} at {} (no lookahead)",
-                    execution.event_id, execution.event_ts, intent.signal_event_id, intent.signal_ts
+                    execution.event_id,
+                    execution.event_ts,
+                    intent.signal_event_id,
+                    intent.signal_ts
                 ),
             ));
         }
@@ -528,9 +531,7 @@ impl PaperBroker {
                         // F-8: ceiling a tiny basis can remove the whole
                         // basis on a partial sell, leaving quantity with
                         // zero cost. Leave at least one scaled unit.
-                        if position.cost_basis.is_positive()
-                            && removed >= position.cost_basis
-                        {
+                        if position.cost_basis.is_positive() && removed >= position.cost_basis {
                             removed = position
                                 .cost_basis
                                 .checked_sub(Decimal::ONE_UNIT)
@@ -743,6 +744,48 @@ mod tests {
         assert_eq!(broker.ledger().trial_balance().unwrap(), Decimal::ZERO);
     }
 
+    /// W7 (PR #247 F-2 residual): the ceiling rounding is pinned
+    /// at the broker surface — a tiny trade still pays a nonzero
+    /// fee (never rounded down to free), and a full-position sell
+    /// removes the entire cost basis, leaving no dust position.
+    #[test]
+    fn w7_tiny_fee_never_rounds_to_zero_and_full_sell_leaves_no_dust() {
+        let mut broker = broker();
+        // Notional 0.00001: a truncating fee would be exactly 0.
+        let buy = broker
+            .execute(
+                &ExecutionPermit::for_tests(
+                    &intent(Side::Buy, "0.001", 1),
+                    &tick("PLUME", "0.01", 10),
+                ),
+                &intent(Side::Buy, "0.001", 1),
+                &tick("PLUME", "0.01", 10),
+            )
+            .unwrap();
+        assert!(
+            buy.fee.is_positive(),
+            "tiny trade fee must round up, got {}",
+            buy.fee
+        );
+        let sell = broker
+            .execute(
+                &ExecutionPermit::for_tests(
+                    &intent(Side::Sell, "0.001", 2),
+                    &tick("PLUME", "0.01", 20),
+                ),
+                &intent(Side::Sell, "0.001", 2),
+                &tick("PLUME", "0.01", 20),
+            )
+            .unwrap();
+        assert_eq!(sell.position_after, Decimal::ZERO);
+        let report = broker.report(&std::collections::BTreeMap::new()).unwrap();
+        assert!(
+            report.positions.is_empty(),
+            "full sell must leave no dust position: {:?}",
+            report.positions
+        );
+    }
+
     #[test]
     fn sell_closes_position_and_realises_pnl() {
         let mut broker = broker();
@@ -782,11 +825,12 @@ mod tests {
         let mut broker = broker();
         let mut t = tick("PLUME", "10", 10);
         t.price.as_mut().unwrap().quote = "EUR".to_string();
-        let err = broker.execute(
-            &ExecutionPermit::for_tests(&intent(Side::Buy, "1", 1), &t),
-            &intent(Side::Buy, "1", 1),
-            &t,
-        )
+        let err = broker
+            .execute(
+                &ExecutionPermit::for_tests(&intent(Side::Buy, "1", 1), &t),
+                &intent(Side::Buy, "1", 1),
+                &t,
+            )
             .unwrap_err();
         assert_eq!(err.code, "unsupported_quote");
         assert!(broker.ledger().entries().is_empty());
@@ -799,10 +843,7 @@ mod tests {
         // Strictly earlier ticks, and the signal tick itself, look ahead.
         let err = broker
             .execute(
-                &ExecutionPermit::for_tests(
-                    &intent(Side::Buy, "1", 1),
-                    &tick("PLUME", "10", -1),
-                ),
+                &ExecutionPermit::for_tests(&intent(Side::Buy, "1", 1), &tick("PLUME", "10", -1)),
                 &intent(Side::Buy, "1", 1),
                 &tick("PLUME", "10", -1),
             )
@@ -822,10 +863,7 @@ mod tests {
         // F-6: a distinct next tick at the same event_ts fills.
         let fill = broker
             .execute(
-                &ExecutionPermit::for_tests(
-                    &intent(Side::Buy, "1", 1),
-                    &tick("PLUME", "10", 0),
-                ),
+                &ExecutionPermit::for_tests(&intent(Side::Buy, "1", 1), &tick("PLUME", "10", 0)),
                 &intent(Side::Buy, "1", 1),
                 &tick("PLUME", "10", 0),
             )
@@ -874,10 +912,7 @@ mod tests {
         let mut broker = broker();
         let err = broker
             .execute(
-                &ExecutionPermit::for_tests(
-                    &intent(Side::Sell, "1", 1),
-                    &tick("PLUME", "10", 10),
-                ),
+                &ExecutionPermit::for_tests(&intent(Side::Sell, "1", 1), &tick("PLUME", "10", 10)),
                 &intent(Side::Sell, "1", 1),
                 &tick("PLUME", "10", 10),
             )
@@ -893,7 +928,10 @@ mod tests {
         let huge = "170141183460469231731";
         broker
             .execute(
-                &ExecutionPermit::for_tests(&intent(Side::Buy, huge, 1), &tick("PLUME", "0.000000000000000001", 10)),
+                &ExecutionPermit::for_tests(
+                    &intent(Side::Buy, huge, 1),
+                    &tick("PLUME", "0.000000000000000001", 10),
+                ),
                 &intent(Side::Buy, huge, 1),
                 &tick("PLUME", "0.000000000000000001", 10),
             )
@@ -904,7 +942,10 @@ mod tests {
         // the old code. It must now fail before any state moves.
         let err = broker
             .execute(
-                &ExecutionPermit::for_tests(&intent(Side::Buy, huge, 2), &tick("PLUME", "0.000000000000000001", 20)),
+                &ExecutionPermit::for_tests(
+                    &intent(Side::Buy, huge, 2),
+                    &tick("PLUME", "0.000000000000000001", 20),
+                ),
                 &intent(Side::Buy, huge, 2),
                 &tick("PLUME", "0.000000000000000001", 20),
             )
@@ -928,7 +969,10 @@ mod tests {
             .unwrap();
         broker
             .execute(
-                &ExecutionPermit::for_tests(&intent(Side::Sell, "1", 2), &tick("PLUME", huge_price, 20)),
+                &ExecutionPermit::for_tests(
+                    &intent(Side::Sell, "1", 2),
+                    &tick("PLUME", huge_price, 20),
+                ),
                 &intent(Side::Sell, "1", 2),
                 &tick("PLUME", huge_price, 20),
             )
@@ -946,7 +990,10 @@ mod tests {
         // post in the old code. It must now fail before any state moves.
         let err = broker
             .execute(
-                &ExecutionPermit::for_tests(&intent(Side::Sell, "1", 4), &tick("PLUME", huge_price, 40)),
+                &ExecutionPermit::for_tests(
+                    &intent(Side::Sell, "1", 4),
+                    &tick("PLUME", huge_price, 40),
+                ),
                 &intent(Side::Sell, "1", 4),
                 &tick("PLUME", huge_price, 40),
             )
@@ -965,14 +1012,20 @@ mod tests {
         let mut broker = broker();
         broker
             .execute(
-                &ExecutionPermit::for_tests(&intent(Side::Buy, "0.5", 1), &tick("PLUME", "0.000000000000000001", 10)),
+                &ExecutionPermit::for_tests(
+                    &intent(Side::Buy, "0.5", 1),
+                    &tick("PLUME", "0.000000000000000001", 10),
+                ),
                 &intent(Side::Buy, "0.5", 1),
                 &tick("PLUME", "0.000000000000000001", 10),
             )
             .unwrap();
         broker
             .execute(
-                &ExecutionPermit::for_tests(&intent(Side::Sell, "0.000000000000000001", 2), &tick("PLUME", "1", 20)),
+                &ExecutionPermit::for_tests(
+                    &intent(Side::Sell, "0.000000000000000001", 2),
+                    &tick("PLUME", "1", 20),
+                ),
                 &intent(Side::Sell, "0.000000000000000001", 2),
                 &tick("PLUME", "1", 20),
             )
@@ -1004,7 +1057,10 @@ mod tests {
         .unwrap();
         broker
             .execute(
-                &ExecutionPermit::for_tests(&intent(Side::Buy, "1", 1), &tick("PLUME", "0.000000000000000001", 10)),
+                &ExecutionPermit::for_tests(
+                    &intent(Side::Buy, "1", 1),
+                    &tick("PLUME", "0.000000000000000001", 10),
+                ),
                 &intent(Side::Buy, "1", 1),
                 &tick("PLUME", "0.000000000000000001", 10),
             )
@@ -1012,7 +1068,10 @@ mod tests {
         let entries_before = broker.ledger().entries().len();
         let err = broker
             .execute(
-                &ExecutionPermit::for_tests(&intent(Side::Sell, "1", 2), &tick("PLUME", "0.000000000000000001", 20)),
+                &ExecutionPermit::for_tests(
+                    &intent(Side::Sell, "1", 2),
+                    &tick("PLUME", "0.000000000000000001", 20),
+                ),
                 &intent(Side::Sell, "1", 2),
                 &tick("PLUME", "0.000000000000000001", 20),
             )
@@ -1049,10 +1108,7 @@ mod tests {
         let mut broker = broker();
         let err = broker
             .execute(
-                &ExecutionPermit::for_tests(
-                    &intent(Side::Buy, "1", 1),
-                    &tick("PLUME", "10", 10),
-                ),
+                &ExecutionPermit::for_tests(&intent(Side::Buy, "1", 1), &tick("PLUME", "10", 10)),
                 &intent(Side::Buy, "2", 1),
                 &tick("PLUME", "10", 10),
             )

@@ -39,7 +39,8 @@ defmodule CosmoHost.DispatchWait do
   the wait closes as `refused`.
 
   Only the newest closed waits (100) stay in memory, and a kept reply
-  is cut to 16 000 characters.
+  is cut to 16 000 characters (`"reply_truncated"` says whether it
+  was).
 
   Each wait is persisted as a `dispatch.wait` receipt under an
   "open" correlation and moved to a "closed" one when it ends. When
@@ -66,6 +67,7 @@ defmodule CosmoHost.DispatchWait do
   @default_window_ms 600_000
   @max_window_ms 86_400_000
   @max_closed 100
+  @unrecorded_factor 10
   @max_reply_chars 16_000
   # The server does ledger I/O in its callbacks, so a read can queue behind it.
   @call_timeout 60_000
@@ -431,7 +433,7 @@ defmodule CosmoHost.DispatchWait do
       record("dispatch_wait.completed", "ok", "dispatch=#{wait["dispatch_id"]}", node_id)
 
       wait
-      |> Map.put("reply", bounded_reply(reply))
+      |> put_reply(reply)
       |> close("landed", state)
     else
       {:refused, why} ->
@@ -504,24 +506,43 @@ defmodule CosmoHost.DispatchWait do
     |> persist(state)
   end
 
-  # The oldest closed waits are dropped; one whose close is not yet recorded
-  # stays until it is.
+  # The oldest closed waits are dropped. One whose close is not yet recorded is
+  # kept for its retry, up to a larger bound so a long ledger outage cannot grow
+  # memory without limit; a dropped one is watched again after a restart.
   defp evict_closed(waits, max_closed) do
+    waits
+    |> evict_oldest(true, max_closed)
+    |> evict_oldest(false, max_closed * @unrecorded_factor)
+  end
+
+  defp evict_oldest(waits, persisted?, keep) do
     closed =
-      for {node_id, %{"persisted" => true, "closed_order" => order}} <- waits,
+      for {node_id, %{"persisted" => ^persisted?, "closed_order" => order}} <- waits,
           do: {order, node_id}
 
-    case length(closed) - max_closed do
+    case length(closed) - keep do
       excess when excess > 0 ->
-        Map.drop(waits, closed |> Enum.sort() |> Enum.take(excess) |> Enum.map(&elem(&1, 1)))
+        dropped = closed |> Enum.sort() |> Enum.take(excess) |> Enum.map(&elem(&1, 1))
+
+        unless persisted?,
+          do: Logger.warning("dispatch wait: dropping unrecorded closes #{inspect(dropped)}")
+
+        Map.drop(waits, dropped)
 
       _ ->
         waits
     end
   end
 
-  defp bounded_reply(reply) when is_binary(reply), do: String.slice(reply, 0, @max_reply_chars)
-  defp bounded_reply(reply), do: reply
+  # Replies are decoded JSON strings, so they are valid UTF-8; the limit counts
+  # graphemes, the same unit as String.length/1.
+  defp put_reply(wait, reply) when is_binary(reply) do
+    kept = String.slice(reply, 0, @max_reply_chars)
+
+    Map.merge(wait, %{"reply" => kept, "reply_truncated" => byte_size(kept) < byte_size(reply)})
+  end
+
+  defp put_reply(wait, reply), do: Map.put(wait, "reply", reply)
 
   defp check_window(ms) when is_integer(ms) and ms > 0 and ms <= @max_window_ms, do: :ok
 

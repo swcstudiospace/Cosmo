@@ -20,7 +20,9 @@ unverified list — not smoothed over.
 
 The host's own gate surface, served as a kept tool
 (`CosmoHost.KeptTools`) and reachable through the Cosmo connector
-helper from a Muse session:
+helper from a Muse session, once the host is started with
+`COSMO_CONNECTOR_ALLOW=qua_gates_run` (the
+[connector scope](operations.md#connector-scope) is otherwise narrower):
 
 ```bash
 python3 ~/workspace/custom-connectors/custom.cosmo/bin/cosmo-mcp-host.py \
@@ -36,7 +38,7 @@ It runs, over the host tree:
 
 `ok: true` requires both legs green. Verdicts are reported exactly,
 including negative ones. The companion gate tools are
-`qua_secret_scan` and `qua_supply_chain_check`.
+`qua_secret_scan` (also opt-in on the connector) and `qua_supply_chain_check`.
 
 The same suites are what CI verifies (`.github/workflows/host-ci.yml`):
 a change is verified the way CI verifies it.

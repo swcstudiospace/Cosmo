@@ -19,9 +19,10 @@ defmodule CosmoHost.Forge.Registry do
   files the promote stage copied out of staging after the gate
   passed — and are loaded into the host VM on first invocation
   (re-loaded when their bytes change), only while that directory
-  hashes to the registry's `content_sha256`. The loader is deliberately
-  small: compile the one file, find the module whose `__forge__/0`
-  names the tool, call its `run/1`.
+  hashes to the registry's `content_sha256`; the bytes compiled are
+  the bytes hashed. The loader is deliberately small: compile the one
+  file, find the module whose `__forge__/0` names the tool, call its
+  `run/1`.
   """
 
   alias CosmoHost.Forge.{Store, Verifier}
@@ -57,8 +58,8 @@ defmodule CosmoHost.Forge.Registry do
     dir = Path.join(CosmoHost.Forge.promoted_root(), tool)
     file = Path.join(dir, tool <> ".ex")
 
-    with :ok <- check_promoted(tool, dir),
-         {:ok, mod} <- load_module(file, tool),
+    with {:ok, source} <- promoted_source(tool, dir),
+         {:ok, mod} <- load_module(file, source, tool),
          true <- function_exported?(mod, :run, 1) do
       run_contained(mod, args)
     else
@@ -67,15 +68,12 @@ defmodule CosmoHost.Forge.Registry do
     end
   end
 
-  defp check_promoted(tool, dir) do
+  # The tool's module source, from the same read that was checked against
+  # the registered hash.
+  defp promoted_source(tool, dir) do
     case Store.registry_for(tool) do
-      {:ok, %{"content_sha256" => sha}} when is_binary(sha) ->
-        if Verifier.candidate_ref(dir) == sha do
-          :ok
-        else
-          {:error,
-           "forged tool #{tool}: promoted files do not match the registered content_sha256; not loaded"}
-        end
+      {:ok, %{"content_sha256" => sha, "graph_id" => graph_id}} when is_binary(sha) ->
+        verified_source(tool, dir, graph_id, sha)
 
       {:error, reason} ->
         {:error, "forged tool #{tool}: registry unreadable: #{inspect(reason)}"}
@@ -85,46 +83,67 @@ defmodule CosmoHost.Forge.Registry do
     end
   end
 
-  @doc """
-  Load (or re-load, when the bytes changed) the candidate module
-  staged for `artefact_id` in `dir`. Returns the module whose
-  `__forge__/0` names the artefact, or the first module compiled.
-  Used by the production path (promoted area) and the forge's
-  trial path (staging area).
-  """
-  def load_module(file, artefact_id) do
-    if File.regular?(file) do
-      hash = file |> File.read!() |> sha256()
-      key = {:forge_loaded, file}
-
-      if :persistent_term.get(key, nil) == hash do
-        case :persistent_term.get({:forge_module, file}, nil) do
-          nil -> compile(file, artefact_id, hash)
-          mod -> {:ok, mod}
-        end
-      else
-        compile(file, artefact_id, hash)
-      end
+  defp verified_source(tool, dir, graph_id, sha) do
+    with {:ok, entries} <- Verifier.read_tree(dir),
+         {_, source} <- List.keyfind(entries, tool <> ".ex", 0),
+         true <- Verifier.content_ref(entries) == sha or module_only?(entries, graph_id, sha) do
+      {:ok, source}
     else
-      {:error, "forged artefact file not found: #{file}"}
+      nil ->
+        {:error, "forged tool #{tool}: no promoted module file; not loaded"}
+
+      _ ->
+        {:error,
+         "forged tool #{tool}: promoted files do not match the registered content_sha256; not loaded"}
     end
   end
 
-  defp compile(file, artefact_id, hash) do
-    compiled = Code.compile_file(file)
-    mods = Enum.map(compiled, fn {mod, _} -> mod end)
+  # Earlier promotions installed the module file alone, while the registered
+  # hash covers the whole staged tree: that file must be the one in that tree.
+  defp module_only?([{file, _} = module], graph_id, sha) do
+    case Verifier.read_tree(CosmoHost.Forge.staging_dir(graph_id)) do
+      {:ok, staged} ->
+        Verifier.content_ref(staged) == sha and List.keyfind(staged, file, 0) == module
+
+      {:error, _} ->
+        false
+    end
+  end
+
+  defp module_only?(_entries, _graph_id, _sha), do: false
+
+  @doc """
+  Load (or re-load, when the bytes changed) the module of `source`,
+  compiled as `file`. Returns the module whose `__forge__/0` names
+  `artefact_id`, and refuses a source declaring none. Production path
+  only: shadow trials run in the jail (`CosmoHost.Forge.Trial`).
+  """
+  def load_module(file, source, artefact_id) do
+    hash = sha256(source)
+
+    # Another file may declare the same module name and replace its code, so
+    # a cached module is reused only while the VM still runs this file's build.
+    with {^hash, mod, md5} <- :persistent_term.get({:forge_loaded, file}, nil),
+         ^md5 <- mod.module_info(:md5) do
+      {:ok, mod}
+    else
+      _ -> compile(file, source, artefact_id, hash)
+    end
+  end
+
+  defp compile(file, source, artefact_id, hash) do
+    compiled = Code.compile_string(source, file)
 
     mod =
-      Enum.find(mods, List.first(mods), fn m ->
-        function_exported?(m, :__forge__, 0) and m.__forge__()["name"] == artefact_id
+      Enum.find_value(compiled, fn {m, _} ->
+        if function_exported?(m, :__forge__, 0) and m.__forge__()["name"] == artefact_id, do: m
       end)
 
     if mod do
-      :persistent_term.put({:forge_loaded, file}, hash)
-      :persistent_term.put({:forge_module, file}, mod)
+      :persistent_term.put({:forge_loaded, file}, {hash, mod, mod.module_info(:md5)})
       {:ok, mod}
     else
-      {:error, "no module compiled from #{file}"}
+      {:error, "no module declares the forged tool #{artefact_id}"}
     end
   rescue
     e -> {:error, "candidate failed to compile: #{Exception.message(e)}"}

@@ -143,6 +143,22 @@ defmodule CosmoHost.Continuum.Node do
   """
   def resave_snapshot_later(save, graph_id), do: send(self(), {:snapshot_failed, save, graph_id})
 
+  @doc """
+  From inside the node process: hand a committed row to `republish`,
+  trying again later for as long as it cannot be queued.
+  """
+  def queue_republish(republish, node_id, seq, record) do
+    with {:error, reason} <- republish.(node_id, seq, record) do
+      Logger.error(
+        "continuum node #{node_id}: republish of seq #{seq} not queued: #{inspect(reason)}"
+      )
+
+      Process.send_after(self(), {:republish, republish, node_id, seq, record}, @resave_ms)
+    end
+
+    :ok
+  end
+
   # An idle stop can race a call: the message was not handled, so send it to a
   # fresh process.
   defp call(node_id, message, retries \\ 2) do
@@ -219,7 +235,16 @@ defmodule CosmoHost.Continuum.Node do
   end
 
   @impl true
-  def handle_info(:timeout, data), do: {:stop, :normal, data}
+  def handle_info(:timeout, %{unconfirmed: nil} = data), do: {:stop, :normal, data}
+
+  # An aborted transition is only known here: stopping before the ledger has
+  # been read again would lose the repair of a row that did commit.
+  def handle_info(:timeout, data) do
+    case restore(data) do
+      {:ok, data} -> noreply(data)
+      {:error, _} -> noreply(data)
+    end
+  end
 
   def handle_info({:snapshot_failed, save, graph_id}, data) do
     if data.resave == nil, do: Process.send_after(self(), :resave, @resave_ms)
@@ -235,6 +260,11 @@ defmodule CosmoHost.Continuum.Node do
         Process.send_after(self(), :resave, @resave_ms)
         noreply(data)
     end
+  end
+
+  def handle_info({:republish, republish, node_id, seq, record}, data) do
+    queue_republish(republish, node_id, seq, record)
+    noreply(data)
   end
 
   def handle_info(_other, data), do: noreply(data)
@@ -295,7 +325,7 @@ defmodule CosmoHost.Continuum.Node do
   defp confirm(%{unconfirmed: {seq, %{"from" => from, "to" => to, "event" => event}}} = data, id) do
     case Enum.at(Machine.history(data.machine), seq - 1) do
       %{"from" => ^from, "to" => ^to, "event" => ^event} = record ->
-        data.io.republish.(id, seq, record)
+        queue_republish(data.io.republish, id, seq, record)
         resave_snapshot_later(data.io.save, Continuum.graph_of(id))
 
       _ ->

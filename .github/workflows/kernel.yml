@@ -26,10 +26,9 @@ concurrency:
 jobs:
   kernel:
     name: kernel conformance
-    # Fork pull requests never reach the pool.
+    # Fork pull requests do not run it.
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    # Only the runner pool has the Rattle compiler.
-    runs-on: [self-hosted, ci-pool]
+    runs-on: ubuntu-24.04
     # A fresh runner also proves Rattle's own libraries.
     timeout-minutes: 60
     env:
@@ -54,17 +53,10 @@ jobs:
       - name: Fetch Rattle
         working-directory: kernel
         run: toolchain/fetch-rattle.sh
-      # Rattle publishes no compiler, so the pool's image holds one for each pinned commit.
-      - name: Use the Rattle compiler
+      # Rattle publishes no compiler, so this takes the released one and checks its digest.
+      - name: Use the published Rattle compiler
         working-directory: kernel
-        run: |
-          set -euo pipefail
-          compiler="/opt/rattle/$(git -C .rattle rev-parse --verify HEAD)/rattle"
-          if [[ ! -x "$compiler" ]]; then
-            echo "::error::No Rattle compiler at $compiler in this runner's image"
-            exit 1
-          fi
-          toolchain/use-rattle.sh "$compiler"
+        run: toolchain/use-release-rattle.sh
       # `bazel test //...`, under QEMU on a processor without AVX2.
       - name: Bazel tests
         working-directory: kernel

@@ -43,7 +43,20 @@ defmodule CosmoHost.HarnessLedgerTest do
 
     assert {:error, {:mirror_failed, "GATE_APPROVE", _}} = Harness.answer_gate(id, "approve")
 
-    refute Enum.any?(statements(), &(&1 =~ "'hitl.answer'"))
+    assert {:ok, %{"detail" => "ship?"}} = Relay.pending(id)
+  end
+
+  test "a gate answer that cannot be receipted does not move the node", %{tmp_dir: tmp} do
+    ledger(tmp, [{"'hitl.answer'", {:error, "ledger down"}}])
+    id = unique_id("unreceipted")
+    {:ok, _} = Node.ensure_node(id)
+    {:ok, _} = Node.send_event(id, %{"type" => "ACTIVATE"})
+    {:ok, _} = Node.send_event(id, %{"type" => "GATE", "question" => "ship?"})
+
+    assert {:error, {:answer_not_receipted, "ledger down"}} =
+             Harness.answer_gate(id, "approve")
+
+    refute Enum.any?(statements(), &(&1 =~ "INSERT INTO continuum_transitions"))
     assert {:ok, %{"detail" => "ship?"}} = Relay.pending(id)
   end
 

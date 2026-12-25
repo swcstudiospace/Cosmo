@@ -6,9 +6,14 @@ use std::fs::File;
 use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use crate::config::root;
+
+/// Largest single file a seed copy takes: each one is held in memory on its way through the VM.
+const MAX_SEED_FILE: u64 = 64 << 20;
+/// Deepest folder nesting a seed source may have.
+const MAX_SEED_DEPTH: usize = 64;
 
 #[derive(Debug)]
 pub struct PathRefused(pub String);
@@ -110,7 +115,9 @@ pub struct PinnedDir {
 /// Open the allowlist-resolved directory `real` without following a link and confirm the descriptor is that exact
 /// directory (its /proc path, else its real path, still equals `real`).
 pub fn pin_dir(real: &str, what: &str) -> Result<PinnedDir, PathRefused> {
-    let fd = unsafe { libc::open(std::ffi::CString::new(real).unwrap().as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW) };
+    // O_CLOEXEC: an inherited descriptor to a host folder is a way out of a sandbox; only the launcher that
+    // binds it gets it, explicitly.
+    let fd = unsafe { libc::open(std::ffi::CString::new(real).unwrap().as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC) };
     if fd < 0 {
         let e = std::io::Error::last_os_error();
         let why = if e.raw_os_error() == Some(libc::ELOOP) { "replaced by a symlink" } else { "cannot be opened" };
@@ -178,15 +185,21 @@ pub fn unpin_dir(pin: Option<PinnedDir>) {
 }
 
 /// Files to seed from `src`. Path-only entries: bytes are read at copy time, never buffered here.
-/// Skips SEED_SKIP names at any depth and every symlink.
-pub fn seed_files(src: &str) -> (Vec<(String, String)>, Vec<String>) {
+/// Skips SEED_SKIP names at any depth and every symlink. An unreadable folder is an error: seeding without it
+/// would commit a silently incomplete tree.
+pub fn seed_files(src: &str) -> Result<(Vec<(String, String)>, Vec<String>), PathRefused> {
     let mut files: Vec<(String, String)> = Vec::new();
     let mut skipped: Vec<String> = Vec::new();
-    fn walk(src: &str, dir: &str, files: &mut Vec<(String, String)>, skipped: &mut Vec<String>) {
+    fn walk(src: &str, dir: &str, depth: usize, files: &mut Vec<(String, String)>, skipped: &mut Vec<String>) -> Result<(), PathRefused> {
+        if depth > MAX_SEED_DEPTH {
+            return Err(PathRefused(format!("seed folder {dir}: nested deeper than {MAX_SEED_DEPTH}")));
+        }
         let full = if dir.is_empty() { src.to_string() } else { format!("{src}/{dir}") };
-        let mut names: Vec<String> = std::fs::read_dir(&full)
-            .map(|rd| rd.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect())
-            .unwrap_or_default();
+        let unreadable = |e: std::io::Error| PathRefused(format!("seed folder {full}: cannot be read: {e}"));
+        let mut names: Vec<String> = Vec::new();
+        for e in std::fs::read_dir(&full).map_err(unreadable)? {
+            names.push(e.map_err(unreadable)?.file_name().to_string_lossy().into_owned());
+        }
         names.sort();
         for name in names {
             let rel = if dir.is_empty() { name.clone() } else { format!("{dir}/{name}") };
@@ -200,7 +213,7 @@ pub fn seed_files(src: &str) -> (Vec<(String, String)>, Vec<String>) {
                     if st.file_type().is_symlink() {
                         skipped.push(rel);
                     } else if st.is_dir() {
-                        walk(src, &rel, files, skipped);
+                        walk(src, &rel, depth + 1, files, skipped)?;
                     } else if st.is_file() {
                         files.push((rel, p));
                     } else {
@@ -210,9 +223,10 @@ pub fn seed_files(src: &str) -> (Vec<(String, String)>, Vec<String>) {
                 Err(_) => skipped.push(rel),
             }
         }
+        Ok(())
     }
-    walk(src, "", &mut files, &mut skipped);
-    (files, skipped)
+    walk(src, "", 0, &mut files, &mut skipped)?;
+    Ok((files, skipped))
 }
 
 /// Read one seed file's bytes at copy time without following a link swapped in since the walk.
@@ -262,16 +276,16 @@ pub fn read_seed_file(src: &str, rel: &str) -> Result<Vec<u8>, PathRefused> {
     if bad {
         return Err(PathRefused(format!("seed file {rel}: resolves outside the seed source")));
     }
-    let mut buf = vec![0u8; st.size() as usize];
-    let mut off = 0usize;
-    while off < buf.len() {
-        match file.read(&mut buf[off..]) {
-            Ok(0) => break,
-            Ok(n) => off += n,
-            Err(_) => break,
-        }
+    let too_big = || PathRefused(format!("seed file {rel}: larger than {MAX_SEED_FILE} bytes"));
+    if st.size() > MAX_SEED_FILE {
+        return Err(too_big());
     }
-    buf.truncate(off);
+    let mut buf = Vec::with_capacity(st.size() as usize);
+    // One past the cap, so a file that grew since the stat is caught too.
+    (&mut file).take(MAX_SEED_FILE + 1).read_to_end(&mut buf).map_err(|e| PathRefused(format!("seed file {rel}: read failed: {e}")))?;
+    if buf.len() as u64 > MAX_SEED_FILE {
+        return Err(too_big());
+    }
     Ok(buf)
 }
 
@@ -283,7 +297,7 @@ pub trait SeedFs {
 
 /// Copy `src` (allowlist-resolved) into `dest` on `fs` one file at a time as raw bytes; nothing is buffered beyond one file.
 pub fn copy_seed(src: &str, dest: &str, fs: &mut dyn SeedFs) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
-    let (files, skipped) = seed_files(src);
+    let (files, skipped) = seed_files(src)?;
     let mut bytes = 0usize;
     let mut rels = Vec::new();
     for (rel, _) in &files {
@@ -298,9 +312,4 @@ pub fn copy_seed(src: &str, dest: &str, fs: &mut dyn SeedFs) -> Result<serde_jso
         rels.push(rel.clone());
     }
     Ok(serde_json::json!({"files": rels, "skipped": skipped, "bytes": bytes}))
-}
-
-/// Path components helper (kept for parity with callers that split sandbox paths).
-pub fn components(p: &str) -> Vec<String> {
-    Path::new(p).components().filter_map(|c| match c { Component::Normal(s) => Some(s.to_string_lossy().into_owned()), _ => None }).collect()
 }

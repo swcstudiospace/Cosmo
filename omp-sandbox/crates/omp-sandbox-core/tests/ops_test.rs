@@ -22,7 +22,7 @@ use omp_sandbox_core::core::{Core, UpOpts};
 use omp_sandbox_core::omp_rpc::AnswerInput;
 use omp_sandbox_core::paths::PathRefused;
 use omp_sandbox_core::providers::types::{ExecOptsTier, SandboxTier, SpawnOptsTier, TierErr};
-use omp_sandbox_core::repo::seed_ref;
+use omp_sandbox_core::repo::{seed_ref, CHECK_TIMEOUT_MS, REPO_SEED_SCRIPT};
 use omp_sandbox_core::util::{exec_capture, ExecOpts, ExecResult, SpawnCfg, StdioProc};
 use serde_json::{json, Value};
 
@@ -51,6 +51,13 @@ fn dirs() -> (PathBuf, PathBuf) {
     (STATE_DIR.lock().unwrap().clone().unwrap(), WS_DIR.lock().unwrap().clone().unwrap())
 }
 
+/// A fresh folder under the allowlisted workspace root (py_deps and stage sources must be).
+fn ws_dir(name: &str) -> PathBuf {
+    let d = dirs().1.join(name);
+    fs::create_dir_all(&d).unwrap();
+    d
+}
+
 fn git(args: &[&str], cwd: &Path) -> String {
     let r = exec_capture("git", &args.iter().map(|s| s.to_string()).collect::<Vec<_>>(), ExecOpts { cwd: Some(cwd.to_string_lossy().into_owned()), ..Default::default() });
     assert_eq!(r.code, Some(0), "git {args:?}: {}", r.stderr);
@@ -65,6 +72,10 @@ struct MappedTier {
     root: String,
     host_root: PathBuf,
     spawn_env: HashMap<String, String>,
+    /// The seed checkout script "succeeds" without printing anything.
+    silent_seed: bool,
+    /// Running `node` panics inside the tier.
+    panic_on_node: bool,
 }
 
 impl MappedTier {
@@ -101,13 +112,17 @@ impl SandboxTier for MappedTier {
     fn sandbox_agent(&self) -> (String, String) {
         (String::new(), String::new())
     }
-    fn spawn_stdio(&mut self, _argv: &[String], opts: &SpawnOptsTier) -> std::io::Result<StdioProc> {
+    fn spawn_stdio(&self, _argv: &[String], opts: &SpawnOptsTier) -> std::io::Result<StdioProc> {
         let fake = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fake-omp.mjs");
         let mut env: Vec<(String, String)> = self.spawn_env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
         env.extend(opts.env.iter().cloned());
         StdioProc::spawn(&node_bin(), &[fake.to_string()], SpawnCfg { cwd: opts.cwd.as_ref().map(|c| self.map(c)), env: Some(env), env_full: true, ..Default::default() })
     }
     fn exec(&self, argv: &[String], opts: &ExecOptsTier) -> Result<ExecResult, TierErr> {
+        assert!(!(self.panic_on_node && argv[0] == "node"), "tier panic");
+        if self.silent_seed && argv.get(2).is_some_and(|s| s == REPO_SEED_SCRIPT) {
+            return Ok(ExecResult { code: Some(0), stdout: String::new(), stderr: String::new() });
+        }
         let mapped: Vec<String> = argv.iter().map(|a| self.map(a)).collect();
         let cwd = self.map(opts.cwd.as_deref().unwrap_or(&format!("{}/work", self.root)));
         let mut env: Vec<(String, String)> = opts.env.clone();
@@ -129,7 +144,7 @@ impl SandboxTier for MappedTier {
     fn owned(&self) -> Value {
         json!({})
     }
-    fn dispose(&mut self) -> Vec<String> {
+    fn dispose(&self) -> Vec<String> {
         Vec::new()
     }
 }
@@ -137,7 +152,7 @@ impl SandboxTier for MappedTier {
 fn mapped_tier(spawn_env: HashMap<String, String>, root: &str) -> MappedTier {
     let host_root = tmpdir("ops-sbx");
     let n = SEQ.fetch_add(1, Ordering::SeqCst);
-    let t = MappedTier { id: format!("ops-{n}"), root: root.to_string(), host_root, spawn_env };
+    let t = MappedTier { id: format!("ops-{n}"), root: root.to_string(), host_root, spawn_env, silent_seed: false, panic_on_node: false };
     fs::create_dir_all(t.host_home()).unwrap();
     fs::create_dir_all(t.host_work()).unwrap();
     t
@@ -185,14 +200,22 @@ fn wait_status(core: &Arc<Mutex<Core>>, stage_id: &str, want: &str) -> Value {
 }
 
 fn answer_and_finish(core: &Arc<Mutex<Core>>, stage_id: &str) {
-    wait_status(core, stage_id, "waiting");
-    core.lock().unwrap().answer(stage_id, "q1", &AnswerInput { selected: Some(vec!["French".into()]), ..Default::default() }).unwrap();
-    wait_status(core, stage_id, "completed");
+    answer_with(core, stage_id, "French");
 }
 
+/// Answers and waits for `stage_done`: the status turns "completed" before the session settles, and only a
+/// settled stage lets the next one start.
 fn answer_with(core: &Arc<Mutex<Core>>, stage_id: &str, selected: &str) {
     wait_status(core, stage_id, "waiting");
+    let (tx, done) = std::sync::mpsc::channel();
+    let id = json!(stage_id);
+    core.lock().unwrap().events.on(Arc::new(move |e: Value| {
+        if e["event"] == "stage_done" && e["stageId"] == id {
+            let _ = tx.send(());
+        }
+    }));
     core.lock().unwrap().answer(stage_id, "q1", &AnswerInput { selected: Some(vec![selected.into()]), ..Default::default() }).unwrap();
+    done.recv_timeout(Duration::from_secs(15)).expect("stage_done");
     wait_status(core, stage_id, "completed");
 }
 
@@ -215,7 +238,7 @@ fn seed_repo_ships_a_real_git_bundle_through_the_seam() {
     assert!(base.chars().all(|c| c.is_ascii_hexdigit()));
     assert!(seeded["bundleBytes"].as_u64().unwrap() > 0);
     assert!(seeded["untrackedAfterSeed"].is_number());
-    assert!(state.join("seeds").join(format!("{tier_id}.bundle")).exists(), "bundle kept under STATE/seeds");
+    assert!(!state.join("seeds").join(format!("{tier_id}.bundle")).exists(), "host bundle removed once uploaded");
     assert_eq!(core.lock().unwrap().repo, Some((repo.to_string_lossy().into_owned(), "main".to_string(), base.to_string())));
     assert_eq!(git(&["rev-parse", "HEAD"], &host_work).trim(), base);
     assert_eq!(fs::read_to_string(host_work.join("README.md")).unwrap(), "seed fixture\n");
@@ -258,7 +281,7 @@ fn export_commits_returns_a_size_verified_bundle_and_refuses_unseeded_cores() {
     let head = git(&["rev-parse", "HEAD"], &host_work).trim().to_string();
 
     let exports_dir = state.join("exports");
-    let ex = core.lock().unwrap().export_commits(&json!({})).unwrap();
+    let ex = Core::export_commits(&core, &json!({})).unwrap();
     assert_eq!(ex["head"], json!(head));
     assert_eq!(ex["base"], json!(base));
     assert_eq!(ex["ref"], json!("main"));
@@ -281,7 +304,7 @@ fn export_commits_returns_a_size_verified_bundle_and_refuses_unseeded_cores() {
     let bare_id = bare_tier.id.clone();
     attach(&bare, bare_tier, None);
     assert_eq!(bare.lock().unwrap().repo, None);
-    let e = bare.lock().unwrap().export_commits(&json!({})).expect_err("unseeded export refused");
+    let e = Core::export_commits(&bare, &json!({})).expect_err("unseeded export refused");
     assert!(e.to_string().contains("no seeded repo"), "{e}");
     let after: Vec<String> = fs::read_dir(&exports_dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
     assert!(after.iter().all(|n| !n.starts_with(&format!("{bare_id}-"))), "the refusal created no export directory: {after:?}");
@@ -334,18 +357,18 @@ fn run_check_gates_argv_and_cwd_runs_confined_and_receipts_every_run_at_0600() {
     attach(&core, tier, None);
 
     // (1) argv[0] outside CHECK_BINS is refused — with the allowlist named — and writes no receipt.
-    let e = core.lock().unwrap().run_check(&json!({"argv": ["curl", "http://example.invalid"]})).err().unwrap();
+    let e = Core::run_check(&core, &json!({"argv": ["curl", "http://example.invalid"]})).err().unwrap();
     assert!(e.to_string().contains("run_check: curl is not allowlisted (npm, npx, node, python3, git)"), "{e}");
     assert!(receipt_bodies(&state).iter().all(|b| b.get("argv").and_then(|a| a.as_array()).map(|a| a[0] != json!("curl")).unwrap_or(true)), "a refused argv writes no receipt");
 
     // (2) a cwd escaping the workdir is refused before anything runs.
-    let e = core.lock().unwrap().run_check(&json!({"argv": ["node", "-e", "process.stdout.write('hi')"], "cwd": "../escape"})).err().unwrap();
+    let e = Core::run_check(&core, &json!({"argv": ["node", "-e", "process.stdout.write('hi')"], "cwd": "../escape"})).err().unwrap();
     assert!(e.to_string().contains("run_check: cwd must stay inside the workdir"), "{e}");
 
     // (3) allowlisted run: confined to the tier workdir, receipted at 0600.
     let argv = ["node", "-e", "console.log('ops-ok'); console.log(process.cwd())"];
     let before = receipt_names(&state);
-    let ok = core.lock().unwrap().run_check(&json!({"argv": argv, "label": "node probe", "cwd": "."})).unwrap();
+    let ok = Core::run_check(&core, &json!({"argv": argv, "label": "node probe", "cwd": "."})).unwrap();
     assert_eq!(ok["code"], json!(0));
     assert_eq!(ok["cwd"], json!("/sandbox/work/."));
     assert_eq!(ok["tier"], json!("bwrap"));
@@ -367,7 +390,7 @@ fn run_check_gates_argv_and_cwd_runs_confined_and_receipts_every_run_at_0600() {
 
     // python3 variant with the default cwd.
     let before = receipt_names(&state);
-    let py = core.lock().unwrap().run_check(&json!({"argv": ["python3", "-c", "print('py-ok')"]})).unwrap();
+    let py = Core::run_check(&core, &json!({"argv": ["python3", "-c", "print('py-ok')"]})).unwrap();
     assert_eq!(py["code"], json!(0));
     assert_eq!(py["cwd"], json!("/sandbox/work"));
     assert!(py["stdoutTail"].as_str().unwrap().contains("py-ok"));
@@ -377,7 +400,7 @@ fn run_check_gates_argv_and_cwd_runs_confined_and_receipts_every_run_at_0600() {
 
     // (4) non-zero exits are reported in the result (not thrown) and receipted with the exit code.
     let before = receipt_names(&state);
-    let fail = core.lock().unwrap().run_check(&json!({"argv": ["node", "-e", "process.exit(7)"]})).unwrap();
+    let fail = Core::run_check(&core, &json!({"argv": ["node", "-e", "process.exit(7)"]})).unwrap();
     assert_eq!(fail["code"], json!(7));
     let fail_body: Value = serde_json::from_str(&fs::read_to_string(receipts_since(&state, &before, "node -e process.exit(7)")).unwrap()).unwrap();
     assert_eq!(fail_body["code"], json!(7));
@@ -386,7 +409,7 @@ fn run_check_gates_argv_and_cwd_runs_confined_and_receipts_every_run_at_0600() {
 #[test]
 fn py_deps_stages_importable_stubs_and_wires_pythonpath_through_the_sandbox_env_file() {
     let repo = make_seed_repo("pydeps-src");
-    let fixture = tmpdir("ops-pydeps");
+    let fixture = ws_dir("ops-pydeps");
     fs::write(fixture.join("pytest.py"), "__version__ = '8.0.0-fixture'\n").unwrap();
     for m in ["starlette", "httpx"] {
         fs::create_dir_all(fixture.join(m)).unwrap();
@@ -468,7 +491,7 @@ fn a_full_refs_heads_ref_seeds_a_real_branch_so_commits_are_exported() {
     fs::write(host_work.join("new.txt"), "work\n").unwrap();
     git(&["add", "new.txt"], &host_work);
     git(&["-c", "user.name=t", "-c", "user.email=t@local", "commit", "-qm", "sandbox work"], &host_work);
-    let ex = core.lock().unwrap().export_commits(&json!({})).unwrap();
+    let ex = Core::export_commits(&core, &json!({})).unwrap();
     assert_eq!(ex["commits"].as_array().unwrap().len(), 1);
     assert_eq!(ex["head"], json!(git(&["rev-parse", "HEAD"], &host_work).trim()));
 }
@@ -482,17 +505,17 @@ fn export_commits_with_include_dirty_commits_uncommitted_edits() {
     let opts = up_opts(json!({"seed_repo": {"path": repo.to_string_lossy(), "ref": "main"}}));
     attach(&core, tier, Some(&opts));
     fs::write(host_work.join("left.txt"), "uncommitted\n").unwrap();
-    let plain = core.lock().unwrap().export_commits(&json!({})).unwrap();
+    let plain = Core::export_commits(&core, &json!({})).unwrap();
     assert_eq!(plain["bundle"], Value::Null);
     assert_eq!(plain["dirty"], json!(["?? left.txt"]));
     assert_eq!(plain["dirtyCommitted"], json!([]));
-    let ex = core.lock().unwrap().export_commits(&json!({"includeDirty": true})).unwrap();
+    let ex = Core::export_commits(&core, &json!({"includeDirty": true})).unwrap();
     assert_eq!(ex["dirtyCommitted"], json!(["?? left.txt"]));
     assert_eq!(ex["dirty"], json!([]));
     assert_eq!(ex["commits"].as_array().unwrap().len(), 1);
     assert!(ex["commits"][0].as_str().unwrap().ends_with("omp-sandbox: edits the stage left uncommitted"));
     assert_eq!(git(&["show", "--name-only", "--format=", "HEAD"], &host_work).trim(), "left.txt");
-    let again = core.lock().unwrap().export_commits(&json!({"includeDirty": true})).unwrap();
+    let again = Core::export_commits(&core, &json!({"includeDirty": true})).unwrap();
     assert_eq!(again["dirtyCommitted"], json!([]));
     assert_eq!(again["commits"].as_array().unwrap().len(), 1);
 }
@@ -509,7 +532,7 @@ fn export_commits_follows_a_moved_branch_and_refuses_diverged_work_with_a_recove
     fs::write(host_work.join("feat.txt"), "feature work\n").unwrap();
     git(&["add", "feat.txt"], &host_work);
     git(&["-c", "user.name=t", "-c", "user.email=t@local", "commit", "-qm", "feature work"], &host_work);
-    let ex = core.lock().unwrap().export_commits(&json!({})).unwrap();
+    let ex = Core::export_commits(&core, &json!({})).unwrap();
     assert_eq!(ex["movedFrom"], json!("feature/x"));
     assert_eq!(ex["commits"].as_array().unwrap().len(), 1);
     assert!(ex["commits"][0].as_str().unwrap().ends_with("feature work"));
@@ -525,7 +548,7 @@ fn export_commits_follows_a_moved_branch_and_refuses_diverged_work_with_a_recove
     fs::write(host_work2.join("lone.txt"), "unrelated\n").unwrap();
     git(&["add", "-A"], &host_work2);
     git(&["-c", "user.name=t", "-c", "user.email=t@local", "commit", "-qm", "unrelated"], &host_work2);
-    let e = other.lock().unwrap().export_commits(&json!({})).expect_err("diverged work refused");
+    let e = Core::export_commits(&other, &json!({})).expect_err("diverged work refused");
     let msg = e.to_string();
     assert!(msg.contains("left main for elsewhere with work that does not extend it; nothing was exported (recovery bundle: /"), "{msg}");
     assert!(msg.contains("recovery.bundle)"), "{msg}");
@@ -544,15 +567,16 @@ fn seed_refs_that_are_not_plain_branch_names_are_refused_before_any_git_runs() {
 #[test]
 fn seeding_py_deps_staging_and_export_use_the_tiers_own_home() {
     let repo = make_seed_repo("sbx-root-src");
-    let fixture = tmpdir("ops-pydeps-sbx");
+    let fixture = ws_dir("ops-pydeps-sbx");
     fs::write(fixture.join("pytest.py"), "__version__ = '8.0.0-fixture'\n").unwrap();
     for m in ["starlette", "httpx"] {
         fs::create_dir_all(fixture.join(m)).unwrap();
         fs::write(fixture.join(m).join("__init__.py"), "").unwrap();
     }
-    let refs = tmpdir("ops-refs");
+    let refs = ws_dir("ops-refs");
     fs::write(refs.join("spec.md"), "spec\n").unwrap();
     let tier = mapped_tier(HashMap::new(), "/sbx");
+    let tier_id = tier.id.clone();
     let host_root = tier.host_root.clone();
     let host_home = tier.host_home();
     let host_work = tier.host_work();
@@ -571,10 +595,18 @@ fn seeding_py_deps_staging_and_export_use_the_tiers_own_home() {
     assert_eq!(staged[0]["to"], json!("/sbx/home/refs"));
     assert_eq!(staged[0]["files"], json!(1));
     assert_eq!(fs::read_to_string(host_home.join("refs/spec.md")).unwrap(), "spec\n");
+    let seeds = dirs().0.join("seeds");
+    assert_eq!(fs::metadata(&seeds).unwrap().permissions().mode() & 0o777, 0o700);
+    let left: Vec<String> = fs::read_dir(&seeds)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with(&format!("{tier_id}-")) || n.starts_with(&format!("{tier_id}.")))
+        .collect();
+    assert!(left.is_empty(), "bundles and tarballs are removed once uploaded: {left:?}");
     fs::write(host_work.join("b.txt"), "b\n").unwrap();
     git(&["add", "b.txt"], &host_work);
     git(&["-c", "user.name=t", "-c", "user.email=t@local", "commit", "-qm", "b"], &host_work);
-    let ex = core.lock().unwrap().export_commits(&json!({})).unwrap();
+    let ex = Core::export_commits(&core, &json!({})).unwrap();
     assert_eq!(ex["commits"].as_array().unwrap().len(), 1);
     assert!(Path::new(ex["bundle"].as_str().unwrap()).exists());
     assert!(!host_root.join("sandbox").exists(), "nothing was written under a /sandbox path on this tier");
@@ -588,7 +620,7 @@ fn run_check_scrubs_the_exact_sandbox_secrets_and_credential_shapes() {
     let shaped = "sk-abcdefghijklmnopqrstuvwx"; // credential-shaped
     attach_secrets(&core, mapped_tier(HashMap::new(), "/sandbox"), None, vec![plain.to_string()]);
     let before = receipt_names(&state);
-    let r = core.lock().unwrap().run_check(&json!({
+    let r = Core::run_check(&core, &json!({
         "argv": ["node", "-e", format!("console.log({}); console.error({})", serde_json::to_string(plain).unwrap(), serde_json::to_string(shaped).unwrap())],
         "label": format!("probe {plain}"),
     })).unwrap();
@@ -652,12 +684,69 @@ fn status_carries_the_full_final_text_the_listing_keeps_the_short_preview() {
 }
 
 #[test]
-fn down_waits_for_a_running_check_and_reports_no_leftovers() {
-    // The fake tier's exec for node blocks on a latch; the check runs on its own thread
-    // (holding the core, as any caller does), and down() must not return until it settles.
+fn py_deps_and_stage_sources_outside_the_allowlist_never_enter_the_sandbox() {
+    let outside = tmpdir("ops-outside");
+    fs::write(outside.join("token"), "secret").unwrap();
+    let inside = ws_dir("ops-inside");
+    for opts in [
+        json!({"py_deps": outside.to_string_lossy()}),
+        json!({"stage": [{"from": outside.to_string_lossy(), "to": "/sandbox/home/x"}]}),
+        json!({"stage": [{"from": inside.to_string_lossy(), "to": "/sandbox/home/.."}]}),
+    ] {
+        let tier = mapped_tier(HashMap::new(), "/sandbox");
+        let host_home = tier.host_home();
+        let core = shared();
+        let r = core.lock().unwrap().attach_tier_for_tests(Box::new(tier), Some(&up_opts(opts.clone())), Vec::new());
+        assert!(r.is_err(), "{opts} must be refused");
+        assert!(!host_home.join("x/token").exists() && !host_home.join("pydeps/token").exists());
+    }
+}
+
+#[test]
+fn a_seed_checkout_that_prints_nothing_is_an_error_not_a_panic() {
+    let repo = make_seed_repo("silent-src");
+    let core = shared();
+    let opts = up_opts(json!({"seed_repo": {"path": repo.to_string_lossy(), "ref": "main"}}));
+    let mut tier = mapped_tier(HashMap::new(), "/sandbox");
+    tier.silent_seed = true;
+    let e = core.lock().unwrap().attach_tier_for_tests(Box::new(tier), Some(&opts), Vec::new()).expect_err("seed without output");
+    assert!(e.to_string().contains("seed checkout printed no base commit"), "{e}");
+}
+
+#[test]
+fn a_check_that_panics_is_an_error_and_frees_the_workdir() {
+    let core = shared();
+    let mut tier = mapped_tier(HashMap::new(), "/sandbox");
+    tier.panic_on_node = true;
+    attach(&core, tier, None);
+    let e = Core::run_check(&core, &json!({"argv": ["node", "-v"]})).expect_err("panicking check");
+    assert!(e.to_string().contains("panicked"), "{e}");
+    Core::run_check(&core, &json!({"argv": ["git", "--version"]})).expect("the workdir is free again");
+}
+
+#[test]
+fn export_and_check_refuse_a_workdir_a_stage_is_still_using() {
+    let repo = make_seed_repo("busy-src");
+    let core = shared();
+    let opts = up_opts(json!({"seed_repo": {"path": repo.to_string_lossy(), "ref": "main"}}));
+    attach(&core, mapped_tier(HashMap::new(), "/sandbox"), Some(&opts));
+    let a = Core::run_stage(&core, &json!({"stage": "plan", "gsdCommand": "gsd-plan-phase", "task": "T"})).unwrap();
+    let stage_id = a["stageId"].as_str().unwrap();
+    wait_status(&core, stage_id, "waiting");
+    let e = Core::export_commits(&core, &json!({"includeDirty": true})).expect_err("export during a stage");
+    assert!(e.to_string().contains("still waiting"), "{e}");
+    let e = Core::run_check(&core, &json!({"argv": ["node", "-v"]})).expect_err("check during a stage");
+    assert!(e.to_string().contains("still waiting"), "{e}");
+    answer_and_finish(&core, stage_id);
+}
+
+#[test]
+fn a_running_check_blocks_neither_status_nor_down_and_is_always_bounded() {
+    // The fake tier's exec for node blocks until the tier is disposed, as a real check would.
     struct LatchTier {
         inner: MappedTier,
         latch: Arc<(Mutex<bool>, std::sync::Condvar)>,
+        timeout_seen: Arc<Mutex<Option<u64>>>,
     }
     impl SandboxTier for LatchTier {
         fn name(&self) -> &'static str { "bwrap" }
@@ -667,9 +756,10 @@ fn down_waits_for_a_running_check_and_reports_no_leftovers() {
         fn isolation(&self) -> &'static str { "none (test)" }
         fn start(&mut self, env: &[(String, String)]) -> Result<(), TierErr> { self.inner.start(env) }
         fn sandbox_agent(&self) -> (String, String) { self.inner.sandbox_agent() }
-        fn spawn_stdio(&mut self, argv: &[String], opts: &SpawnOptsTier) -> std::io::Result<StdioProc> { self.inner.spawn_stdio(argv, opts) }
+        fn spawn_stdio(&self, argv: &[String], opts: &SpawnOptsTier) -> std::io::Result<StdioProc> { self.inner.spawn_stdio(argv, opts) }
         fn exec(&self, argv: &[String], opts: &ExecOptsTier) -> Result<ExecResult, TierErr> {
             if argv[0] == "node" {
+                *self.timeout_seen.lock().unwrap() = opts.timeout_ms;
                 let (m, cv) = &*self.latch;
                 let mut g = m.lock().unwrap();
                 while !*g {
@@ -681,7 +771,7 @@ fn down_waits_for_a_running_check_and_reports_no_leftovers() {
         }
         fn download(&self, remote: &str, dir: &str) -> Option<Result<ExecResult, TierErr>> { self.inner.download(remote, dir) }
         fn owned(&self) -> Value { json!({}) }
-        fn dispose(&mut self) -> Vec<String> {
+        fn dispose(&self) -> Vec<String> {
             let (m, cv) = &*self.latch;
             *m.lock().unwrap() = true;
             cv.notify_all();
@@ -689,23 +779,24 @@ fn down_waits_for_a_running_check_and_reports_no_leftovers() {
         }
     }
     let latch = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
-    let tier = LatchTier { inner: mapped_tier(HashMap::new(), "/sandbox"), latch: latch.clone() };
+    let timeout_seen = Arc::new(Mutex::new(None));
+    let tier = LatchTier { inner: mapped_tier(HashMap::new(), "/sandbox"), latch, timeout_seen: timeout_seen.clone() };
     let core = shared();
     core.lock().unwrap().attach_tier_for_tests(Box::new(tier), None, Vec::new()).expect("attach");
     let core2 = core.clone();
-    let check = std::thread::spawn(move || core2.lock().unwrap().run_check(&json!({"argv": ["node", "-e", "setInterval(() => {}, 1000)"]})).map_err(|e| e.to_string()));
-    std::thread::sleep(Duration::from_millis(100));
-    let core3 = core.clone();
-    let downing = std::thread::spawn(move || Core::down_core(&core3));
-    std::thread::sleep(Duration::from_millis(200));
-    assert!(!downing.is_finished(), "down() waits while a check is running");
-    // Release the latch: the check settles, then down() can proceed.
-    {
-        let (m, cv) = &*latch;
-        *m.lock().unwrap() = true;
-        cv.notify_all();
+    let check = std::thread::spawn(move || Core::run_check(&core2, &json!({"argv": ["node", "-e", "setInterval(() => {}, 1000)"], "timeout_ms": 0})).map_err(|e| e.to_string()));
+    let t0 = Instant::now();
+    while timeout_seen.lock().unwrap().is_none() {
+        assert!(t0.elapsed() < Duration::from_secs(10), "check never started");
+        std::thread::sleep(Duration::from_millis(10));
     }
-    let out = downing.join().unwrap();
+    assert_eq!(*timeout_seen.lock().unwrap(), Some(CHECK_TIMEOUT_MS), "0 is not 'no limit'");
+    assert_eq!(core.lock().unwrap().status(None).unwrap()["tier"], json!("bwrap"), "status answers during a check");
+    let e = Core::run_check(&core, &json!({"argv": ["git", "status"]})).expect_err("second check");
+    assert!(e.to_string().contains("another run_check is in progress"), "{e}");
+    let e = Core::export_commits(&core, &json!({})).expect_err("export during a check");
+    assert!(e.to_string().contains("another run_check is in progress"), "{e}");
+    let out = Core::down_core(&core);
     assert_eq!(out.leftovers, Vec::<String>::new());
     let r = check.join().unwrap().expect("check completes");
     assert_eq!(r["code"], Value::Null, "the check settled with the tier teardown");

@@ -4,6 +4,7 @@
 # wipes the system layer (units live in /etc/systemd/system; everything
 # else lives under $HOME and survives). See RESTORE.md.
 set -euo pipefail
+umask 077  # tokens and bridge.env are never group/world readable
 BASE="${KBRIDGE_BASE:-$HOME/workspace/harness/kanbanos-bridge}"
 mkdir -p "$BASE/run" "$BASE/logs"
 
@@ -29,8 +30,28 @@ health_gate() {  # port -> 0 when /health answers READY
   return 1
 }
 
+# The KBRIDGE_HOST_EXEC_SECRET_FILE override is no longer honoured: report
+# one that points elsewhere instead of letting signatures stop verifying.
+secret_override_ok() {
+  local v="${KBRIDGE_HOST_EXEC_SECRET_FILE:-}"
+  if [ -z "$v" ]; then
+    v="$(grep -E '^KBRIDGE_HOST_EXEC_SECRET_FILE=' "$BASE/run/bridge.env" 2>/dev/null | tail -1 | cut -d= -f2- || true)"
+  fi
+  v="${v#[\"\']}"
+  v="${v%[\"\']}"
+  [ -z "$v" ] && return 0
+  [ "$v" = "$BASE/run/host-exec-token" ] && return 0
+  echo "GAP: KBRIDGE_HOST_EXEC_SECRET_FILE is no longer supported — move that secret to $BASE/run/host-exec-token (mode 600), then remove the setting" >&2
+  return 1
+}
+
 doctor() {
   local gaps=0
+  secret_override_ok || gaps=$((gaps+1))
+  # Same lookup path as host_exec's BWRAP_PATH.
+  PATH=/usr/bin:/bin command -v bwrap >/dev/null \
+    && echo "ok: bwrap present (host_exec sandbox)" \
+    || { echo "GAP: bwrap (bubblewrap) missing — host_exec refuses every command"; gaps=$((gaps+1)); }
   echo "doctor: BASE=$BASE"
   python3 -m py_compile "$BASE/src/muse_session_provider/provider.py" \
     && echo "ok: muse_session_provider compiles" || { echo "GAP: muse_session_provider does not compile"; gaps=$((gaps+1)); }
@@ -96,10 +117,14 @@ canary() {
   echo "canary: backup at $bak"
   canary_log="$BASE/logs/canary-$ts.log"
   (
-    set -a
-    # shellcheck disable=SC1091
-    . "$BASE/run/bridge.env"
-    set +a
+    # Read as data, like systemd's EnvironmentFile: never executed.
+    while IFS='=' read -r k v || [ -n "$k" ]; do
+      [[ "$k" =~ ^KBRIDGE_[A-Z0-9_]+$ ]] || continue
+      case "$v" in \"*\"|\'*\') v="${v:1:${#v}-2}" ;; esac
+      export "$k=$v"
+    done < "$BASE/run/bridge.env"
+    PYTHONPATH="$BASE/src${PYTHONPATH:+:$PYTHONPATH}" \
+    KBRIDGE_LAUNCHER="${KBRIDGE_LAUNCHER:-$BASE/bridge.py}" \
     KBRIDGE_PORT="$port" KBRIDGE_LINK_ENABLED=0 \
     KBRIDGE_TAILNET_IP="" KBRIDGE_RUN_DIR="$BASE/run" \
       python3 -m muse_session_provider.server
@@ -136,6 +161,8 @@ case "${1:-}" in
   *) echo "usage: $0 [--check|--canary PORT|--rollback]" >&2; exit 2 ;;
 esac
 
+secret_override_ok || exit 1
+
 # 1. Bridge tokens (OWNERSHIP row 20): generated once, mode 600, values
 #    never printed. Rotation = replace the file + restart the bridge.
 # F-4: host-exec-token is the wrapper-held HMAC secret (host_exec.py
@@ -155,11 +182,10 @@ done
 #    is REVERSE-DIAL (Ove, 2026-12-21 03:17 AEDT): Serve cannot run on this
 #    VM, so KanbanOS hosts the endpoint on the Mac and the bridge dials out
 #    to it through the runtime's Tailscale tunnel proxy — see RESTORE.md.
-#    The Mac's name is read from `tailscale status`, never guessed; an
-#    operator-provided KBRIDGE_LINK_HOST in the environment wins.
+#    The Mac's tailnet name defaults to oves-mac-mini; an operator-provided
+#    KBRIDGE_LINK_HOST in the environment wins.
 TAILNET_IP="$(/opt/hatch/bin/tailscale ip 2>/dev/null | grep -E '^[0-9]+\.' | head -1 || true)"
-MAC_NAME="$(/opt/hatch/bin/tailscale status 2>/dev/null | awk '$1=="oves-mac-mini"{print $1; exit}')"
-LINK_HOST="${KBRIDGE_LINK_HOST:-${MAC_NAME:-oves-mac-mini}}"
+LINK_HOST="${KBRIDGE_LINK_HOST:-oves-mac-mini}"
 # Multi-target dialling + TLS name survive restores (bridge 1.2.0):
 # operator-provided environment wins, else the values already recorded in
 # run/bridge.env are carried forward into the regenerated file.
@@ -192,6 +218,7 @@ done
 # estate's proven ts-proxy.py helpers). systemd services do not inherit the
 # agent shell's HTTPS_PROXY, so the bridge needs the host named explicitly.
 TUNNEL_HOST="$(python3 -c "from urllib.parse import urlparse; import os; print(urlparse(os.environ.get('HTTPS_PROXY','')).hostname or '')" 2>/dev/null || true)"
+NEW_ENV="$(mktemp "$BASE/run/bridge.env.XXXXXX")"
 {
   if [ -n "$TAILNET_IP" ]; then
     echo "KBRIDGE_TAILNET_IP=$TAILNET_IP"
@@ -211,8 +238,25 @@ TUNNEL_HOST="$(python3 -c "from urllib.parse import urlparse; import os; print(u
   if [ -n "$PLANE_ENV_LINES" ]; then
     printf '%s' "$PLANE_ENV_LINES"
   fi
-} > "$BASE/run/bridge.env"
-chmod 600 "$BASE/run/bridge.env"
+} > "$NEW_ENV"
+# Every other KBRIDGE_ key already in bridge.env (launcher, seat
+# capabilities, ceilings, timeouts, ...) is carried over and named below;
+# anything else (PYTHONPATH, ...) is dropped. The tailnet IP is excluded:
+# it is only ever what was detected above.
+if [ -f "$PREV_ENV" ]; then
+  KEPT="$(awk -F= 'FNR == NR { seen[$1] = 1; next }
+    $1 ~ /^KBRIDGE_[A-Z0-9_]+$/ && $1 != "KBRIDGE_TAILNET_IP" && !($1 in seen)' "$NEW_ENV" "$PREV_ENV")"
+  if [ -n "$KEPT" ]; then
+    printf '%s\n' "$KEPT" >> "$NEW_ENV"
+    echo "carried over from bridge.env: $(printf '%s\n' "$KEPT" | cut -d= -f1 | tr '\n' ' ')"
+  fi
+  DROPPED="$(awk -F= 'NF > 1 && !/^[[:space:]]*[#;]/ && $1 !~ /^KBRIDGE_[A-Z0-9_]+$/ { print $1 }' "$PREV_ENV" | tr '\n' ' ')"
+  if [ -n "$DROPPED" ]; then
+    echo "WARNING: dropped from bridge.env (not a KBRIDGE_ key): $DROPPED" >&2
+  fi
+fi
+chmod 600 "$NEW_ENV"
+mv "$NEW_ENV" "$BASE/run/bridge.env"
 if [ -n "$TAILNET_IP" ]; then
   echo "tailnet bind: $TAILNET_IP"
 else
@@ -229,12 +273,12 @@ curl -s --max-time 3 -o /dev/null -w '%{http_code}' http://127.0.0.1:18000/ | gr
 
 # 4. systemd unit.
 if systemctl is-system-running >/dev/null 2>&1 || [ "$(systemctl is-system-running 2>/dev/null)" = "degraded" ]; then
-  cp "$(cd "$(dirname "$0")" && pwd)/harness-kanbanos-bridge.service" /etc/systemd/system/
+  install -m 644 "$(cd "$(dirname "$0")" && pwd)/harness-kanbanos-bridge.service" /etc/systemd/system/
   systemctl daemon-reload
   systemctl enable --now harness-kanbanos-bridge.service
   systemctl restart harness-kanbanos-bridge.service
 else
-  echo "no usable system systemd — start manually: python3 -m muse_session_provider.server" >&2
+  echo "no usable system systemd — start manually: PYTHONPATH=$BASE/src KBRIDGE_LAUNCHER=$BASE/bridge.py python3 -m muse_session_provider.server" >&2
   exit 1
 fi
 

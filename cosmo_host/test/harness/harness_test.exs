@@ -32,7 +32,14 @@ defmodule CosmoHost.HarnessTest do
     assert {:error, _} = Harness.propose(nil, "node", "t", "o")
     assert {:error, _} = Harness.propose("graph", "a node", "t", "o")
     assert {:error, _} = Harness.propose("graph\n", "node", "t", "o")
+    assert {:error, _} = Harness.propose("a/b", "node", "t", "o")
+    assert {:error, _} = Harness.propose("graph", "a/b", "t", "o")
+    assert {:error, _} = Harness.propose("graph", "a.b", "t", "o")
     assert {:error, _} = Harness.answer_gate("graph/node", "maybe")
+
+    for id <- ["/node", "graph/", "graph//node"] do
+      refute CosmoHost.Continuum.valid_id?(id)
+    end
 
     assert {:error, :invalid_node_id} =
              CosmoHost.Continuum.Driver.transition(nil, %{"type" => "ACTIVATE"})
