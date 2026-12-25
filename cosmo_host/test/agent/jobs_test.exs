@@ -28,6 +28,19 @@ defmodule CosmoHost.Agent.JobsTest do
     refute File.exists?(Path.join(root, "ran"))
   end
 
+  test "offering the tools leaves the workspace alone", %{root: root} do
+    assert {:ok, _} = Jobs.sandbox(root)
+    assert File.ls!(root) == []
+  end
+
+  test "a workspace that holds the temp directory gets no shell", %{session: session} do
+    root = Path.expand(System.tmp_dir!())
+
+    assert Jobs.sandbox(root) == :error
+    assert {:error, message} = Jobs.run(session, root, "true", 1_000)
+    assert message =~ "sandbox"
+  end
+
   test "runs in the workspace, jailed, with both streams", %{root: root, session: session} do
     System.put_env("COSMO_JOB_TEST_SECRET", "leak")
     on_exit(fn -> System.delete_env("COSMO_JOB_TEST_SECRET") end)

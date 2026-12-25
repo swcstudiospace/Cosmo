@@ -49,7 +49,8 @@ or replaces one that was read whole. After a
 change or a session restart, read the file again.
 
 `shell` and `job_start` also wait for the operator, and exist only when `bwrap`
-(`:agent_bwrap`, else found on `PATH`) can build the jail: the workspace bound
+(`:agent_bwrap`, else found on `PATH`) can build the jail, and the workspace
+does not contain the system temp directory. The jail has the workspace bound
 read-write with its top `.git` read-only, made empty when there is none (so
 commands cannot commit or plant hooks; a `.git` that is a symlink stops them),
 `/usr` read-only, an empty

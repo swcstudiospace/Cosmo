@@ -132,9 +132,13 @@ defmodule CosmoHost.Agent.Jobs do
   defp probe(bwrap, root) do
     argv = jail(root) ++ ["--", "/usr/bin/true"]
 
-    case Exec.cmd("/usr/bin/env", ["-i", bwrap | argv], @probe_timeout_s) do
-      {:ok, _} -> {:ok, bwrap}
-      {:error, _} -> :error
+    # A job's error fifo is made in the temp directory. A command that could
+    # reach it there could point the host's redirect at any file.
+    with false <- String.starts_with?(Path.expand(System.tmp_dir!()) <> "/", root <> "/"),
+         {:ok, _} <- Exec.cmd("/usr/bin/env", ["-i", bwrap | argv], @probe_timeout_s) do
+      {:ok, bwrap}
+    else
+      _ -> :error
     end
   end
 
@@ -151,7 +155,6 @@ defmodule CosmoHost.Agent.Jobs do
       ),
       ["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", "/home"],
       ["--bind", root, root, "--chdir", root],
-      git_args(root),
       ["--setenv", "PATH", "/usr/bin:/bin", "--setenv", "HOME", "/tmp"],
       ["--setenv", "LANG", "C.UTF-8"]
     ])
@@ -203,7 +206,7 @@ defmodule CosmoHost.Agent.Jobs do
     err_pid = os_pid(err)
 
     try do
-      argv = jail(spec.root) ++ ["--", "/bin/sh", "-c", spec.command]
+      argv = jail(spec.root) ++ git_args(spec.root) ++ ["--", "/bin/sh", "-c", spec.command]
       script = ~S(f="$1"; shift; exec /usr/bin/env -i "$@" </dev/null 2>"$f")
       out = open("/bin/sh", ["-c", script, "sh", fifo, spec.bwrap | argv])
       {:ok, %{dir: dir, out: out, err: err, out_pid: os_pid(out), err_pid: err_pid}}

@@ -9,8 +9,9 @@ defmodule CosmoHost.Agent.Workspace do
   renames things in the same directory. A file is changed only by
   compare-and-swap on the hash the model read, only on lines it was shown
   (decided by the proved kernel's edit check), and through a temporary file that
-  is renamed over it. The system has no conditional rename, so what a shell job
-  writes between the last comparison and the rename is lost.
+  is swapped in; a file changed meanwhile is swapped back. A filesystem without
+  exchange (renameat2) takes a plain rename, and there what a shell job writes
+  between the last comparison and the rename is lost.
 
   Shown lines live in this process and die with the session process: after a
   restart the model reads again.
