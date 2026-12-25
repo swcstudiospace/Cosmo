@@ -106,15 +106,9 @@ pub fn summarise_dq(events: &[MarketEvent]) -> DqSummary {
         match flag.kind {
             crate::quality::FlagKind::Stale => summary.stale += 1,
             crate::quality::FlagKind::BlockGap => summary.block_gap += 1,
-            crate::quality::FlagKind::PriceDisagreement => {
-                summary.price_disagreement += 1
-            }
-            crate::quality::FlagKind::ChainLinkBreak => {
-                summary.chain_link_break += 1
-            }
-            crate::quality::FlagKind::DuplicateBlock => {
-                summary.duplicate_block += 1
-            }
+            crate::quality::FlagKind::PriceDisagreement => summary.price_disagreement += 1,
+            crate::quality::FlagKind::ChainLinkBreak => summary.chain_link_break += 1,
+            crate::quality::FlagKind::DuplicateBlock => summary.duplicate_block += 1,
         }
     }
     summary
@@ -253,9 +247,7 @@ pub struct Manifest {
 /// re-serialising both operands on every sort comparison — with
 /// near-duplicate events sharing every named key, that cost is
 /// O(n log n) serialisations in the naive comparator.
-pub(crate) fn canonical_indices_and_json(
-    events: &[MarketEvent],
-) -> (Vec<usize>, Vec<String>) {
+pub(crate) fn canonical_indices_and_json(events: &[MarketEvent]) -> (Vec<usize>, Vec<String>) {
     let canonical_json: Vec<String> = events.iter().map(|e| e.to_canonical_json()).collect();
     let mut indices: Vec<usize> = (0..events.len()).collect();
     indices.sort_by(|&a, &b| {
@@ -398,8 +390,8 @@ fn read_archive_bounded_inner(
         if line.trim().is_empty() {
             continue;
         }
-        let ev: MarketEvent = serde_json::from_str(line)
-            .map_err(|e| format!("archive line {}: {e}", lineno + 1))?;
+        let ev: MarketEvent =
+            serde_json::from_str(line).map_err(|e| format!("archive line {}: {e}", lineno + 1))?;
         events.push(ev);
         if let Some(max) = max_events {
             if events.len() > max {
@@ -439,6 +431,45 @@ pub fn verify_archive(bytes: &str, manifest: &Manifest) -> Result<(), String> {
         ));
     }
     let events = read_archive(bytes)?;
+    // W7 (PR #246 F-27): the manifest's own descriptive fields
+    // must describe THIS archive — schema version, first/last
+    // event timestamps, and the canonical line order were
+    // previously taken on trust (only count/hash/DQ were
+    // recomputed), so a doctored schema_version or first/last
+    // window passed verification untouched.
+    if manifest.schema_version != crate::event::SCHEMA_VERSION {
+        return Err(format!(
+            "schema_version mismatch: manifest {}, supported {}",
+            manifest.schema_version,
+            crate::event::SCHEMA_VERSION
+        ));
+    }
+    // PR #275 F-3: the window is derived the builder's way —
+    // build_archive stamps first/last from the canonically
+    // ordered sequence (canonical_order sorts by event_ts first,
+    // so these equal the min/max, but the derivation is the
+    // builder's, not a parallel one).
+    let mut reordered = events.clone();
+    canonical_order(&mut reordered);
+    let first_ts = reordered.first().map(|e| e.event_ts);
+    let last_ts = reordered.last().map(|e| e.event_ts);
+    if manifest.first_event_ts != first_ts || manifest.last_event_ts != last_ts {
+        return Err(format!(
+            "event window mismatch: manifest {:?}..{:?}, archive {:?}..{:?}",
+            manifest.first_event_ts, manifest.last_event_ts, first_ts, last_ts
+        ));
+    }
+    // PR #275 F-2: the canonical-order check compares the PARSED
+    // event sequence against its canonical sort — order is a
+    // property of the events, not of the byte framing. The
+    // earlier byte-equality form also rejected archives whose
+    // lines were semantically canonical but framed differently
+    // (missing trailing newline, CRLF endings, non-canonical
+    // per-line spacing), even with a matching manifest hash; the
+    // hash above already pins the bytes themselves.
+    if reordered != events {
+        return Err("archive lines are not in canonical order".to_string());
+    }
     // F-14: the recorded DQ outcome must be the outcome the archive's
     // events actually produce — a doctored summary is a mismatch.
     let dq = summarise_dq(&events);
@@ -456,9 +487,7 @@ pub fn verify_archive(bytes: &str, manifest: &Manifest) -> Result<(), String> {
     // (A manifest that does not claim verified needs no such backing;
     // the claim is what is being policed.)
     if manifest.verified {
-        if manifest.completeness.is_empty()
-            || manifest.completeness.iter().any(|c| !c.complete)
-        {
+        if manifest.completeness.is_empty() || manifest.completeness.iter().any(|c| !c.complete) {
             return Err(
                 "manifest claims verified but its completeness attestation is \
                  missing or incomplete"
@@ -592,7 +621,11 @@ mod tests {
         assert_eq!(manifest_ab.sha256, manifest_ba.sha256);
         // The order is the canonical-JSON order, pinned explicitly.
         let lines: Vec<&str> = bytes_ab.lines().collect();
-        assert!(lines[0].contains("\"chain\":\"ethereum\""), "got: {}", lines[0]);
+        assert!(
+            lines[0].contains("\"chain\":\"ethereum\""),
+            "got: {}",
+            lines[0]
+        );
         assert!(lines[1].contains("\"chain\":\"plume-mainnet\""));
     }
 
@@ -632,16 +665,14 @@ mod tests {
 
     #[test]
     fn f6_complete_attestation_marks_verified() {
-        let (bytes, manifest) =
-            build_archive_with_completeness(events(), attestation(true));
+        let (bytes, manifest) = build_archive_with_completeness(events(), attestation(true));
         assert!(manifest.verified);
         assert!(verify_archive(&bytes, &manifest).is_ok());
     }
 
     #[test]
     fn f6_incomplete_source_blocks_verified() {
-        let (_, manifest) =
-            build_archive_with_completeness(events(), attestation(false));
+        let (_, manifest) = build_archive_with_completeness(events(), attestation(false));
         assert!(!manifest.verified);
         assert!(!manifest.completeness[0].complete);
     }
@@ -679,8 +710,7 @@ mod tests {
                 1_798_111_002,
             ),
         ];
-        let (_, manifest) =
-            build_archive_with_completeness(gap_events, attestation(true));
+        let (_, manifest) = build_archive_with_completeness(gap_events, attestation(true));
         assert!(!manifest.verified);
     }
 
@@ -689,14 +719,12 @@ mod tests {
     /// verification — the claim is checked, not trusted.
     #[test]
     fn f6_verify_rejects_verified_claim_without_backing() {
-        let (bytes, mut manifest) =
-            build_archive_with_completeness(events(), attestation(false));
+        let (bytes, mut manifest) = build_archive_with_completeness(events(), attestation(false));
         manifest.verified = true;
         let err = verify_archive(&bytes, &manifest).unwrap_err();
         assert!(err.contains("claims verified"), "got: {err}");
 
-        let (bytes2, mut manifest2) =
-            build_archive_with_completeness(events(), attestation(true));
+        let (bytes2, mut manifest2) = build_archive_with_completeness(events(), attestation(true));
         manifest2.completeness.clear();
         let err2 = verify_archive(&bytes2, &manifest2).unwrap_err();
         assert!(err2.contains("claims verified"), "got: {err2}");
@@ -735,8 +763,7 @@ mod tests {
     /// `events` count is a verification error, not a free edit.
     #[test]
     fn f7_verify_rejects_doctored_counts() {
-        let (bytes, manifest) =
-            build_archive_with_completeness(events(), attestation(true));
+        let (bytes, manifest) = build_archive_with_completeness(events(), attestation(true));
         assert!(manifest.verified);
         assert!(verify_archive(&bytes, &manifest).is_ok());
 
@@ -891,7 +918,10 @@ mod tests {
         }];
         let (bytes, manifest) = build_archive_with_completeness(evs, att);
         assert_eq!(manifest.dq.duplicate_block, 1);
-        assert!(!manifest.verified, "a duplicate blocks the verified verdict");
+        assert!(
+            !manifest.verified,
+            "a duplicate blocks the verified verdict"
+        );
         // The attestation (received = deduplicated count) is
         // consistent with the archive, so plain verification passes.
         assert!(verify_archive(&bytes, &manifest).is_ok());
@@ -913,6 +943,37 @@ mod tests {
         assert_eq!(read_archive_bounded(&bytes, 2).unwrap().len(), 2);
         let err = read_archive_bounded(&bytes, 1).unwrap_err();
         assert!(err.contains("ingestion bound"), "got: {err}");
+    }
+
+    /// W7 (PR #246 F-27): the manifest's schema version, event
+    /// window and line order are verified, not trusted.
+    #[test]
+    fn w7_verify_rejects_doctored_manifest_fields() {
+        let (bytes, manifest) = build_archive(events());
+        assert!(verify_archive(&bytes, &manifest).is_ok());
+
+        let mut bad_schema = manifest.clone();
+        bad_schema.schema_version = manifest.schema_version + 1;
+        let err = verify_archive(&bytes, &bad_schema).unwrap_err();
+        assert!(err.contains("schema_version"), "got: {err}");
+
+        let mut bad_window = manifest.clone();
+        bad_window.first_event_ts = Some(0);
+        let err = verify_archive(&bytes, &bad_window).unwrap_err();
+        assert!(err.contains("event window"), "got: {err}");
+
+        // Same events, lines swapped out of canonical order: the
+        // hash in the manifest no longer matches either, so doctor
+        // the manifest hash to the swapped bytes — verification
+        // must still refuse on canonical order alone.
+        let mut lines: Vec<&str> = bytes.lines().collect();
+        lines.swap(0, 1);
+        let mut swapped = lines.join("\n");
+        swapped.push('\n');
+        let mut swapped_manifest = manifest.clone();
+        swapped_manifest.sha256 = sha256_hex(&swapped);
+        let err = verify_archive(&swapped, &swapped_manifest).unwrap_err();
+        assert!(err.contains("canonical order"), "got: {err}");
     }
 
     /// Pre-F-6 manifests (no `verified`/`completeness` fields on the
