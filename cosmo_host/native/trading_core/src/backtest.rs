@@ -21,6 +21,7 @@
 //! `crate::governor::Governor`, which applies the §6 limits and
 //! issues the broker's execution permits.
 
+#[cfg(test)]
 use crate::archive::sha256_hex;
 use crate::broker::{
     BrokerConfig, Fill, OrderIntent, OrderRejection, PaperBroker, PortfolioReport, Side,
@@ -148,9 +149,7 @@ impl<'de> Deserialize<'de> for BacktestSpec {
             // `legacy_slippage_tolerance_defaulted` records it, and
             // an explicitly stated tolerance (including 0) is honoured
             // exactly as written and still fails closed in `validate`.
-            slippage_tolerance_bps: helper
-                .slippage_tolerance_bps
-                .unwrap_or(helper.slippage_bps),
+            slippage_tolerance_bps: helper.slippage_tolerance_bps.unwrap_or(helper.slippage_bps),
             legacy_slippage_tolerance_defaulted: helper.slippage_tolerance_bps.is_none(),
             latency_events: helper.latency_events,
         })
@@ -413,12 +412,10 @@ pub fn run_backtest(events: &[MarketEvent], spec: &BacktestSpec) -> Result<Backt
                 stale_fired = !governor.check_stale(&before, tick.event_ts).is_empty();
             }
             latest_by_source.insert(tick.source.clone(), *tick);
-            let after: Vec<MarketEvent> =
-                latest_by_source.values().map(|e| (*e).clone()).collect();
+            let after: Vec<MarketEvent> = latest_by_source.values().map(|e| (*e).clone()).collect();
             let disagreement_fired = !governor.check_disagreement(&after).is_empty();
             let limits = governor.limits();
-            let stale_now =
-                !crate::quality::check_staleness(&after, tick.event_ts).is_empty();
+            let stale_now = !crate::quality::check_staleness(&after, tick.event_ts).is_empty();
             let disagree_now = !crate::quality::check_price_disagreement(
                 &after,
                 limits.disagreement_tolerance_bps(),
@@ -428,7 +425,16 @@ pub fn run_backtest(events: &[MarketEvent], spec: &BacktestSpec) -> Result<Backt
             stale_active = stale_fired || stale_now;
             let clean = !stale_fired && !stale_now && !disagree_now;
             if was_data_halted && clean && !marking_overflow_active {
-                governor.clear_instrument_halt(&spec.instrument, tick.event_ts);
+                // PR #250 F-3 / PR #280 F-7: readmission here is
+                // the replay ENGINE's automatic act on clean data,
+                // not a human operator's decision — the clearing
+                // receipt names the engine as its owner so the
+                // attribution is honest about who acted.
+                governor.clear_instrument_halt(
+                    &spec.instrument,
+                    "backtest-replay-engine",
+                    tick.event_ts,
+                );
                 data_halt_active = false;
             } else if stale_fired || disagreement_fired || stale_now || disagree_now {
                 data_halt_active = true;
@@ -439,12 +445,8 @@ pub fn run_backtest(events: &[MarketEvent], spec: &BacktestSpec) -> Result<Backt
         let mut still_pending = Vec::new();
         for item in pending.drain(..) {
             if item.execute_at == index {
-                match governor.execute(
-                    &mut broker,
-                    &item.intent,
-                    tick,
-                    spec.slippage_tolerance_bps,
-                ) {
+                match governor.execute(&mut broker, &item.intent, tick, spec.slippage_tolerance_bps)
+                {
                     Ok(fill) => {
                         fills.push(fill.clone());
                         outcomes[item.outcome_index] = Some(OrderOutcome {
@@ -475,12 +477,10 @@ pub fn run_backtest(events: &[MarketEvent], spec: &BacktestSpec) -> Result<Backt
         prices.push(tick_price);
 
         if prices.len() >= spec.long_window {
-            let short = average(&prices[prices.len() - spec.short_window..]).map_err(|e| {
-                format!("short_window {} average failed: {e}", spec.short_window)
-            })?;
-            let long = average(&prices[prices.len() - spec.long_window..]).map_err(|e| {
-                format!("long_window {} average failed: {e}", spec.long_window)
-            })?;
+            let short = average(&prices[prices.len() - spec.short_window..])
+                .map_err(|e| format!("short_window {} average failed: {e}", spec.short_window))?;
+            let long = average(&prices[prices.len() - spec.long_window..])
+                .map_err(|e| format!("long_window {} average failed: {e}", spec.long_window))?;
             let diff = short.checked_sub(long)?;
             if let Some(previous) = previous_diff {
                 let crossed_up =
@@ -569,18 +569,103 @@ pub fn run_backtest(events: &[MarketEvent], spec: &BacktestSpec) -> Result<Backt
     let final_report = broker.report(&latest_prices)?;
 
     let halt_receipts = governor.receipts().to_vec();
-    let canonical = serde_json::json!({
-        "spec": spec,
-        "input_archive_sha256": input_archive_sha256,
-        "ticks_considered": ticks.len(),
-        "outcomes": outcomes,
-        "fills": fills,
-        "final_report": final_report,
-        "equity_curve": equity_curve,
-        "halt_receipts": halt_receipts,
-    });
-    let run_hash =
-        sha256_hex(&serde_json::to_string(&canonical).expect("result serialisation is infallible"));
+    // W7 (PR #247 F-5): the run hash used to materialise the
+    // entire result twice over — once as a serde_json::Value tree
+    // and once as its full String — on top of the result itself,
+    // so peak memory was a multiple of the working-set bound the
+    // demo advertises. The hash now streams: each top-level field
+    // is serialised straight into the hasher, in the canonical
+    // Value object's key order (serde_json's default BTreeMap
+    // order), and the per-field Value is dropped before the next
+    // field is built. The byte stream — and therefore the hash —
+    // is identical to the materialised form; a pinning test
+    // recomputes the legacy way and compares.
+    let run_hash = {
+        use sha2::Digest as _;
+        struct HashWriter(sha2::Sha256);
+        impl std::io::Write for HashWriter {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.update(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        use std::io::Write as _;
+        let mut writer = HashWriter(sha2::Sha256::new());
+        writer.write_all(b"{").expect("hash writer cannot fail");
+        // PR #278 F-6: fields are built, written and dropped ONE
+        // at a time — an eager array of all eight Values would
+        // retain the whole tree the streaming exists to avoid.
+        // Peak extra memory is the largest single field.
+        let mut first_field = true;
+        let write_field =
+            |writer: &mut HashWriter, first: &mut bool, key: &str, value: serde_json::Value| {
+                if !*first {
+                    writer.write_all(b",").expect("hash writer cannot fail");
+                }
+                *first = false;
+                serde_json::to_writer(&mut *writer, key).expect("hash writer cannot fail");
+                writer.write_all(b":").expect("hash writer cannot fail");
+                serde_json::to_writer(&mut *writer, &value).expect("hash writer cannot fail");
+            };
+        write_field(
+            &mut writer,
+            &mut first_field,
+            "equity_curve",
+            serde_json::to_value(&equity_curve).expect("result serialisation is infallible"),
+        );
+        write_field(
+            &mut writer,
+            &mut first_field,
+            "fills",
+            serde_json::to_value(&fills).expect("result serialisation is infallible"),
+        );
+        write_field(
+            &mut writer,
+            &mut first_field,
+            "final_report",
+            serde_json::to_value(&final_report).expect("result serialisation is infallible"),
+        );
+        write_field(
+            &mut writer,
+            &mut first_field,
+            "halt_receipts",
+            serde_json::to_value(&halt_receipts).expect("result serialisation is infallible"),
+        );
+        write_field(
+            &mut writer,
+            &mut first_field,
+            "input_archive_sha256",
+            serde_json::Value::String(input_archive_sha256.clone()),
+        );
+        write_field(
+            &mut writer,
+            &mut first_field,
+            "outcomes",
+            serde_json::to_value(&outcomes).expect("result serialisation is infallible"),
+        );
+        write_field(
+            &mut writer,
+            &mut first_field,
+            "spec",
+            serde_json::to_value(spec).expect("result serialisation is infallible"),
+        );
+        write_field(
+            &mut writer,
+            &mut first_field,
+            "ticks_considered",
+            serde_json::Value::from(ticks.len()),
+        );
+        writer.write_all(b"}").expect("hash writer cannot fail");
+        writer
+            .0
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    };
 
     Ok(BacktestResult {
         strategy_id: spec.strategy_id.clone(),
@@ -664,6 +749,26 @@ mod tests {
         assert_eq!(result.fills[0].signal_ts, 103);
         assert_eq!(result.fills[0].execution_ts, 104);
         assert_eq!(result.fills[0].execution_price.to_string(), "14");
+    }
+
+    /// W7 (PR #247 F-5): the streamed run hash must be
+    /// byte-identical to the legacy materialised form (Value tree
+    /// + to_string) — same canonical bytes, same hash.
+    #[test]
+    fn w7_streamed_run_hash_matches_legacy_materialised_form() {
+        let result = run_backtest(&worked_example_events(), &spec()).unwrap();
+        let canonical = serde_json::json!({
+            "spec": spec(),
+            "input_archive_sha256": result.input_archive_sha256,
+            "ticks_considered": result.ticks_considered,
+            "outcomes": result.outcomes,
+            "fills": result.fills,
+            "final_report": result.final_report,
+            "equity_curve": result.equity_curve,
+            "halt_receipts": result.halt_receipts,
+        });
+        let legacy = sha256_hex(&serde_json::to_string(&canonical).unwrap());
+        assert_eq!(result.run_hash, legacy);
     }
 
     #[test]
@@ -793,9 +898,10 @@ mod tests {
         spec.validate().unwrap();
         let result = run_backtest(&worked_example_events(), &spec).unwrap();
         assert_eq!(result.fills.len(), 2, "outcomes: {:?}", result.outcomes);
-        let explicit: BacktestSpec = serde_json::from_str(
-            &legacy.replace("\"latency_events\"", "\"slippage_tolerance_bps\":50,\"latency_events\""),
-        )
+        let explicit: BacktestSpec = serde_json::from_str(&legacy.replace(
+            "\"latency_events\"",
+            "\"slippage_tolerance_bps\":50,\"latency_events\"",
+        ))
         .unwrap();
         assert!(!explicit.legacy_slippage_tolerance_defaulted);
     }
@@ -876,9 +982,10 @@ mod tests {
             .iter()
             .any(|r| r.kind == crate::governor::HaltKind::SourceDisagreement
                 && r.lesson_candidate.is_some()));
-        assert!(result.halt_receipts.iter().any(|r| {
-            r.kind == crate::governor::HaltKind::InstrumentHaltCleared
-        }));
+        assert!(result
+            .halt_receipts
+            .iter()
+            .any(|r| { r.kind == crate::governor::HaltKind::InstrumentHaltCleared }));
         assert!(result.outcomes.iter().any(|o| {
             o.status == OrderStatus::Rejected
                 && o.rejection.as_ref().unwrap().code == "governor_instrument_halt"
@@ -915,9 +1022,10 @@ mod tests {
                 .count(),
             1
         );
-        assert!(result.halt_receipts.iter().any(|r| {
-            r.kind == crate::governor::HaltKind::InstrumentHaltCleared
-        }));
+        assert!(result
+            .halt_receipts
+            .iter()
+            .any(|r| { r.kind == crate::governor::HaltKind::InstrumentHaltCleared }));
         assert!(result.outcomes.iter().any(|o| {
             o.status == OrderStatus::Rejected
                 && o.rejection.as_ref().unwrap().code == "governor_instrument_halt"
