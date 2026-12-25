@@ -184,20 +184,33 @@ defmodule CosmoHost.Trading.Manifest do
     end)
   end
 
+  # PR #277 F-5: serde ignores unknown struct fields, so the
+  # dq check constrains only the five known DqSummary counts
+  # (when present) and leaves other keys alone — constraining
+  # every value in the map would reject manifests Rust accepts.
+  @dq_keys ~w(stale block_gap price_disagreement chain_link_break duplicate_block)
+
   defp valid_dq_shape?(dq) do
-    Enum.all?(dq, fn {_k, v} -> is_integer(v) and v in @u64_range end)
+    Enum.all?(@dq_keys, fn key ->
+      not Map.has_key?(dq, key) or (is_integer(dq[key]) and dq[key] in @u64_range)
+    end)
   end
 
+  # PR #277 F-6: serde REQUIRES every SourceCompleteness field
+  # without a default — source, expected (nullable), received,
+  # complete, detail must be present with the right types;
+  # only `events` carries a serde default and may be absent.
   defp valid_completeness_entry?(entry) when is_map(entry) do
     int_or_nil = fn v -> is_nil(v) or (is_integer(v) and v in @u64_range) end
     count = fn v -> is_integer(v) and v in @u64_range end
 
-    (not Map.has_key?(entry, "source") or is_binary(entry["source"])) and
-      (not Map.has_key?(entry, "complete") or is_boolean(entry["complete"])) and
-      (not Map.has_key?(entry, "received") or count.(entry["received"])) and
-      (not Map.has_key?(entry, "events") or count.(entry["events"])) and
-      (not Map.has_key?(entry, "expected") or int_or_nil.(entry["expected"])) and
-      (not Map.has_key?(entry, "detail") or is_binary(entry["detail"]))
+    is_binary(entry["source"]) and
+      is_boolean(entry["complete"]) and
+      count.(entry["received"]) and
+      Map.has_key?(entry, "expected") and
+      int_or_nil.(entry["expected"]) and
+      is_binary(entry["detail"]) and
+      (not Map.has_key?(entry, "events") or count.(entry["events"]))
   end
 
   defp valid_completeness_entry?(_), do: false
