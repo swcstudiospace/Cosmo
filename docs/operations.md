@@ -148,7 +148,8 @@ mix cosmo.operator_token          # writes ~/.omega-host/operator-token, mode 60
 ```
 
 A missing, empty or group/world-readable token file means the operator routes
-answer 404. Rotate with `--force`; console sessions end with the old token.
+answer 404. Rotate with `--force`; console sessions, including open pages, end
+with the old token within seconds.
 
 ## Run under systemd
 
@@ -204,6 +205,23 @@ script elsewhere could still reference one, so operators check the
 `~/.omega-host/` file above and grep before relying on absence
 elsewhere. The token's value never leaves the server
 and is never logged, echoed, or committed.
+
+The token file must be a regular file (not a symlink) closed to group and
+others (`chmod 600`); otherwise the connector routes answer 404.
+
+### Connector scope
+
+By default the connector token holds only `qua_supply_chain_check`,
+`skill_read`, `omega_capacity` and `cron_jobs_list`. Everything else answers 403
+and is left out of `GET /connector/tools`: the sensitive reads
+(`qua_secret_scan`, `lead_doctor`, `lead_brief`, `lead_roster_status`,
+`lead_receipt_check`, `durable_status` and the `ult_*` reads), `qua_gates_run`,
+`forge_run`, `dispatch` and promoted forged tools. To opt in, name them when
+starting the host:
+
+```bash
+COSMO_CONNECTOR_ALLOW=dispatch,forge_run mix phx.server
+```
 
 ## Realm pre-flight — before coding, every resumption
 

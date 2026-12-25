@@ -15,6 +15,9 @@ defmodule CosmoHost.Agent.Tools.Builtin do
   @max_output 65_536
   @max_deadline_ms 50_000
 
+  # These reads ask first and run only for a primary session.
+  @sensitive KeptTools.sensitive_tools()
+
   @doc "The default tool list."
   @spec tools() :: [map()]
   def tools do
@@ -147,13 +150,7 @@ defmodule CosmoHost.Agent.Tools.Builtin do
     %{
       name: name,
       class: class,
-      decision:
-        if(
-          read? and
-            name not in ~w(qua_secret_scan lead_doctor ult_session_get ult_sessions_list ult_status lead_roster_status durable_status),
-          do: "allow",
-          else: "ask"
-        ),
+      decision: if(read? and name not in @sensitive, do: "allow", else: "ask"),
       interruptible: read?,
       ends_turn: false,
       required: required,
@@ -169,8 +166,6 @@ defmodule CosmoHost.Agent.Tools.Builtin do
   defp object(description), do: %{"type" => "object", "description" => description}
 
   # Only declared arguments reach the kept tool, each of its declared type.
-  @sensitive ~w(qua_secret_scan lead_doctor ult_session_get ult_sessions_list ult_status lead_roster_status durable_status)
-
   defp invoke(name, properties, required, args, ctx) do
     cond do
       Map.get(ctx, :principal) != "operator" ->

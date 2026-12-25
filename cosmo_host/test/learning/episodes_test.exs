@@ -33,6 +33,31 @@ defmodule CosmoHost.Learning.EpisodesTest do
 
     assert {:ok, fetched} = Episodes.get_episode(id)
     assert fetched["state"] == "closed"
+
+    assert {:error, _} = Learning.close_episode(id)
+  end
+
+  @tag :tmp_dir
+  @tag :capture_log
+  test "a close that cannot be written is an error and can be retried", %{tmp_dir: tmp} do
+    {:ok, down} = Agent.start_link(fn -> true end)
+
+    CosmoHost.TestDatabend.start!(tmp, fn sql ->
+      if sql =~ "INSERT INTO continuum_episodes" and sql =~ "'closed'" and Agent.get(down, & &1),
+        do: {:error, "ledger down"},
+        else: []
+    end)
+
+    id = "lc-test-write-#{System.unique_integer([:positive])}"
+    assert {:ok, _} = Learning.open_episode(%{"episode_id" => id, "task_class" => "ops"})
+
+    assert {:error, {:close_not_written, "ledger down"}} = Learning.close_episode(id)
+
+    Agent.update(down, fn _ -> false end)
+    assert {:ok, _} = Learning.close_episode(id)
+
+    # Written, so dropped from the process.
+    refute Map.has_key?(:sys.get_state(Episodes), id)
   end
 
   test "closing an unknown episode is an error, not a crash" do

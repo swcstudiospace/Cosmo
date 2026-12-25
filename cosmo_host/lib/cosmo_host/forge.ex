@@ -304,9 +304,9 @@ defmodule CosmoHost.Forge do
     node = stage_node(graph_id, "propose")
 
     case Harness.answer_gate(node, decision, note) do
-      {:ok, _} ->
+      {:ok, answered} ->
         if decision == "approve" do
-          with {:ok, ref} <- answer_receipt_ref(node),
+          with ref = answer_ref(answered),
                {:ok, outcome} <-
                  record_stage_outcome(
                    graph_id,
@@ -750,9 +750,9 @@ defmodule CosmoHost.Forge do
       node = stage_node(graph_id, "register")
 
       case Harness.answer_gate(node, decision, note) do
-        {:ok, _} ->
+        {:ok, answered} ->
           if decision == "approve" do
-            with {:ok, ref} <- answer_receipt_ref(node),
+            with ref = answer_ref(answered),
                  {:ok, outcome} <-
                    record_stage_outcome(
                      graph_id,
@@ -1075,9 +1075,9 @@ defmodule CosmoHost.Forge do
     node = stage_node(graph_id, "promote")
 
     case Harness.answer_gate(node, decision, note) do
-      {:ok, _} ->
+      {:ok, answered} ->
         if decision == "approve" do
-          with {:ok, ref} <- answer_receipt_ref(node),
+          with ref = answer_ref(answered),
                {:ok, outcome} <-
                  record_stage_outcome(
                    graph_id,
@@ -1200,9 +1200,9 @@ defmodule CosmoHost.Forge do
       node = stage_node(graph_id, "retire")
 
       case Harness.answer_gate(node, decision, note) do
-        {:ok, _} ->
+        {:ok, answered} ->
           if decision == "approve" do
-            with {:ok, ref} <- answer_receipt_ref(node),
+            with ref = answer_ref(answered),
                  {:ok, outcome} <-
                    record_stage_outcome(
                      graph_id,
@@ -1321,20 +1321,8 @@ defmodule CosmoHost.Forge do
     })
   end
 
-  # The newest hitl.answer receipt for a node, as an evidence ref —
-  # the gate outcome cites the answer that carried the decision.
-  defp answer_receipt_ref(node_id) do
-    case Ledger.receipts_for_correlation(node_id, 200) do
-      {:ok, rows} ->
-        case Enum.find(rows, &(&1["tool"] == "hitl.answer")) do
-          %{"receipt_id" => id} -> {:ok, "ledger://receipts/" <> id}
-          _ -> {:error, "no hitl.answer receipt for #{node_id}"}
-        end
-
-      {:error, _} = error ->
-        error
-    end
-  end
+  # The gate outcome cites the receipt of the answer that carried the decision.
+  defp answer_ref(%{"answer_receipt" => receipt_id}), do: "ledger://receipts/" <> receipt_id
 
   # Every verify verdict of a graph, newest first: `verify/2` files at most
   # `@max_verify_entries`.

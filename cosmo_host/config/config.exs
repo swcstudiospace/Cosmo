@@ -29,10 +29,6 @@ config :logger, :default_formatter,
 # Use Jason for JSON parsing in Phoenix
 config :phoenix, :json_library, Jason
 
-# Import environment specific config. This must remain at the bottom
-# of this file so it overrides the configuration defined above.
-import_config "#{config_env()}.exs"
-
 # CosmoHost.Native: build the Rust NIF in release mode (ADR-001 §2 —
 # the dirty-scheduler proof must not be slowed by a debug build).
 config :cosmo_host, CosmoHost.Native, mode: :release
@@ -70,8 +66,14 @@ config :cosmo_host, CosmoHost.Connections,
 # The connector surface (repoint serving leg): the bearer token lives
 # in a file on the host (mode 600, generated on the host, never
 # printed); only its path lives in config. Absent file = no surface.
+# The token holds the read tools only; `allow_tools: [...]` (or env
+# COSMO_CONNECTOR_ALLOW, see runtime.exs) opts it in to more.
 config :cosmo_host, CosmoHost.ConnectorSurface, token_path: "~/.omega-host/connector-token"
 
 # The operator surface (JSON routes and console): same discipline;
 # `mix cosmo.operator_token` writes the file. Absent file = no surface.
 config :cosmo_host, CosmoHost.OperatorSurface, token_path: "~/.omega-host/operator-token"
+
+# Import environment specific config. This must remain at the bottom
+# of this file so it overrides the configuration defined above.
+import_config "#{config_env()}.exs"

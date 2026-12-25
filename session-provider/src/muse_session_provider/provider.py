@@ -39,15 +39,15 @@ from . import events as _events_mod, health as _health_mod
 from . import hitl as _hitl_mod, receipts as _receipts_mod, store as _store_mod
 from .auth import load_host_exec_secret
 from .health import PLANE_STATE
-from .events import emit_event
+from .events import emit_event, emit_events
 from .hitl import hitl_summary, render_hitl_template
 from .ledger import sql_escape
 from .receipts import write_audit
 from .runtime import _SHUTDOWN, ID_RE, Refusal, log, log_event, now_iso
 from .seat_contract import (SEAT_CONTRACT_MISSING, SEAT_CONTRACT_OK,
                             require_seat_contract, seat_contract_check)
-from .store import (CACHE, STORE_LOCK, kill_switch_engaged, load_cache,
-                    persist_dispatch, sync_payload)
+from .store import (CACHE, STORE_LOCK, delete_rows, kill_switch_engaged,
+                    load_cache, persist_dispatch, sync_payload)
 from .xml_hooks import (HOOK_COUNTERS, XML_HOOK_VERSION,
                         PromptStructureError, _xattr, _xml_field,
                         canonical_prompt_hash, note_hook_refusal,
@@ -61,7 +61,8 @@ FLOW = None             # flow status provider (I-9) — bound by bind_host()
 replay_events = None    # host callable — bound by bind_host()
 check_write_ceiling = None  # host callable — bound by bind_host()
 
-_WRITE_COUNTS = {}
+WRITE_CEILING_WINDOW_S = 3600
+_WRITE_COUNTS = {}  # principal -> (window start, writes in window)
 _WRITE_LOCK = threading.Lock()
 
 
@@ -124,9 +125,10 @@ def _issue_claim(d, seat_id):
     token = secrets.token_urlsafe(32)
     token_hash = hashlib.sha256(token.encode()).hexdigest()
     transition(d, status="CLAIMED", stage="claimed", claimed_by=seat_id,
-               claim_token_hash=token_hash)
-    emit_event(d["dispatch_id"], "seat.claimed", seat_id,
-               {"seat_id": seat_id, "claim_token_hash": token_hash})
+               claim_token_hash=token_hash,
+               events=[("seat.claimed", seat_id,
+                        {"seat_id": seat_id,
+                         "claim_token_hash": token_hash})])
     return token
 
 def session_context(dispatch_id):
@@ -175,56 +177,38 @@ def dispatch_stats(dispatch_id, d):
             "duration_s": duration}
 
 
-def _dispatch_meta(d):
-    """(priority, required_capabilities) for a dispatch record: from
-    the record when present, else read back from the intent event
-    (the record is rebuilt from the dispatches table on boot, which
-    does not carry them) and cached on the record."""
-    if "priority" in d and "required_capabilities" in d:
-        return d.get("priority") or "normal", \
-            d.get("required_capabilities") or []
-    priority, caps = "normal", []
-    try:
-        rows = PLANE.rows(
-            "SELECT payload FROM events WHERE dispatch_id='"
-            + d["dispatch_id"]
-            + "' AND event_class='dispatch.intent' "
-              "ORDER BY seq ASC LIMIT 1")
-        if rows:
+def _claim_gates(d):
+    """(priority, required_capabilities, fulfilment) for a dispatch
+    record, or None when the ledger holds no readable dispatch.intent.
+    The record rebuilt from the dispatches table on boot carries none
+    of the three, so they are read back from the intent event and then
+    cached. Fails closed: a ledger error refuses (503), and an unknown
+    gate is never cached. Fulfilment: SEAT-CONTRACT §8
+    (tool_surface='kanbanos' => 'kanbanos-session')."""
+    if not all(k in d for k in ("priority", "required_capabilities",
+                                "fulfilment")):
+        try:
+            rows = PLANE.rows(
+                "SELECT payload FROM events WHERE dispatch_id='"
+                + sql_escape(d["dispatch_id"])
+                + "' AND event_class='dispatch.intent' "
+                  "ORDER BY seq ASC LIMIT 1")
+        except Exception as e:  # noqa: BLE001
+            raise Refusal("UPSTREAM_ERROR",
+                          f"ledger unavailable; claim gates unreadable: {e}",
+                          503)
+        try:
             p = json.loads(rows[0][0])
-            priority = p.get("priority") or "normal"
-            caps = p.get("required_capabilities") or []
-    except Exception:  # noqa: BLE001
-        pass
-    d["priority"], d["required_capabilities"] = priority, caps
-    return priority, caps
-
-
-def _dispatch_fulfilment(d):
-    """Fulfilment surface for a dispatch (SEAT-CONTRACT §8): from the
-    record when present, else from the dispatch.intent payload
-    (tool_surface='kanbanos' => fulfilment='kanbanos-session')."""
-    if d.get("fulfilment"):
-        return d["fulfilment"]
-    if d.get("tool_surface") == "kanbanos":
-        return "kanbanos-session"
-    try:
-        rows = PLANE.rows(
-            "SELECT payload FROM events WHERE dispatch_id='"
-            + d["dispatch_id"]
-            + "' AND event_class='dispatch.intent' "
-              "ORDER BY seq ASC LIMIT 1")
-        if rows:
-            p = json.loads(rows[0][0])
-            if p.get("fulfilment"):
-                d["fulfilment"] = p["fulfilment"]
-                return p["fulfilment"]
-            if p.get("tool_surface") == "kanbanos":
-                d["fulfilment"] = "kanbanos-session"
-                return "kanbanos-session"
-    except Exception:  # noqa: BLE001
-        pass
-    return ""
+        except (IndexError, ValueError, TypeError):
+            return None
+        if not isinstance(p, dict):
+            return None
+        d["priority"] = p.get("priority") or "normal"
+        d["required_capabilities"] = p.get("required_capabilities") or []
+        d["fulfilment"] = p.get("fulfilment") or (
+            "kanbanos-session"
+            if p.get("tool_surface") == "kanbanos" else "")
+    return d["priority"], d["required_capabilities"], d["fulfilment"]
 
 
 def in_flight_count():
@@ -244,18 +228,23 @@ def hourly_count():
     return n
 
 
-def transition(d, status=None, stage=None, **fields):
+def transition(d, status=None, stage=None, events=(), **fields):
+    """Commit a dispatch change with its job.stage event, preceded by
+    any `events` that belong to the same change."""
+    new = {**d, **fields}
     if status:
-        d["status"] = status
+        new["status"] = status
     if stage:
-        d["stage"] = stage
-    d.update(fields)
-    d["version"] = int(d["version"]) + 1
-    d["updated_at"] = now_iso()
-    persist_dispatch(d)
-    emit_event(d["dispatch_id"], "job.stage", "bridge",
-               {"status": d["status"], "stage": d["stage"],
-                "version": d["version"]})
+        new["stage"] = stage
+    new["version"] = int(d["version"]) + 1
+    new["updated_at"] = now_iso()
+    # A failed ledger write leaves the record (and the cached one)
+    # unchanged and the call retryable.
+    records = [*events, ("job.stage", "bridge",
+                         {"status": new["status"], "stage": new["stage"],
+                          "version": new["version"]})]
+    persist_dispatch(new, lambda: emit_events(new["dispatch_id"], records))
+    d.update(new)
     return d
 
 
@@ -284,15 +273,6 @@ class ProviderService:
         self.flow_tracker = flow_tracker if flow_tracker is not None else flow
         self._replay_events = replay_events_fn
         self._check_write_ceiling = check_write_ceiling_fn
-
-    def _plane(self):
-        return self.ledger if self.ledger is not None else PLANE
-
-    def _link(self):
-        return self.link if self.link is not None else LINK
-
-    def _flow(self):
-        return self.flow_tracker if self.flow_tracker is not None else FLOW
         # F-5: constructor adapters bind the module globals the
         # extracted functions read, so a service built directly
         # (not via bind_host) works instead of crashing on None.
@@ -308,6 +288,15 @@ class ProviderService:
         if responder is not None:
             self._send_json = responder._send_json
             self._send_xml = responder._send_xml
+
+    def _plane(self):
+        return self.ledger if self.ledger is not None else PLANE
+
+    def _link(self):
+        return self.link if self.link is not None else LINK
+
+    def _flow(self):
+        return self.flow_tracker if self.flow_tracker is not None else FLOW
 
     def _scopes(self):
         """Per-principal route scopes (scope audit, programme addition):
@@ -458,6 +447,8 @@ class ProviderService:
             raise Refusal("UPSTREAM_ERROR",
                           "tool must be 'session.dispatch'", 400)
         args = body.get("arguments") or {}
+        if not isinstance(args, dict):
+            raise Refusal("UPSTREAM_ERROR", "arguments must be an object", 400)
         prompt = str(args.get("prompt", "")).strip()
         if not prompt:
             raise Refusal("UPSTREAM_ERROR", "arguments.prompt is required", 400)
@@ -479,12 +470,19 @@ class ProviderService:
         idem = str(body.get("idempotency_key", "")).strip()
         with STORE_LOCK:
             if idem:
-                for d in CACHE.values():
-                    if d["idempotency_key"] == idem:
-                        return 200, {"outcome": "ok", "duplicate_suppressed": True,
-                                     "dispatch_id": d["dispatch_id"],
-                                     "status": d["status"],
-                                     "correlation_id": d["correlation_id"]}
+                for d in list(CACHE.values()):
+                    if d["idempotency_key"] != idem:
+                        continue
+                    if d["status"] == "QUEUED" and _claim_gates(d) is None:
+                        # The process died between the row and its
+                        # events: the dispatch never happened.
+                        delete_rows(d["dispatch_id"])
+                        del CACHE[d["dispatch_id"]]
+                        continue
+                    return 200, {"outcome": "ok", "duplicate_suppressed": True,
+                                 "dispatch_id": d["dispatch_id"],
+                                 "status": d["status"],
+                                 "correlation_id": d["correlation_id"]}
             if kill_switch_engaged():
                 raise Refusal("GATE_REFUSAL",
                               "dispatch kill switch engaged (run/DISPATCH.PAUSED)")
@@ -556,9 +554,6 @@ class ProviderService:
                  "tool_surface": tool_surface, "fulfilment": fulfilment}
             # The prompt is work content, not a bridge record field: it rides
             # the dispatch event payload to the claiming seat, never a receipt.
-            persist_dispatch(d)
-            emit_event(d["dispatch_id"], "job.stage", "bridge",
-                       {"status": "QUEUED", "stage": "queued", "version": 1})
             intent_payload = {
                 "prompt": prompt, "prompt_xml": prompt_xml,
                 "prompt_sha256": canonical_prompt_hash(prompt_xml),
@@ -574,8 +569,12 @@ class ProviderService:
             if quarantine:
                 intent_payload["quarantine"] = {
                     "flagged": True, "patterns": quarantine}
-            emit_event(d["dispatch_id"], "dispatch.intent", principal,
-                       intent_payload)
+            # A failed write leaves neither a dispatch without its prompt
+            # nor an idempotency key that suppresses the retry.
+            persist_dispatch(d, lambda: emit_events(d["dispatch_id"], [
+                ("job.stage", "bridge",
+                 {"status": "QUEUED", "stage": "queued", "version": 1}),
+                ("dispatch.intent", principal, intent_payload)]))
         return 202, {"outcome": "ok", "dispatch_id": d["dispatch_id"],
                      "status": "QUEUED", "stage": "queued",
                      "priority": priority,
@@ -602,11 +601,15 @@ class ProviderService:
                 raise Refusal("GATE_REFUSAL",
                               f"dispatch not claimable: status {d['status']} "
                               f"(claimed_by {d['claimed_by'] or 'none'})")
-            if _dispatch_fulfilment(d) == "kanbanos-session":
+            gates = _claim_gates(d)
+            if gates is None:
+                raise Refusal("UPSTREAM_ERROR",
+                              "no readable dispatch.intent; claim refused", 503)
+            _prio, req_caps, fulfilment = gates
+            if fulfilment == "kanbanos-session":
                 raise Refusal("GATE_REFUSAL",
                               "dispatch fulfilment=kanbanos-session is "
                               "never offered to a Muse seat (SEAT-CONTRACT §8)")
-            _prio, req_caps = _dispatch_meta(d)
             caps = _effective_caps(body)
             missing = [c for c in req_caps if c not in caps]
             if missing:
@@ -614,11 +617,13 @@ class ProviderService:
                     "CAPABILITY_MISMATCH",
                     f"seat lacks required capabilities: "
                     f"{', '.join(missing)}", 403)
+            # Read before claiming: nothing may fail once the token exists.
+            context = session_context(dispatch_id)
             token = _issue_claim(d, seat_id)
         return 200, {"outcome": "ok", "dispatch_id": dispatch_id,
                      "status": "CLAIMED", "claimed_by": seat_id,
                      "claim_token": token,
-                     "context_prompts": session_context(dispatch_id)}
+                     "context_prompts": context}
 
 
     def _claim_next(self, principal, body):
@@ -640,22 +645,25 @@ class ProviderService:
                 raise Refusal(
                     "GATE_REFUSAL",
                     "dispatch kill switch engaged (run/DISPATCH.PAUSED)")
-            queued = [d for d in CACHE.values()
-                      if d["status"] == "QUEUED"
-                      and _dispatch_fulfilment(d) != "kanbanos-session"]
-            queued.sort(key=lambda d: (
-                rank.get(_dispatch_meta(d)[0], 1), d["created_at"]))
-            for d in queued:
-                _prio, req_caps = _dispatch_meta(d)
+            queued = []
+            for d in CACHE.values():
+                if d["status"] != "QUEUED":
+                    continue
+                gates = _claim_gates(d)
+                if gates is not None and gates[2] != "kanbanos-session":
+                    queued.append((gates, d))
+            queued.sort(key=lambda q: (
+                rank.get(q[0][0], 1), q[1]["created_at"]))
+            for (priority, req_caps, _), d in queued:
                 if all(c in caps for c in req_caps):
+                    context = session_context(d["dispatch_id"])
                     token = _issue_claim(d, seat_id)
                     return 200, {"outcome": "ok",
                                  "dispatch_id": d["dispatch_id"],
                                  "status": "CLAIMED", "claimed_by": seat_id,
                                  "claim_token": token,
-                                 "priority": _prio,
-                                 "context_prompts": session_context(
-                                     d["dispatch_id"])}
+                                 "priority": priority,
+                                 "context_prompts": context}
             raise Refusal(
                 "GATE_REFUSAL",
                 "no claimable dispatch (queue empty or capabilities "
@@ -682,9 +690,9 @@ class ProviderService:
             if d["status"] == "QUEUED":
                 raise Refusal("GATE_REFUSAL", "dispatch is not claimed")
             transition(d, status="QUEUED", stage="released",
-                       claimed_by="", claim_token_hash="")
-            emit_event(dispatch_id, "seat.released", seat_id,
-                       {"reason": str(body.get("reason", ""))[:200]})
+                       claimed_by="", claim_token_hash="",
+                       events=[("seat.released", seat_id,
+                                {"reason": str(body.get("reason", ""))[:200]})])
         return 200, {"outcome": "ok", "dispatch_id": dispatch_id,
                      "status": "QUEUED"}
 
@@ -788,7 +796,7 @@ class ProviderService:
                     f"event payload refused by the XML hook: {e}", 400)
             # F-11: emit the caller's event BEFORE the CLAIMED->RUNNING
             # transition; if emit_event still fails (seq-specific
-            # envelope/NATS), no transition has been persisted.
+            # envelope/ledger), no transition has been persisted.
             ev = emit_event(dispatch_id, cls, d["claimed_by"], payload)
             if d["status"] == "CLAIMED":
                 transition(d, status="RUNNING", stage="running")
@@ -838,8 +846,11 @@ class ProviderService:
             question = str(body.get("question", "")).strip()
             template = str(body.get("template", "")).strip()
             if template:
-                question = render_hitl_template(
-                    template, body.get("params") or {})
+                params = body.get("params") or {}
+                if not isinstance(params, dict):
+                    raise Refusal("UPSTREAM_ERROR",
+                                  "params must be an object", 400)
+                question = render_hitl_template(template, params)
             questions = body.get("questions") or None
             if questions:
                 if not isinstance(questions, list) or not all(
@@ -892,15 +903,23 @@ class ProviderService:
                 f"'{sql_escape(hitl_id)}','{sql_escape(dispatch_id)}','{sql_escape(question)}',"
                 f"'{sql_escape(json.dumps(options))}','OPEN','',"
                 f"'{now_iso()}','','')", database=DB_NAME)
-            transition(d, status="WAITING_HITL", stage="hitl")
-            ev = emit_event(dispatch_id, "hitl.question", d["claimed_by"],
-                            {"hitl_id": hitl_id, "question": question,
-                             "question_xml": question_xml,
-                             "options": options,
-                             "default": body.get("default"),
-                             "template": template or None,
-                             "questions": questions,
-                             "timeout_s": HITL_TIMEOUT_S})
+            try:
+                transition(d, status="WAITING_HITL", stage="hitl")
+                ev = emit_event(dispatch_id, "hitl.question", d["claimed_by"],
+                                {"hitl_id": hitl_id, "question": question,
+                                 "question_xml": question_xml,
+                                 "options": options,
+                                 "default": body.get("default"),
+                                 "template": template or None,
+                                 "questions": questions,
+                                 "timeout_s": HITL_TIMEOUT_S})
+            except Exception:
+                # An OPEN row without its question event would make the
+                # dedupe above swallow the retry.
+                PLANE.query(
+                    "DELETE FROM hitl WHERE "
+                    f"hitl_id='{sql_escape(hitl_id)}'", database=DB_NAME)
+                raise
         return 201, {"outcome": "parked", "dispatch_id": dispatch_id,
                      "hitl_id": hitl_id, "error_code": "PARKED_HITL",
                      "detail": "work parked for a human decision (CONTRACT §9)",
@@ -1119,19 +1138,18 @@ class ProviderService:
                     raise Refusal(
                         "UPSTREAM_ERROR",
                         f"summary_xml is not well-formed XML: {e}", 400)
-            # F-5: emit dispatch.stats FIRST so the stored stats (and
-            # the load_cache recovery payload) count that event;
-            # stats/summary_xml ride the transition into CACHE.
-            stats = dispatch_stats(dispatch_id, d)
-            emit_event(dispatch_id, "dispatch.stats", d["claimed_by"],
-                       {**stats,
-                        "summary_xml": summary_xml_s})
-            stats = dispatch_stats(dispatch_id, d)
+            # F-5: the stored stats count the dispatch.stats event
+            # itself; stats/summary_xml ride the transition into CACHE.
+            before = dispatch_stats(dispatch_id, d)
+            stats = {**before, "events": before["events"] + 1}
             _done = {"stats": stats}
             if summary_xml_s is not None:
                 _done["summary_xml"] = summary_xml_s
             transition(d, status=outcome.upper(), stage="done",
-                       completed_at=now_iso(), summary=summary, **_done)
+                       completed_at=now_iso(), summary=summary,
+                       events=[("dispatch.stats", d["claimed_by"],
+                                {**before, "summary_xml": summary_xml_s})],
+                       **_done)
             try:
                 (RUN / "seat-claims" / (re.sub(
                     r"[^A-Za-z0-9_-]", "_", dispatch_id) + ".token")).unlink()
@@ -1212,15 +1230,21 @@ class ProviderService:
             ceiling = int(raw)
         except ValueError:
             return
+        now = time.monotonic()
         with _WRITE_LOCK:
-            _WRITE_COUNTS[principal] = _WRITE_COUNTS.get(principal, 0) + 1
-            n = _WRITE_COUNTS[principal]
+            start, n = _WRITE_COUNTS.get(principal, (now, 0))
+            if now - start >= WRITE_CEILING_WINDOW_S:
+                start, n = now, 0
+            n += 1
+            _WRITE_COUNTS[principal] = (start, n)
         if n > ceiling:
             raise Refusal("WRITE_CEILING",
                           "per-principal write ceiling reached", 429)
 
     def handle_post(self, path, principal, body):
         self._enforce_write_ceiling(principal, path)
+        if not isinstance(body, dict):
+            raise Refusal("UPSTREAM_ERROR", "body must be an object", 400)
         if path == "/dispatch":
             return self._create_dispatch(principal, body)
         m = re.match(r"^/dispatch/([A-Za-z0-9_-]+)/claim$", path)
@@ -1258,8 +1282,12 @@ class ProviderService:
                 raise Refusal("UPSTREAM_ERROR",
                               "replay leg is not bound on this provider",
                               503)
-            n = replay_events(m.group(1),
-                              int(body.get("from_seq", 1)))
+            try:
+                from_seq = int(body.get("from_seq", 1))
+            except (TypeError, ValueError, OverflowError):
+                raise Refusal("UPSTREAM_ERROR",
+                              "from_seq must be an integer", 400)
+            n = replay_events(m.group(1), from_seq)
             return 200, {"outcome": "ok",
                          "dispatch_id": m.group(1), "republished": n}
         if path == "/flow/pause":

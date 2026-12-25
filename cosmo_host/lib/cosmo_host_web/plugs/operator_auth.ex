@@ -12,8 +12,10 @@ defmodule CosmoHostWeb.Plugs.OperatorAuth do
     * Browser mode (`mode: :browser`): HTTP Basic with the token as the
       password (any username); success records the token's fingerprint in
       the session, and the LiveView `on_mount` hook (`:require_operator`)
-      admits only a session whose fingerprint matches the current token, so
-      rotating the token (or `secret_key_base`) ends console sessions.
+      admits only a session whose fingerprint matches the current token. A
+      connected LiveView rechecks it on every event and patch, and every
+      few seconds, so rotating the token (or `secret_key_base`) ends console
+      sessions.
   """
 
   import Plug.Conn
@@ -23,6 +25,7 @@ defmodule CosmoHostWeb.Plugs.OperatorAuth do
   @behaviour Plug
 
   @default_token_path "~/.omega-host/operator-token"
+  @recheck_ms 5_000
 
   @doc "The expanded path of the operator token file."
   @spec token_path() :: Path.t()
@@ -53,7 +56,45 @@ defmodule CosmoHostWeb.Plugs.OperatorAuth do
         ) ::
           {:cont | :halt, Phoenix.LiveView.Socket.t()}
   def on_mount(:require_operator, _params, session, socket) do
-    with fingerprint when is_binary(fingerprint) <- session["operator"],
+    fingerprint = session["operator"]
+
+    case recheck(socket, fingerprint) do
+      {:cont, socket} -> {:cont, watch(socket, fingerprint)}
+      halted -> halted
+    end
+  end
+
+  # The mount-time check does not outlive a rotation on its own.
+  defp watch(socket, fingerprint) do
+    if Phoenix.LiveView.connected?(socket), do: schedule_recheck()
+
+    socket
+    |> Phoenix.LiveView.attach_hook(:operator_event, :handle_event, fn _event, _params, socket ->
+      recheck(socket, fingerprint)
+    end)
+    |> Phoenix.LiveView.attach_hook(:operator_params, :handle_params, fn _params, _uri, socket ->
+      recheck(socket, fingerprint)
+    end)
+    |> Phoenix.LiveView.attach_hook(:operator_timer, :handle_info, fn
+      :operator_recheck, socket ->
+        case recheck(socket, fingerprint) do
+          {:cont, socket} ->
+            schedule_recheck()
+            {:halt, socket}
+
+          halted ->
+            halted
+        end
+
+      _message, socket ->
+        {:cont, socket}
+    end)
+  end
+
+  defp schedule_recheck, do: Process.send_after(self(), :operator_recheck, @recheck_ms)
+
+  defp recheck(socket, fingerprint) do
+    with true <- is_binary(fingerprint),
          expected when is_binary(expected) <- expected_token(),
          true <- Plug.Crypto.secure_compare(fingerprint, fingerprint(expected)) do
       {:cont, socket}
@@ -102,10 +143,14 @@ defmodule CosmoHostWeb.Plugs.OperatorAuth do
     :crypto.mac(:hmac, :sha256, key, token) |> Base.encode16(case: :lower)
   end
 
-  # Only a regular file that no one else can read or replace is trusted.
-  defp expected_token do
-    path = token_path()
+  defp expected_token, do: read_token(token_path(), "operator token")
 
+  @doc """
+  The token in the file at `path`, or nil. Only a non-empty regular file (no
+  symlink) closed to group and others is trusted; `label` names it in the log.
+  """
+  @spec read_token(Path.t(), String.t()) :: String.t() | nil
+  def read_token(path, label) do
     with {:ok, %File.Stat{type: :regular, mode: mode}} <- File.lstat(path),
          {:private, true} <- {:private, Bitwise.band(mode, 0o077) == 0},
          {:ok, contents} <- File.read(path),
@@ -113,7 +158,7 @@ defmodule CosmoHostWeb.Plugs.OperatorAuth do
       token
     else
       {:private, false} ->
-        Logger.warning("operator token #{path} is open to other users (chmod 600); refusing it")
+        Logger.warning("#{label} #{path} is open to other users (chmod 600); refusing it")
         nil
 
       _ ->

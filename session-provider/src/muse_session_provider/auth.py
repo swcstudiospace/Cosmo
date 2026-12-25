@@ -55,8 +55,7 @@ def load_host_exec_secret():
     separate file the seat tools never read; host_exec.py alone
     presents signatures made with it. Empty when unprovisioned —
     callers fail closed."""
-    override = os.environ.get("KBRIDGE_HOST_EXEC_SECRET_FILE", "").strip()
-    path = Path(override) if override else RUN / "host-exec-token"
+    path = RUN / "host-exec-token"
     try:
         if path.stat().st_mode & 0o077:
             log(f"host-exec secret file {path} is group/other accessible; "
