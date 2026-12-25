@@ -39,13 +39,21 @@ impl AnswerInput {
     pub fn from_json(v: &Value) -> AnswerInput {
         let mut a = AnswerInput::default();
         if let Some(s) = v.get("selected").and_then(|x| x.as_array()) {
-            a.selected = Some(s.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect());
+            a.selected = Some(
+                s.iter()
+                    .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                    .collect(),
+            );
         }
         if let Some(t) = v.get("text").and_then(|x| x.as_str()) {
             a.text = Some(t.to_string());
         }
         if let Some(pq) = v.get("perQuestion").and_then(|x| x.as_object()) {
-            a.per_question = Some(pq.iter().map(|(k, val)| (k.clone(), AnswerInput::from_json(val))).collect());
+            a.per_question = Some(
+                pq.iter()
+                    .map(|(k, val)| (k.clone(), AnswerInput::from_json(val)))
+                    .collect(),
+            );
         }
         a
     }
@@ -58,7 +66,10 @@ impl AnswerInput {
             m.insert("text".into(), json!(t));
         }
         if let Some(pq) = &self.per_question {
-            m.insert("perQuestion".into(), Value::Object(pq.iter().map(|(k, v)| (k.clone(), v.to_json())).collect()));
+            m.insert(
+                "perQuestion".into(),
+                Value::Object(pq.iter().map(|(k, v)| (k.clone(), v.to_json())).collect()),
+            );
         }
         Value::Object(m)
     }
@@ -79,7 +90,10 @@ impl std::error::Error for StaleAnswerError {}
 
 impl StaleAnswerError {
     pub fn new(request_id: &str, why: &str) -> StaleAnswerError {
-        StaleAnswerError { request_id: request_id.to_string(), message: format!("stale answer for {request_id}: {why}") }
+        StaleAnswerError {
+            request_id: request_id.to_string(),
+            message: format!("stale answer for {request_id}: {why}"),
+        }
     }
 }
 
@@ -170,7 +184,12 @@ impl OmpRpcClient {
         if let Some(e) = self.state.lock().unwrap().input_error.clone() {
             return Some(e);
         }
-        self.proc.input_error.lock().unwrap().clone().map(|m| format!("{}: rpc input pipe failed ({})", self.label, code_of(&m)))
+        self.proc
+            .input_error
+            .lock()
+            .unwrap()
+            .clone()
+            .map(|m| format!("{}: rpc input pipe failed ({})", self.label, code_of(&m)))
     }
 
     pub fn models(&self) -> Vec<String> {
@@ -178,7 +197,13 @@ impl OmpRpcClient {
     }
 
     pub fn pending_questions(&self) -> Vec<PendingQuestion> {
-        self.state.lock().unwrap().pending.values().cloned().collect()
+        self.state
+            .lock()
+            .unwrap()
+            .pending
+            .values()
+            .cloned()
+            .collect()
     }
 
     pub fn on_question(&self, cb: Arc<dyn Fn(PendingQuestion) + Send + Sync>) {
@@ -203,7 +228,10 @@ impl OmpRpcClient {
             st.pending.clear();
             st.waiters.drain().map(|(_, v)| v).collect()
         };
-        let reason = format!("rpc exited ({})", code.map(|c| c.to_string()).unwrap_or_else(|| "null".into()));
+        let reason = format!(
+            "rpc exited ({})",
+            code.map(|c| c.to_string()).unwrap_or_else(|| "null".into())
+        );
         for w in waiters {
             settle_slot(&w, Err(reason.clone()));
         }
@@ -229,7 +257,11 @@ impl OmpRpcClient {
     }
 
     fn route(&self, f: RpcFrame) {
-        let ftype = f.get("type").and_then(|x| x.as_str()).unwrap_or("").to_string();
+        let ftype = f
+            .get("type")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string();
         if ftype == "message_end" || ftype == "message_start" {
             let m = f.get("message").cloned().unwrap_or(Value::Null);
             if m.get("role").and_then(|x| x.as_str()) == Some("assistant")
@@ -247,9 +279,17 @@ impl OmpRpcClient {
             }
         }
         if ftype == "extension_ui_request" {
-            let method = f.get("method").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            let method = f
+                .get("method")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .to_string();
             if method == "cancel" {
-                if let Some(target) = f.get("targetId").and_then(|x| x.as_str()).map(|s| s.to_string()) {
+                if let Some(target) = f
+                    .get("targetId")
+                    .and_then(|x| x.as_str())
+                    .map(|s| s.to_string())
+                {
                     {
                         let mut st = self.state.lock().unwrap();
                         st.pending.remove(&target);
@@ -261,23 +301,44 @@ impl OmpRpcClient {
                 }
             } else if UI_INPUT_METHODS.contains(&method.as_str()) {
                 let q = PendingQuestion {
-                    request_id: f.get("id").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                    request_id: f
+                        .get("id")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("")
+                        .to_string(),
                     method: method.clone(),
                     questions: f.get("questions").cloned(),
-                    title: f.get("title").and_then(|x| x.as_str()).map(|s| s.to_string()),
-                    options: f.get("options").and_then(|x| x.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()),
+                    title: f
+                        .get("title")
+                        .and_then(|x| x.as_str())
+                        .map(|s| s.to_string()),
+                    options: f.get("options").and_then(|x| x.as_array()).map(|a| {
+                        a.iter()
+                            .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                            .collect()
+                    }),
                     asked_at: crate::config::now_ms(),
                 };
-                self.state.lock().unwrap().pending.insert(q.request_id.clone(), q.clone());
+                self.state
+                    .lock()
+                    .unwrap()
+                    .pending
+                    .insert(q.request_id.clone(), q.clone());
                 for cb in self.question_cbs.lock().unwrap().iter() {
                     cb(q.clone());
                 }
             }
         }
         let key = if ftype == "prompt_result" {
-            Some(format!("prompt_result:{}", f.get("id").and_then(|x| x.as_str()).unwrap_or("")))
+            Some(format!(
+                "prompt_result:{}",
+                f.get("id").and_then(|x| x.as_str()).unwrap_or("")
+            ))
         } else if ftype == "response" {
-            Some(format!("response:{}", f.get("id").and_then(|x| x.as_str()).unwrap_or("")))
+            Some(format!(
+                "response:{}",
+                f.get("id").and_then(|x| x.as_str()).unwrap_or("")
+            ))
         } else {
             None
         };
@@ -325,7 +386,11 @@ impl OmpRpcClient {
         let key = format!("response:{id}");
         // Register the waiter before sending (TS registered via #wait first, then sent).
         let slot: WaiterSlot = Arc::new((Mutex::new(None), Condvar::new()));
-        self.state.lock().unwrap().waiters.insert(key.clone(), slot.clone());
+        self.state
+            .lock()
+            .unwrap()
+            .waiters
+            .insert(key.clone(), slot.clone());
         let mut obj = extra.as_object().cloned().unwrap_or_default();
         obj.insert("id".into(), json!(id));
         obj.insert("type".into(), json!(typ));
@@ -336,7 +401,17 @@ impl OmpRpcClient {
         }
         let r = self.wait_slot(&key, &slot, timeout_ms)?;
         if r.get("success").and_then(|x| x.as_bool()) == Some(false) {
-            let err = r.get("error").and_then(|x| x.as_str()).map(|s| s.to_string()).unwrap_or_else(|| serde_json::to_string(&r).unwrap().chars().take(300).collect());
+            let err = r
+                .get("error")
+                .and_then(|x| x.as_str())
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| {
+                    serde_json::to_string(&r)
+                        .unwrap()
+                        .chars()
+                        .take(300)
+                        .collect()
+                });
             return Err(format!("{}: {typ} failed: {err}", self.label));
         }
         Ok(r)
@@ -345,7 +420,11 @@ impl OmpRpcClient {
     fn wait_slot(&self, key: &str, slot: &WaiterSlot, timeout_ms: u64) -> Result<RpcFrame, String> {
         let (m, cv) = &**slot;
         let mut g = m.lock().unwrap();
-        let deadline = if timeout_ms > 0 { Some(Instant::now() + Duration::from_millis(timeout_ms)) } else { None };
+        let deadline = if timeout_ms > 0 {
+            Some(Instant::now() + Duration::from_millis(timeout_ms))
+        } else {
+            None
+        };
         loop {
             if let Some(r) = g.take() {
                 return match r {
@@ -374,10 +453,18 @@ impl OmpRpcClient {
         let id = format!("p-{}", random_hex(4));
         let done_key = format!("prompt_result:{id}");
         let done_slot: WaiterSlot = Arc::new((Mutex::new(None), Condvar::new()));
-        self.state.lock().unwrap().waiters.insert(done_key.clone(), done_slot.clone());
+        self.state
+            .lock()
+            .unwrap()
+            .waiters
+            .insert(done_key.clone(), done_slot.clone());
         let acc_key = format!("response:{id}");
         let acc_slot: WaiterSlot = Arc::new((Mutex::new(None), Condvar::new()));
-        self.state.lock().unwrap().waiters.insert(acc_key.clone(), acc_slot.clone());
+        self.state
+            .lock()
+            .unwrap()
+            .waiters
+            .insert(acc_key.clone(), acc_slot.clone());
         let send_result = self.send(&json!({"id": id, "type": "prompt", "message": message}));
         if let Err(e) = send_result {
             self.settle_waiter(&done_key, &e);
@@ -403,7 +490,11 @@ impl OmpRpcClient {
 
     /// Answer a live question. Throws StaleAnswerError for unknown / already answered / cancelled ids, and a plain
     /// error (the question stays pending) for a confirm that is not an explicit yes or no.
-    pub fn answer(&self, request_id: &str, input: &AnswerInput) -> Result<Value, Box<dyn std::error::Error + Send + Sync>> {
+    pub fn answer(
+        &self,
+        request_id: &str,
+        input: &AnswerInput,
+    ) -> Result<Value, Box<dyn std::error::Error + Send + Sync>> {
         let q = {
             let st = self.state.lock().unwrap();
             st.pending.get(request_id).cloned()
@@ -423,19 +514,30 @@ impl OmpRpcClient {
             }
         };
         let frame: Value = if q.method == "ask" {
-            let questions = q.questions.as_ref().and_then(|x| x.as_array()).cloned().unwrap_or_default();
+            let questions = q
+                .questions
+                .as_ref()
+                .and_then(|x| x.as_array())
+                .cloned()
+                .unwrap_or_default();
             let answers: Vec<Value> = questions
                 .iter()
                 .map(|qq| {
                     let qid = qq.get("id").and_then(|x| x.as_str()).unwrap_or("");
-                    let per = input.per_question.as_ref().and_then(|pq| pq.get(qid)).unwrap_or(input);
+                    let per = input
+                        .per_question
+                        .as_ref()
+                        .and_then(|pq| pq.get(qid))
+                        .unwrap_or(input);
                     let sel: Vec<String> = match &per.selected {
                         Some(s) => s.clone(),
                         None => {
                             if per.text.is_some() {
                                 Vec::new()
                             } else {
-                                let rec = qq.get("recommended").and_then(|x| x.as_u64()).unwrap_or(0) as usize;
+                                let rec =
+                                    qq.get("recommended").and_then(|x| x.as_u64()).unwrap_or(0)
+                                        as usize;
                                 qq.get("options")
                                     .and_then(|o| o.as_array())
                                     .and_then(|o| o.get(rec))
@@ -455,11 +557,21 @@ impl OmpRpcClient {
                 .collect();
             json!({"type": "extension_ui_response", "id": request_id, "answers": answers})
         } else if q.method == "confirm" {
-            let v = input.text.as_ref().or_else(|| input.selected.as_ref().and_then(|s| s.first())).map(|s| s.trim().to_ascii_lowercase()).unwrap_or_default();
+            let v = input
+                .text
+                .as_ref()
+                .or_else(|| input.selected.as_ref().and_then(|s| s.first()))
+                .map(|s| s.trim().to_ascii_lowercase())
+                .unwrap_or_default();
             let confirmed = match v.as_str() {
                 "yes" | "y" | "true" | "1" => true,
                 "no" | "n" | "false" | "0" => false,
-                _ => return Err(format!("confirm question {request_id} needs an explicit yes or no (got {v:?})").into()),
+                _ => {
+                    return Err(format!(
+                        "confirm question {request_id} needs an explicit yes or no (got {v:?})"
+                    )
+                    .into())
+                }
             };
             json!({"type": "extension_ui_response", "id": request_id, "confirmed": confirmed})
         } else {
@@ -476,7 +588,10 @@ impl OmpRpcClient {
             st.pending.remove(request_id);
             st.answered.insert(request_id.to_string());
         }
-        self.send(&frame).map_err(|e| StaleAnswerError { request_id: request_id.to_string(), message: e })?;
+        self.send(&frame).map_err(|e| StaleAnswerError {
+            request_id: request_id.to_string(),
+            message: e,
+        })?;
         Ok(json!({"requestId": request_id, "method": q.method}))
     }
 

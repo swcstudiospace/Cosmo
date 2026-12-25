@@ -23,7 +23,11 @@ fn main() {
     }
 }
 
-fn run(core: &Arc<Mutex<Core>>, cmd: &str, rest: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+fn run(
+    core: &Arc<Mutex<Core>>,
+    cmd: &str,
+    rest: &[String],
+) -> Result<(), Box<dyn std::error::Error>> {
     let up = Core::up_shared(core, &UpOpts::from_json(&json!({})))?;
     eprintln!("{}", serde_json::to_string_pretty(&up).unwrap());
     if cmd == "run" {
@@ -33,25 +37,56 @@ fn run(core: &Arc<Mutex<Core>>, cmd: &str, rest: &[String]) -> Result<(), Box<dy
         let task = std::fs::read_to_string(&file)?;
         // Auto-answer questions with the recommended option (empty AnswerInput); a confirm needs an explicit yes.
         let core2 = core.clone();
-        core.lock().unwrap().events.on(Arc::new(move |e: serde_json::Value| {
-            eprintln!("{}", serde_json::to_string(&e).unwrap());
-            if e.get("event").and_then(|x| x.as_str()) == Some("question") {
-                let stage_id = e.get("stageId").and_then(|x| x.as_str()).unwrap_or("").to_string();
-                let request_id = e.get("requestId").and_then(|x| x.as_str()).unwrap_or("").to_string();
-                let selected = (e.get("method").and_then(|x| x.as_str()) == Some("confirm")).then(|| vec!["yes".to_string()]);
-                let _ = core2.lock().unwrap().answer(&stage_id, &request_id, &AnswerInput { selected, ..Default::default() });
-            }
-        }));
-        let started = Core::run_stage(core, &json!({"stage": stage, "gsdCommand": gsd_command, "task": task}))?;
-        let stage_id = started.get("stageId").and_then(|x| x.as_str()).unwrap_or("").to_string();
+        core.lock()
+            .unwrap()
+            .events
+            .on(Arc::new(move |e: serde_json::Value| {
+                eprintln!("{}", serde_json::to_string(&e).unwrap());
+                if e.get("event").and_then(|x| x.as_str()) == Some("question") {
+                    let stage_id = e
+                        .get("stageId")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let request_id = e
+                        .get("requestId")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let selected = (e.get("method").and_then(|x| x.as_str()) == Some("confirm"))
+                        .then(|| vec!["yes".to_string()]);
+                    let _ = core2.lock().unwrap().answer(
+                        &stage_id,
+                        &request_id,
+                        &AnswerInput {
+                            selected,
+                            ..Default::default()
+                        },
+                    );
+                }
+            }));
+        let started = Core::run_stage(
+            core,
+            &json!({"stage": stage, "gsdCommand": gsd_command, "task": task}),
+        )?;
+        let stage_id = started
+            .get("stageId")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string();
         // Wait for stage_done for this stage.
         let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
         let want = stage_id.clone();
-        core.lock().unwrap().events.on(Arc::new(move |e: serde_json::Value| {
-            if e.get("event").and_then(|x| x.as_str()) == Some("stage_done") && e.get("stageId").and_then(|x| x.as_str()) == Some(want.as_str()) {
-                let _ = done_tx.send(());
-            }
-        }));
+        core.lock()
+            .unwrap()
+            .events
+            .on(Arc::new(move |e: serde_json::Value| {
+                if e.get("event").and_then(|x| x.as_str()) == Some("stage_done")
+                    && e.get("stageId").and_then(|x| x.as_str()) == Some(want.as_str())
+                {
+                    let _ = done_tx.send(());
+                }
+            }));
         // Poll status alongside the event: a fast-failing stage can emit stage_done
         // before this listener is registered (run_stage spawns the drive thread first),
         // and waiting on the channel alone would hang forever. (Review F-26.)
@@ -61,7 +96,10 @@ fn run(core: &Arc<Mutex<Core>>, cmd: &str, rest: &[String]) -> Result<(), Box<dy
             if ["completed", "failed", "aborted"].contains(&st) {
                 break s;
             }
-            if done_rx.recv_timeout(std::time::Duration::from_millis(500)).is_ok() {
+            if done_rx
+                .recv_timeout(std::time::Duration::from_millis(500))
+                .is_ok()
+            {
                 break core.lock().unwrap().status(Some(&stage_id))?;
             }
         };

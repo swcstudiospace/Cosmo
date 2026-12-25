@@ -11,10 +11,14 @@ pub fn root() -> PathBuf {
         }
     }
     // The binary lives in <root>/target/{debug,release}/; walk up looking for package.json's tree marker.
-    let mut dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|p| p.to_path_buf()));
+    let mut dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|p| p.to_path_buf()));
     for _ in 0..6 {
         match dir {
-            Some(ref d) if d.join("sandbox").join("policy-podman.yaml").exists() => return d.clone(),
+            Some(ref d) if d.join("sandbox").join("policy-podman.yaml").exists() => {
+                return d.clone()
+            }
             Some(ref d) => dir = d.parent().map(|p| p.to_path_buf()),
             None => break,
         }
@@ -23,8 +27,14 @@ pub fn root() -> PathBuf {
     // equivalent is the compile-time manifest dir: a binary built from a tree (the normal case —
     // core_child locates it under that tree's target/) resolves that tree from any cwd and from
     // PATH, instead of silently falling back to whatever directory the caller happens to be in.
-    let build_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
-    if build_root.join("sandbox").join("policy-podman.yaml").exists() {
+    let build_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..");
+    if build_root
+        .join("sandbox")
+        .join("policy-podman.yaml")
+        .exists()
+    {
         if let Ok(c) = build_root.canonicalize() {
             return c;
         }
@@ -40,7 +50,9 @@ pub fn state() -> PathBuf {
 }
 
 pub fn home() -> PathBuf {
-    std::env::var("HOME").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from("/"))
+    std::env::var("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("/"))
 }
 
 pub struct Versions;
@@ -100,7 +112,9 @@ fn resolve_path(p: &str) -> String {
     let abs = if path.is_absolute() {
         path.to_path_buf()
     } else {
-        std::env::current_dir().map(|c| c.join(path)).unwrap_or_else(|_| path.to_path_buf())
+        std::env::current_dir()
+            .map(|c| c.join(path))
+            .unwrap_or_else(|_| path.to_path_buf())
     };
     // Normalise "." / ".." lexically (std has no path normalise).
     let mut out = PathBuf::new();
@@ -119,20 +133,40 @@ fn resolve_path(p: &str) -> String {
 pub fn omp_bin() -> String {
     pick_bin(
         std::env::var("OMP_SANDBOX_OMP").ok(),
-        vec![Some(bun_install().join("bin").join("omp").to_string_lossy().into_owned()), on_path("omp", None)],
+        vec![
+            Some(
+                bun_install()
+                    .join("bin")
+                    .join("omp")
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+            on_path("omp", None),
+        ],
     )
 }
 
 pub fn bun_exe() -> String {
     pick_bin(
         std::env::var("OMP_SANDBOX_BUN").ok(),
-        vec![Some(bun_install().join("bin").join("bun").to_string_lossy().into_owned()), on_path("bun", None)],
+        vec![
+            Some(
+                bun_install()
+                    .join("bin")
+                    .join("bun")
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+            on_path("bun", None),
+        ],
     )
 }
 
 /// Where a launcher really lives (links resolved), so the fallback tiers link and mount the file itself, not a host-only link.
 pub fn real_bin(p: &str) -> String {
-    std::fs::canonicalize(p).map(|c| c.to_string_lossy().into_owned()).unwrap_or_else(|_| p.to_string())
+    std::fs::canonicalize(p)
+        .map(|c| c.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| p.to_string())
 }
 
 /// The folder a sandbox must see read-only for `bin` to run: its outermost node_modules tree (a JS entry such as
@@ -142,37 +176,66 @@ pub fn toolchain_root(bin: &str) -> String {
     if let Some(i) = real.find("/node_modules/") {
         return format!("{}/node_modules", &real[..i]);
     }
-    Path::new(&real).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()
+    Path::new(&real)
+        .parent()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 pub fn sandbox_agent_bin() -> PathBuf {
-    root().join("node_modules").join("@sandbox-agent").join("cli-linux-x64").join("bin").join("sandbox-agent")
+    root()
+        .join("node_modules")
+        .join("@sandbox-agent")
+        .join("cli-linux-x64")
+        .join("bin")
+        .join("sandbox-agent")
 }
 
 pub fn openshell_bin() -> String {
     std::env::var("OMP_SANDBOX_OPENSHELL").unwrap_or_else(|_| {
-        home().join(".local").join("opt").join("openshell").join(OPENSHELL_VERSION).join("bin").join("openshell").to_string_lossy().into_owned()
+        home()
+            .join(".local")
+            .join("opt")
+            .join("openshell")
+            .join(OPENSHELL_VERSION)
+            .join("bin")
+            .join("openshell")
+            .to_string_lossy()
+            .into_owned()
     })
 }
 
 pub fn openshell_gateway_bin() -> PathBuf {
-    Path::new(&openshell_bin()).parent().map(|p| p.join("openshell-gateway")).unwrap_or_default()
+    Path::new(&openshell_bin())
+        .parent()
+        .map(|p| p.join("openshell-gateway"))
+        .unwrap_or_default()
 }
 
 /// Loopback mTLS PKI generated by `openshell-gateway generate-certs` (CLI gateway "box-vm" -> 127.0.0.1:18081).
 pub fn openshell_tls() -> PathBuf {
     match std::env::var("OMP_SANDBOX_OPENSHELL_TLS") {
         Ok(s) if !s.is_empty() => PathBuf::from(s),
-        _ => home().join(".local").join("state").join("openshell-vm").join("tls"),
+        _ => home()
+            .join(".local")
+            .join("state")
+            .join("openshell-vm")
+            .join("tls"),
     }
 }
 
 pub fn openshell_gateway_port() -> u16 {
-    std::env::var("OMP_SANDBOX_OPENSHELL_PORT").ok().and_then(|s| s.parse().ok()).unwrap_or(18081)
+    std::env::var("OMP_SANDBOX_OPENSHELL_PORT")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(18081)
 }
 
 pub fn openshell_mount_gateway_port() -> u16 {
-    std::env::var("OMP_SANDBOX_OPENSHELL_MOUNT_PORT").ok().and_then(|s| s.parse().ok()).unwrap_or(18082)
+    std::env::var("OMP_SANDBOX_OPENSHELL_MOUNT_PORT")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(18082)
 }
 
 pub fn podman_image() -> String {
@@ -221,11 +284,18 @@ pub struct StageRoute {
 /// not only the fallback); later plans in PLAN_PREFERENCE are the fallback, so a Z.ai-primary job has none.
 pub fn stage_route(stage: &str, plan: Option<&str>) -> Result<StageRoute, String> {
     if stage_models(stage).is_none() {
-        return Err(format!("unknown stage {}; expected plan|execute", serde_json::to_string(stage).unwrap()));
+        return Err(format!(
+            "unknown stage {}; expected plan|execute",
+            serde_json::to_string(stage).unwrap()
+        ));
     }
     let first = plan.unwrap_or(PLAN_PREFERENCE[0]);
     if !PLANS.contains(&first) {
-        return Err(format!("unknown plan {}; expected one of {}", serde_json::to_string(&plan).unwrap(), PLANS.join("|")));
+        return Err(format!(
+            "unknown plan {}; expected one of {}",
+            serde_json::to_string(&plan).unwrap(),
+            PLANS.join("|")
+        ));
     }
     let idx = PLAN_PREFERENCE.iter().position(|p| *p == first).unwrap();
     let next = PLAN_PREFERENCE.get(idx + 1).copied();
@@ -246,7 +316,10 @@ pub fn aedt() -> String {
 }
 
 pub fn aedt_at(t: std::time::SystemTime) -> String {
-    let secs = t.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+    let secs = t
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
     let offset = sydney_offset_seconds(secs);
     let local = secs + offset;
     let (y, mo, d, h, mi, s) = civil_from_unix(local);
@@ -304,7 +377,10 @@ pub fn civil_from_unix(secs: i64) -> (i64, i64, i64, i64, i64, i64) {
 }
 
 pub fn now_ms() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 /// JS Number#toString(36) for the millisecond values rid uses (integer part only matters here).
@@ -316,7 +392,11 @@ pub fn base36(n: u64) -> String {
     let mut s = String::new();
     while v > 0 {
         let d = (v % 36) as u8;
-        s.push(if d < 10 { (b'0' + d) as char } else { (b'a' + d - 10) as char });
+        s.push(if d < 10 {
+            (b'0' + d) as char
+        } else {
+            (b'a' + d - 10) as char
+        });
         v /= 36;
     }
     s.chars().rev().collect()
@@ -329,7 +409,9 @@ pub fn random_hex(bytes: usize) -> String {
     // failure must never silently degrade to predictable all-zero values (the TS original used
     // crypto.randomBytes, which throws). A panic here is a loud, closed failure.
     use std::io::Read;
-    let mut f = std::fs::File::open("/dev/urandom").expect("random_hex: /dev/urandom unavailable - refusing to mint predictable tokens");
-    f.read_exact(&mut buf).expect("random_hex: /dev/urandom read failed - refusing to mint predictable tokens");
+    let mut f = std::fs::File::open("/dev/urandom")
+        .expect("random_hex: /dev/urandom unavailable - refusing to mint predictable tokens");
+    f.read_exact(&mut buf)
+        .expect("random_hex: /dev/urandom read failed - refusing to mint predictable tokens");
     buf.iter().map(|b| format!("{b:02x}")).collect()
 }

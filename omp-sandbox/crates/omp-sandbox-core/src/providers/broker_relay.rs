@@ -55,12 +55,20 @@ pub struct BrokerRelay {
 
 impl BrokerRelay {
     pub fn new(proc: StdioProc, target: (String, u16)) -> BrokerRelay {
-        BrokerRelay { proc: Arc::new(proc), target, socks: Arc::new(Mutex::new(HashMap::new())), stats: Arc::new(Mutex::new(RelayStats::default())) }
+        BrokerRelay {
+            proc: Arc::new(proc),
+            target,
+            socks: Arc::new(Mutex::new(HashMap::new())),
+            stats: Arc::new(Mutex::new(RelayStats::default())),
+        }
     }
 
     /// Resolve once the in-sandbox listener reports READY.
     pub fn start(&mut self, timeout_ms: u64) -> Result<(), String> {
-        let stdout_rx = self.proc.take_stdout_rx().ok_or("relay proc has no stdout")?;
+        let stdout_rx = self
+            .proc
+            .take_stdout_rx()
+            .ok_or("relay proc has no stdout")?;
         let mut stderr_rx = self.proc.take_stderr_rx();
         let stderr_buf = Arc::new(Mutex::new(String::new()));
         if let Some(rx) = stderr_rx.take() {
@@ -94,19 +102,25 @@ impl BrokerRelay {
                     }
                     "O" => {
                         let id = parts.get(1).copied().unwrap_or("").to_string();
-                        stats.lock().unwrap().connections += 1;
                         // The reader thread owns a CLONED handle and never takes the
                         // stream mutex: holding it across the blocking read() starved
                         // the 'D' writer and stop() shutdown on idle connections
                         // (review F-13). shutdown() on the stored handle still
                         // interrupts the reader's read on the clone.
                         let room = socks.lock().unwrap().len() < MAX_CONNECTIONS;
-                        let conn = room.then(|| TcpStream::connect((target.0.as_str(), target.1)).and_then(|s| Ok((s.try_clone()?, s))).ok()).flatten();
+                        let conn = room
+                            .then(|| {
+                                TcpStream::connect((target.0.as_str(), target.1))
+                                    .and_then(|s| Ok((s.try_clone()?, s)))
+                                    .ok()
+                            })
+                            .flatten();
                         // Refused or unreachable: close the sandbox side, or its client waits for nothing.
                         let Some((read_half, stream)) = conn else {
                             let _ = proc.write_line(&format!("C {id}"));
                             continue;
                         };
+                        stats.lock().unwrap().connections += 1;
                         let stream = Arc::new(Mutex::new(stream));
                         socks.lock().unwrap().insert(id.clone(), stream.clone());
                         let proc2 = proc.clone();
@@ -166,11 +180,21 @@ impl BrokerRelay {
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                     if self.proc.exited() {
                         let err = stderr_buf.lock().unwrap().clone();
-                        return Err(format!("broker relay exited ({}): {}", self.proc.exit_code().map(|c| c.to_string()).unwrap_or_default(), tail(&err, 300)));
+                        return Err(format!(
+                            "broker relay exited ({}): {}",
+                            self.proc
+                                .exit_code()
+                                .map(|c| c.to_string())
+                                .unwrap_or_default(),
+                            tail(&err, 300)
+                        ));
                     }
                     if Instant::now() >= deadline {
                         let err = stderr_buf.lock().unwrap().clone();
-                        return Err(format!("broker relay not ready in {timeout_ms}ms: {}", tail(&err, 300)));
+                        return Err(format!(
+                            "broker relay not ready in {timeout_ms}ms: {}",
+                            tail(&err, 300)
+                        ));
                     }
                 }
                 Err(_) => return Err("broker relay waiter died".into()),

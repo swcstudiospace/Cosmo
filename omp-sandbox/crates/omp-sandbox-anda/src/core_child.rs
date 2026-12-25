@@ -111,9 +111,10 @@ impl Core {
 /// under the omp-sandbox root (dev checkouts).
 fn core_binary(root: &Path) -> std::path::PathBuf {
     if let Ok(p) = std::env::var("OMP_SANDBOX_CORE_BIN")
-        && !p.is_empty() {
-            return p.into();
-        }
+        && !p.is_empty()
+    {
+        return p.into();
+    }
     if let Ok(exe) = std::env::current_exe() {
         let sibling = exe.with_file_name("omp-sandbox-core");
         if sibling.exists() {

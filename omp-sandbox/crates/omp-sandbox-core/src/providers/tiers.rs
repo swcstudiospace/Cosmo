@@ -21,9 +21,16 @@ pub fn validate_tiers(order: &[String]) -> Result<Vec<String>, String> {
     if order.is_empty() {
         return Err("tier order is empty".into());
     }
-    let bad: Vec<&String> = order.iter().filter(|n| !TIER_NAMES.contains(&n.as_str())).collect();
+    let bad: Vec<&String> = order
+        .iter()
+        .filter(|n| !TIER_NAMES.contains(&n.as_str()))
+        .collect();
     if !bad.is_empty() {
-        return Err(format!("unknown sandbox tier(s) {}; expected one of {}", serde_json::to_string(&bad).unwrap(), TIER_NAMES.join(", ")));
+        return Err(format!(
+            "unknown sandbox tier(s) {}; expected one of {}",
+            serde_json::to_string(&bad).unwrap(),
+            TIER_NAMES.join(", ")
+        ));
     }
     Ok(order.to_vec())
 }
@@ -41,11 +48,19 @@ pub fn default_order() -> Vec<String> {
     match std::env::var("OMP_SANDBOX_TIERS") {
         Ok(v) => v.split(',').map(|s| s.to_string()).collect(),
         // Isolating tiers only: falling through to host processes must be asked for by name.
-        Err(_) => TIER_NAMES.iter().filter(|s| **s != "agentos-local").map(|s| s.to_string()).collect(),
+        Err(_) => TIER_NAMES
+            .iter()
+            .filter(|s| **s != "agentos-local")
+            .map(|s| s.to_string())
+            .collect(),
     }
 }
 
-pub fn start_tier(env: &[(String, String)], order: Option<Vec<String>>, opts: &TierOptions) -> Result<(Box<dyn SandboxTier + Send>, Vec<serde_json::Value>), String> {
+pub fn start_tier(
+    env: &[(String, String)],
+    order: Option<Vec<String>>,
+    opts: &TierOptions,
+) -> Result<(Box<dyn SandboxTier + Send>, Vec<serde_json::Value>), String> {
     let order = validate_tiers(&order.unwrap_or_else(default_order))?;
     let mut skipped: Vec<serde_json::Value> = Vec::new();
     let ws = opts.workspace_host_path.clone();
@@ -71,5 +86,8 @@ pub fn start_tier(env: &[(String, String)], order: Option<Vec<String>>, opts: &T
             }
         }
     }
-    Err(format!("no sandbox tier available: {}", serde_json::to_string(&skipped).unwrap()))
+    Err(format!(
+        "no sandbox tier available: {}",
+        serde_json::to_string(&skipped).unwrap()
+    ))
 }

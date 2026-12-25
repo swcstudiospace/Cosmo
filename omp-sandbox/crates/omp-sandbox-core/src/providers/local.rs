@@ -11,7 +11,10 @@ use serde_json::json;
 
 use crate::auth::free_port;
 use crate::config::{self, node24_bin, sandbox_agent_bin, state};
-use crate::util::{exec_capture, kill_tree, launched_wait, owns_group, rid, wait_http, ExecOpts, SpawnCfg, StdioProc};
+use crate::util::{
+    exec_capture, kill_tree, launched_wait, owns_group, rid, wait_http, ExecOpts, SpawnCfg,
+    StdioProc,
+};
 
 use super::types::{ExecOptsTier, SandboxTier, SpawnOptsTier, TierErr};
 
@@ -30,7 +33,11 @@ pub struct LocalTier {
 /// Forget groups with no process of ours left in them (shared by the tier and its spawn hook).
 fn prune_groups(groups: &Mutex<HashSet<u32>>, marker: &str) {
     let mut g = groups.lock().unwrap();
-    let dead: Vec<u32> = g.iter().copied().filter(|x| !owns_group(*x, marker, "/proc")).collect();
+    let dead: Vec<u32> = g
+        .iter()
+        .copied()
+        .filter(|x| !owns_group(*x, marker, "/proc"))
+        .collect();
     for d in dead {
         g.remove(&d);
     }
@@ -71,8 +78,18 @@ impl LocalTier {
 
     fn full_env(&self, extra: &[(String, String)]) -> Vec<(String, String)> {
         let mut v: Vec<(String, String)> = vec![
-            ("HOME".into(), self.host_root.join("home").to_string_lossy().into_owned()),
-            ("PATH".into(), format!("{}:{}:/usr/local/bin:/usr/bin:/bin", self.host_root.join("bin").display(), node24_bin().display())),
+            (
+                "HOME".into(),
+                self.host_root.join("home").to_string_lossy().into_owned(),
+            ),
+            (
+                "PATH".into(),
+                format!(
+                    "{}:{}:/usr/local/bin:/usr/bin:/bin",
+                    self.host_root.join("bin").display(),
+                    node24_bin().display()
+                ),
+            ),
             ("LANG".into(), "C.UTF-8".into()),
             ("TERM".into(), "dumb".into()),
             ("OMP_SANDBOX".into(), "1".into()),
@@ -107,7 +124,9 @@ impl LocalTier {
             kill_tree(g, libc::SIGKILL);
         }
         if !gone(grace_ms) {
-            return Err(format!("process group {g} still has processes after SIGKILL"));
+            return Err(format!(
+                "process group {g} still has processes after SIGKILL"
+            ));
         }
         self.groups.lock().unwrap().remove(&g);
         Ok(())
@@ -172,8 +191,23 @@ impl SandboxTier for LocalTier {
         self.url = format!("http://127.0.0.1:{port}");
         let agent = StdioProc::spawn(
             &sandbox_agent_bin().to_string_lossy(),
-            &["server".into(), "--host".into(), "127.0.0.1".into(), "--port".into(), port.to_string(), "--token".into(), self.token.clone(), "--no-telemetry".into()],
-            SpawnCfg { cwd: Some(self.host_root.to_string_lossy().into_owned()), env: Some(self.full_env(&[])), env_full: true, detached: true, ..Default::default() },
+            &[
+                "server".into(),
+                "--host".into(),
+                "127.0.0.1".into(),
+                "--port".into(),
+                port.to_string(),
+                "--token".into(),
+                self.token.clone(),
+                "--no-telemetry".into(),
+            ],
+            SpawnCfg {
+                cwd: Some(self.host_root.to_string_lossy().into_owned()),
+                env: Some(self.full_env(&[])),
+                env_full: true,
+                detached: true,
+                ..Default::default()
+            },
         )?;
         if let Some(pid) = agent.pid {
             self.groups.lock().unwrap().insert(pid);
@@ -182,7 +216,12 @@ impl SandboxTier for LocalTier {
         let _ = agent.take_stderr_rx();
         let url = format!("{}/v1/health", self.url);
         let token = self.token.clone();
-        if let Err(e) = launched_wait(&agent, "sandbox-agent", Arc::new(move || wait_http(&url, &token, 30_000).map(|_| ())), Duration::from_secs(35)) {
+        if let Err(e) = launched_wait(
+            &agent,
+            "sandbox-agent",
+            Arc::new(move || wait_http(&url, &token, 30_000).map(|_| ())),
+            Duration::from_secs(35),
+        ) {
             agent.kill(true);
             return Err(e.into());
         }
@@ -198,7 +237,17 @@ impl SandboxTier for LocalTier {
         let p = StdioProc::spawn(
             &argv[0],
             &argv[1..],
-            SpawnCfg { cwd: Some(opts.cwd.clone().unwrap_or_else(|| self.workdir_path().to_string_lossy().into_owned())), env: Some(self.full_env(&opts.env)), env_full: true, detached: true, ..Default::default() },
+            SpawnCfg {
+                cwd: Some(
+                    opts.cwd
+                        .clone()
+                        .unwrap_or_else(|| self.workdir_path().to_string_lossy().into_owned()),
+                ),
+                env: Some(self.full_env(&opts.env)),
+                env_full: true,
+                detached: true,
+                ..Default::default()
+            },
         )?;
         self.prune();
         if let Some(pid) = p.pid {
@@ -206,7 +255,8 @@ impl SandboxTier for LocalTier {
             self.children.lock().unwrap().push(pid);
             // A session owns its whole process group: once the parent exits the group is stopped and
             // confirmed empty before `settled(p)` resolves.
-            let slot: Arc<(Mutex<bool>, std::sync::Condvar)> = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+            let slot: Arc<(Mutex<bool>, std::sync::Condvar)> =
+                Arc::new((Mutex::new(false), std::sync::Condvar::new()));
             self.settles.lock().unwrap().insert(pid, slot.clone());
             let groups = self.groups.clone();
             let marker = self.marker();
@@ -217,7 +267,17 @@ impl SandboxTier for LocalTier {
                 while crate::util::pid_alive(Some(pid)) {
                     std::thread::sleep(Duration::from_millis(25));
                 }
-                let tier = LocalTier { id, host_root: host, env: Vec::new(), agent: None, url: String::new(), token: String::new(), children: Mutex::new(Vec::new()), groups, settles: Arc::new(Mutex::new(HashMap::new())) };
+                let tier = LocalTier {
+                    id,
+                    host_root: host,
+                    env: Vec::new(),
+                    agent: None,
+                    url: String::new(),
+                    token: String::new(),
+                    children: Mutex::new(Vec::new()),
+                    groups,
+                    settles: Arc::new(Mutex::new(HashMap::new())),
+                };
                 let _ = marker;
                 let _ = tier.stop_group(pid, 3000);
                 let (m, cv) = &*slot;
@@ -229,7 +289,10 @@ impl SandboxTier for LocalTier {
     }
 
     fn settled(&self, proc: &StdioProc) -> Result<(), String> {
-        match proc.pid.and_then(|pid| self.settles.lock().unwrap().get(&pid).cloned()) {
+        match proc
+            .pid
+            .and_then(|pid| self.settles.lock().unwrap().get(&pid).cloned())
+        {
             Some(slot) => {
                 let (m, cv) = &*slot;
                 let mut g = m.lock().unwrap();
@@ -241,7 +304,9 @@ impl SandboxTier for LocalTier {
                 // by settled()); surface a still-owned group as the failure.
                 if let Some(pid) = proc.pid {
                     if self.owns(pid) {
-                        return Err(format!("process group {pid} still has processes after SIGKILL"));
+                        return Err(format!(
+                            "process group {pid} still has processes after SIGKILL"
+                        ));
                     }
                 }
                 Ok(())
@@ -250,14 +315,22 @@ impl SandboxTier for LocalTier {
         }
     }
 
-    fn exec(&self, argv: &[String], opts: &ExecOptsTier) -> Result<crate::util::ExecResult, TierErr> {
+    fn exec(
+        &self,
+        argv: &[String],
+        opts: &ExecOptsTier,
+    ) -> Result<crate::util::ExecResult, TierErr> {
         let groups = self.groups.clone();
         let marker = self.marker();
         let r = exec_capture(
             &argv[0],
             &argv[1..],
             ExecOpts {
-                cwd: Some(opts.cwd.clone().unwrap_or_else(|| self.workdir_path().to_string_lossy().into_owned())),
+                cwd: Some(
+                    opts.cwd
+                        .clone()
+                        .unwrap_or_else(|| self.workdir_path().to_string_lossy().into_owned()),
+                ),
                 env: Some(self.full_env(&opts.env)),
                 env_full: true,
                 timeout_ms: Some(opts.timeout_ms.unwrap_or(600_000)),
@@ -279,19 +352,31 @@ impl SandboxTier for LocalTier {
     fn upload(&self, local: &str, dest: &str) -> Option<Result<crate::util::ExecResult, TierErr>> {
         Some(match self.inside(dest) {
             Ok(h) => match std::fs::copy(local, &h) {
-                Ok(_) => Ok(crate::util::ExecResult { code: Some(0), stdout: String::new(), stderr: String::new() }),
+                Ok(_) => Ok(crate::util::ExecResult {
+                    code: Some(0),
+                    stdout: String::new(),
+                    stderr: String::new(),
+                }),
                 Err(e) => Err(format!("{e}").into()),
             },
             Err(e) => Err(e.into()),
         })
     }
 
-    fn download(&self, path: &str, dest_dir: &str) -> Option<Result<crate::util::ExecResult, TierErr>> {
+    fn download(
+        &self,
+        path: &str,
+        dest_dir: &str,
+    ) -> Option<Result<crate::util::ExecResult, TierErr>> {
         Some(match self.inside(path) {
             Ok(h) => {
                 let name = Path::new(path).file_name().unwrap_or_default();
                 match std::fs::copy(&h, Path::new(dest_dir).join(name)) {
-                    Ok(_) => Ok(crate::util::ExecResult { code: Some(0), stdout: String::new(), stderr: String::new() }),
+                    Ok(_) => Ok(crate::util::ExecResult {
+                        code: Some(0),
+                        stdout: String::new(),
+                        stderr: String::new(),
+                    }),
                     Err(e) => Err(format!("{e}").into()),
                 }
             }
@@ -323,6 +408,10 @@ impl SandboxTier for LocalTier {
             let _ = std::fs::remove_dir_all(&self.host_root);
         }
         self.prune();
-        groups.iter().filter(|g| self.owns(**g)).map(|g| format!("process group {g}")).collect()
+        groups
+            .iter()
+            .filter(|g| self.owns(**g))
+            .map(|g| format!("process group {g}"))
+            .collect()
     }
 }

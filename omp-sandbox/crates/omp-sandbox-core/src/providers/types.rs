@@ -55,9 +55,17 @@ pub trait SandboxTier: Sync {
     fn settled(&self, _proc: &StdioProc) -> Result<(), String> {
         Ok(())
     }
-    fn exec(&self, argv: &[String], opts: &ExecOptsTier) -> Result<crate::util::ExecResult, TierErr>;
+    fn exec(
+        &self,
+        argv: &[String],
+        opts: &ExecOptsTier,
+    ) -> Result<crate::util::ExecResult, TierErr>;
     /// Host file -> sandbox path (tiers with an upload channel; Core falls back to exec stdin).
-    fn upload(&self, _local: &str, _dest: &str) -> Option<Result<crate::util::ExecResult, TierErr>> {
+    fn upload(
+        &self,
+        _local: &str,
+        _dest: &str,
+    ) -> Option<Result<crate::util::ExecResult, TierErr>> {
         None
     }
     /// Whether this tier has an upload channel at all (seed_repo's `via` string names it).
@@ -65,7 +73,11 @@ pub trait SandboxTier: Sync {
         false
     }
     /// Sandbox file -> host dir (export_commits' bundle channel).
-    fn download(&self, _path: &str, _dest_dir: &str) -> Option<Result<crate::util::ExecResult, TierErr>> {
+    fn download(
+        &self,
+        _path: &str,
+        _dest_dir: &str,
+    ) -> Option<Result<crate::util::ExecResult, TierErr>> {
         None
     }
     /// Resources this tier owns that must be gone after dispose (pids, sandbox names, dirs).
@@ -89,7 +101,10 @@ impl std::error::Error for TierUnavailable {}
 
 impl TierUnavailable {
     pub fn new(tier: &str, detail: impl Into<String>) -> TierUnavailable {
-        TierUnavailable { tier: tier.to_string(), detail: detail.into() }
+        TierUnavailable {
+            tier: tier.to_string(),
+            detail: detail.into(),
+        }
     }
 }
 

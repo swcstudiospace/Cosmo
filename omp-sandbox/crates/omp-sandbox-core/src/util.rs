@@ -1,5 +1,6 @@
 //! Shared process helpers. Port of src/core/providers/util.ts.
 use std::io::Read;
+use std::os::fd::AsRawFd;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -12,7 +13,14 @@ pub fn rid(p: &str) -> String {
 }
 
 static REDACT_RES: std::sync::OnceLock<Vec<regex::Regex>> = std::sync::OnceLock::new();
-static REDACT_REPL: &[&str] = &["[redacted]", "[redacted]", "$1 [redacted]", "$1$2[redacted]", "[redacted]", "[redacted]"];
+static REDACT_REPL: &[&str] = &[
+    "[redacted]",
+    "[redacted]",
+    "$1 [redacted]",
+    "$1$2[redacted]",
+    "[redacted]",
+    "[redacted]",
+];
 
 /// Replace credential-shaped substrings (API keys, JWTs, bearer/`key=value` secrets, long hex/base64 runs) with [redacted].
 pub fn redact_secrets(text: &str) -> String {
@@ -57,7 +65,6 @@ pub struct ExecOpts {
     pub detached: bool,
 }
 
-
 pub fn build_command(cmd: &str, args: &[String], opts: &ExecOpts) -> Command {
     let mut c = Command::new(cmd);
     c.args(args);
@@ -75,7 +82,9 @@ pub fn build_command(cmd: &str, args: &[String], opts: &ExecOpts) -> Command {
             c.env(k, v);
         }
     }
-    c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    c.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -95,7 +104,11 @@ pub fn build_command(cmd: &str, args: &[String], opts: &ExecOpts) -> Command {
                         let target = 3 + i as i32;
                         // dup2 leaves the copy inheritable; a descriptor already on its target keeps
                         // close-on-exec, so clear it by hand.
-                        let done = if *fd == target { libc::fcntl(target, libc::F_SETFD, 0) } else { libc::dup2(*fd, target) };
+                        let done = if *fd == target {
+                            libc::fcntl(target, libc::F_SETFD, 0)
+                        } else {
+                            libc::dup2(*fd, target)
+                        };
                         if done < 0 {
                             return Err(std::io::Error::last_os_error());
                         }
@@ -111,11 +124,31 @@ pub fn build_command(cmd: &str, args: &[String], opts: &ExecOpts) -> Command {
 /// How long output is still collected after the command and its process group are gone.
 const DRAIN_GRACE: Duration = Duration::from_secs(2);
 
-/// Read `pipe` to its end into `buf`, keeping only the last `keep` bytes once past `max`.
-fn capture(mut pipe: impl Read + Send + 'static, buf: Arc<Mutex<Vec<u8>>>, max: usize, keep: usize, done: std::sync::mpsc::Sender<()>) {
+/// Read `pipe` to its end (or until `stop`) into `buf`, keeping only the last `keep` bytes once past `max`.
+fn capture(
+    mut pipe: impl Read + AsRawFd + Send + 'static,
+    buf: Arc<Mutex<Vec<u8>>>,
+    max: usize,
+    keep: usize,
+    stop: Arc<AtomicBool>,
+    done: std::sync::mpsc::Sender<()>,
+) {
     std::thread::spawn(move || {
         let mut chunk = [0u8; 8192];
         loop {
+            // Never block in read: a descendant that left the group can hold the pipe open long after the call.
+            let mut ready = libc::pollfd {
+                fd: pipe.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            let n = unsafe { libc::poll(&mut ready, 1, 100) };
+            if stop.load(Ordering::SeqCst) {
+                break;
+            }
+            if n <= 0 {
+                continue;
+            }
             match pipe.read(&mut chunk) {
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
@@ -139,7 +172,15 @@ fn capture(mut pipe: impl Read + Send + 'static, buf: Arc<Mutex<Vec<u8>>>, max: 
 /// Whether child `pid` has exited, leaving it unreaped so that its pid (and process group id) stays taken.
 fn exited_unreaped(pid: u32) -> std::io::Result<bool> {
     let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-    if unsafe { libc::waitid(libc::P_PID, pid, &mut info, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT) } != 0 {
+    if unsafe {
+        libc::waitid(
+            libc::P_PID,
+            pid,
+            &mut info,
+            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+        )
+    } != 0
+    {
         return Err(std::io::Error::last_os_error());
     }
     // With WNOHANG a child that is still running leaves the zeroed struct untouched.
@@ -154,7 +195,13 @@ pub fn exec_capture(cmd: &str, args: &[String], mut opts: ExecOpts) -> ExecResul
     let mut command = build_command(cmd, args, &opts);
     let mut child = match command.spawn() {
         Ok(ch) => ch,
-        Err(e) => return ExecResult { code: None, stdout: String::new(), stderr: format!("{e}") },
+        Err(e) => {
+            return ExecResult {
+                code: None,
+                stdout: String::new(),
+                stderr: format!("{e}"),
+            }
+        }
     };
     let pid = child.id();
     if let Some(f) = opts.on_spawn {
@@ -176,19 +223,37 @@ pub fn exec_capture(cmd: &str, args: &[String], mut opts: ExecOpts) -> ExecResul
     let out_buf = Arc::new(Mutex::new(Vec::new()));
     let err_buf = Arc::new(Mutex::new(Vec::new()));
     let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let stop = Arc::new(AtomicBool::new(false));
     let mut readers = 0;
     if let Some(so) = child.stdout.take() {
-        capture(so, out_buf.clone(), 4_000_000, 2_000_000, done_tx.clone());
+        capture(
+            so,
+            out_buf.clone(),
+            4_000_000,
+            2_000_000,
+            stop.clone(),
+            done_tx.clone(),
+        );
         readers += 1;
     }
     if let Some(se) = child.stderr.take() {
-        capture(se, err_buf.clone(), 1_000_000, 500_000, done_tx);
+        capture(
+            se,
+            err_buf.clone(),
+            1_000_000,
+            500_000,
+            stop.clone(),
+            done_tx,
+        );
         readers += 1;
     }
     // checked_add: a caller-supplied timeout_ms near u64::MAX must not panic on Instant
     // overflow (run_check input is authenticated-caller-controlled). An unrepresentable
     // deadline is treated as no deadline rather than crashing the core process.
-    let deadline = opts.timeout_ms.filter(|t| *t > 0).and_then(|t| Instant::now().checked_add(Duration::from_millis(t)));
+    let deadline = opts
+        .timeout_ms
+        .filter(|t| *t > 0)
+        .and_then(|t| Instant::now().checked_add(Duration::from_millis(t)));
     // Appended after the drain so it follows the command's own last words.
     let mut note = String::new();
     loop {
@@ -196,7 +261,10 @@ pub fn exec_capture(cmd: &str, args: &[String], mut opts: ExecOpts) -> ExecResul
             Ok(true) => break,
             Ok(false) => {
                 if deadline.is_some_and(|d| Instant::now() >= d) {
-                    note = format!("\n[omp-sandbox] timeout after {}ms", opts.timeout_ms.unwrap_or(0));
+                    note = format!(
+                        "\n[omp-sandbox] timeout after {}ms",
+                        opts.timeout_ms.unwrap_or(0)
+                    );
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(5));
@@ -214,14 +282,23 @@ pub fn exec_capture(cmd: &str, args: &[String], mut opts: ExecOpts) -> ExecResul
     // Bounded: a descendant that moved to another session can still hold a pipe.
     let until = Instant::now() + DRAIN_GRACE;
     for _ in 0..readers {
-        if done_rx.recv_timeout(until.saturating_duration_since(Instant::now())).is_err() {
+        if done_rx
+            .recv_timeout(until.saturating_duration_since(Instant::now()))
+            .is_err()
+        {
             break;
         }
     }
+    // A reader still waiting on such a holder ends now and closes its pipe.
+    stop.store(true, Ordering::SeqCst);
     let stdout = String::from_utf8_lossy(&out_buf.lock().unwrap()).into_owned();
     let mut stderr = String::from_utf8_lossy(&err_buf.lock().unwrap()).into_owned();
     stderr.push_str(&note);
-    ExecResult { code, stdout, stderr }
+    ExecResult {
+        code,
+        stdout,
+        stderr,
+    }
 }
 
 pub fn wait_http(url: &str, token: &str, timeout_ms: u64) -> Result<u16, String> {
@@ -245,7 +322,9 @@ pub fn wait_http(url: &str, token: &str, timeout_ms: u64) -> Result<u16, String>
 /// Minimal HTTP/1.1 GET over TcpStream (the only HTTP client the core needs: sandbox-agent health checks).
 pub fn http_get_status(url: &str, token: &str) -> Result<u16, String> {
     use std::io::{Read, Write};
-    let rest = url.strip_prefix("http://").ok_or_else(|| format!("unsupported url {url}"))?;
+    let rest = url
+        .strip_prefix("http://")
+        .ok_or_else(|| format!("unsupported url {url}"))?;
     let (hostport, path) = match rest.find('/') {
         Some(i) => (&rest[..i], &rest[i..]),
         None => (rest, "/"),
@@ -253,10 +332,17 @@ pub fn http_get_status(url: &str, token: &str) -> Result<u16, String> {
     let mut stream = std::net::TcpStream::connect(hostport).map_err(|e| format!("{e}"))?;
     stream.set_read_timeout(Some(Duration::from_secs(5))).ok();
     let req = format!("GET {path} HTTP/1.1\r\nhost: {hostport}\r\nauthorization: Bearer {token}\r\nconnection: close\r\n\r\n");
-    stream.write_all(req.as_bytes()).map_err(|e| format!("{e}"))?;
+    stream
+        .write_all(req.as_bytes())
+        .map_err(|e| format!("{e}"))?;
     let mut buf = String::new();
-    stream.read_to_string(&mut buf).map_err(|e| format!("{e}"))?;
-    buf.split_whitespace().nth(1).and_then(|s| s.parse().ok()).ok_or_else(|| "bad http response".to_string())
+    stream
+        .read_to_string(&mut buf)
+        .map_err(|e| format!("{e}"))?;
+    buf.split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(|| "bad http response".to_string())
 }
 
 pub fn pid_alive(pid: Option<u32>) -> bool {
@@ -283,7 +369,10 @@ pub struct OwnedPid {
 
 impl OwnedPid {
     pub fn of(pid: u32) -> OwnedPid {
-        OwnedPid { pid, start_ticks: proc_start_ticks(pid, "/proc") }
+        OwnedPid {
+            pid,
+            start_ticks: proc_start_ticks(pid, "/proc"),
+        }
     }
 
     pub fn alive(&self) -> bool {
@@ -353,7 +442,12 @@ pub fn owns_group(pgid: u32, marker: &str, proc_dir: &str) -> bool {
 /// Wait for `ready`, but fail as soon as `p` fails to launch or exits first, so a broken binary goes through the
 /// caller's normal failed-startup cleanup. In this synchronous port `ready` runs on a thread; a spawn error is
 /// reported by the caller before waiting (StdioProc::spawn returns Err), and an early exit is detected by polling.
-pub fn launched_wait(child: &StdioProc, what: &str, ready: std::sync::Arc<dyn Fn() -> Result<(), String> + Send + Sync>, timeout: Duration) -> Result<(), String> {
+pub fn launched_wait(
+    child: &StdioProc,
+    what: &str,
+    ready: std::sync::Arc<dyn Fn() -> Result<(), String> + Send + Sync>,
+    timeout: Duration,
+) -> Result<(), String> {
     let (tx, rx) = std::sync::mpsc::channel();
     // Detached probe thread, NOT a scoped thread: a scope joins its threads before
     // returning, which made the fail-fast paths below (child exited / timeout) still wait
@@ -368,14 +462,22 @@ pub fn launched_wait(child: &StdioProc, what: &str, ready: std::sync::Arc<dyn Fn
             Ok(r) => return r.map_err(|e| format!("{what}: {e}")),
             Err(std::sync::mpsc::TryRecvError::Empty) => {
                 if child.exited() {
-                    return Err(format!("{what} exited during startup ({})", child.exit_code().map(|c| c.to_string()).unwrap_or_else(|| "signal".into())));
+                    return Err(format!(
+                        "{what} exited during startup ({})",
+                        child
+                            .exit_code()
+                            .map(|c| c.to_string())
+                            .unwrap_or_else(|| "signal".into())
+                    ));
                 }
                 if t0.elapsed() > timeout {
                     return Err(format!("{what}: startup timed out"));
                 }
                 std::thread::sleep(Duration::from_millis(10));
             }
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => return Err(format!("{what}: startup waiter died")),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                return Err(format!("{what}: startup waiter died"))
+            }
         }
     }
 }
@@ -398,7 +500,10 @@ fn drain_lines(pipe: Box<dyn Read + Send>, tx: std::sync::mpsc::Sender<String>) 
     let mut tx = Some(tx);
     loop {
         line.clear();
-        match (&mut reader).take(MAX_LINE as u64).read_until(b'\n', &mut line) {
+        match (&mut reader)
+            .take(MAX_LINE as u64)
+            .read_until(b'\n', &mut line)
+        {
             Ok(0) | Err(_) => break,
             Ok(_) => {}
         }
@@ -412,7 +517,10 @@ fn drain_lines(pipe: Box<dyn Read + Send>, tx: std::sync::mpsc::Sender<String>) 
             line.pop();
         }
         if let Some(sender) = &tx {
-            if sender.send(String::from_utf8_lossy(&line).into_owned()).is_err() {
+            if sender
+                .send(String::from_utf8_lossy(&line).into_owned())
+                .is_err()
+            {
                 tx = None;
             }
         }
@@ -441,10 +549,16 @@ pub struct SpawnCfg {
     pub extra_fds: Vec<i32>,
 }
 
-
 impl StdioProc {
     pub fn spawn(cmd: &str, args: &[String], cfg: SpawnCfg) -> std::io::Result<StdioProc> {
-        let opts = ExecOpts { cwd: cfg.cwd.clone(), env: cfg.env.clone(), env_full: cfg.env_full, detached: cfg.detached, extra_fds: cfg.extra_fds.clone(), ..Default::default() };
+        let opts = ExecOpts {
+            cwd: cfg.cwd.clone(),
+            env: cfg.env.clone(),
+            env_full: cfg.env_full,
+            detached: cfg.detached,
+            extra_fds: cfg.extra_fds.clone(),
+            ..Default::default()
+        };
         let mut command = build_command(cmd, args, &opts);
         let mut child = command.spawn()?;
         let pid = Some(child.id());
@@ -461,8 +575,18 @@ impl StdioProc {
                 None
             }
         };
-        let stdout_rx = line_rx(child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
-        let stderr_rx = line_rx(child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
+        let stdout_rx = line_rx(
+            child
+                .stdout
+                .take()
+                .map(|p| Box::new(p) as Box<dyn Read + Send>),
+        );
+        let stderr_rx = line_rx(
+            child
+                .stderr
+                .take()
+                .map(|p| Box::new(p) as Box<dyn Read + Send>),
+        );
         let child = Arc::new(Mutex::new(Some(child)));
         {
             let child = child.clone();
@@ -497,7 +621,17 @@ impl StdioProc {
                 }
             });
         }
-        Ok(StdioProc { pid, child, stdin, stdout_rx: std::sync::Mutex::new(stdout_rx), stderr_rx: std::sync::Mutex::new(stderr_rx), exited, exit_code, exit_notify, input_error: Arc::new(Mutex::new(None)) })
+        Ok(StdioProc {
+            pid,
+            child,
+            stdin,
+            stdout_rx: std::sync::Mutex::new(stdout_rx),
+            stderr_rx: std::sync::Mutex::new(stderr_rx),
+            exited,
+            exit_code,
+            exit_notify,
+            input_error: Arc::new(Mutex::new(None)),
+        })
     }
 
     pub fn exited(&self) -> bool {
@@ -513,7 +647,11 @@ impl StdioProc {
         use std::io::Write;
         let mut g = self.stdin.lock().unwrap();
         match g.as_mut() {
-            Some(stdin) => match stdin.write_all(line.as_bytes()).and_then(|_| stdin.write_all(b"\n")).and_then(|_| stdin.flush()) {
+            Some(stdin) => match stdin
+                .write_all(line.as_bytes())
+                .and_then(|_| stdin.write_all(b"\n"))
+                .and_then(|_| stdin.flush())
+            {
                 Ok(()) => Ok(()),
                 Err(e) => {
                     let msg = format!("{e}");
@@ -540,7 +678,14 @@ impl StdioProc {
         if let Some(c) = child.as_mut() {
             if matches!(c.try_wait(), Ok(None)) {
                 unsafe {
-                    libc::kill(c.id() as i32, if sigkill { libc::SIGKILL } else { libc::SIGTERM });
+                    libc::kill(
+                        c.id() as i32,
+                        if sigkill {
+                            libc::SIGKILL
+                        } else {
+                            libc::SIGTERM
+                        },
+                    );
                 }
             }
         }
@@ -572,11 +717,21 @@ impl StdioProc {
     /// Spawn with stdout AND stderr redirected to `file` (a log), stdin piped.
     /// Used for the long-lived shared services (podman system service, openshell-gateway)
     /// and the in-sandbox sandbox-agent whose output goes to its log file.
-    pub fn spawn_with_stdout_file(cmd: &str, args: &[String], file: std::fs::File) -> std::io::Result<StdioProc> {
+    pub fn spawn_with_stdout_file(
+        cmd: &str,
+        args: &[String],
+        file: std::fs::File,
+    ) -> std::io::Result<StdioProc> {
         Self::spawn_redirect(cmd, args, SpawnCfg::default(), file, true)
     }
 
-    pub fn spawn_redirect(cmd: &str, args: &[String], cfg: SpawnCfg, file: std::fs::File, stdin_piped: bool) -> std::io::Result<StdioProc> {
+    pub fn spawn_redirect(
+        cmd: &str,
+        args: &[String],
+        cfg: SpawnCfg,
+        file: std::fs::File,
+        stdin_piped: bool,
+    ) -> std::io::Result<StdioProc> {
         let mut command = Command::new(cmd);
         command.args(args);
         if let Some(cwd) = &cfg.cwd {
@@ -649,7 +804,17 @@ impl StdioProc {
                 }
             });
         }
-        Ok(StdioProc { pid, child, stdin, stdout_rx: std::sync::Mutex::new(None), stderr_rx: std::sync::Mutex::new(None), exited, exit_code, exit_notify, input_error: Arc::new(Mutex::new(None)) })
+        Ok(StdioProc {
+            pid,
+            child,
+            stdin,
+            stdout_rx: std::sync::Mutex::new(None),
+            stderr_rx: std::sync::Mutex::new(None),
+            exited,
+            exit_code,
+            exit_notify,
+            input_error: Arc::new(Mutex::new(None)),
+        })
     }
 
     pub fn take_stdout_rx(&self) -> Option<std::sync::mpsc::Receiver<String>> {

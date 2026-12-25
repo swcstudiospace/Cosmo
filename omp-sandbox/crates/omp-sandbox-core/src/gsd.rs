@@ -11,10 +11,14 @@ use crate::config::{self, GSD_CORE_VERSION};
 use crate::providers::types::{ExecOptsTier, SandboxTier};
 
 pub fn cache_dir() -> PathBuf {
-    config::state().join("cache").join(format!("gsd-core-{GSD_CORE_VERSION}"))
+    config::state()
+        .join("cache")
+        .join(format!("gsd-core-{GSD_CORE_VERSION}"))
 }
 fn marker_rel() -> PathBuf {
-    Path::new(".claude").join("commands").join("gsd-plan-phase.md")
+    Path::new(".claude")
+        .join("commands")
+        .join("gsd-plan-phase.md")
 }
 fn lock_path() -> PathBuf {
     let c = cache_dir();
@@ -29,7 +33,14 @@ fn read_token(path: &Path) -> Option<String> {
 }
 
 fn mtime_ms(path: &Path) -> Option<u64> {
-    std::fs::metadata(path).ok().and_then(|m| m.modified().ok()).map(|t| t.duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0))
+    std::fs::metadata(path)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .map(|t| {
+            t.duration_since(SystemTime::UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0)
+        })
 }
 
 /// Clear a crashed filler's lock without ever removing a live one. The stale lock is moved aside with an atomic
@@ -38,15 +49,18 @@ fn mtime_ms(path: &Path) -> Option<u64> {
 /// `before_move` is a test seam for that race. Returns true when a stale lock was cleared.
 pub fn clear_stale_lock(now: u64, before_move: &dyn Fn()) -> bool {
     let lock = lock_path();
-    
+
     let seen: Option<String> = match mtime_ms(&lock) {
-        Some(m) if now.saturating_sub(m) > STALE_LOCK_MS => {
-            read_token(&lock)
-        }
+        Some(m) if now.saturating_sub(m) > STALE_LOCK_MS => read_token(&lock),
         _ => return false,
     };
     before_move();
-    let aside = PathBuf::from(format!("{}.stale-{}-{}", lock.to_string_lossy(), std::process::id(), config::random_hex(4)));
+    let aside = PathBuf::from(format!(
+        "{}.stale-{}-{}",
+        lock.to_string_lossy(),
+        std::process::id(),
+        config::random_hex(4)
+    ));
     if std::fs::rename(&lock, &aside).is_err() {
         return false; // another clearer won
     }
@@ -75,7 +89,11 @@ pub fn fill_cache_at(claude_dir: &Path, now: u64) -> bool {
     let lock = lock_path();
     let token = format!("{}-{}", std::process::id(), config::random_hex(8));
     let _ = std::fs::create_dir_all(config::state().join("cache"));
-    match std::fs::OpenOptions::new().write(true).create_new(true).open(&lock) {
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&lock)
+    {
         Ok(mut f) => {
             use std::io::Write;
             let _ = f.write_all(token.as_bytes());
@@ -91,7 +109,12 @@ pub fn fill_cache_at(claude_dir: &Path, now: u64) -> bool {
         if cache.join(marker_rel()).exists() {
             return false;
         }
-        let tmp = PathBuf::from(format!("{}.tmp-{}-{}", cache.to_string_lossy(), std::process::id(), config::random_hex(3)));
+        let tmp = PathBuf::from(format!(
+            "{}.tmp-{}-{}",
+            cache.to_string_lossy(),
+            std::process::id(),
+            config::random_hex(3)
+        ));
         let published = (|| {
             cp_sync(claude_dir, &tmp.join(".claude")).ok()?;
             if cache.join(marker_rel()).exists() {
@@ -162,28 +185,40 @@ pub fn host_work_dir(tier: &dyn SandboxTier) -> Result<Option<String>, String> {
         let pinned = tier.workspace_host_dir();
         return match pinned {
             Some(p) => Ok(Some(p)),
-            None => Err("mounted workspace is not pinned; refusing host-side writes by name".into()),
+            None => {
+                Err("mounted workspace is not pinned; refusing host-side writes by name".into())
+            }
         };
     }
-    Ok(tier.host_root().map(|h| Path::new(&h).join("work").to_string_lossy().into_owned()))
+    Ok(tier
+        .host_root()
+        .map(|h| Path::new(&h).join("work").to_string_lossy().into_owned()))
 }
 
 fn is_link(p: &Path) -> bool {
-    std::fs::symlink_metadata(p).map(|m| m.file_type().is_symlink()).unwrap_or(false)
+    std::fs::symlink_metadata(p)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
 }
 
 /// Refuse any of `dirs` the job replaced with a symlink.
 fn refuse_linked(dirs: &[PathBuf], what: &str) -> Result<(), String> {
     for d in dirs {
         if is_link(d) {
-            return Err(format!("{} is a symlink; refusing to write {what} through it", d.display()));
+            return Err(format!(
+                "{} is a symlink; refusing to write {what} through it",
+                d.display()
+            ));
         }
     }
     Ok(())
 }
 
 fn refuse_linked_claude(work: &Path) -> Result<(), String> {
-    refuse_linked(&[work.join(".claude"), work.join(".claude").join("commands")], "GSD commands")
+    refuse_linked(
+        &[work.join(".claude"), work.join(".claude").join("commands")],
+        "GSD commands",
+    )
 }
 
 fn copy_claude(from: &Path, work: &Path) -> Result<(), String> {
@@ -209,14 +244,34 @@ fn convert_agents(tier: &dyn SandboxTier, host_work: Option<&Path>) -> Result<us
         return write_omp_agents(hw);
     }
     let c = tier
-        .exec(&["node".into(), "-e".into(), IN_SANDBOX_CONVERT.into()], &ExecOptsTier { cwd: Some(tier.workdir().to_string()), timeout_ms: Some(60_000), input: Some(String::new()), ..Default::default() })
+        .exec(
+            &["node".into(), "-e".into(), IN_SANDBOX_CONVERT.into()],
+            &ExecOptsTier {
+                cwd: Some(tier.workdir().to_string()),
+                timeout_ms: Some(60_000),
+                input: Some(String::new()),
+                ..Default::default()
+            },
+        )
         .map_err(|e| format!("{e}"))?;
     if c.code != Some(0) {
-        return Err(format!("GSD agent conversion failed in sandbox: {}", tail(&c.stderr, 400)));
+        return Err(format!(
+            "GSD agent conversion failed in sandbox: {}",
+            tail(&c.stderr, 400)
+        ));
     }
-    let n: usize = c.stdout.trim().split('\n').next_back().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
+    let n: usize = c
+        .stdout
+        .trim()
+        .split('\n')
+        .next_back()
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(0);
     if n == 0 {
-        return Err("GSD agent conversion produced no .omp/agents (omp would report Unknown agent gsd-*)".into());
+        return Err(
+            "GSD agent conversion produced no .omp/agents (omp would report Unknown agent gsd-*)"
+                .into(),
+        );
     }
     Ok(n)
 }
@@ -229,23 +284,53 @@ pub fn ensure_gsd(tier: &dyn SandboxTier) -> Result<serde_json::Value, String> {
         if cache.join(marker_rel()).exists() {
             copy_claude(&cache.join(".claude"), Path::new(hw))?;
             let n = convert_agents(tier, Some(Path::new(hw)))?;
-            return Ok(serde_json::json!({"source": "cache", "cache": cache.to_string_lossy(), "ompAgents": n}));
+            return Ok(
+                serde_json::json!({"source": "cache", "cache": cache.to_string_lossy(), "ompAgents": n}),
+            );
         }
     }
-    let argv: Vec<String> = vec!["npx".into(), "-y".into(), format!("@opengsd/gsd-core@{GSD_CORE_VERSION}"), "--claude".into(), "--local".into(), "--no-legacy-cleanup".into()];
+    let argv: Vec<String> = vec![
+        "npx".into(),
+        "-y".into(),
+        format!("@opengsd/gsd-core@{GSD_CORE_VERSION}"),
+        "--claude".into(),
+        "--local".into(),
+        "--no-legacy-cleanup".into(),
+    ];
     let install = |tier: &dyn SandboxTier, cwd: Option<String>| -> Result<(), String> {
         // Egress policy can take a moment to settle on a fresh sandbox: retry a few times.
-        let mut r = crate::util::ExecResult { code: Some(1), stdout: String::new(), stderr: String::new() };
-        let transient = regex::Regex::new(r"EPERM|ECONNRESET|ETIMEDOUT|EAI_AGAIN|rejected by your operating system").unwrap();
+        let mut r = crate::util::ExecResult {
+            code: Some(1),
+            stdout: String::new(),
+            stderr: String::new(),
+        };
+        let transient = regex::Regex::new(
+            r"EPERM|ECONNRESET|ETIMEDOUT|EAI_AGAIN|rejected by your operating system",
+        )
+        .unwrap();
         for i in 0..4 {
-            r = tier.exec(&argv, &ExecOptsTier { cwd: cwd.clone(), timeout_ms: Some(600_000), input: Some(String::new()), ..Default::default() }).map_err(|e| format!("{e}"))?;
+            r = tier
+                .exec(
+                    &argv,
+                    &ExecOptsTier {
+                        cwd: cwd.clone(),
+                        timeout_ms: Some(600_000),
+                        input: Some(String::new()),
+                        ..Default::default()
+                    },
+                )
+                .map_err(|e| format!("{e}"))?;
             if r.code == Some(0) || !transient.is_match(&r.stderr) {
                 break;
             }
             std::thread::sleep(Duration::from_millis(15_000 * (i + 1)));
         }
         if r.code != Some(0) {
-            return Err(format!("GSD-Core install failed in sandbox (exit {}): {}", r.code.map(|c| c.to_string()).unwrap_or_default(), tail(&r.stderr, 600)));
+            return Err(format!(
+                "GSD-Core install failed in sandbox (exit {}): {}",
+                r.code.map(|c| c.to_string()).unwrap_or_default(),
+                tail(&r.stderr, 600)
+            ));
         }
         Ok(())
     };
@@ -253,7 +338,9 @@ pub fn ensure_gsd(tier: &dyn SandboxTier) -> Result<serde_json::Value, String> {
     if host_work_path.is_none() {
         install(tier, None)?;
         let n = convert_agents(tier, None)?;
-        return Ok(serde_json::json!({"source": "installed-in-sandbox", "cache": null, "ompAgents": n}));
+        return Ok(
+            serde_json::json!({"source": "installed-in-sandbox", "cache": null, "ompAgents": n}),
+        );
     }
     let hw = host_work_path.unwrap();
     std::fs::create_dir_all(&hw).map_err(|e| format!("{e}"))?;
@@ -265,13 +352,29 @@ pub fn ensure_gsd(tier: &dyn SandboxTier) -> Result<serde_json::Value, String> {
         if shared {
             refuse_linked_claude(&hw)?;
             let c = tier
-                .exec(&["sh".into(), "-c".into(), in_sandbox_copy(), "sh".into(), staged_rel.clone()], &ExecOptsTier { cwd: Some(workdir.clone()), timeout_ms: Some(60_000), input: Some(String::new()), ..Default::default() })
+                .exec(
+                    &[
+                        "sh".into(),
+                        "-c".into(),
+                        in_sandbox_copy(),
+                        "sh".into(),
+                        staged_rel.clone(),
+                    ],
+                    &ExecOptsTier {
+                        cwd: Some(workdir.clone()),
+                        timeout_ms: Some(60_000),
+                        input: Some(String::new()),
+                        ..Default::default()
+                    },
+                )
                 .map_err(|e| format!("{e}"))?;
             if c.code != Some(0) {
                 return Err(format!("GSD-Core install produced no {} or .claude is a symlink (in-sandbox copy exit {}): {}", marker_rel().display(), c.code.map(|x| x.to_string()).unwrap_or_default(), tail(&c.stderr, 600)));
             }
             let n = convert_agents(tier, Some(&hw))?;
-            return Ok(serde_json::json!({"source": "installed-in-sandbox", "cache": null, "ompAgents": n}));
+            return Ok(
+                serde_json::json!({"source": "installed-in-sandbox", "cache": null, "ompAgents": n}),
+            );
         }
         if !stage.join(marker_rel()).exists() {
             return Err("GSD-Core install produced no .claude/commands/gsd-plan-phase.md".into());
@@ -331,7 +434,10 @@ pub const GENERATED_MARK: &str = "<!-- omp-sandbox: generated from .claude/agent
 pub fn write_omp_agents(host_work: &Path) -> Result<usize, String> {
     let src = host_work.join(".claude").join("agents");
     let dst = host_work.join(".omp").join("agents");
-    refuse_linked(&[src.clone(), host_work.join(".omp"), dst.clone()], "GSD agents")?;
+    refuse_linked(
+        &[src.clone(), host_work.join(".omp"), dst.clone()],
+        "GSD agents",
+    )?;
     if !src.exists() {
         return Ok(0);
     }
@@ -357,19 +463,30 @@ pub fn write_omp_agents(host_work: &Path) -> Result<usize, String> {
         };
         let field = |k: &str| -> String {
             let re = regex::Regex::new(&format!(r"(?m)^{k}:\s*(.*)$")).unwrap();
-            let v = re.captures(&m.0).map(|c| c[1].to_string()).unwrap_or_default();
+            let v = re
+                .captures(&m.0)
+                .map(|c| c[1].to_string())
+                .unwrap_or_default();
             v.trim().trim_matches(|c| c == '"' || c == '\'').to_string()
         };
         let name = {
             let v = field("name");
-            if v.is_empty() { f.trim_end_matches(".md").to_string() } else { v }
+            if v.is_empty() {
+                f.trim_end_matches(".md").to_string()
+            } else {
+                v
+            }
         };
         let description = field("description");
         if description.is_empty() {
             continue;
         }
         // A project's own .omp/agents file (no generated mark) is kept as is and still counts as available.
-        if out.exists() && !std::fs::read_to_string(&out).map(|t| t.contains(GENERATED_MARK)).unwrap_or(false) {
+        if out.exists()
+            && !std::fs::read_to_string(&out)
+                .map(|t| t.contains(GENERATED_MARK))
+                .unwrap_or(false)
+        {
             n += 1;
             continue;
         }
@@ -388,7 +505,8 @@ pub fn write_omp_agents(host_work: &Path) -> Result<usize, String> {
 
 fn parse_frontmatter(text: &str) -> Option<(String, String)> {
     let re = regex::Regex::new(r"(?s)^---\n(.*?)\n---\n?(.*)$").unwrap();
-    re.captures(text).map(|c| (c[1].to_string(), c[2].to_string()))
+    re.captures(text)
+        .map(|c| (c[1].to_string(), c[2].to_string()))
 }
 
 /// Same conversion as write_omp_agents, as a self-contained script run with cwd = the sandbox workdir.

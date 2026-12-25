@@ -63,7 +63,9 @@ impl Vm {
                 self.pending.lock().unwrap().remove(&id);
                 return Err(format!("vm-shim call {op} timed out"));
             }
-            let (g2, _) = cv.wait_timeout(g, std::time::Duration::from_millis(200)).unwrap();
+            let (g2, _) = cv
+                .wait_timeout(g, std::time::Duration::from_millis(200))
+                .unwrap();
             g = g2;
             if self.proc.exited() {
                 // The reader thread may still be draining a final reply; give it a short
@@ -101,9 +103,20 @@ impl SeedFs for Vm {
 /// root is mounted at /mnt/sandbox and `agentos-sandbox` host functions run commands inside the sandbox.
 pub fn boot_vm(tier: &dyn SandboxTier) -> Result<(Vm, u64), String> {
     let (base_url, token) = tier.sandbox_agent();
-    let shim = root().join("crates").join("omp-sandbox-core").join("src").join("vm-shim.mjs");
-    let proc = StdioProc::spawn(&node_bin(), &[shim.to_string_lossy().into_owned()], SpawnCfg { cwd: Some(root().to_string_lossy().into_owned()), ..Default::default() })
-        .map_err(|e| format!("vm-shim spawn: {e}"))?;
+    let shim = root()
+        .join("crates")
+        .join("omp-sandbox-core")
+        .join("src")
+        .join("vm-shim.mjs");
+    let proc = StdioProc::spawn(
+        &node_bin(),
+        &[shim.to_string_lossy().into_owned()],
+        SpawnCfg {
+            cwd: Some(root().to_string_lossy().into_owned()),
+            ..Default::default()
+        },
+    )
+    .map_err(|e| format!("vm-shim spawn: {e}"))?;
     let pending: Arc<Mutex<HashMap<u64, Slot>>> = Arc::new(Mutex::new(HashMap::new()));
     if let Some(rx) = proc.take_stdout_rx() {
         let pending = pending.clone();
@@ -120,7 +133,11 @@ pub fn boot_vm(tier: &dyn SandboxTier) -> Result<(Vm, u64), String> {
                         *g = Some(if v.get("ok").and_then(|x| x.as_bool()) == Some(true) {
                             Ok(v.get("result").cloned().unwrap_or(Value::Null))
                         } else {
-                            Err(v.get("error").and_then(|x| x.as_str()).unwrap_or("vm-shim error").to_string())
+                            Err(v
+                                .get("error")
+                                .and_then(|x| x.as_str())
+                                .unwrap_or("vm-shim error")
+                                .to_string())
                         });
                         cv.notify_all();
                     }
@@ -130,7 +147,11 @@ pub fn boot_vm(tier: &dyn SandboxTier) -> Result<(Vm, u64), String> {
     }
     // Not read; dropping the receiver keeps the pipe drained without queueing.
     drop(proc.take_stderr_rx());
-    let vm = Vm { proc: Arc::new(proc), pending, seq: AtomicU64::new(0) };
+    let vm = Vm {
+        proc: Arc::new(proc),
+        pending,
+        seq: AtomicU64::new(0),
+    };
     let mut a = serde_json::Map::new();
     a.insert("baseUrl".into(), json!(base_url));
     a.insert("token".into(), json!(token));
@@ -148,12 +169,29 @@ pub fn boot_vm(tier: &dyn SandboxTier) -> Result<(Vm, u64), String> {
 pub fn vm_round_trip(vm: &Vm, tier: &dyn SandboxTier) -> Result<Value, String> {
     let marker = format!("agentos->sandbox {}", crate::config::now_ms());
     let mut a = serde_json::Map::new();
-    a.insert("path".into(), json!(format!("{SANDBOX_MOUNT}/home/.agentos-probe.txt")));
+    a.insert(
+        "path".into(),
+        json!(format!("{SANDBOX_MOUNT}/home/.agentos-probe.txt")),
+    );
     a.insert("data".into(), json!(marker));
     vm.call("write_file_text", a)?;
-    let seen = tier.exec(&["cat".into(), format!("{}/home/.agentos-probe.txt", tier.sandbox_root())], &crate::providers::types::ExecOptsTier { timeout_ms: Some(30_000), ..Default::default() }).map_err(|e| e.to_string())?;
+    let seen = tier
+        .exec(
+            &[
+                "cat".into(),
+                format!("{}/home/.agentos-probe.txt", tier.sandbox_root()),
+            ],
+            &crate::providers::types::ExecOptsTier {
+                timeout_ms: Some(30_000),
+                ..Default::default()
+            },
+        )
+        .map_err(|e| e.to_string())?;
     let mut e1 = serde_json::Map::new();
-    e1.insert("command".into(), json!("agentos-sandbox run-command --command uname --args -n"));
+    e1.insert(
+        "command".into(),
+        json!("agentos-sandbox run-command --command uname --args -n"),
+    );
     let via_host_fn = vm.call("exec", e1)?;
     let mut e2 = serde_json::Map::new();
     e2.insert("command".into(), json!(format!("ls {SANDBOX_MOUNT}/home")));
@@ -180,12 +218,24 @@ pub fn base64_encode(data: &[u8]) -> String {
     const T: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::new();
     for chunk in data.chunks(3) {
-        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+        let b = [
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
+        ];
         let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | b[2] as u32;
         out.push(T[(n >> 18) as usize & 63] as char);
         out.push(T[(n >> 12) as usize & 63] as char);
-        out.push(if chunk.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
-        out.push(if chunk.len() > 2 { T[n as usize & 63] as char } else { '=' });
+        out.push(if chunk.len() > 1 {
+            T[(n >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            T[n as usize & 63] as char
+        } else {
+            '='
+        });
     }
     out
 }

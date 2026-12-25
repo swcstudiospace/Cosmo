@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -23,7 +23,10 @@ use crate::omp_rpc::{AnswerInput, OmpRpcClient, PendingQuestion, StaleAnswerErro
 use crate::paths::{allowed_dir, copy_seed, pin_dir, PathRefused};
 use crate::providers::tiers::start_tier;
 use crate::providers::types::{ExecOptsTier, SandboxTier, SpawnOptsTier, TierOptions};
-use crate::repo::{REPO_SEED_SCRIPT as repo_seed_script, sandbox_home, sandbox_path, seed_ref, SeedRepo, CHECK_BINS, CHECK_TIMEOUT_MS};
+use crate::repo::{
+    sandbox_home, sandbox_path, seed_ref, SeedRepo, CHECK_BINS, CHECK_TIMEOUT_MS,
+    REPO_SEED_SCRIPT as repo_seed_script,
+};
 use crate::util::{exec_capture, redact_secrets, rid, ExecOpts};
 use crate::vm::{boot_vm, vm_round_trip, Vm, SANDBOX_MOUNT};
 
@@ -48,22 +51,40 @@ impl Drop for Artifact {
     }
 }
 
+/// Create `dir` if needed and make it owner-only.
+fn private_dir(dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+}
+
 /// STATE/seeds, owner-only: it holds repository bundles and reference files.
 fn seeds_dir() -> std::io::Result<PathBuf> {
     let dir = config::state().join("seeds");
-    std::fs::create_dir_all(&dir)?;
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+    private_dir(&dir)?;
     Ok(dir)
 }
 
 /// Run `cmd -C <dir> <args>` on the allowlist-resolved host folder `dir`, entered through a pinned descriptor:
 /// another job may swap the folder for a link after the check, and the name must not be followed then.
-fn exec_in_checked_dir(cmd: &str, dir: &str, what: &str, args: &[String]) -> Result<crate::util::ExecResult, PathRefused> {
+fn exec_in_checked_dir(
+    cmd: &str,
+    dir: &str,
+    what: &str,
+    args: &[String],
+) -> Result<crate::util::ExecResult, PathRefused> {
     let pin = pin_dir(dir, what)?;
     // The pinned folder is the child's fd 3.
     let mut argv = vec!["-C".to_string(), "/proc/self/fd/3".to_string()];
     argv.extend_from_slice(args);
-    Ok(exec_capture(cmd, &argv, ExecOpts { timeout_ms: Some(300_000), extra_fds: vec![pin.fd], ..Default::default() }))
+    Ok(exec_capture(
+        cmd,
+        &argv,
+        ExecOpts {
+            timeout_ms: Some(300_000),
+            extra_fds: vec![pin.fd],
+            ..Default::default()
+        },
+    ))
 }
 
 /// Unsolicited core events (question / stage_done / fallback), scrubbed of the exact
@@ -75,7 +96,10 @@ pub struct EventBus {
 
 impl EventBus {
     pub fn new() -> Arc<EventBus> {
-        Arc::new(EventBus { cbs: Mutex::new(Vec::new()), secrets: Mutex::new(Vec::new()) })
+        Arc::new(EventBus {
+            cbs: Mutex::new(Vec::new()),
+            secrets: Mutex::new(Vec::new()),
+        })
     }
     pub fn on(&self, cb: Arc<dyn Fn(Value) + Send + Sync>) {
         self.cbs.lock().unwrap().push(cb);
@@ -107,7 +131,11 @@ fn scrub_deep(secrets: &[String], value: &Value) -> Value {
     match value {
         Value::String(s) => Value::String(scrub_exact(secrets, s)),
         Value::Array(a) => Value::Array(a.iter().map(|x| scrub_deep(secrets, x)).collect()),
-        Value::Object(o) => Value::Object(o.iter().map(|(k, v)| (k.clone(), scrub_deep(secrets, v))).collect()),
+        Value::Object(o) => Value::Object(
+            o.iter()
+                .map(|(k, v)| (k.clone(), scrub_deep(secrets, v)))
+                .collect(),
+        ),
         _ => value.clone(),
     }
 }
@@ -155,10 +183,14 @@ impl UpOpts {
             None => {}
             Some(Value::Array(arr)) => {
                 for x in arr {
-                    match (x.get("from").and_then(|v| v.as_str()), x.get("to").and_then(|v| v.as_str())) {
+                    match (
+                        x.get("from").and_then(|v| v.as_str()),
+                        x.get("to").and_then(|v| v.as_str()),
+                    ) {
                         (Some(f), Some(t)) => stage.push((f.to_string(), t.to_string())),
                         _ => {
-                            invalid = Some(format!("stage entries must carry string from/to, got {x}"));
+                            invalid =
+                                Some(format!("stage entries must carry string from/to, got {x}"));
                             break;
                         }
                     }
@@ -203,9 +235,17 @@ pub fn pass_env(src: &HashMap<String, String>) -> (Vec<String>, Vec<(String, Str
     let re = regex::Regex::new(PASS_ENV_NAME).unwrap();
     let names: Vec<String> = src
         .get("OMP_SANDBOX_PASS_ENV")
-        .map(|v| v.split(',').map(|n| n.trim().to_string()).filter(|n| re.is_match(n) && src.get(n).map(|v| !v.is_empty()).unwrap_or(false)).collect())
+        .map(|v| {
+            v.split(',')
+                .map(|n| n.trim().to_string())
+                .filter(|n| re.is_match(n) && src.get(n).map(|v| !v.is_empty()).unwrap_or(false))
+                .collect()
+        })
         .unwrap_or_default();
-    let env: Vec<(String, String)> = names.iter().map(|n| (n.clone(), src.get(n).cloned().unwrap_or_default())).collect();
+    let env: Vec<(String, String)> = names
+        .iter()
+        .map(|n| (n.clone(), src.get(n).cloned().unwrap_or_default()))
+        .collect();
     (names, env)
 }
 
@@ -345,18 +385,30 @@ impl Core {
         // indistinguishable from success.
         use std::os::unix::fs::OpenOptionsExt;
         std::fs::create_dir_all(&self.receipts_dir).map_err(|e| format!("receipt dir: {e}"))?;
-        let _ = std::fs::set_permissions(&self.receipts_dir, std::fs::Permissions::from_mode(0o700));
+        let _ =
+            std::fs::set_permissions(&self.receipts_dir, std::fs::Permissions::from_mode(0o700));
         let p = self.receipts_dir.join(format!("{name}.json"));
         let mut obj = body.as_object().cloned().unwrap_or_default();
         obj.insert("access".into(), self.access.clone().unwrap_or(Value::Null));
         obj.insert("attestation".into(), json!("mock"));
-        obj.insert("tee".into(), json!("none: mock attestation, no TEE hardware on this host"));
+        obj.insert(
+            "tee".into(),
+            json!("none: mock attestation, no TEE hardware on this host"),
+        );
         obj.insert("writtenAt".into(), json!(aedt()));
         let text = serde_json::to_string_pretty(&Value::Object(obj)).unwrap();
-        let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&p).map_err(|e| format!("receipt {}: {e}", p.display()))?;
-        f.write_all(text.as_bytes()).map_err(|e| format!("receipt {}: {e}", p.display()))?;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&p)
+            .map_err(|e| format!("receipt {}: {e}", p.display()))?;
+        f.write_all(text.as_bytes())
+            .map_err(|e| format!("receipt {}: {e}", p.display()))?;
         // Tighten a pre-existing receipt created before this fix (mode applies at create only).
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).map_err(|e| format!("receipt {}: {e}", p.display()))?;
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| format!("receipt {}: {e}", p.display()))?;
         Ok(p)
     }
 
@@ -380,7 +432,10 @@ impl Core {
     /// VM) so the next `up` retries from scratch. Ready only after every check passed.
     /// The startup runs on a private Core and is moved into the shared one when it succeeds, so the
     /// shared lock stays free meanwhile.
-    pub fn up_shared(core: &Arc<Mutex<Core>>, opts: &UpOpts) -> Result<Value, Box<dyn std::error::Error>> {
+    pub fn up_shared(
+        core: &Arc<Mutex<Core>>,
+        opts: &UpOpts,
+    ) -> Result<Value, Box<dyn std::error::Error>> {
         if let Some(e) = &opts.invalid {
             return Err(e.clone().into());
         }
@@ -411,20 +466,37 @@ impl Core {
     }
 
     fn do_up(&mut self, opts: &UpOpts) -> Result<Value, Box<dyn std::error::Error>> {
-        let given = [opts.seed.is_some(), opts.workspace_host_path.is_some(), opts.seed_repo.is_some()].iter().filter(|x| **x).count();
+        let given = [
+            opts.seed.is_some(),
+            opts.workspace_host_path.is_some(),
+            opts.seed_repo.is_some(),
+        ]
+        .iter()
+        .filter(|x| **x)
+        .count();
         if given > 1 {
-            return Err(Box::new(PathRefused("seed, seed_repo and workspace_host_path are mutually exclusive".into())));
+            return Err(Box::new(PathRefused(
+                "seed, seed_repo and workspace_host_path are mutually exclusive".into(),
+            )));
         }
         let seed_repo = match &opts.seed_repo {
             Some(s) => {
                 let mut s = s.clone();
-                s.path = allowed_dir(&json!(s.path), &crate::paths::workspace_roots(), "seed_repo.path")?;
+                s.path = allowed_dir(
+                    &json!(s.path),
+                    &crate::paths::workspace_roots(),
+                    "seed_repo.path",
+                )?;
                 Some(s)
             }
             None => None,
         };
         let workspace = match &opts.workspace_host_path {
-            Some(w) => Some(allowed_dir(&json!(w), &crate::paths::workspace_roots(), "workspace_host_path")?),
+            Some(w) => Some(allowed_dir(
+                &json!(w),
+                &crate::paths::workspace_roots(),
+                "workspace_host_path",
+            )?),
             None => None,
         };
         let seed_src = match &opts.seed {
@@ -432,7 +504,8 @@ impl Core {
             None => None,
         };
         let _ = std::fs::create_dir_all(&self.receipts_dir);
-        let _ = std::fs::set_permissions(&self.receipts_dir, std::fs::Permissions::from_mode(0o700));
+        let _ =
+            std::fs::set_permissions(&self.receipts_dir, std::fs::Permissions::from_mode(0o700));
         // A panic must reach the teardown below too: nothing else holds what this startup has acquired.
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<Value, Box<dyn std::error::Error>> {
             self.broker.start().map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
@@ -508,7 +581,12 @@ impl Core {
     /// Test seam: treat an already-started tier as up (no broker, VM or probes). Not reachable over the API.
     /// With `seed`, mirrors #up's seeding sequence — the allowedDir(seed_repo.path, WORKSPACE_ROOTS) pre-check, then
     /// seed_repo / stage_py_deps / stage_dir.
-    pub fn attach_tier_for_tests(&mut self, tier: Box<dyn SandboxTier + Send>, seed: Option<&UpOpts>, secrets: Vec<String>) -> Result<Value, Box<dyn std::error::Error>> {
+    pub fn attach_tier_for_tests(
+        &mut self,
+        tier: Box<dyn SandboxTier + Send>,
+        seed: Option<&UpOpts>,
+        secrets: Vec<String>,
+    ) -> Result<Value, Box<dyn std::error::Error>> {
         let name = tier.name().to_string();
         self.tier = Some(Arc::from(tier));
         self.ready = true;
@@ -521,7 +599,11 @@ impl Core {
         let seed_repo = match &seed.seed_repo {
             Some(s) => {
                 let mut s = s.clone();
-                s.path = allowed_dir(&json!(s.path), &crate::paths::workspace_roots(), "seed_repo.path")?;
+                s.path = allowed_dir(
+                    &json!(s.path),
+                    &crate::paths::workspace_roots(),
+                    "seed_repo.path",
+                )?;
                 Some(s)
             }
             None => None,
@@ -542,16 +624,23 @@ impl Core {
         Ok(self.up_.clone())
     }
 
-    fn tier_exec(&self, argv: &[String], opts: &ExecOptsTier) -> Result<crate::util::ExecResult, Box<dyn std::error::Error>> {
+    fn tier_exec(
+        &self,
+        argv: &[String],
+        opts: &ExecOptsTier,
+    ) -> Result<crate::util::ExecResult, Box<dyn std::error::Error>> {
         let t = self.tier_arc().ok_or("not up")?;
-        t.exec(argv, opts).map_err(|e| -> Box<dyn std::error::Error> { format!("{e}").into() })
+        t.exec(argv, opts)
+            .map_err(|e| -> Box<dyn std::error::Error> { format!("{e}").into() })
     }
 
     /// Copy a fixture project (already allowlist-resolved) into the sandbox workdir THROUGH the agentOS VM mount as raw bytes, then git-init it inside the sandbox.
     fn seed_impl(&mut self, src: &str) -> Result<Value, Box<dyn std::error::Error>> {
         let t = self.tier_arc().ok_or("not up")?;
         let (workdir, sandbox_root) = (t.workdir(), t.sandbox_root());
-        let rel = workdir[sandbox_root.len()..].trim_start_matches('/').to_string();
+        let rel = workdir[sandbox_root.len()..]
+            .trim_start_matches('/')
+            .to_string();
         let out = {
             let vm = self.vm.as_mut().unwrap();
             copy_seed(src, &format!("{SANDBOX_MOUNT}/{rel}"), vm)?
@@ -560,7 +649,9 @@ impl Core {
             &["sh".into(), "-c".into(), "git init -q && git add -A && git -c user.name=omp-sandbox -c user.email=omp-sandbox@local commit -qm 'seed: disposable e2e fixture' && git log --oneline | head -1".into()],
             &ExecOptsTier { timeout_ms: Some(60_000), ..Default::default() },
         )?;
-        Ok(json!({"fixture": src, "files": out.get("files"), "bytes": out.get("bytes"), "skipped": out.get("skipped"), "viaVm": true, "git": g.stdout.trim(), "gitExit": g.code}))
+        Ok(
+            json!({"fixture": src, "files": out.get("files"), "bytes": out.get("bytes"), "skipped": out.get("skipped"), "viaVm": true, "git": g.stdout.trim(), "gitExit": g.code}),
+        )
     }
 
     /// Seed a real git repo: host `git bundle` -> base64 over the authenticated exec stdin -> fetch + checkout in the sandbox workdir.
@@ -575,7 +666,17 @@ impl Core {
         let home = sandbox_home(&sandbox_root);
         let bundle = seeds_dir()?.join(format!("{tier_id}.bundle"));
         let _cleanup = Artifact(bundle.clone());
-        let b = exec_in_checked_dir("git", &s.path, "seed_repo.path", &["bundle".into(), "create".into(), bundle.to_string_lossy().into_owned(), ref_.clone()])?;
+        let b = exec_in_checked_dir(
+            "git",
+            &s.path,
+            "seed_repo.path",
+            &[
+                "bundle".into(),
+                "create".into(),
+                bundle.to_string_lossy().into_owned(),
+                ref_.clone(),
+            ],
+        )?;
         if b.code != Some(0) {
             return Err(format!("git bundle failed: {}", tail(&b.stderr, 400)).into());
         }
@@ -587,23 +688,45 @@ impl Core {
                 repo_seed_script.into(),
                 "sh".into(),
                 ref_.clone(),
-                s.author_name.clone().unwrap_or_else(|| "omp-sandbox".into()),
-                s.author_email.clone().unwrap_or_else(|| "omp-sandbox@local".into()),
+                s.author_name
+                    .clone()
+                    .unwrap_or_else(|| "omp-sandbox".into()),
+                s.author_email
+                    .clone()
+                    .unwrap_or_else(|| "omp-sandbox@local".into()),
                 format!("{home}/seed.bundle"),
             ],
-            &ExecOptsTier { timeout_ms: Some(300_000), ..Default::default() },
+            &ExecOptsTier {
+                timeout_ms: Some(300_000),
+                ..Default::default()
+            },
         )?;
         if g.code != Some(0) {
-            return Err(format!("seed checkout failed (exit {}): {}", g.code.unwrap_or(-1), tail(&g.stderr, 400)).into());
+            return Err(format!(
+                "seed checkout failed (exit {}): {}",
+                g.code.unwrap_or(-1),
+                tail(&g.stderr, 400)
+            )
+            .into());
         }
         let mut lines = g.stdout.trim().rsplit('\n').map(str::trim);
         let (Some(dirty), Some(base)) = (lines.next(), lines.next()) else {
-            return Err(format!("seed checkout printed no base commit: {}", tail(&g.stdout, 400)).into());
+            return Err(format!(
+                "seed checkout printed no base commit: {}",
+                tail(&g.stdout, 400)
+            )
+            .into());
         };
         let (base, dirty) = (base.to_string(), dirty.to_string());
         self.repo = Some((s.path.clone(), ref_.clone(), base.clone()));
-        let via = if t.has_upload() { "tier upload" } else { "exec stdin" };
-        Ok(json!({"repo": s.path, "ref": ref_, "base": base, "bundleBytes": std::fs::metadata(&bundle).map(|m| m.len()).unwrap_or(0), "untrackedAfterSeed": dirty.parse::<i64>().unwrap_or(0), "via": format!("git bundle via {via} (verified in-sandbox)")}))
+        let via = if t.has_upload() {
+            "tier upload"
+        } else {
+            "exec stdin"
+        };
+        Ok(
+            json!({"repo": s.path, "ref": ref_, "base": base, "bundleBytes": std::fs::metadata(&bundle).map(|m| m.len()).unwrap_or(0), "untrackedAfterSeed": dirty.parse::<i64>().unwrap_or(0), "via": format!("git bundle via {via} (verified in-sandbox)")}),
+        )
     }
 
     /// Host file -> sandbox path: OpenShell upload (mTLS gateway) when the tier has it, else exec stdin (small files only).
@@ -611,19 +734,43 @@ impl Core {
         if let Some(r) = self.tier_arc().ok_or("not up")?.upload(local, remote) {
             let r = r.map_err(|e| -> Box<dyn std::error::Error> { format!("{e}").into() })?;
             if r.code != Some(0) {
-                return Err(format!("upload {remote} failed: {}", tail(if r.stderr.is_empty() { &r.stdout } else { &r.stderr }, 400)).into());
+                return Err(format!(
+                    "upload {remote} failed: {}",
+                    tail(
+                        if r.stderr.is_empty() {
+                            &r.stdout
+                        } else {
+                            &r.stderr
+                        },
+                        400
+                    )
+                )
+                .into());
             }
             return Ok(());
         }
         let size = std::fs::metadata(local)?.len();
         if size > MAX_STDIN_COPY {
-            return Err(format!("stdin copy {remote} refused: {size} bytes is over the {MAX_STDIN_COPY} byte limit").into());
+            return Err(format!(
+                "stdin copy {remote} refused: {size} bytes is over the {MAX_STDIN_COPY} byte limit"
+            )
+            .into());
         }
         let data = std::fs::read(local)?;
         let b64 = crate::vm::base64_encode(&data);
         let w = self.tier_exec(
-            &["sh".into(), "-c".into(), "base64 -d > \"$1\"".into(), "sh".into(), remote.into()],
-            &ExecOptsTier { input: Some(b64), timeout_ms: Some(600_000), ..Default::default() },
+            &[
+                "sh".into(),
+                "-c".into(),
+                "base64 -d > \"$1\"".into(),
+                "sh".into(),
+                remote.into(),
+            ],
+            &ExecOptsTier {
+                input: Some(b64),
+                timeout_ms: Some(600_000),
+                ..Default::default()
+            },
         )?;
         if w.code != Some(0) {
             return Err(format!("stdin copy {remote} failed: {}", tail(&w.stderr, 300)).into());
@@ -641,7 +788,16 @@ impl Core {
         let pydeps = format!("{home}/pydeps");
         let tgz = seeds_dir()?.join(format!("{tier_id}-pydeps.tgz"));
         let _cleanup = Artifact(tgz.clone());
-        let tar = exec_in_checked_dir("tar", &dir, "py_deps", &["-czf".into(), tgz.to_string_lossy().into_owned(), ".".into()])?;
+        let tar = exec_in_checked_dir(
+            "tar",
+            &dir,
+            "py_deps",
+            &[
+                "-czf".into(),
+                tgz.to_string_lossy().into_owned(),
+                ".".into(),
+            ],
+        )?;
         if tar.code != Some(0) {
             return Err(format!("py_deps tar failed: {}", tail(&tar.stderr, 300)).into());
         }
@@ -665,17 +821,31 @@ impl Core {
     /// `to` is the logical `/sandbox/home/<name>`; it lands under the selected tier's own home.
     fn stage_dir(&mut self, from: &str, to: &str) -> Result<Value, Box<dyn std::error::Error>> {
         let name = to.strip_prefix("/sandbox/home/").unwrap_or("");
-        if matches!(name, "." | "..") || !regex::Regex::new(r"^[A-Za-z0-9._-]+$").unwrap().is_match(name) {
+        if matches!(name, "." | "..")
+            || !regex::Regex::new(r"^[A-Za-z0-9._-]+$")
+                .unwrap()
+                .is_match(name)
+        {
             return Err(format!("stage: bad to ({to}); expected /sandbox/home/<name>").into());
         }
         let from = allowed_dir(&json!(from), &crate::paths::seed_roots(), "stage.from")?;
         let t = self.tier_arc().ok_or("not up")?;
         let (tier_id, sandbox_root) = (t.id().to_string(), t.sandbox_root());
         let home = sandbox_home(&sandbox_root);
-        let dest = sandbox_path(&sandbox_root, to).map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
+        let dest = sandbox_path(&sandbox_root, to)
+            .map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
         let tgz = seeds_dir()?.join(format!("{tier_id}-stage-{name}.tgz"));
         let _cleanup = Artifact(tgz.clone());
-        let tar = exec_in_checked_dir("tar", &from, "stage.from", &["-czf".into(), tgz.to_string_lossy().into_owned(), ".".into()])?;
+        let tar = exec_in_checked_dir(
+            "tar",
+            &from,
+            "stage.from",
+            &[
+                "-czf".into(),
+                tgz.to_string_lossy().into_owned(),
+                ".".into(),
+            ],
+        )?;
         if tar.code != Some(0) {
             return Err(format!("stage tar failed: {}", tail(&tar.stderr, 300)).into());
         }
@@ -697,7 +867,11 @@ impl Core {
             if rec.settled {
                 return None;
             }
-            let why = if TERMINAL.contains(&rec.status.as_str()) { format!("winding down ({})", rec.status) } else { rec.status.clone() };
+            let why = if TERMINAL.contains(&rec.status.as_str()) {
+                format!("winding down ({})", rec.status)
+            } else {
+                rec.status.clone()
+            };
             Some(format!("stage {} is still {why}", rec.id))
         })
     }
@@ -705,7 +879,10 @@ impl Core {
     /// Run one build/test command inside the sandbox workdir (allowlisted binaries only; no shell).
     /// Every returned and receipted field is scrubbed: the exact values handed to the sandbox, then credential shapes.
     /// The shared lock is free while the command runs.
-    pub fn run_check(core: &Arc<Mutex<Core>>, a: &Value) -> Result<Value, Box<dyn std::error::Error>> {
+    pub fn run_check(
+        core: &Arc<Mutex<Core>>,
+        a: &Value,
+    ) -> Result<Value, Box<dyn std::error::Error>> {
         let work = {
             let mut g = core.lock().unwrap();
             if g.stopping {
@@ -728,8 +905,13 @@ impl Core {
 
     /// Run admitted work on its private Core, then free the workdir. A panic becomes an error, so it cannot
     /// leave the workdir claimed (or the request unanswered).
-    fn use_workdir(core: &Arc<Mutex<Core>>, mut work: Core, op: impl FnOnce(&mut Core) -> Result<Value, Box<dyn std::error::Error>>) -> Result<Value, Box<dyn std::error::Error>> {
-        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| op(&mut work))).unwrap_or_else(|_| Err("operation panicked (see stderr)".into()));
+    fn use_workdir(
+        core: &Arc<Mutex<Core>>,
+        mut work: Core,
+        op: impl FnOnce(&mut Core) -> Result<Value, Box<dyn std::error::Error>>,
+    ) -> Result<Value, Box<dyn std::error::Error>> {
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| op(&mut work)))
+            .unwrap_or_else(|_| Err("operation panicked (see stderr)".into()));
         core.lock().unwrap().workdir_user = None;
         r
     }
@@ -738,18 +920,34 @@ impl Core {
         if self.tier.is_none() {
             return Err("not up".into());
         }
-        let argv: Option<Vec<String>> = a.get("argv").and_then(|x| x.as_array()).map(|arr| arr.iter().map(|x| x.as_str().map(|s| s.to_string())).collect::<Option<Vec<_>>>()).unwrap_or(None);
+        let argv: Option<Vec<String>> = a
+            .get("argv")
+            .and_then(|x| x.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .map(|x| x.as_str().map(|s| s.to_string()))
+                    .collect::<Option<Vec<_>>>()
+            })
+            .unwrap_or(None);
         let argv = match argv {
             Some(v) if !v.is_empty() => v,
             _ => return Err("argv must be a non-empty string array".into()),
         };
         if !CHECK_BINS.contains(&argv[0].as_str()) {
-            return Err(format!("run_check: {} is not allowlisted ({})", argv[0], CHECK_BINS.join(", ")).into());
+            return Err(format!(
+                "run_check: {} is not allowlisted ({})",
+                argv[0],
+                CHECK_BINS.join(", ")
+            )
+            .into());
         }
         let t = self.tier_arc().ok_or("not up")?;
         let workdir = t.workdir();
         let cwd = match a.get("cwd").and_then(|x| x.as_str()) {
-            Some(c) => regex::Regex::new(r"/+").unwrap().replace_all(&format!("{workdir}/{c}"), "/").into_owned(),
+            Some(c) => regex::Regex::new(r"/+")
+                .unwrap()
+                .replace_all(&format!("{workdir}/{c}"), "/")
+                .into_owned(),
             None => workdir.clone(),
         };
         if cwd.contains("..") {
@@ -762,9 +960,25 @@ impl Core {
             env.push(("PYTHONPATH".into(), p.clone()));
         }
         // 0 does not mean "no limit": every check is bounded.
-        let timeout_ms = a.get("timeout_ms").and_then(|x| x.as_u64()).filter(|t| *t > 0).map_or(CHECK_TIMEOUT_MS, |t| t.min(CHECK_TIMEOUT_MS));
-        let r = self.tier_exec(&argv, &ExecOptsTier { cwd: Some(cwd.clone()), env, timeout_ms: Some(timeout_ms), ..Default::default() })?;
-        let label = a.get("label").and_then(|x| x.as_str()).map(|s| s.to_string()).unwrap_or_else(|| argv.join(" ").chars().take(120).collect());
+        let timeout_ms = a
+            .get("timeout_ms")
+            .and_then(|x| x.as_u64())
+            .filter(|t| *t > 0)
+            .map_or(CHECK_TIMEOUT_MS, |t| t.min(CHECK_TIMEOUT_MS));
+        let r = self.tier_exec(
+            &argv,
+            &ExecOptsTier {
+                cwd: Some(cwd.clone()),
+                env,
+                timeout_ms: Some(timeout_ms),
+                ..Default::default()
+            },
+        )?;
+        let label = a
+            .get("label")
+            .and_then(|x| x.as_str())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| argv.join(" ").chars().take(120).collect());
         let tier_name = t.name();
         let out = json!({
             "label": self.scrub(&label), "argv": argv.iter().map(|x| self.scrub(x)).collect::<Vec<_>>(), "cwd": cwd, "code": r.code,
@@ -780,8 +994,14 @@ impl Core {
     /// so finished work is never lost when the sandbox is torn down; `dirtyCommitted` lists what that commit took.
     /// Refused while a stage, a run_check or another export is using the workdir; `includeDirty` also needs every
     /// earlier session to have settled. The shared lock is free while the export runs.
-    pub fn export_commits(core: &Arc<Mutex<Core>>, a: &Value) -> Result<Value, Box<dyn std::error::Error>> {
-        let include_dirty = a.get("includeDirty").and_then(|x| x.as_bool()).unwrap_or(false);
+    pub fn export_commits(
+        core: &Arc<Mutex<Core>>,
+        a: &Value,
+    ) -> Result<Value, Box<dyn std::error::Error>> {
+        let include_dirty = a
+            .get("includeDirty")
+            .and_then(|x| x.as_bool())
+            .unwrap_or(false);
         let work = {
             let mut g = core.lock().unwrap();
             if g.stopping {
@@ -802,7 +1022,10 @@ impl Core {
         Core::use_workdir(core, work, |w| w.export_commits_inner(include_dirty))
     }
 
-    fn export_commits_inner(&mut self, include_dirty: bool) -> Result<Value, Box<dyn std::error::Error>> {
+    fn export_commits_inner(
+        &mut self,
+        include_dirty: bool,
+    ) -> Result<Value, Box<dyn std::error::Error>> {
         let (ref_, base) = match (&self.tier, &self.repo) {
             (Some(_), Some((_, r, b))) => (r.clone(), b.clone()),
             _ => return Err("no seeded repo".into()),
@@ -816,9 +1039,18 @@ impl Core {
                 &ExecOptsTier { timeout_ms: Some(120_000), ..Default::default() },
             )?;
             if wip.code != Some(0) {
-                return Err(format!("export: committing uncommitted edits failed: {}", tail(&wip.stderr, 300)).into());
+                return Err(format!(
+                    "export: committing uncommitted edits failed: {}",
+                    tail(&wip.stderr, 300)
+                )
+                .into());
             }
-            dirty_committed = wip.stdout.split('\n').filter(|s| !s.is_empty()).map(|s| s.to_string()).collect();
+            dirty_committed = wip
+                .stdout
+                .split('\n')
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+                .collect();
         }
         // The work is wherever the stage left HEAD, not necessarily the seeded branch.
         let where_ = self.tier_exec(
@@ -826,17 +1058,36 @@ impl Core {
             &ExecOptsTier { timeout_ms: Some(120_000), ..Default::default() },
         )?;
         if where_.code != Some(0) {
-            return Err(format!("export: reading HEAD failed: {}", tail(&where_.stderr, 300)).into());
+            return Err(
+                format!("export: reading HEAD failed: {}", tail(&where_.stderr, 300)).into(),
+            );
         }
-        let parts: Vec<String> = where_.stdout.trim().split('\n').map(|x| x.trim().to_string()).collect();
-        let (on_branch, relation) = (parts.first().cloned().unwrap_or_default(), parts.get(1).cloned().unwrap_or_default());
+        let parts: Vec<String> = where_
+            .stdout
+            .trim()
+            .split('\n')
+            .map(|x| x.trim().to_string())
+            .collect();
+        let (on_branch, relation) = (
+            parts.first().cloned().unwrap_or_default(),
+            parts.get(1).cloned().unwrap_or_default(),
+        );
         let mut moved_from: Option<String> = None;
         if on_branch != ref_ {
             if relation != "extends" {
                 let keep = format!("{home}/recovery.bundle");
                 let rb = self.tier_exec(
-                    &["sh".into(), "-c".into(), "git bundle create -q \"$1\" --all && wc -c < \"$1\"".into(), "sh".into(), keep.clone()],
-                    &ExecOptsTier { timeout_ms: Some(300_000), ..Default::default() },
+                    &[
+                        "sh".into(),
+                        "-c".into(),
+                        "git bundle create -q \"$1\" --all && wc -c < \"$1\"".into(),
+                        "sh".into(),
+                        keep.clone(),
+                    ],
+                    &ExecOptsTier {
+                        timeout_ms: Some(300_000),
+                        ..Default::default()
+                    },
                 )?;
                 let saved = if rb.code == Some(0) {
                     let size: i64 = rb.stdout.trim().parse().unwrap_or(-1);
@@ -850,9 +1101,24 @@ impl Core {
                 )
                 .into());
             }
-            let mv = self.tier_exec(&["git".into(), "update-ref".into(), format!("refs/heads/{ref_}"), "HEAD".into()], &ExecOptsTier { timeout_ms: Some(60_000), ..Default::default() })?;
+            let mv = self.tier_exec(
+                &[
+                    "git".into(),
+                    "update-ref".into(),
+                    format!("refs/heads/{ref_}"),
+                    "HEAD".into(),
+                ],
+                &ExecOptsTier {
+                    timeout_ms: Some(60_000),
+                    ..Default::default()
+                },
+            )?;
             if mv.code != Some(0) {
-                return Err(format!("export: moving {ref_} onto the stage's HEAD failed: {}", tail(&mv.stderr, 300)).into());
+                return Err(format!(
+                    "export: moving {ref_} onto the stage's HEAD failed: {}",
+                    tail(&mv.stderr, 300)
+                )
+                .into());
             }
             moved_from = Some(on_branch);
         }
@@ -863,19 +1129,45 @@ impl Core {
         if info.code != Some(0) {
             return Err(format!("export: git log failed: {}", tail(&info.stderr, 300)).into());
         }
-        let lines: Vec<String> = info.stdout.trim().split('\n').map(|s| s.to_string()).collect();
+        let lines: Vec<String> = info
+            .stdout
+            .trim()
+            .split('\n')
+            .map(|s| s.to_string())
+            .collect();
         let head = lines.first().cloned().unwrap_or_default();
         let rest: &[String] = if lines.len() > 1 { &lines[1..] } else { &[] };
         let sep = rest.iter().position(|x| x == "--").unwrap_or(rest.len());
         let commits: Vec<String> = rest[..sep].to_vec();
-        let dirty: Vec<String> = if sep < rest.len() { rest[sep + 1..].iter().filter(|s| !s.is_empty()).cloned().collect() } else { Vec::new() };
+        let dirty: Vec<String> = if sep < rest.len() {
+            rest[sep + 1..]
+                .iter()
+                .filter(|s| !s.is_empty())
+                .cloned()
+                .collect()
+        } else {
+            Vec::new()
+        };
         if commits.is_empty() {
-            return Ok(json!({"head": head, "base": base, "commits": [], "dirty": dirty, "dirtyCommitted": dirty_committed, "movedFrom": moved_from, "bundle": null}));
+            return Ok(
+                json!({"head": head, "base": base, "commits": [], "dirty": dirty, "dirtyCommitted": dirty_committed, "movedFrom": moved_from, "bundle": null}),
+            );
         }
         let remote = format!("{home}/export.bundle");
         let mk = self.tier_exec(
-            &["sh".into(), "-c".into(), "git bundle create -q \"$3\" \"$2..$1\" && wc -c < \"$3\"".into(), "sh".into(), ref_.clone(), base.clone(), remote.clone()],
-            &ExecOptsTier { timeout_ms: Some(300_000), ..Default::default() },
+            &[
+                "sh".into(),
+                "-c".into(),
+                "git bundle create -q \"$3\" \"$2..$1\" && wc -c < \"$3\"".into(),
+                "sh".into(),
+                ref_.clone(),
+                base.clone(),
+                remote.clone(),
+            ],
+            &ExecOptsTier {
+                timeout_ms: Some(300_000),
+                ..Default::default()
+            },
         )?;
         if mk.code != Some(0) {
             return Err(format!("export: git bundle failed: {}", tail(&mk.stderr, 300)).into());
@@ -888,16 +1180,26 @@ impl Core {
         Ok(res)
     }
 
-    /// Download one sandbox file into a fresh STATE/<kind> folder, size-checked against the in-sandbox `wc -c`.
-    fn fetch(&mut self, remote: &str, size: i64, kind: &str) -> Result<String, Box<dyn std::error::Error>> {
+    /// Download one sandbox file into a fresh owner-only STATE/<kind> folder, size-checked against the in-sandbox `wc -c`.
+    fn fetch(
+        &mut self,
+        remote: &str,
+        size: i64,
+        kind: &str,
+    ) -> Result<String, Box<dyn std::error::Error>> {
         let t = self.tier_arc().ok_or("not up")?;
         let tier_id = t.id().to_string();
-        let dir = config::state().join(kind).join(format!("{tier_id}-{}", config::base36(config::now_ms())));
-        std::fs::create_dir_all(&dir)?;
+        let dir = config::state()
+            .join(kind)
+            .join(format!("{tier_id}-{}", config::base36(config::now_ms())));
+        // The bundle carries whole history, which may hold secrets the sandbox was given.
+        private_dir(&dir)?;
         let dl = t.download(remote, &dir.to_string_lossy());
         match dl {
             Some(Ok(dl)) if dl.code == Some(0) => {}
-            Some(Ok(dl)) => return Err(format!("{kind} download failed: {}", tail(&dl.stderr, 300)).into()),
+            Some(Ok(dl)) => {
+                return Err(format!("{kind} download failed: {}", tail(&dl.stderr, 300)).into())
+            }
             Some(Err(e)) => return Err(format!("{kind} download failed: {e}").into()),
             None => return Err(format!("{kind} download failed: tier has no download").into()),
         }
@@ -906,8 +1208,14 @@ impl Core {
         let out = if joined.exists() {
             joined
         } else {
-            let entries: Vec<PathBuf> = std::fs::read_dir(&dir)?.flatten().map(|e| e.path()).collect();
-            entries.into_iter().next().ok_or("download produced no file")?
+            let entries: Vec<PathBuf> = std::fs::read_dir(&dir)?
+                .flatten()
+                .map(|e| e.path())
+                .collect();
+            entries
+                .into_iter()
+                .next()
+                .ok_or("download produced no file")?
         };
         let actual = std::fs::metadata(&out)?.len() as i64;
         if actual != size {
@@ -926,14 +1234,40 @@ impl Core {
                 .get("data")
                 .and_then(|d| d.get("commands"))
                 .and_then(|x| x.as_array())
-                .map(|a| a.iter().filter_map(|x| x.get("name").and_then(|n| n.as_str()).map(|s| s.to_string())).collect())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| {
+                            x.get("name")
+                                .and_then(|n| n.as_str())
+                                .map(|s| s.to_string())
+                        })
+                        .collect()
+                })
                 .unwrap_or_default();
-            let gsd: Vec<String> = names.iter().filter(|n| n.starts_with("gsd-")).cloned().collect();
-            if !gsd.contains(&"gsd-plan-phase".to_string()) || !gsd.contains(&"gsd-execute-phase".to_string()) {
-                return Err(format!("GSD commands not visible to sandboxed omp (saw {})", gsd.len()).into());
+            let gsd: Vec<String> = names
+                .iter()
+                .filter(|n| n.starts_with("gsd-"))
+                .cloned()
+                .collect();
+            if !gsd.contains(&"gsd-plan-phase".to_string())
+                || !gsd.contains(&"gsd-execute-phase".to_string())
+            {
+                return Err(format!(
+                    "GSD commands not visible to sandboxed omp (saw {})",
+                    gsd.len()
+                )
+                .into());
             }
-            let model = state.get("data").and_then(|d| d.get("model")).map(|m| format!("{}/{}", m.get("provider").and_then(|x| x.as_str()).unwrap_or(""), m.get("id").and_then(|x| x.as_str()).unwrap_or("")));
-            Ok(json!({"version": VERSIONS_OMP, "gsdCommands": gsd.len(), "sample": gsd.iter().filter(|n| ["gsd-plan-phase", "gsd-execute-phase", "gsd-autonomous", "gsd-new-project"].contains(&n.as_str())).collect::<Vec<_>>(), "model": model}))
+            let model = state.get("data").and_then(|d| d.get("model")).map(|m| {
+                format!(
+                    "{}/{}",
+                    m.get("provider").and_then(|x| x.as_str()).unwrap_or(""),
+                    m.get("id").and_then(|x| x.as_str()).unwrap_or("")
+                )
+            });
+            Ok(
+                json!({"version": VERSIONS_OMP, "gsdCommands": gsd.len(), "sample": gsd.iter().filter(|n| ["gsd-plan-phase", "gsd-execute-phase", "gsd-autonomous", "gsd-new-project"].contains(&n.as_str())).collect::<Vec<_>>(), "model": model}),
+            )
         })();
         c.close(5000);
         settle_client(self, &c, None)?;
@@ -943,7 +1277,10 @@ impl Core {
     /// Start a GSD stage. Returns immediately; follow with status()/events.
     /// `fallbackPlan`: when given, the only plan this stage may fall back to (null = no fallback); it must be the
     /// route's own next plan. `fallbackModel`: the caller's resolved model for that approved fallback plan.
-    pub fn run_stage(core: &Arc<Mutex<Core>>, a: &Value) -> Result<Value, Box<dyn std::error::Error>> {
+    pub fn run_stage(
+        core: &Arc<Mutex<Core>>,
+        a: &Value,
+    ) -> Result<Value, Box<dyn std::error::Error>> {
         let (rec, message, model, thinking) = {
             let mut this = core.lock().unwrap();
             if this.stopping {
@@ -958,20 +1295,33 @@ impl Core {
             // Every stage runs in the same workdir, so overlapping stages would edit and commit each other's files.
             // An aborted stage is terminal at once but its omp session can still be writing until it settles.
             if let Some(why) = this.busy_stage() {
-                return Err(format!("{why}; one stage at a time per workdir (abort it and wait for stage_done)").into());
+                return Err(format!(
+                    "{why}; one stage at a time per workdir (abort it and wait for stage_done)"
+                )
+                .into());
             }
             if let Some(op) = this.workdir_user {
                 return Err(format!("the {op} in progress is still using the workdir; start the stage after it returns").into());
             }
-            let stage = a.get("stage").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            let stage = a
+                .get("stage")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .to_string();
             let plan = a.get("plan").and_then(|x| x.as_str());
-            let route = stage_route(&stage, plan).map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
+            let route = stage_route(&stage, plan)
+                .map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
             let mut fallback_model = route.fallback.clone();
             if let Some(fp) = a.get("fallbackPlan") {
                 if fp.is_null() {
                     fallback_model = None;
                 } else if fp.as_str() != route.fallback_plan.as_deref() {
-                    return Err(format!("fallback plan {} is not this route's fallback ({})", serde_json::to_string(fp).unwrap(), route.fallback_plan.as_deref().unwrap_or("none")).into());
+                    return Err(format!(
+                        "fallback plan {} is not this route's fallback ({})",
+                        serde_json::to_string(fp).unwrap(),
+                        route.fallback_plan.as_deref().unwrap_or("none")
+                    )
+                    .into());
                 }
             }
             if let Some(fm) = a.get("fallbackModel").and_then(|x| x.as_str()) {
@@ -980,17 +1330,41 @@ impl Core {
                     return Err("fallback model given without an approved fallback plan".into());
                 }
                 let fbp = route.fallback_plan.clone().unwrap();
-                let provider = config::plan_models(&fbp, &stage).unwrap_or("").split('/').next().unwrap_or("");
+                let provider = config::plan_models(&fbp, &stage)
+                    .unwrap_or("")
+                    .split('/')
+                    .next()
+                    .unwrap_or("");
                 if !fm.starts_with(&format!("{provider}/")) || fm.len() <= provider.len() + 1 {
-                    return Err(format!("fallback model {} is not a {fbp} model ({provider}/...)", serde_json::to_string(&fm).unwrap()).into());
+                    return Err(format!(
+                        "fallback model {} is not a {fbp} model ({provider}/...)",
+                        serde_json::to_string(&fm).unwrap()
+                    )
+                    .into());
                 }
                 fallback_model = Some(fm.to_string());
             }
-            let gsd_command = a.get("gsdCommand").and_then(|x| x.as_str()).unwrap_or("").to_string();
-            let task = a.get("task").and_then(|x| x.as_str()).unwrap_or("").to_string();
-            let thinking = a.get("thinking").and_then(|x| x.as_str()).unwrap_or("max").to_string();
+            let gsd_command = a
+                .get("gsdCommand")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .to_string();
+            let task = a
+                .get("task")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .to_string();
+            let thinking = a
+                .get("thinking")
+                .and_then(|x| x.as_str())
+                .unwrap_or("max")
+                .to_string();
             let id = rid(&format!("st-{stage}"));
-            let model = a.get("model").and_then(|x| x.as_str()).map(|s| s.to_string()).unwrap_or_else(|| route.primary.clone());
+            let model = a
+                .get("model")
+                .and_then(|x| x.as_str())
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| route.primary.clone());
             let message = format!("/{gsd_command} {MAGIC}\n\n{task}");
             let rec = Arc::new(Mutex::new(StageRec {
                 id: id.clone(),
@@ -1022,10 +1396,20 @@ impl Core {
         Ok(ret)
     }
 
-    pub fn answer(&mut self, stage_id: &str, request_id: &str, input: &AnswerInput) -> Result<Value, Box<dyn std::error::Error>> {
+    pub fn answer(
+        &mut self,
+        stage_id: &str,
+        request_id: &str,
+        input: &AnswerInput,
+    ) -> Result<Value, Box<dyn std::error::Error>> {
         let rec = match self.stages.get(stage_id) {
             Some(r) => r.clone(),
-            None => return Err(Box::new(StaleAnswerError::new(request_id, &format!("unknown stage {stage_id}")))),
+            None => {
+                return Err(Box::new(StaleAnswerError::new(
+                    request_id,
+                    &format!("unknown stage {stage_id}"),
+                )))
+            }
         };
         let (client, status) = {
             let r = rec.lock().unwrap();
@@ -1033,12 +1417,23 @@ impl Core {
         };
         let client = match client {
             Some(c) if !TERMINAL.contains(&status.as_str()) => c,
-            _ => return Err(Box::new(StaleAnswerError::new(request_id, &format!("stage {stage_id} is {status}")))),
+            _ => {
+                return Err(Box::new(StaleAnswerError::new(
+                    request_id,
+                    &format!("stage {stage_id} is {status}"),
+                )))
+            }
         };
-        let r = client.answer(request_id, input).map_err(|e| -> Box<dyn std::error::Error> { e })?;
+        let r = client
+            .answer(request_id, input)
+            .map_err(|e| -> Box<dyn std::error::Error> { e })?;
         {
             let mut rec_g = rec.lock().unwrap();
-            if let Some(q) = rec_g.questions.iter_mut().find(|x| x.request_id == request_id) {
+            if let Some(q) = rec_g
+                .questions
+                .iter_mut()
+                .find(|x| x.request_id == request_id)
+            {
                 q.answered = Some(input.clone());
                 q.answered_at = Some(aedt());
             }
@@ -1054,7 +1449,10 @@ impl Core {
     /// mutex across the wait (the server dispatch did, via `core.lock().unwrap().abort(..)`)
     /// stalls the full 30s on every abort of a live stage. This entry point takes the record
     /// out under a brief lock, then waits lock-free. (Review F-1.)
-    pub fn abort_stage(core: &Arc<Mutex<Core>>, stage_id: &str) -> Result<Value, Box<dyn std::error::Error>> {
+    pub fn abort_stage(
+        core: &Arc<Mutex<Core>>,
+        stage_id: &str,
+    ) -> Result<Value, Box<dyn std::error::Error>> {
         let rec = {
             let g = core.lock().unwrap();
             match g.stages.get(stage_id) {
@@ -1076,7 +1474,11 @@ impl Core {
             // Refuse new work before the first wait: the core is no longer ready.
             g.stopping = true;
             g.ready = false;
-            g.stages.values().filter(|r| !r.lock().unwrap().settled).cloned().collect()
+            g.stages
+                .values()
+                .filter(|r| !r.lock().unwrap().settled)
+                .cloned()
+                .collect()
         };
         for rec in &recs {
             let _ = abort_rec(rec);
@@ -1103,18 +1505,29 @@ impl Core {
             })
         };
         if let Some(id) = stage_id {
-            let r = self.stages.get(id).ok_or_else(|| -> Box<dyn std::error::Error> { format!("unknown stage {id}").into() })?;
+            let r = self
+                .stages
+                .get(id)
+                .ok_or_else(|| -> Box<dyn std::error::Error> {
+                    format!("unknown stage {id}").into()
+                })?;
             let rec = r.lock().unwrap();
             let mut v = view(&rec).as_object().unwrap().clone();
             v.insert("finalText".into(), json!(self.scrub_exact(&rec.last_text)));
             return Ok(Value::Object(v));
         }
-        let stages: Vec<Value> = self.stages.values().map(|r| view(&r.lock().unwrap())).collect();
+        let stages: Vec<Value> = self
+            .stages
+            .values()
+            .map(|r| view(&r.lock().unwrap()))
+            .collect();
         let (tier_name, isolation, owned) = match &self.tier {
             Some(t) => (Some(t.name()), Some(t.isolation()), Some(t.owned())),
             None => (None, None, None),
         };
-        Ok(json!({"tier": tier_name, "isolation": isolation, "owned": owned, "attestation": "mock", "stages": stages}))
+        Ok(
+            json!({"tier": tier_name, "isolation": isolation, "owned": owned, "attestation": "mock", "stages": stages}),
+        )
     }
 
     fn stage_receipt(&self, r: &StageRec) -> Result<(), String> {
@@ -1183,8 +1596,16 @@ impl Core {
             None => this.set_secrets(Vec::new()),
         }
         this.stopping = false;
-        let out = DownReport { leftovers, owned_before, broker_stopped: !this.broker.is_running(), attestation: "mock".into() };
-        if let Err(e) = this.receipt(&format!("down-{}", config::base36(config::now_ms())), &out.to_json()) {
+        let out = DownReport {
+            leftovers,
+            owned_before,
+            broker_stopped: !this.broker.is_running(),
+            attestation: "mock".into(),
+        };
+        if let Err(e) = this.receipt(
+            &format!("down-{}", config::base36(config::now_ms())),
+            &out.to_json(),
+        ) {
             // The down receipt cannot record its own failure in itself; surface it loudly.
             eprintln!("omp-sandbox: down receipt failed: {e}");
         }
@@ -1198,7 +1619,12 @@ impl Core {
 fn abort_rec(rec: &Arc<Mutex<StageRec>>) -> Result<Value, Box<dyn std::error::Error>> {
     let (stage_id, status, client, done) = {
         let r = rec.lock().unwrap();
-        (r.id.clone(), r.status.clone(), r.client.clone(), r.done.clone())
+        (
+            r.id.clone(),
+            r.status.clone(),
+            r.client.clone(),
+            r.done.clone(),
+        )
     };
     if TERMINAL.contains(&status.as_str()) {
         if let Some(c) = &client {
@@ -1237,17 +1663,40 @@ fn abort_rec(rec: &Arc<Mutex<StageRec>>) -> Result<Value, Box<dyn std::error::Er
     Ok(json!({"stageId": stage_id, "status": status}))
 }
 
-fn spawn_omp(tier: &TierArc, model: &str, thinking: &str) -> Result<Arc<OmpRpcClient>, Box<dyn std::error::Error>> {
+fn spawn_omp(
+    tier: &TierArc,
+    model: &str,
+    thinking: &str,
+) -> Result<Arc<OmpRpcClient>, Box<dyn std::error::Error>> {
     let proc = tier.spawn_stdio(
-        &["omp".into(), "--mode".into(), "rpc-ui".into(), "--no-title".into(), "--no-lsp".into(), "--model".into(), model.into(), "--thinking".into(), thinking.into(), "--approval-mode".into(), "yolo".into()],
-        &SpawnOptsTier { cwd: Some(tier.workdir()), env: Vec::new() },
+        &[
+            "omp".into(),
+            "--mode".into(),
+            "rpc-ui".into(),
+            "--no-title".into(),
+            "--no-lsp".into(),
+            "--model".into(),
+            model.into(),
+            "--thinking".into(),
+            thinking.into(),
+            "--approval-mode".into(),
+            "yolo".into(),
+        ],
+        &SpawnOptsTier {
+            cwd: Some(tier.workdir()),
+            env: Vec::new(),
+        },
     )?;
     Ok(OmpRpcClient::new(proc, &format!("omp[{}]", tier.name())))
 }
 
 /// Wait until the session's sandbox-side processes are gone, not just the local client. If the tier cannot confirm
 /// that, the workdir may still be edited, so the core refuses new stages until it is torn down.
-fn settle_client(core: &mut Core, c: &Arc<OmpRpcClient>, rec: Option<&Arc<Mutex<StageRec>>>) -> Result<(), String> {
+fn settle_client(
+    core: &mut Core,
+    c: &Arc<OmpRpcClient>,
+    rec: Option<&Arc<Mutex<StageRec>>>,
+) -> Result<(), String> {
     let tier = match core.tier_arc() {
         Some(t) => t,
         None => return Ok(()),
@@ -1255,7 +1704,9 @@ fn settle_client(core: &mut Core, c: &Arc<OmpRpcClient>, rec: Option<&Arc<Mutex<
     match settle_with_tier(&tier, c) {
         Ok(()) => Ok(()),
         Err(e) => {
-            let who = rec.map(|r| format!("stage {}", r.lock().unwrap().id)).unwrap_or_else(|| "omp session".into());
+            let who = rec
+                .map(|r| format!("stage {}", r.lock().unwrap().id))
+                .unwrap_or_else(|| "omp session".into());
             core.unsettled = Some(format!("{who}: {e}"));
             Err(e)
         }
@@ -1278,7 +1729,13 @@ fn note_unsettled(core: &Arc<Mutex<Core>>, rec: &Arc<Mutex<StageRec>>, e: &str) 
 
 /// The stage drive loop (TS #drive/#driveWith): spawn omp, wire question/frame events, send the
 /// prompt, fall back once if the primary died before doing any work.
-fn drive_stage(core: &Arc<Mutex<Core>>, rec: &Arc<Mutex<StageRec>>, message: &str, model: &str, thinking: &str) {
+fn drive_stage(
+    core: &Arc<Mutex<Core>>,
+    rec: &Arc<Mutex<StageRec>>,
+    message: &str,
+    model: &str,
+    thinking: &str,
+) {
     let result = drive_inner(core, rec, message, model, thinking);
     let core_g = core.lock().unwrap();
     {
@@ -1304,7 +1761,9 @@ fn drive_stage(core: &Arc<Mutex<Core>>, rec: &Arc<Mutex<StageRec>>, message: &st
         let r = rec.lock().unwrap();
         (r.id.clone(), r.status.clone(), r.error.clone())
     };
-    core_g.emit_event(json!({"event": "stage_done", "stageId": id, "status": status, "error": error}));
+    core_g.emit_event(
+        json!({"event": "stage_done", "stageId": id, "status": status, "error": error}),
+    );
     drop(core_g);
     let done = rec.lock().unwrap().done.clone();
     let (m, cv) = &*done;
@@ -1312,7 +1771,13 @@ fn drive_stage(core: &Arc<Mutex<Core>>, rec: &Arc<Mutex<StageRec>>, message: &st
     cv.notify_all();
 }
 
-fn drive_inner(core: &Arc<Mutex<Core>>, rec: &Arc<Mutex<StageRec>>, message: &str, model: &str, thinking: &str) -> Result<(), String> {
+fn drive_inner(
+    core: &Arc<Mutex<Core>>,
+    rec: &Arc<Mutex<StageRec>>,
+    message: &str,
+    model: &str,
+    thinking: &str,
+) -> Result<(), String> {
     let tier = {
         let g = core.lock().unwrap();
         g.tier_arc().ok_or("not up")?
@@ -1330,7 +1795,14 @@ fn drive_inner(core: &Arc<Mutex<Core>>, rec: &Arc<Mutex<StageRec>>, message: &st
     result.and(settle)
 }
 
-fn drive_with(core: &Arc<Mutex<Core>>, c: &Arc<OmpRpcClient>, rec: &Arc<Mutex<StageRec>>, message: &str, model: &str, thinking: &str) -> Result<(), String> {
+fn drive_with(
+    core: &Arc<Mutex<Core>>,
+    c: &Arc<OmpRpcClient>,
+    rec: &Arc<Mutex<StageRec>>,
+    message: &str,
+    model: &str,
+    thinking: &str,
+) -> Result<(), String> {
     let events = core.lock().unwrap().events.clone();
     let rec_q = rec.clone();
     let ev = events.clone();
@@ -1367,7 +1839,9 @@ fn drive_with(core: &Arc<Mutex<Core>>, c: &Arc<OmpRpcClient>, rec: &Arc<Mutex<St
         }
         // Never overwrite a requested abort (frames keep arriving while omp winds down).
         let ty = f.get("type").and_then(|x| x.as_str()).unwrap_or("");
-        if (ty == "agent_start" || ty == "turn_start") && (r.status == "starting" || r.status == "running") {
+        if (ty == "agent_start" || ty == "turn_start")
+            && (r.status == "starting" || r.status == "running")
+        {
             r.status = "running".into();
         }
     }));
@@ -1376,7 +1850,11 @@ fn drive_with(core: &Arc<Mutex<Core>>, c: &Arc<OmpRpcClient>, rec: &Arc<Mutex<St
     let rec_c = rec.clone();
     c.on_question_cancelled(Arc::new(move |_id| {
         let mut r = rec_c.lock().unwrap();
-        if r.status == "waiting" && client.upgrade().is_some_and(|c| c.pending_questions().is_empty()) {
+        if r.status == "waiting"
+            && client
+                .upgrade()
+                .is_some_and(|c| c.pending_questions().is_empty())
+        {
             r.status = "running".into();
         }
     }));
@@ -1392,7 +1870,8 @@ fn drive_with(core: &Arc<Mutex<Core>>, c: &Arc<OmpRpcClient>, rec: &Arc<Mutex<St
     }
     let r = c.prompt(message)?;
     let status_now = rec.lock().unwrap().status.clone();
-    let failed_early = r.get("status").and_then(|x| x.as_str()) != Some("completed") && c.models().is_empty();
+    let failed_early =
+        r.get("status").and_then(|x| x.as_str()) != Some("completed") && c.models().is_empty();
     let (fallback_model, fallback_from) = {
         let r = rec.lock().unwrap();
         (r.fallback_model.clone(), r.fallback_from.clone())
@@ -1420,20 +1899,33 @@ fn drive_with(core: &Arc<Mutex<Core>>, c: &Arc<OmpRpcClient>, rec: &Arc<Mutex<St
                     .and_then(|e| e.get("message"))
                     .and_then(|x| x.as_str())
                     .map(|s| s.to_string())
-                    .unwrap_or_else(|| r.get("status").and_then(|x| x.as_str()).unwrap_or("").to_string());
+                    .unwrap_or_else(|| {
+                        r.get("status")
+                            .and_then(|x| x.as_str())
+                            .unwrap_or("")
+                            .to_string()
+                    });
                 events.emit(json!({"event": "fallback", "stageId": rec.lock().unwrap().id, "from": model, "to": fb, "reason": reason}));
                 return drive_inner(core, rec, message, &fb, thinking);
             }
         }
     }
-    let rstatus = r.get("status").and_then(|x| x.as_str()).unwrap_or("").to_string();
+    let rstatus = r
+        .get("status")
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .to_string();
     {
         let mut rec_g = rec.lock().unwrap();
         if rstatus == "aborted" && rec_g.status != "aborted" {
             rec_g.status = "aborted".into();
         }
         if rec_g.status != "aborted" {
-            rec_g.status = if rstatus == "completed" { "completed".into() } else { "failed".into() };
+            rec_g.status = if rstatus == "completed" {
+                "completed".into()
+            } else {
+                "failed".into()
+            };
         }
         if rstatus != "completed" && rec_g.status != "aborted" {
             rec_g.error = Some(

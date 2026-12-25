@@ -41,7 +41,9 @@ fn handle(core: &Arc<Mutex<Core>>, req: &Value) -> Result<Value, Box<dyn std::er
     // Set by the Rust Anda layer after it verified the signed envelope (via/caller principal).
     if let Some(access) = req.get("access") {
         let mut g = core.lock().unwrap();
-        g.access = Some(json!({"via": access.get("via").map(string_of), "caller": access.get("caller").map(string_of)}));
+        g.access = Some(
+            json!({"via": access.get("via").map(string_of), "caller": access.get("caller").map(string_of)}),
+        );
     }
     let op = req.get("op").and_then(|x| x.as_str()).unwrap_or("");
     match op {
@@ -64,21 +66,29 @@ fn handle(core: &Arc<Mutex<Core>>, req: &Value) -> Result<Value, Box<dyn std::er
             Core::run_stage(core, &args)
         }
         "answer_question" => {
-            let input = AnswerInput::from_json(&json!({"selected": a.get("selected"), "text": a.get("text"), "perQuestion": a.get("per_question")}));
+            let input = AnswerInput::from_json(
+                &json!({"selected": a.get("selected"), "text": a.get("text"), "perQuestion": a.get("per_question")}),
+            );
             core.lock().unwrap().answer(
                 a.get("stage_id").and_then(|x| x.as_str()).unwrap_or(""),
                 a.get("request_id").and_then(|x| x.as_str()).unwrap_or(""),
                 &input,
             )
         }
-        "sandbox_status" => core.lock().unwrap().status(a.get("stage_id").and_then(|x| x.as_str())),
-        "abort" => Core::abort_stage(core, a.get("stage_id").and_then(|x| x.as_str()).unwrap_or("")),
+        "sandbox_status" => core
+            .lock()
+            .unwrap()
+            .status(a.get("stage_id").and_then(|x| x.as_str())),
+        "abort" => Core::abort_stage(
+            core,
+            a.get("stage_id").and_then(|x| x.as_str()).unwrap_or(""),
+        ),
         "run_check" => {
             let args = json!({"argv": a.get("argv"), "cwd": a.get("cwd"), "timeout_ms": a.get("timeout_ms"), "label": a.get("label")});
             Core::run_check(core, &args)
         }
         "export_commits" => {
-            let args = json!({"out": a.get("out"), "includeDirty": a.get("include_dirty").and_then(|x| x.as_bool()).unwrap_or(false)});
+            let args = json!({"includeDirty": a.get("include_dirty").and_then(|x| x.as_bool()).unwrap_or(false)});
             Core::export_commits(core, &args)
         }
         // Terminal: the server exits after replying.
@@ -98,7 +108,10 @@ fn string_of(v: &Value) -> String {
 /// Run one request and write its reply.
 fn serve(core: &Arc<Mutex<Core>>, req: &Value, write_line: &dyn Fn(&Value)) {
     let id = req.get("id").cloned().unwrap_or(Value::Null);
-    match handle(core, req) {
+    // A panic must still be answered: the client waits on this id with no timeout.
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handle(core, req)))
+        .unwrap_or_else(|_| Err("request panicked (see stderr)".into()));
+    match result {
         Ok(result) => write_line(&json!({"id": id, "ok": true, "result": result})),
         Err(e) => {
             let mut reply = error_reply_boxed(&e);
@@ -154,7 +167,10 @@ pub fn run_server() {
     let write_line = Arc::new(write_line);
     {
         let wl = write_line.clone();
-        core.lock().unwrap().events.on(Arc::new(move |e: Value| wl(&e)));
+        core.lock()
+            .unwrap()
+            .events
+            .on(Arc::new(move |e: Value| wl(&e)));
     }
     write_line(&json!({"event": "ready", "pid": std::process::id()}));
     // One thread per request: a long up, check or export must not delay answers, status, abort or down.
@@ -167,9 +183,7 @@ pub fn run_server() {
         let write_line = write_line.clone();
         std::thread::spawn(move || {
             for (req, _reply) in queued {
-                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    serve(&core, &req, write_line.as_ref())
-                }));
+                serve(&core, &req, write_line.as_ref());
             }
         });
     }
@@ -210,4 +224,30 @@ pub fn run_server() {
     // Reached only when stdin closes: a `down` op exits the process itself.
     let _ = Core::shutdown(&core);
     flush(&replies, std::time::Duration::from_secs(5));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_request_that_panics_is_still_answered() {
+        let core = Core::shared();
+        let poisoner = core.clone();
+        let _ = std::thread::spawn(move || {
+            let _g = poisoner.lock().unwrap();
+            panic!("poison the core lock");
+        })
+        .join();
+        let replies = Mutex::new(Vec::new());
+        serve(&core, &json!({"id": "7", "op": "sandbox_status"}), &|v| {
+            replies.lock().unwrap().push(v.clone())
+        });
+        let replies = replies.into_inner().unwrap();
+        assert_eq!(replies.len(), 1);
+        assert_eq!(
+            (&replies[0]["id"], &replies[0]["ok"]),
+            (&json!("7"), &json!(false))
+        );
+    }
 }

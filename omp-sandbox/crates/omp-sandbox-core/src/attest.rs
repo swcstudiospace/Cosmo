@@ -16,7 +16,13 @@ pub fn mock_attestation(tier: &str, extra: serde_json::Value) -> serde_json::Val
     let measured_str = serde_json::to_string(&measured).unwrap();
     let mut h = Sha256::new();
     h.update(measured_str.as_bytes());
-    let measurement = format!("sha256:{}", h.finalize().iter().map(|b| format!("{b:02x}")).collect::<String>());
+    let measurement = format!(
+        "sha256:{}",
+        h.finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    );
     serde_json::json!({
         "attestation": "mock", "kind": "mock", "hardware": false, "tier": tier,
         "measurement": measurement,

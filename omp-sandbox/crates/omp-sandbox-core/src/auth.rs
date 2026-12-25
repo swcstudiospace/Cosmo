@@ -21,19 +21,28 @@ pub struct AuthBroker {
     token: String,
 }
 
-
 impl AuthBroker {
     pub fn new() -> AuthBroker {
         AuthBroker::default()
     }
 
     pub fn env(&self) -> Vec<(String, String)> {
-        vec![("OMP_AUTH_BROKER_URL".into(), self.url.clone()), ("OMP_AUTH_BROKER_TOKEN".into(), self.token.clone())]
+        vec![
+            ("OMP_AUTH_BROKER_URL".into(), self.url.clone()),
+            ("OMP_AUTH_BROKER_TOKEN".into(), self.token.clone()),
+        ]
     }
 
     pub fn start(&mut self) -> Result<(), String> {
         let bin = omp_bin();
-        let r = exec_capture(&bin, &["auth-broker".into(), "token".into()], ExecOpts { timeout_ms: Some(30_000), ..Default::default() });
+        let r = exec_capture(
+            &bin,
+            &["auth-broker".into(), "token".into()],
+            ExecOpts {
+                timeout_ms: Some(30_000),
+                ..Default::default()
+            },
+        );
         let token = r.stdout.trim().to_string();
         if !regex::Regex::new(r"^\S{16,}$").unwrap().is_match(&token) {
             return Err("auth-broker: could not read a bearer token (value not shown)".into());
@@ -41,8 +50,16 @@ impl AuthBroker {
         self.token = token;
         let port = free_port().map_err(|e| format!("{e}"))?;
         self.url = format!("http://127.0.0.1:{port}");
-        let proc = StdioProc::spawn(&bin, &["auth-broker".into(), "serve".into(), format!("--bind=127.0.0.1:{port}")], SpawnCfg::default())
-            .map_err(|e| format!("auth-broker could not start: {e}"))?;
+        let proc = StdioProc::spawn(
+            &bin,
+            &[
+                "auth-broker".into(),
+                "serve".into(),
+                format!("--bind=127.0.0.1:{port}"),
+            ],
+            SpawnCfg::default(),
+        )
+        .map_err(|e| format!("auth-broker could not start: {e}"))?;
         let out_rx = proc.take_stdout_rx();
         let err_rx = proc.take_stderr_rx();
         let (tx, rx) = std::sync::mpsc::channel::<String>();
@@ -57,7 +74,10 @@ impl AuthBroker {
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
             if proc.exited() {
-                return Err(format!("auth-broker exited early ({})", proc.exit_code().map(|c| c.to_string()).unwrap_or_default()));
+                return Err(format!(
+                    "auth-broker exited early ({})",
+                    proc.exit_code().map(|c| c.to_string()).unwrap_or_default()
+                ));
             }
             // (error paths below kill proc before returning — a dropped StdioProc is not
             // killed on drop, so an unstored broker would leak. Review F-15.)

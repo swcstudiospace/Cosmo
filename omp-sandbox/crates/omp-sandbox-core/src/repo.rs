@@ -15,10 +15,24 @@ pub struct SeedRepo {
 impl SeedRepo {
     pub fn from_json(v: &serde_json::Value) -> SeedRepo {
         SeedRepo {
-            path: v.get("path").and_then(|x| x.as_str()).unwrap_or("").to_string(),
-            ref_: v.get("ref").and_then(|x| x.as_str()).unwrap_or("").to_string(),
-            author_name: v.get("authorName").and_then(|x| x.as_str()).map(|s| s.to_string()),
-            author_email: v.get("authorEmail").and_then(|x| x.as_str()).map(|s| s.to_string()),
+            path: v
+                .get("path")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .to_string(),
+            ref_: v
+                .get("ref")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .to_string(),
+            author_name: v
+                .get("authorName")
+                .and_then(|x| x.as_str())
+                .map(|s| s.to_string()),
+            author_email: v
+                .get("authorEmail")
+                .and_then(|x| x.as_str())
+                .map(|s| s.to_string()),
         }
     }
 }
@@ -40,7 +54,11 @@ pub fn sandbox_path(sandbox_root: &str, logical: &str) -> Result<String, String>
     if logical != LOGICAL_HOME && !logical.starts_with(&format!("{LOGICAL_HOME}/")) {
         return Err(format!("not a sandbox home path: {logical}"));
     }
-    Ok(format!("{}{}", sandbox_home(sandbox_root), &logical[LOGICAL_HOME.len()..]))
+    Ok(format!(
+        "{}{}",
+        sandbox_home(sandbox_root),
+        &logical[LOGICAL_HOME.len()..]
+    ))
 }
 
 /// A seedable branch name. `refs/heads/<b>` is shortened to `<b>`; any other full ref, a tag-like or detached
@@ -50,7 +68,9 @@ pub fn seed_ref(ref_: &str) -> Result<String, String> {
     let short = ref_.strip_prefix("refs/heads/").unwrap_or(ref_);
     let ok = {
         let len_ok = !short.is_empty() && short.len() <= 200;
-        let chars_ok = short.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '/' | '-'));
+        let chars_ok = short
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '/' | '-'));
         len_ok
             && chars_ok
             && !short.starts_with("refs/")
@@ -65,7 +85,10 @@ pub fn seed_ref(ref_: &str) -> Result<String, String> {
             && short != "HEAD"
     };
     if !ok {
-        return Err(format!("seed_repo.ref must be a branch name (got {})", serde_json::to_string(ref_).unwrap()));
+        return Err(format!(
+            "seed_repo.ref must be a branch name (got {})",
+            serde_json::to_string(ref_).unwrap()
+        ));
     }
     Ok(short.to_string())
 }

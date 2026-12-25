@@ -37,7 +37,11 @@ pub fn workspace_roots() -> Vec<String> {
 
 /// Roots a seed fixture may come from: this package's fixtures, plus the workspace roots.
 pub fn seed_roots() -> Vec<String> {
-    let mut v = vec![root().join("tests").join("fixtures").to_string_lossy().into_owned()];
+    let mut v = vec![root()
+        .join("tests")
+        .join("fixtures")
+        .to_string_lossy()
+        .into_owned()];
     v.extend(workspace_roots());
     v
 }
@@ -66,7 +70,11 @@ fn relative_path(from: &Path, to: &Path) -> Option<PathBuf> {
 }
 
 /// Resolve `p` to its real path if it is an absolute directory strictly under one of `roots`; refuse otherwise.
-pub fn allowed_dir(p: &serde_json::Value, roots: &[String], what: &str) -> Result<String, PathRefused> {
+pub fn allowed_dir(
+    p: &serde_json::Value,
+    roots: &[String],
+    what: &str,
+) -> Result<String, PathRefused> {
     let p = match p.as_str() {
         Some(s) if !s.is_empty() => s,
         _ => return Err(PathRefused(format!("{what} must be a non-empty string"))),
@@ -95,12 +103,19 @@ pub fn allowed_dir(p: &serde_json::Value, roots: &[String], what: &str) -> Resul
         };
         if let Some(rel) = relative_path(&rr, Path::new(&real)) {
             let rels = rel.to_string_lossy().into_owned();
-            if !rels.is_empty() && rels != ".." && !rels.starts_with("../") && !Path::new(&rels).is_absolute() {
+            if !rels.is_empty()
+                && rels != ".."
+                && !rels.starts_with("../")
+                && !Path::new(&rels).is_absolute()
+            {
                 return Ok(real);
             }
         }
     }
-    Err(PathRefused(format!("{what} is not under an allowlisted root ({})", roots.join(", "))))
+    Err(PathRefused(format!(
+        "{what} is not under an allowlisted root ({})",
+        roots.join(", ")
+    )))
 }
 
 /// A checked workspace directory held open, so a mount uses the directory that was checked, not whatever its name now points to.
@@ -117,30 +132,56 @@ pub struct PinnedDir {
 pub fn pin_dir(real: &str, what: &str) -> Result<PinnedDir, PathRefused> {
     // O_CLOEXEC: an inherited descriptor to a host folder is a way out of a sandbox; only the launcher that
     // binds it gets it, explicitly.
-    let fd = unsafe { libc::open(std::ffi::CString::new(real).unwrap().as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC) };
+    let fd = unsafe {
+        libc::open(
+            std::ffi::CString::new(real).unwrap().as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
     if fd < 0 {
         let e = std::io::Error::last_os_error();
-        let why = if e.raw_os_error() == Some(libc::ELOOP) { "replaced by a symlink" } else { "cannot be opened" };
-        return Err(PathRefused(format!("{what} changed since it was checked ({why})")));
+        let why = if e.raw_os_error() == Some(libc::ELOOP) {
+            "replaced by a symlink"
+        } else {
+            "cannot be opened"
+        };
+        return Err(PathRefused(format!(
+            "{what} changed since it was checked ({why})"
+        )));
     }
     let file = unsafe { File::from_raw_fd(fd) };
     let result = (|| {
-        let st = file.metadata().map_err(|_| PathRefused(format!("{what} changed since it was checked (now resolves elsewhere)")))?;
+        let st = file.metadata().map_err(|_| {
+            PathRefused(format!(
+                "{what} changed since it was checked (now resolves elsewhere)"
+            ))
+        })?;
         let w = std::fs::read_link(format!("/proc/self/fd/{fd}")).ok();
         let same = match w {
             Some(w) => w.to_string_lossy() == real,
             None => match std::fs::canonicalize(real) {
                 Ok(r) => {
                     let rm = std::fs::metadata(&r).ok();
-                    r.to_string_lossy() == real && rm.map(|m| m.ino() == st.ino() && m.dev() == st.dev()).unwrap_or(false)
+                    r.to_string_lossy() == real
+                        && rm
+                            .map(|m| m.ino() == st.ino() && m.dev() == st.dev())
+                            .unwrap_or(false)
                 }
                 Err(_) => false,
             },
         };
         if !same || !st.is_dir() {
-            return Err(PathRefused(format!("{what} changed since it was checked (now resolves elsewhere)")));
+            return Err(PathRefused(format!(
+                "{what} changed since it was checked (now resolves elsewhere)"
+            )));
         }
-        Ok(PinnedDir { path: real.to_string(), fd, dev: st.dev(), ino: st.ino(), file: None })
+        Ok(PinnedDir {
+            path: real.to_string(),
+            fd,
+            dev: st.dev(),
+            ino: st.ino(),
+            file: None,
+        })
     })();
     match result {
         Ok(mut pin) => {
@@ -158,7 +199,9 @@ pub fn pin_still_named(pin: &PinnedDir) -> bool {
     match std::fs::symlink_metadata(&pin.path) {
         Ok(st) => {
             !st.file_type().is_symlink()
-                && std::fs::canonicalize(&pin.path).map(|r| r.to_string_lossy() == pin.path).unwrap_or(false)
+                && std::fs::canonicalize(&pin.path)
+                    .map(|r| r.to_string_lossy() == pin.path)
+                    .unwrap_or(false)
                 && st.ino() == pin.ino
                 && st.dev() == pin.dev
         }
@@ -177,7 +220,9 @@ pub fn pinned_path(pin: &PinnedDir) -> Result<String, PathRefused> {
     if pin_still_named(pin) {
         return Ok(pin.path.clone());
     }
-    Err(PathRefused("workspace_host_path changed since it was checked".into()))
+    Err(PathRefused(
+        "workspace_host_path changed since it was checked".into(),
+    ))
 }
 
 pub fn unpin_dir(pin: Option<PinnedDir>) {
@@ -190,19 +235,41 @@ pub fn unpin_dir(pin: Option<PinnedDir>) {
 pub fn seed_files(src: &str) -> Result<(Vec<(String, String)>, Vec<String>), PathRefused> {
     let mut files: Vec<(String, String)> = Vec::new();
     let mut skipped: Vec<String> = Vec::new();
-    fn walk(src: &str, dir: &str, depth: usize, files: &mut Vec<(String, String)>, skipped: &mut Vec<String>) -> Result<(), PathRefused> {
+    fn walk(
+        src: &str,
+        dir: &str,
+        depth: usize,
+        files: &mut Vec<(String, String)>,
+        skipped: &mut Vec<String>,
+    ) -> Result<(), PathRefused> {
         if depth > MAX_SEED_DEPTH {
-            return Err(PathRefused(format!("seed folder {dir}: nested deeper than {MAX_SEED_DEPTH}")));
+            return Err(PathRefused(format!(
+                "seed folder {dir}: nested deeper than {MAX_SEED_DEPTH}"
+            )));
         }
-        let full = if dir.is_empty() { src.to_string() } else { format!("{src}/{dir}") };
-        let unreadable = |e: std::io::Error| PathRefused(format!("seed folder {full}: cannot be read: {e}"));
+        let full = if dir.is_empty() {
+            src.to_string()
+        } else {
+            format!("{src}/{dir}")
+        };
+        let unreadable =
+            |e: std::io::Error| PathRefused(format!("seed folder {full}: cannot be read: {e}"));
         let mut names: Vec<String> = Vec::new();
         for e in std::fs::read_dir(&full).map_err(unreadable)? {
-            names.push(e.map_err(unreadable)?.file_name().to_string_lossy().into_owned());
+            names.push(
+                e.map_err(unreadable)?
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned(),
+            );
         }
         names.sort();
         for name in names {
-            let rel = if dir.is_empty() { name.clone() } else { format!("{dir}/{name}") };
+            let rel = if dir.is_empty() {
+                name.clone()
+            } else {
+                format!("{dir}/{name}")
+            };
             if seed_skip().contains(name.as_str()) {
                 skipped.push(rel);
                 continue;
@@ -220,7 +287,14 @@ pub fn seed_files(src: &str) -> Result<(Vec<(String, String)>, Vec<String>), Pat
                         skipped.push(rel);
                     }
                 }
-                Err(_) => skipped.push(rel),
+                // Gone since the listing (or a name that is not UTF-8).
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => skipped.push(rel),
+                // E.g. a folder that lists but cannot be entered.
+                Err(e) => {
+                    return Err(PathRefused(format!(
+                        "seed entry {rel}: cannot be read: {e}"
+                    )))
+                }
             }
         }
         Ok(())
@@ -232,35 +306,56 @@ pub fn seed_files(src: &str) -> Result<(Vec<(String, String)>, Vec<String>), Pat
 /// Read one seed file's bytes at copy time without following a link swapped in since the walk.
 pub fn read_seed_file(src: &str, rel: &str) -> Result<Vec<u8>, PathRefused> {
     let parts: Vec<&str> = rel.split('/').collect();
-    if parts.iter().any(|p| p.is_empty() || *p == "." || *p == "..") {
+    if parts
+        .iter()
+        .any(|p| p.is_empty() || *p == "." || *p == "..")
+    {
         return Err(PathRefused(format!("seed file {rel}: bad relative path")));
     }
     for i in 1..parts.len() {
         let d = Path::new(src).join(parts[..i].iter().collect::<PathBuf>());
         match std::fs::symlink_metadata(&d) {
             Ok(st) if !st.file_type().is_symlink() && st.is_dir() => {}
-            _ => return Err(PathRefused(format!("seed file {rel}: a parent folder changed since the walk"))),
+            _ => {
+                return Err(PathRefused(format!(
+                    "seed file {rel}: a parent folder changed since the walk"
+                )))
+            }
         }
     }
     let want = Path::new(src).join(rel);
     let fd = unsafe {
         libc::open(
-            std::ffi::CString::new(want.as_os_str().as_bytes()).unwrap().as_ptr(),
+            std::ffi::CString::new(want.as_os_str().as_bytes())
+                .unwrap()
+                .as_ptr(),
             libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK,
         )
     };
     if fd < 0 {
         let e = std::io::Error::last_os_error();
-        let why = if e.raw_os_error() == Some(libc::ELOOP) { "replaced by a symlink" } else { "cannot be opened" };
-        return Err(PathRefused(format!("seed file {rel}: {why} since the walk")));
+        let why = if e.raw_os_error() == Some(libc::ELOOP) {
+            "replaced by a symlink"
+        } else {
+            "cannot be opened"
+        };
+        return Err(PathRefused(format!(
+            "seed file {rel}: {why} since the walk"
+        )));
     }
     let mut file = unsafe { File::from_raw_fd(fd) };
     let st = match file.metadata() {
         Ok(m) => m,
-        Err(_) => return Err(PathRefused(format!("seed file {rel}: no longer a regular file"))),
+        Err(_) => {
+            return Err(PathRefused(format!(
+                "seed file {rel}: no longer a regular file"
+            )))
+        }
     };
     if !st.is_file() {
-        return Err(PathRefused(format!("seed file {rel}: no longer a regular file")));
+        return Err(PathRefused(format!(
+            "seed file {rel}: no longer a regular file"
+        )));
     }
     let w = std::fs::read_link(format!("/proc/self/fd/{fd}")).ok();
     let bad = match w {
@@ -268,21 +363,33 @@ pub fn read_seed_file(src: &str, rel: &str) -> Result<Vec<u8>, PathRefused> {
         None => match std::fs::canonicalize(&want) {
             Ok(r) => {
                 let rm = std::fs::metadata(&r).ok();
-                r != want || rm.map(|m| m.ino() != st.ino() || m.dev() != st.dev()).unwrap_or(true)
+                r != want
+                    || rm
+                        .map(|m| m.ino() != st.ino() || m.dev() != st.dev())
+                        .unwrap_or(true)
             }
             Err(_) => true,
         },
     };
     if bad {
-        return Err(PathRefused(format!("seed file {rel}: resolves outside the seed source")));
+        return Err(PathRefused(format!(
+            "seed file {rel}: resolves outside the seed source"
+        )));
     }
-    let too_big = || PathRefused(format!("seed file {rel}: larger than {MAX_SEED_FILE} bytes"));
+    let too_big = || {
+        PathRefused(format!(
+            "seed file {rel}: larger than {MAX_SEED_FILE} bytes"
+        ))
+    };
     if st.size() > MAX_SEED_FILE {
         return Err(too_big());
     }
     let mut buf = Vec::with_capacity(st.size() as usize);
     // One past the cap, so a file that grew since the stat is caught too.
-    (&mut file).take(MAX_SEED_FILE + 1).read_to_end(&mut buf).map_err(|e| PathRefused(format!("seed file {rel}: read failed: {e}")))?;
+    (&mut file)
+        .take(MAX_SEED_FILE + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| PathRefused(format!("seed file {rel}: read failed: {e}")))?;
     if buf.len() as u64 > MAX_SEED_FILE {
         return Err(too_big());
     }
@@ -296,7 +403,11 @@ pub trait SeedFs {
 }
 
 /// Copy `src` (allowlist-resolved) into `dest` on `fs` one file at a time as raw bytes; nothing is buffered beyond one file.
-pub fn copy_seed(src: &str, dest: &str, fs: &mut dyn SeedFs) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+pub fn copy_seed(
+    src: &str,
+    dest: &str,
+    fs: &mut dyn SeedFs,
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     let (files, skipped) = seed_files(src)?;
     let mut bytes = 0usize;
     let mut rels = Vec::new();
@@ -308,7 +419,8 @@ pub fn copy_seed(src: &str, dest: &str, fs: &mut dyn SeedFs) -> Result<serde_jso
         // Read after every await-equivalent: another job may edit `src` while the copy waits on the VM.
         let data = read_seed_file(src, rel)?;
         bytes += data.len();
-        fs.write_file(&format!("{dest}/{rel}"), &data).map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
+        fs.write_file(&format!("{dest}/{rel}"), &data)
+            .map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
         rels.push(rel.clone());
     }
     Ok(serde_json::json!({"files": rels, "skipped": skipped, "bytes": bytes}))
