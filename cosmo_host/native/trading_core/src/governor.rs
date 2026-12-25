@@ -854,7 +854,32 @@ impl Governor {
     /// Stale-data halt: any price tick in `events` older than its
     /// feed's freshness bound at `now_ts` halts its instrument.
     /// Returns the receipts fired (one per newly halted instrument).
+    /// Retain the latest tick per (source, instrument) from any
+    /// evaluation slice (W7 F-4 redesign, PR #280 round 2): the
+    /// governor's picture of the feeds is built from EVERY tick
+    /// it is shown — per-tick check slices and execution ticks
+    /// alike — so `execute`'s self-evaluation judges the same
+    /// freshest set a caller driving the checks itself would.
+    /// A retained tick is only replaced by one at least as new,
+    /// so an out-of-order slice cannot move the picture backwards.
+    fn retain_ticks(&mut self, events: &[MarketEvent]) {
+        for e in events {
+            if e.kind != crate::event::EventKind::PriceTick {
+                continue;
+            }
+            let key = (e.source.clone(), e.instrument.clone());
+            let stale = self
+                .recent_ticks
+                .get(&key)
+                .is_some_and(|old| old.event_ts > e.event_ts);
+            if !stale {
+                self.recent_ticks.insert(key, e.clone());
+            }
+        }
+    }
+
     pub fn check_stale(&mut self, events: &[MarketEvent], now_ts: i64) -> Vec<HaltReceipt> {
+        self.retain_ticks(events);
         let mut fired = Vec::new();
         for flag in quality::check_staleness(events, now_ts) {
             // The flag names one event; find its instrument. A flag
@@ -902,6 +927,7 @@ impl Governor {
     /// newly halted instrument's disagreement is recorded as a lesson
     /// candidate. Returns the receipts fired.
     pub fn check_disagreement(&mut self, events: &[MarketEvent]) -> Vec<HaltReceipt> {
+        self.retain_ticks(events);
         let mut fired = Vec::new();
         let flags = quality::check_price_disagreement(
             events,
@@ -1333,38 +1359,22 @@ impl Governor {
         // before executing — a caller that only executed traded
         // through stale and disagreeing feeds, because the
         // pre-trade gate reads latched state that nothing had
-        // latched. `execute` now retains the latest tick per
-        // (source, instrument) and evaluates both checks over the
-        // retained set for the intent's instrument itself, before
-        // the gate: the halt latches (and receipts) on the
-        // execution path, and `pre_trade_with_modelled` then
-        // refuses. Callers that also drive the checks themselves
-        // (the backtest) are unaffected — the episode keying in
-        // `halted_faults` keeps re-checks silent.
+        // latched. `execute` now evaluates both checks over the
+        // governor's retained tick set for the intent's
+        // instrument itself, before the gate: the halt latches
+        // (and receipts) on the execution path, and
+        // `pre_trade_with_modelled` then refuses. The retained
+        // set is fed by every path (see `retain_ticks`), so a
+        // caller that also drives the checks per tick (the
+        // backtest) sees execute judge the same freshest ticks
+        // it judged — never a sparser, staler set. Episode keying
+        // in `halted_faults` keeps re-checks silent.
         if execution.kind == crate::event::EventKind::PriceTick {
-            // The comparison set is the retained latest tick per
-            // source, floored at the executing feed's PREVIOUS
-            // tick: once a feed has republished, cross-source
-            // comparisons anchor at that republication — an older
-            // tick from another feed that the stream has already
-            // moved past (and that feed's own newer tick, seen by
-            // the caller's per-tick checks, superseded) must not
-            // re-latch a disagreement the stream resolved. With no
-            // previous tick from this feed, every retained tick
-            // counts.
-            let floor = self
-                .recent_ticks
-                .get(&(execution.source.clone(), execution.instrument.clone()))
-                .map(|e| e.event_ts);
-            self.recent_ticks.insert(
-                (execution.source.clone(), execution.instrument.clone()),
-                execution.clone(),
-            );
+            self.retain_ticks(std::slice::from_ref(execution));
             let retained: Vec<MarketEvent> = self
                 .recent_ticks
                 .values()
                 .filter(|e| e.instrument == intent.instrument)
-                .filter(|e| floor.is_none_or(|f| e.event_ts >= f))
                 .cloned()
                 .collect();
             self.check_stale(&retained, execution.event_ts);

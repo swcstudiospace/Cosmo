@@ -129,6 +129,8 @@ fn main() -> ExitCode {
         first.ticks_considered,
         first.outcomes.len(),
         first.fills.len(),
+        first.equity_curve.len(),
+        first.halt_receipts.len(),
         first.final_report.clone(),
     );
     drop(first);
@@ -145,7 +147,9 @@ fn main() -> ExitCode {
         && first_fingerprint.2 == second.ticks_considered
         && first_fingerprint.3 == second.outcomes.len()
         && first_fingerprint.4 == second.fills.len()
-        && first_fingerprint.5 == second.final_report;
+        && first_fingerprint.5 == second.equity_curve.len()
+        && first_fingerprint.6 == second.halt_receipts.len()
+        && first_fingerprint.7 == second.final_report;
     let summary = serde_json::json!({
         "archive": path,
         "events": events.len(),
