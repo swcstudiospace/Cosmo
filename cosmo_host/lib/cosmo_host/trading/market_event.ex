@@ -140,6 +140,7 @@ defmodule CosmoHost.Trading.Manifest do
       :ok
     end
   end
+
   def verify(_archive_bytes, _manifest) do
     {:error, "manifest must carry integer event_count and string sha256"}
   end
