@@ -999,13 +999,15 @@ defmodule CosmoHost.Agent.Session do
     end
   end
 
-  # The kernel asks after every step; only a reply without calls would end the
-  # turn, so only then may a guard send the model back. That needs a model call
-  # and budget left, else the nudge would turn a finished turn into a stopped one.
+  # The kernel asks after every step; only a reply without calls and with no
+  # input waiting would end the turn, so only then may a guard send the model
+  # back. That needs a model call and budget left, else the nudge would turn a
+  # finished turn into a stopped one.
   defp effect("hook.invoke", %{"point" => "stop"}, state) do
     context = context(state)
 
-    with true <- stopping?(state) and state.turn.calls < max_model_calls(state),
+    with true <- stopping?(state) and ready(state.queue) == [],
+         true <- state.turn.calls < max_model_calls(state),
          :cont <- Hooks.before_model(state.hooks, context),
          {:continue, note, guard} when length(state.queue) < @max_queued <-
            Hooks.stop(state.hooks, context) do

@@ -214,6 +214,19 @@ defmodule CosmoHost.Agent.EngineTest do
     assert length(Scripted.requests()) == 1
   end
 
+  test "a waiting follow-up keeps the last model call from a nudge" do
+    script = [use_tool("echo"), reply("done"), reply("and that")]
+    id = start(script, hooks: [AskEcho, AgainPlease], max_model_calls: 3)
+
+    assert_receive {:agent_event, ^id, %{"event" => "approval_requested"}}, 2_000
+    assert [%{"id" => call}] = status(id)["pending_approvals"]
+    {:ok, _} = Agent.submit(id, "also this")
+    assert :ok = Agent.answer_approval(id, call, true, principal: "operator")
+
+    assert %{"completed" => true, "reason" => "text_response"} = turn_end(id)
+    assert last_message(List.last(Scripted.requests())) == "also this"
+  end
+
   test "no nudge once the turn's budget is spent" do
     usage = %{"input_tokens" => 90, "output_tokens" => 20}
     spent = {:ok, %{stop: "end", text: "done", calls: [], usage: usage}}
