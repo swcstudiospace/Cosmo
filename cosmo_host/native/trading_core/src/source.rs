@@ -91,9 +91,6 @@ fn validated_volume(v: &Value, ctx: &str) -> Result<String, String> {
 fn get_opt_str_strict(obj: &Value, key: &str, ctx: &str) -> Result<Option<String>, String> {
     match obj.get(key) {
         None | Some(Value::Null) => Ok(None),
-        Some(Value::String(s)) if s.is_empty() => Err(format!(
-            "sqd payload: {key} is an empty string (malformed provenance)"
-        )),
         Some(Value::String(s)) => Ok(Some(s.clone())),
         Some(other) => Err(format!(
             "{ctx}: field {key} has unexpected JSON type {}",

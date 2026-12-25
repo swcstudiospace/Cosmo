@@ -534,6 +534,37 @@ mod tests {
         assert!(at_bound.starts_with("42"));
     }
 
+    /// PR #275 F-15 (analysis + pins): parse_offset splits at
+    /// the FIRST '+'/'-' in the time part, and every field on
+    /// both sides of the split is fixed-width digits — so junk
+    /// around the offset cannot slip through: a sign inside the
+    /// fractional seconds makes the offset side fail its field
+    /// checks, a doubled sign fails, and trailing offset junk
+    /// fails. Pinned here so the strictness is visible, not just
+    /// argued.
+    #[test]
+    fn w7_rfc3339_offset_junk_is_rejected() {
+        for bad in [
+            // Sign inside the fractional seconds.
+            "2026-01-01T11:29:59.5-3-05:00",
+            "2026-01-01T11:29:59.+05:00",
+            // Doubled / malformed offsets.
+            "2026-01-01T11:29:59--05:00",
+            "2026-01-01T11:29:59+05:00:00",
+            "2026-01-01T11:29:59+0500",
+            "2026-01-01T11:29:59+05:0",
+            // Offset plus a spurious Z.
+            "2026-01-01T11:29:59+05:00Z",
+            // Empty fractional part.
+            "2026-01-01T11:29:59.+05:00",
+        ] {
+            assert_eq!(rfc3339_to_unix(bad), None, "{bad} must be rejected");
+        }
+        // The well-formed forms on both sides of the split parse.
+        assert!(rfc3339_to_unix("2026-01-01T11:29:59.5-05:00").is_some());
+        assert!(rfc3339_to_unix("2026-01-01T11:29:59.123+05:30").is_some());
+    }
+
     #[test]
     fn rfc3339_parses_zulu_and_offsets() {
         assert_eq!(rfc3339_to_unix("1970-01-01T00:00:00Z"), Some(0));

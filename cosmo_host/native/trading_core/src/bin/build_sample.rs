@@ -829,6 +829,14 @@ mod tests {
         let (received, missing) = pyth_completeness(&dupes);
         assert_eq!(received, 1);
         assert_eq!(missing.len(), PYTH_FEEDS.len() - 1);
+        // Invariant the identity check rests on: PYTH_FEEDS
+        // maps each feed id to a DISTINCT instrument (PR #275
+        // F-16) — if a second feed ever maps to an existing
+        // instrument, this fails and the counting must change.
+        let mut instruments: Vec<&str> = PYTH_FEEDS.iter().map(|(_, i)| *i).collect();
+        instruments.sort_unstable();
+        instruments.dedup();
+        assert_eq!(instruments.len(), PYTH_FEEDS.len());
         // Full set: every feed's instrument present -> complete.
         let full: Vec<MarketEvent> = PYTH_FEEDS
             .iter()
