@@ -16,13 +16,21 @@ defmodule CosmoHost.Continuum.Node do
   registered by node id in `CosmoHost.Continuum.Registry`. One writer
   per node (SPEC §4.5): the owning host drives a node through the
   `CosmoHost.Continuum.Driver`, which serialises through this process.
+
+  An idle node process stops; the next use starts it again from the
+  ledger. After an aborted transition (the row may or may not have
+  committed) the ledger is read again before anything else is done.
   """
 
   use GenServer
 
   require Logger
 
-  alias CosmoHost.Continuum.{Ledger, Machine}
+  alias CosmoHost.Continuum
+  alias CosmoHost.Continuum.{Flow, Ledger, Machine}
+
+  @idle_ms :timer.minutes(15)
+  @resave_ms 5_000
 
   # A call may queue behind one whole transition: snapshot restore
   # (60s), ledger insert (60s), flow publish (30s) and the two snapshot
@@ -39,14 +47,15 @@ defmodule CosmoHost.Continuum.Node do
     %{
       id: {__MODULE__, elem(arg, 0)},
       start: {__MODULE__, :start_link, [arg]},
-      restart: :permanent
+      restart: :transient
     }
   end
 
   @doc """
   Start a node from `{node_id, title, owner}`, or with a fourth
   element replacing the `:snapshot` and `:transitions` ledger reads
-  used to restore it (test seam).
+  used to restore it, the `:save` and `:republish` repairs, or
+  `:idle_ms` (test seam).
   """
   def start_link({node_id, title, owner}), do: start_link({node_id, title, owner, %{}})
 
@@ -58,7 +67,7 @@ defmodule CosmoHost.Continuum.Node do
 
   def whereis(node_id) do
     case Registry.lookup(CosmoHost.Continuum.Registry, node_id) do
-      [{pid, _}] -> pid
+      [{pid, _}] -> if Process.alive?(pid), do: pid
       [] -> nil
     end
   end
@@ -96,8 +105,7 @@ defmodule CosmoHost.Continuum.Node do
   """
   @spec send_event(String.t(), map()) ::
           {:ok, map()} | {:refused, String.t()} | {:error, term()}
-  def send_event(node_id, event),
-    do: GenServer.call(via(node_id), {:send_event, event}, @call_timeout)
+  def send_event(node_id, event), do: call(node_id, {:send_event, event})
 
   @doc """
   Take one transition atomically inside the node process. The next
@@ -111,14 +119,14 @@ defmodule CosmoHost.Continuum.Node do
   """
   @spec transition(String.t(), map(), (map(), map() -> verdict())) :: term()
   def transition(node_id, event, commit) when is_function(commit, 2),
-    do: GenServer.call(via(node_id), {:transition, event, commit}, @call_timeout)
+    do: call(node_id, {:transition, event, commit})
 
   @doc """
   The node's full machine (state + context incl. history), or why it is not
   known: a node whose ledger could not be restored has no state to report.
   """
   @spec read(String.t()) :: {:ok, map()} | {:error, term()}
-  def read(node_id), do: GenServer.call(via(node_id), :read, @call_timeout)
+  def read(node_id), do: call(node_id, :read)
 
   @doc "`read/1` for a node known to be restorable."
   def machine(node_id) do
@@ -129,13 +137,59 @@ defmodule CosmoHost.Continuum.Node do
   @doc "The node's persisted-snapshot map (the ledger's snapshot shape)."
   def persisted_snapshot(node_id), do: Machine.persisted_snapshot(machine(node_id))
 
+  @doc """
+  From inside a commit function: the snapshot write failed, so this node
+  retries `save` with its then current machine until it succeeds.
+  """
+  def resave_snapshot_later(save, graph_id), do: send(self(), {:snapshot_failed, save, graph_id})
+
+  @doc """
+  From inside the node process: hand a committed row to `republish`,
+  trying again later for as long as it cannot be queued.
+  """
+  def queue_republish(republish, node_id, seq, record) do
+    with {:error, reason} <- republish.(node_id, seq, record) do
+      Logger.error(
+        "continuum node #{node_id}: republish of seq #{seq} not queued: #{inspect(reason)}"
+      )
+
+      Process.send_after(self(), {:republish, republish, node_id, seq, record}, @resave_ms)
+    end
+
+    :ok
+  end
+
+  # An idle stop can race a call: the message was not handled, so send it to a
+  # fresh process.
+  defp call(node_id, message, retries \\ 2) do
+    GenServer.call(via(node_id), message, @call_timeout)
+  catch
+    :exit, {reason, _} when reason in [:noproc, :normal] and retries > 0 ->
+      {:ok, _pid} = ensure_node(node_id)
+      call(node_id, message, retries - 1)
+  end
+
   # ------------------------------------------------------------------
   # Server
 
   @impl true
   def init({node_id, title, owner, io}) do
-    io = Map.merge(%{snapshot: &Ledger.fetch_snapshot/1, transitions: &ledger_rows/1}, io)
-    data = %{machine: Machine.new(node_id, title, owner), restored?: false, io: io}
+    defaults = %{
+      snapshot: &Ledger.fetch_snapshot/1,
+      transitions: &ledger_rows/1,
+      save: &Ledger.upsert_snapshot/3,
+      republish: &Flow.republish_later/3,
+      idle_ms: @idle_ms
+    }
+
+    data = %{
+      machine: Machine.new(node_id, title, owner),
+      restored?: false,
+      io: Map.merge(defaults, io),
+      unconfirmed: nil,
+      resave: nil
+    }
+
     {:ok, data, {:continue, :restore}}
   end
 
@@ -143,12 +197,12 @@ defmodule CosmoHost.Continuum.Node do
   def handle_continue(:restore, data) do
     case restore(data) do
       {:ok, data} ->
-        {:noreply, data}
+        noreply(data)
 
       {:error, reason} ->
         node_id = data.machine["context"]["nodeId"]
         Logger.warning("continuum node #{node_id}: snapshot restore failed: #{inspect(reason)}")
-        {:noreply, data}
+        noreply(data)
     end
   end
 
@@ -157,28 +211,66 @@ defmodule CosmoHost.Continuum.Node do
     case restore(data) do
       {:ok, data} ->
         case Machine.send(data.machine, event) do
-          {:ok, machine, record} -> {:reply, {:ok, record}, %{data | machine: machine}}
-          :refused -> {:reply, {:refused, Machine.state(data.machine)}, data}
+          {:ok, machine, record} -> reply({:ok, record}, %{data | machine: machine})
+          :refused -> reply({:refused, Machine.state(data.machine)}, data)
         end
 
       {:error, reason} ->
-        {:reply, unrestored(reason), data}
+        reply(unrestored(reason), data)
     end
   end
 
   def handle_call({:transition, event, commit}, _from, data) do
     case restore(data) do
       {:ok, data} -> apply_transition(data, event, commit)
-      {:error, reason} -> {:reply, unrestored(reason), data}
+      {:error, reason} -> reply(unrestored(reason), data)
     end
   end
 
   def handle_call(:read, _from, data) do
     case restore(data) do
-      {:ok, data} -> {:reply, {:ok, data.machine}, data}
-      {:error, reason} -> {:reply, unrestored(reason), data}
+      {:ok, data} -> reply({:ok, data.machine}, data)
+      {:error, reason} -> reply(unrestored(reason), data)
     end
   end
+
+  @impl true
+  def handle_info(:timeout, %{unconfirmed: nil} = data), do: {:stop, :normal, data}
+
+  # An aborted transition is only known here: stopping before the ledger has
+  # been read again would lose the repair of a row that did commit.
+  def handle_info(:timeout, data) do
+    case restore(data) do
+      {:ok, data} -> noreply(data)
+      {:error, _} -> noreply(data)
+    end
+  end
+
+  def handle_info({:snapshot_failed, save, graph_id}, data) do
+    if data.resave == nil, do: Process.send_after(self(), :resave, @resave_ms)
+    noreply(%{data | resave: {save, graph_id}})
+  end
+
+  def handle_info(:resave, %{resave: {save, graph_id}} = data) do
+    with {:ok, data} <- restore(data),
+         :ok <- save.(data.machine["context"]["nodeId"], graph_id, data.machine) do
+      noreply(%{data | resave: nil})
+    else
+      _ ->
+        Process.send_after(self(), :resave, @resave_ms)
+        noreply(data)
+    end
+  end
+
+  def handle_info({:republish, republish, node_id, seq, record}, data) do
+    queue_republish(republish, node_id, seq, record)
+    noreply(data)
+  end
+
+  def handle_info(_other, data), do: noreply(data)
+
+  defp reply(reply, data), do: {:reply, reply, data, data.io.idle_ms}
+  defp noreply(data), do: {:noreply, data, data.io.idle_ms}
 
   defp unrestored({:snapshot_stale, _} = reason), do: {:error, reason}
   defp unrestored(reason), do: {:error, {:snapshot_unavailable, reason}}
@@ -187,12 +279,16 @@ defmodule CosmoHost.Continuum.Node do
     case Machine.send(data.machine, event) do
       {:ok, next, record} ->
         case commit.(next, record) do
-          {:commit, reply} -> {:reply, reply, %{data | machine: next}}
-          {:abort, reply} -> {:reply, reply, data}
+          {:commit, reply} ->
+            reply(reply, %{data | machine: next})
+
+          {:abort, reply} ->
+            unconfirmed = {length(Machine.history(next)), record}
+            reply(reply, %{data | restored?: false, unconfirmed: unconfirmed})
         end
 
       :refused ->
-        {:reply, {:refused, Machine.state(data.machine)}, data}
+        reply({:refused, Machine.state(data.machine)}, data)
     end
   end
 
@@ -209,7 +305,7 @@ defmodule CosmoHost.Continuum.Node do
     with {:ok, base} <- snapshot_machine(data, node_id),
          {:ok, rows} <- data.io.transitions.(node_id),
          {:ok, machine} <- replay(base, rows) do
-      {:ok, %{data | machine: machine, restored?: true}}
+      {:ok, confirm(%{data | machine: machine, restored?: true}, node_id)}
     else
       :stale -> {:error, {:snapshot_stale, node_id}}
       {:error, _} = error -> error
@@ -220,6 +316,23 @@ defmodule CosmoHost.Continuum.Node do
     error -> {:error, Exception.message(error)}
   catch
     :exit, reason -> {:error, {:exit, reason}}
+  end
+
+  # An aborted transition whose row turns out to be committed was neither
+  # published nor snapshotted.
+  defp confirm(%{unconfirmed: nil} = data, _node_id), do: data
+
+  defp confirm(%{unconfirmed: {seq, %{"from" => from, "to" => to, "event" => event}}} = data, id) do
+    case Enum.at(Machine.history(data.machine), seq - 1) do
+      %{"from" => ^from, "to" => ^to, "event" => ^event} = record ->
+        queue_republish(data.io.republish, id, seq, record)
+        resave_snapshot_later(data.io.save, Continuum.graph_of(id))
+
+      _ ->
+        :ok
+    end
+
+    %{data | unconfirmed: nil}
   end
 
   defp snapshot_machine(data, node_id) do

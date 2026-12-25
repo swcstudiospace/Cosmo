@@ -21,7 +21,10 @@ defmodule CosmoHost.Learning.Episodes do
   satellite honestly stays unlanded), and writes the closed row.
 
   The process holds the open-episode registry; the ledger row is
-  the durable record, this process is the live one.
+  the durable record, this process is the live one. A closed episode
+  whose row is written is dropped from the process. A close that cannot
+  record its outcome or its row is an error and leaves the episode open
+  to be closed again.
   """
 
   use GenServer
@@ -30,6 +33,8 @@ defmodule CosmoHost.Learning.Episodes do
   alias CosmoHost.Continuum.Ledger
   alias CosmoHost.Learning
   alias CosmoHost.Learning.Store
+
+  require Logger
 
   # ------------------------------------------------------------------
   # Client
@@ -116,7 +121,7 @@ defmodule CosmoHost.Learning.Episodes do
         # the opening episode's shape — the Plume shape, the gap
         # named before the stall. Fail-soft by design; the hook's
         # own module guarantees it.
-        CosmoHost.Learning.Suggest.on_episode_open(ep)
+        hook("open suggestions", fn -> CosmoHost.Learning.Suggest.on_episode_open(ep) end)
         {:reply, {:ok, ep}, Map.put(state, episode_id, %{ep: ep, noted: []})}
 
       {:error, _} = error ->
@@ -126,12 +131,19 @@ defmodule CosmoHost.Learning.Episodes do
 
   def handle_call({:close, episode_id, opts}, _from, state) do
     case Map.fetch(state, episode_id) do
-      :error ->
-        {:reply, {:error, "no open episode: #{episode_id}"}, state}
-
-      {:ok, entry} ->
+      {:ok, %{ep: %{"state" => "open"}} = entry} ->
         {reply, new_entry} = do_close(entry, opts)
-        {:reply, reply, Map.put(state, episode_id, new_entry)}
+
+        # Without a ledger this process holds the only record.
+        state =
+          if match?({:ok, _}, reply) and Ledger.enabled?(),
+            do: Map.delete(state, episode_id),
+            else: Map.put(state, episode_id, new_entry)
+
+        {:reply, reply, state}
+
+      _ ->
+        {:reply, {:error, "no open episode: #{episode_id}"}, state}
     end
   end
 
@@ -168,71 +180,99 @@ defmodule CosmoHost.Learning.Episodes do
     invocations = aggregate_invocations(episode_id, entry.noted)
     duration = duration_ms(episode_id, entry.noted, ep)
 
-    outcome_result =
-      case Keyword.get(opts, :outcome) do
-        nil -> nil
-        attrs -> Learning.record_outcome(Map.put(attrs, "episode_id", episode_id))
-      end
+    # A retried close must not record (and credit) its outcome twice.
+    scored = Map.get(entry, :scored) || score(ep, invocations, Keyword.get(opts, :outcome))
 
-    {outcome_refs, evidence_refs, satellite} =
-      case outcome_result do
-        {:ok, outcome} ->
-          satellite = drive_satellite(ep, outcome)
-          apply_support_credit(ep, outcome, invocations)
-          {[outcome["outcome_id"]], outcome["evidence_refs"] || [], satellite}
+    case scored do
+      {:error, reason} ->
+        {{:error, {:outcome_not_recorded, reason}}, entry}
 
-        _ ->
-          {[], [], nil}
-      end
+      {:ok, outcome, satellite} ->
+        closed =
+          Map.merge(ep, %{
+            "state" => Keyword.get(opts, :state, "closed"),
+            "closed_at" => Continuum.iso_now(),
+            "invocations" => invocations,
+            "duration_ms" => duration,
+            "outcome_refs" => if(outcome, do: [outcome["outcome_id"]], else: []),
+            "evidence_refs" => (outcome && outcome["evidence_refs"]) || []
+          })
 
-    closed =
-      ep
-      |> Map.merge(%{
-        "state" => Keyword.get(opts, :state, "closed"),
-        "closed_at" => Continuum.iso_now(),
-        "invocations" => invocations,
-        "duration_ms" => duration,
-        "outcome_refs" => outcome_refs,
-        "evidence_refs" => evidence_refs
-      })
+        case write_close(closed, satellite) do
+          :ok ->
+            close_hooks(closed)
 
-    write_result =
-      if Ledger.enabled?() do
-        with :ok <- Store.insert_episode(closed),
-             :ok <-
-               Ledger.seed_receipt(
-                 receipt_id("epc"),
-                 "learning.episode.close",
-                 closed["state"],
-                 "invocations=#{length(invocations)} outcomes=#{length(outcome_refs)} satellite=#{inspect(satellite)}",
-                 episode_id
-               ) do
-          :ok
+            result = %{
+              "episode" => closed,
+              "outcome" => outcome,
+              "satellite" => satellite,
+              "write" => :ok
+            }
+
+            {{:ok, result}, %{entry | ep: closed}}
+
+          {:error, reason} ->
+            entry = if outcome, do: Map.put(entry, :scored, scored), else: entry
+            {{:error, {:close_not_written, reason}}, entry}
         end
-      else
-        :ok
-      end
-
-    result = %{
-      "episode" => closed,
-      "outcome" => if(match?({:ok, _}, outcome_result), do: elem(outcome_result, 1)),
-      "satellite" => satellite,
-      "write" => write_result
-    }
-
-    # The close seams (Wave 6, discharging R-W5-6's entry
-    # points): the session review (lesson leg + skill leg) runs
-    # first, while the episode's effective outcome is exactly
-    # the one it closed with; the §6 detector's close pass runs
-    # after it. Both hooks are fail-soft — a review or detector
-    # failure can never fail a close — and both ledger their
-    # own receipts, so the wiring is auditable from the ledger.
-    if write_result == :ok do
-      CosmoHost.Learning.SessionReview.review_episode(episode_id)
-      CosmoHost.Learning.Suggest.on_episode_close(closed)
     end
+  end
 
-    {{:ok, result}, %{entry | ep: closed}}
+  defp score(_ep, _invocations, nil), do: {:ok, nil, nil}
+
+  defp score(ep, invocations, attrs) do
+    case Learning.record_outcome(Map.put(attrs, "episode_id", ep["episode_id"])) do
+      {:ok, outcome} ->
+        satellite = hook("satellite", fn -> drive_satellite(ep, outcome) end)
+        hook("support credit", fn -> apply_support_credit(ep, outcome, invocations) end)
+        {:ok, outcome, satellite}
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  defp write_close(closed, satellite) do
+    if Ledger.enabled?() do
+      with :ok <- Store.insert_episode(closed) do
+        Ledger.seed_receipt(
+          receipt_id("epc"),
+          "learning.episode.close",
+          closed["state"],
+          "invocations=#{length(closed["invocations"])} " <>
+            "outcomes=#{length(closed["outcome_refs"])} satellite=#{inspect(satellite)}",
+          closed["episode_id"]
+        )
+      end
+    else
+      :ok
+    end
+  end
+
+  # The close seams (Wave 6, discharging R-W5-6's entry points): the
+  # session review (lesson leg + skill leg) runs first, while the
+  # episode's effective outcome is exactly the one it closed with; the
+  # §6 detector's close pass runs after it. Neither can fail a close,
+  # and both ledger their own receipts.
+  defp close_hooks(closed) do
+    hook("session review", fn ->
+      CosmoHost.Learning.SessionReview.review_episode(closed["episode_id"])
+    end)
+
+    hook("close suggestions", fn -> CosmoHost.Learning.Suggest.on_episode_close(closed) end)
+  end
+
+  # A hook runs in this process, which holds every open episode: a raise or a
+  # dead collaborator is logged, never propagated.
+  defp hook(name, fun) do
+    fun.()
+  catch
+    kind, reason ->
+      Logger.warning(
+        "learning episodes: #{name} failed: #{Exception.format_banner(kind, reason)}"
+      )
+
+      "error: #{name} failed"
   end
 
   # The telemetry join (§1.2): tele- rows under the correlation,

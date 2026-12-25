@@ -22,6 +22,8 @@ defmodule CosmoHost.Continuum.Ledger do
 
   alias CosmoHost.Continuum
 
+  @query_deadline_ms 120_000
+
   # ------------------------------------------------------------------
   # Configuration
 
@@ -65,7 +67,8 @@ defmodule CosmoHost.Continuum.Ledger do
 
   @doc """
   Run one SQL statement. Returns `{:ok, rows}` for a succeeded query
-  (rows are lists of JSON-decoded values), `{:error, reason}` otherwise.
+  (rows are lists of JSON-decoded values, every result page followed),
+  `{:error, reason}` otherwise.
   """
   @spec query(String.t()) :: {:ok, list()} | {:error, term()}
   def query(sql) do
@@ -105,15 +108,29 @@ defmodule CosmoHost.Continuum.Ledger do
     ]
 
     request = {String.to_charlist(url() <> "/v1/query"), headers, ~c"application/json", body}
+    deadline = System.monotonic_time(:millisecond) + @query_deadline_ms
+    fetch(:post, request, headers, [], deadline)
+  end
 
-    case :httpc.request(:post, request, [timeout: 60_000], body_format: :binary) do
+  # One response holds one page, possibly empty and possibly while the query is
+  # still running: `next_uri` is followed until it is null.
+  defp fetch(method, request, headers, pages, deadline) do
+    case :httpc.request(method, request, [timeout: 60_000], body_format: :binary) do
       {:ok, {{_v, 200, _}, _resp_headers, resp_body}} ->
         case Jason.decode(resp_body) do
-          {:ok, %{"state" => "Succeeded", "data" => rows}} ->
-            {:ok, rows}
-
           {:ok, %{"error" => %{"message" => message}}} ->
             {:error, message}
+
+          {:ok, %{"next_uri" => next, "data" => rows}} when is_binary(next) and next != "" ->
+            if System.monotonic_time(:millisecond) < deadline do
+              next_request = {String.to_charlist(url() <> next), headers}
+              fetch(:get, next_request, headers, [rows | pages], deadline)
+            else
+              {:error, :query_timeout}
+            end
+
+          {:ok, %{"state" => "Succeeded", "data" => rows}} ->
+            {:ok, Enum.concat(Enum.reverse([rows | pages]))}
 
           {:ok, other} ->
             {:error, {:unexpected_response, other}}
@@ -225,22 +242,56 @@ defmodule CosmoHost.Continuum.Ledger do
   @doc """
   Layer 2 of the LAND evidence guard (SPEC §4.1/§6): a
   `ledger://receipts/<id>` ref resolves only to a real
-  `continuum_receipts` row. Returns `{:ok, receipt_id}` or
-  `:unresolvable`.
+  `continuum_receipts` row. Returns `{:ok, receipt_id}`,
+  `:unresolvable` when there is no such row (or the ledger is
+  disabled), or `{:error, reason}` when the ledger could not be asked.
   """
-  @spec resolve_evidence(term()) :: {:ok, String.t()} | :unresolvable
-  def resolve_evidence(ref) when is_binary(ref) do
+  @spec lookup_evidence(term()) :: {:ok, String.t()} | :unresolvable | {:error, term()}
+  def lookup_evidence(ref) when is_binary(ref) do
     with [_, receipt_id] <- Regex.run(~r{^ledger://receipts/(.+)$}, ref),
-         {:ok, id} <- lit(receipt_id),
-         {:ok, [_row | _]} <-
-           query("SELECT receipt_id FROM continuum_receipts WHERE receipt_id = #{id}") do
-      {:ok, receipt_id}
+         {:ok, id} <- lit(receipt_id) do
+      case query("SELECT receipt_id FROM continuum_receipts WHERE receipt_id = #{id}") do
+        {:ok, [_row | _]} -> {:ok, receipt_id}
+        {:ok, []} -> :unresolvable
+        {:error, :ledger_disabled} -> :unresolvable
+        {:error, _} = error -> error
+      end
     else
       _ -> :unresolvable
     end
   end
 
-  def resolve_evidence(_), do: :unresolvable
+  def lookup_evidence(_), do: :unresolvable
+
+  @doc "`lookup_evidence/1` for guards that only proceed on proof: an error is `:unresolvable`."
+  @spec resolve_evidence(term()) :: {:ok, String.t()} | :unresolvable
+  def resolve_evidence(ref) do
+    case lookup_evidence(ref) do
+      {:ok, _} = ok -> ok
+      _ -> :unresolvable
+    end
+  end
+
+  @doc """
+  The refs that do not resolve, or `{:error, {:evidence_unavailable, reason}}`
+  when the ledger could not be asked: an outage is not a verdict.
+  """
+  @spec unresolved_refs([term()]) ::
+          {:ok, [term()]} | {:error, {:evidence_unavailable, term()}}
+  def unresolved_refs(refs) do
+    refs
+    |> Enum.reduce_while({:ok, []}, fn ref, {:ok, broken} ->
+      case lookup_evidence(ref) do
+        {:ok, _} -> {:cont, {:ok, broken}}
+        :unresolvable -> {:cont, {:ok, [ref | broken]}}
+        {:error, reason} -> {:halt, {:error, {:evidence_unavailable, reason}}}
+      end
+    end)
+    |> case do
+      {:ok, broken} -> {:ok, Enum.reverse(broken)}
+      error -> error
+    end
+  end
 
   # ------------------------------------------------------------------
   # Transitions + snapshots (SPEC §6)
@@ -261,6 +312,9 @@ defmodule CosmoHost.Continuum.Ledger do
   Append one transition row (insert only — the ledger is append-only).
   `record` is the machine's transition record; `evidence_ref` is set
   on LAND and NULL otherwise, `origin_state` on transitions into held.
+
+  Idempotent on `(node_id, seq)`: the same transition already there is
+  `:ok`, a different one is `{:error, {:seq_conflict, seq}}`.
   """
   @spec insert_transition(String.t(), String.t(), integer(), map(), String.t() | nil) ::
           :ok | {:error, term()}
@@ -278,11 +332,27 @@ defmodule CosmoHost.Continuum.Ledger do
       record["note"] || ""
     ]
 
-    with {:ok, literals} <- lits(values) do
-      exec(
-        "INSERT INTO continuum_transitions (node_id, graph_id, seq, from_state, to_state, event, origin_state, evidence_ref, at, note) " <>
-          "VALUES (#{Enum.join(literals, ", ")})"
-      )
+    with {:ok, [node, _graph, seq_lit | _] = literals} <- lits(values),
+         {:ok, existing} <-
+           query(
+             "SELECT from_state, to_state, event, evidence_ref, note FROM continuum_transitions " <>
+               "WHERE node_id = #{node} AND seq = #{seq_lit}"
+           ) do
+      [_, _, _, from, to, event, _origin, evidence, _at, note] = values
+
+      cond do
+        existing == [] ->
+          exec(
+            "INSERT INTO continuum_transitions (node_id, graph_id, seq, from_state, to_state, event, origin_state, evidence_ref, at, note) " <>
+              "VALUES (#{Enum.join(literals, ", ")})"
+          )
+
+        [from, to, event, evidence, note] in existing ->
+          :ok
+
+        true ->
+          {:error, {:seq_conflict, seq}}
+      end
     end
   end
 
@@ -447,10 +517,12 @@ defmodule CosmoHost.Continuum.Ledger do
   `ledger://receipts/<id>` ref passes only when it resolves AND the
   row it resolves to is a real receipt — a tool and an outcome, both
   present. A verdict value alone never passes; the row must exist.
+  `{:error, {:ledger_unavailable, reason}}` means no verdict was
+  reached.
   """
   @spec receipt_check(term()) :: {:ok, map()} | {:error, term()}
   def receipt_check(ref) when is_binary(ref) do
-    case resolve_evidence(ref) do
+    case lookup_evidence(ref) do
       {:ok, receipt_id} ->
         case fetch_receipt(receipt_id) do
           {:ok, %{"tool" => tool, "outcome" => outcome} = receipt}
@@ -463,16 +535,35 @@ defmodule CosmoHost.Continuum.Ledger do
           :none ->
             {:error, "receipt row vanished after resolve"}
 
-          {:error, _} = error ->
-            error
+          {:error, reason} ->
+            {:error, {:ledger_unavailable, reason}}
         end
 
       :unresolvable ->
         {:error, "evidence ref does not resolve"}
+
+      {:error, reason} ->
+        {:error, {:ledger_unavailable, reason}}
     end
   end
 
   def receipt_check(_), do: {:error, "evidence ref does not resolve"}
+
+  @doc "The newest receipt of one tool under a correlation."
+  @spec latest_receipt(String.t(), String.t()) :: {:ok, map()} | :none | {:error, term()}
+  def latest_receipt(correlation, tool) do
+    with {:ok, [correlation_lit, tool_lit]} <- lits([correlation, tool]),
+         {:ok, rows} <-
+           select_receipts(
+             "WHERE correlation_id = #{correlation_lit} AND tool = #{tool_lit} ORDER BY ts DESC",
+             "1"
+           ) do
+      case rows do
+        [receipt | _] -> {:ok, receipt}
+        [] -> :none
+      end
+    end
+  end
 
   @doc "Receipts under one correlation, newest first."
   @spec receipts_for_correlation(String.t(), integer()) :: {:ok, [map()]} | {:error, term()}
