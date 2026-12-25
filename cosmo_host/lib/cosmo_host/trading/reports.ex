@@ -262,20 +262,6 @@ defmodule CosmoHost.Trading.Reports do
     end
   end
 
-  defp integer_field(map, key, default) do
-    case Map.get(map, key) do
-      value when is_integer(value) -> value
-      _ -> default
-    end
-  end
-
-  defp number_field(map, key, default) do
-    case Map.get(map, key) do
-      value when is_number(value) -> value
-      _ -> default
-    end
-  end
-
   # W7 (PR #258 F-29): counts, basis points and percentage
   # limits are only meaningful inside their ranges — a negative
   # lesson count or a confidence of 99999 bps is a malformed
