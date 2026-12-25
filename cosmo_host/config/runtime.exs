@@ -36,6 +36,13 @@ end
 config :cosmo_host, CosmoHostWeb.Endpoint,
   http: [port: String.to_integer(System.get_env("PORT", "4000"))]
 
+# The connector token only reads. Comma-separated tool names here opt it in to
+# tools that write, execute or reach outside (e.g. "dispatch,forge_run").
+if allow = System.get_env("COSMO_CONNECTOR_ALLOW") do
+  tools = allow |> String.split(",") |> Enum.map(&String.trim/1) |> Enum.reject(&(&1 == ""))
+  config :cosmo_host, CosmoHost.ConnectorSurface, allow_tools: tools
+end
+
 if config_env() == :dev do
   # No secret in the repository: SECRET_KEY_BASE, else random per boot.
   config :cosmo_host, CosmoHostWeb.Endpoint,

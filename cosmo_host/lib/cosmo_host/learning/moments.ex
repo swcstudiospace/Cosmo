@@ -222,11 +222,10 @@ defmodule CosmoHost.Learning.Moments do
   end
 
   defp resolve_all(refs) do
-    broken = Enum.reject(refs, &(Ledger.resolve_evidence(&1) != :unresolvable))
-
-    case broken do
-      [] -> :ok
-      _ -> {:error, {:unresolvable_evidence, broken}}
+    case Ledger.unresolved_refs(refs) do
+      {:ok, []} -> :ok
+      {:ok, broken} -> {:error, {:unresolvable_evidence, broken}}
+      {:error, _} = error -> error
     end
   end
 
@@ -384,16 +383,15 @@ defmodule CosmoHost.Learning.Moments do
   design's named decline).
   """
   def verify_and_file(moment, receiver_surface) do
-    broken =
-      if Ledger.enabled?() do
-        Enum.reject(
-          moment["evidence_refs"] || [],
-          &(Ledger.resolve_evidence(&1) != :unresolvable)
-        )
-      else
-        []
-      end
+    checked =
+      if Ledger.enabled?(),
+        do: Ledger.unresolved_refs(moment["evidence_refs"] || []),
+        else: {:ok, []}
 
+    with {:ok, broken} <- checked, do: file_verdict(moment, receiver_surface, broken)
+  end
+
+  defp file_verdict(moment, receiver_surface, broken) do
     content =
       case ContentPolicy.check_body(moment["lesson"] || %{}) do
         :ok -> :ok

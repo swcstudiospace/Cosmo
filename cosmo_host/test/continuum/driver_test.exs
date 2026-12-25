@@ -220,25 +220,138 @@ defmodule CosmoHost.Continuum.DriverTest do
     assert Node.whereis(id) == pid
   end
 
-  test "a publish failure after the insert commits the state and still snapshots" do
+  test "a publish failure after the insert succeeds and queues the row for republish" do
     id = unique_id("flow-down")
-    mirror = recording_mirror(%{publish: fn _, _, _ -> {:error, :flow_unavailable} end})
+    test = self()
 
-    assert {:error, {:mirror_failed, "ACTIVATE", :flow_unavailable}} =
+    mirror =
+      recording_mirror(%{
+        publish: fn _, _, _ -> {:error, :flow_unavailable} end,
+        republish: fn node, seq, record ->
+          send(test, {:republish, node, seq, record["event"]})
+        end
+      })
+
+    assert {:ok, %{"publish_pending" => true}} =
              Driver.transition(id, %{"type" => "ACTIVATE"}, mirror: mirror)
 
     assert Machine.state(Node.machine(id)) == "active"
     assert_received {:snapshot, "active"}
+    assert_received {:republish, ^id, 1, "ACTIVATE"}
   end
 
-  test "a snapshot failure after the insert commits the state" do
-    id = unique_id("snapshot-down")
-    mirror = recording_mirror(%{snapshot: fn _, _, _ -> {:error, :disk} end})
+  @tag :capture_log
+  test "a republish that cannot be queued is tried again" do
+    id = unique_id("republish-retry")
+    test = self()
+    {:ok, attempts} = Agent.start_link(fn -> 0 end)
 
-    assert {:error, {:mirror_failed, "ACTIVATE", :disk}} =
+    mirror =
+      recording_mirror(%{
+        publish: fn _, _, _ -> {:error, :flow_unavailable} end,
+        republish: fn _, seq, _ ->
+          case Agent.get_and_update(attempts, &{&1, &1 + 1}) do
+            0 ->
+              {:error, :flow_not_running}
+
+            _ ->
+              send(test, {:requeued, seq})
+              :ok
+          end
+        end
+      })
+
+    assert {:ok, %{"publish_pending" => true}} =
+             Driver.transition(id, %{"type" => "ACTIVATE"}, mirror: mirror)
+
+    assert_receive {:requeued, 1}, 7_000
+  end
+
+  @tag :capture_log
+  test "a republish that raises after the insert does not take the node down" do
+    id = unique_id("republish-raises")
+
+    mirror =
+      recording_mirror(%{
+        publish: fn _, _, _ -> {:error, :flow_unavailable} end,
+        republish: fn _, _, _ -> raise "flow gone" end
+      })
+
+    assert {:ok, %{"publish_pending" => true}} =
              Driver.transition(id, %{"type" => "ACTIVATE"}, mirror: mirror)
 
     assert Machine.state(Node.machine(id)) == "active"
+  end
+
+  test "a snapshot failure after the insert succeeds and says so" do
+    id = unique_id("snapshot-down")
+    mirror = recording_mirror(%{snapshot: fn _, _, _ -> {:error, :disk} end})
+
+    assert {:ok, %{"snapshot_pending" => true}} =
+             Driver.transition(id, %{"type" => "ACTIVATE"}, mirror: mirror)
+
+    assert Machine.state(Node.machine(id)) == "active"
+  end
+
+  test "a row committed by a failed insert is re-read before the next transition" do
+    id = unique_id("ambiguous")
+    test = self()
+    {:ok, rows} = Agent.start_link(fn -> [] end)
+
+    io = %{
+      snapshot: fn _ -> :none end,
+      transitions: fn _ -> {:ok, Agent.get(rows, & &1)} end,
+      save: fn _, _, _ -> :ok end,
+      republish: fn _, seq, _ -> send(test, {:republish, seq}) end
+    }
+
+    start_supervised!({Node, {id, id, "", io}})
+
+    timed_out = fn _, _, seq, record, _ ->
+      row = Map.merge(%{"note" => ""}, Map.put(record, "seq", seq))
+      Agent.update(rows, &(&1 ++ [row]))
+      {:error, :timeout}
+    end
+
+    assert {:error, {:mirror_failed, "ACTIVATE", :timeout}} =
+             Driver.transition(id, %{"type" => "ACTIVATE"},
+               mirror: recording_mirror(%{insert: timed_out})
+             )
+
+    assert {:ok, _, 2} =
+             Driver.transition_with_seq(id, %{"type" => "HOLD", "reason" => "r"},
+               mirror: recording_mirror()
+             )
+
+    assert_received {:republish, 1}
+  end
+
+  @tag :capture_log
+  test "a node does not idle out before an aborted transition is read back" do
+    id = unique_id("ambiguous-idle")
+    test = self()
+    {:ok, rows} = Agent.start_link(fn -> [] end)
+
+    io = %{
+      snapshot: fn _ -> :none end,
+      transitions: fn _ -> {:ok, Agent.get(rows, & &1)} end,
+      save: fn _, _, _ -> :ok end,
+      republish: fn _, seq, _ -> send(test, {:republish, seq}) end,
+      idle_ms: 200
+    }
+
+    pid = start_supervised!({Node, {id, id, "", io}})
+    ref = Process.monitor(pid)
+
+    commit = fn _, record ->
+      Agent.update(rows, &(&1 ++ [Map.merge(%{"note" => ""}, Map.put(record, "seq", 1))]))
+      {:abort, :timeout}
+    end
+
+    assert :timeout = Node.transition(id, %{"type" => "ACTIVATE", "at" => "t"}, commit)
+
+    assert_receive {:republish, 1}, 2_000
+    assert_receive {:DOWN, ^ref, :process, ^pid, :normal}, 2_000
   end
 
   test "a refusal is never mirrored" do

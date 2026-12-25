@@ -24,13 +24,27 @@
 //! - [`governor`]: the risk governor (W3) — the §6 standing limits as
 //!   a pre-trade + on-tick layer over the broker, and the only minter
 //!   of the broker's execution permits (F-1 full disposition).
+//! - learning: the Learning Continuum Bridge (W4) - lesson schema, capture from governor halt receipts, and the recall/apply examination harness. Lesson ids are keyed (HMAC) under a provisioned keyring, and the apply gate verifies against ledger-retained evidence (W4 remainder).
+//! - [`witness`]: the Chain Witness Adapter (W6) - RFC 6962 Merkle roots over ledger/attestation leaves, the seam-compatible substrate:v1: memo anchor, and memo-only transaction building/signing for any SVM endpoint (Solana devnet first, the SOON chain second); pure, no network IO (the witness_anchor binary drives RPC via curl).
 //! - [`ledger`]: the double-entry-style paper PnL ledger (W2) that every
 //!   fill posts a balanced transaction to.
 //! - `iceberg_archive`: the Iceberg archive-tier read path (feature
 //!   `iceberg-replay`) - load a dataset by Iceberg snapshot ID from
 //!   the archive.trading_events table and feed it to the same replay API.
 //!
-//! Paper only. This crate holds no keys and, in its default build,
+//! - [`host`]: the W5 host-integration seam - key provisioning,
+//!   custody split, run attestation, and the live gate policy
+//!   decision surface (W4 addendum-9 carry list).
+//!
+//! Paper only. This crate holds no production keys. The learning
+//! module's lesson keyring is provisioned by the host through the
+//! [`host`] seam (a secret file or a named environment variable
+//! on the host); the crate itself ships no production secret, and
+//! until the host provisions one the keyring runs under a publicly
+//! known, labelled development key that status surfaces can detect
+//! via `host::KeyPosture` (F-47 wording: the seam is the
+//! provisioning mechanism; the dev default is a test posture, not
+//! a production key story) - and, in its default build,
 //! performs no network IO except in the `build_sample` binary, which
 //! shells out to `curl` against the egress-allowlisted data sources
 //! (see `docs/trading/CHARTER-AND-SAFETY-SPEC.md`). When the
@@ -46,12 +60,15 @@ pub mod backtest;
 pub mod broker;
 pub mod event;
 pub mod governor;
+pub mod host;
 #[cfg(feature = "iceberg-replay")]
 pub mod iceberg_archive;
+pub mod learning;
 pub mod ledger;
 pub mod money;
 pub mod quality;
 pub mod source;
+pub mod witness;
 
 /// The version of this crate.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

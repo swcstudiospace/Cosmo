@@ -592,7 +592,13 @@ defmodule CosmoHost.Dispatch do
   end
 
   defp delivery(reason)
-       when reason in [:flow_unavailable, :no_responders, :max_payload_exceeded, :no_inbox],
+       when reason in [
+              :flow_unavailable,
+              :invalid_subject,
+              :no_responders,
+              :max_payload_exceeded,
+              :no_inbox
+            ],
        do: :not_sent
 
   defp delivery({kind, _}) when kind in [:jetstream, :unencodable_payload], do: :not_sent

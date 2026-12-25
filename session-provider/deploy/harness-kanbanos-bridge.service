@@ -9,6 +9,9 @@ After=network.target
 Environment=HOME=/home/hatch
 Environment=KBRIDGE_HOME=/home/hatch/workspace/harness/kanbanos-bridge
 Environment=KBRIDGE_PORT=18743
+Environment=PYTHONPATH=/home/hatch/workspace/harness/kanbanos-bridge/src
+Environment=KBRIDGE_LAUNCHER=/home/hatch/workspace/harness/kanbanos-bridge/bridge.py
+# Values in bridge.env override the Environment= lines above.
 EnvironmentFile=-/home/hatch/workspace/harness/kanbanos-bridge/run/bridge.env
 WorkingDirectory=/home/hatch/workspace/harness/kanbanos-bridge
 ExecStart=/usr/bin/python3 -m muse_session_provider.server

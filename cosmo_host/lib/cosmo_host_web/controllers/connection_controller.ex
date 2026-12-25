@@ -11,6 +11,7 @@ defmodule CosmoHostWeb.ConnectionController do
 
   alias CosmoHost.Connections
   alias CosmoHost.Connections.Continuum, as: ConnectionsContinuum
+  alias CosmoHost.SafeText
 
   def index(conn, _params) do
     json(conn, %{connections: Connections.status()})
@@ -58,5 +59,5 @@ defmodule CosmoHostWeb.ConnectionController do
   end
 
   defp format_record({:ok, record}), do: record
-  defp format_record({:error, reason}), do: %{"error" => to_string(reason)}
+  defp format_record({:error, reason}), do: %{"error" => SafeText.reason(reason)}
 end

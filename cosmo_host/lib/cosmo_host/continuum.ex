@@ -28,6 +28,24 @@ defmodule CosmoHost.Continuum do
     |> DateTime.to_iso8601()
   end
 
+  @doc """
+  Whether `id` is usable as a graph, node or node-name id: a non-empty string
+  without whitespace, control characters, the NATS wildcards `*` and `>`, or an
+  empty `.`- or `/`-separated token (ids become flow subjects).
+  """
+  def valid_id?(id) when is_binary(id) do
+    String.valid?(id) and Regex.match?(~r/\A[^\s\x00-\x1F\x7F*>]+\z/, id) and
+      "" not in String.split(id, [".", "/"])
+  end
+
+  def valid_id?(_id), do: false
+
+  @doc "A `valid_id?/1` id without `/`: `graph_of/1` reads the graph as the first segment."
+  def valid_graph_id?(id), do: valid_id?(id) and not String.contains?(id, "/")
+
+  @doc "A `valid_graph_id?/1` id without `.`, which would split the node's flow subject."
+  def valid_node_name?(id), do: valid_graph_id?(id) and not String.contains?(id, ".")
+
   @doc "The graph a node belongs to: `<graph>/<node>` — the first segment."
   def graph_of(node_id), do: node_id |> String.split("/") |> hd()
 end

@@ -26,6 +26,27 @@ defmodule CosmoHost.HarnessTest do
     assert {:refused, _} = Harness.steer_intent("graph/node", "intent", principal: "consumer")
   end
 
+  test "missing or malformed ids and decisions are errors, not crashes" do
+    assert {:error, _} = Harness.activate(nil)
+    assert {:error, _} = Harness.gate("", "q?")
+    assert {:error, _} = Harness.propose(nil, "node", "t", "o")
+    assert {:error, _} = Harness.propose("graph", "a node", "t", "o")
+    assert {:error, _} = Harness.propose("graph\n", "node", "t", "o")
+    assert {:error, _} = Harness.propose("a/b", "node", "t", "o")
+    assert {:error, _} = Harness.propose("graph", "a/b", "t", "o")
+    assert {:error, _} = Harness.propose("graph", "a.b", "t", "o")
+    assert {:error, _} = Harness.answer_gate("graph/node", "maybe")
+
+    for id <- ["/node", "graph/", "graph//node"] do
+      refute CosmoHost.Continuum.valid_id?(id)
+    end
+
+    assert {:error, :invalid_node_id} =
+             CosmoHost.Continuum.Driver.transition(nil, %{"type" => "ACTIVATE"})
+
+    assert {:error, _} = CosmoHost.Continuum.Driver.drive(%{"nodes" => []})
+  end
+
   test "the seam version and vocabulary are the kernel's" do
     assert Harness.seam_version() == "omega-host-harness/1.0.0"
     health = Harness.health()
