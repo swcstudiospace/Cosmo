@@ -41,6 +41,45 @@ defmodule CosmoHost.Agent.JobsTest do
     assert message =~ "sandbox"
   end
 
+  test "a symlink to the temp directory gets no shell either", %{root: root} do
+    link = Path.join(root, "link")
+    File.ln_s!(Path.expand(System.tmp_dir!()), link)
+
+    assert Jobs.sandbox(link) == :error
+  end
+
+  test "kills without a `kill` program on the PATH", %{root: root, session: session} do
+    put_env(:agent_bwrap, System.find_executable("bwrap"))
+    assert {:ok, _} = Jobs.sandbox(root)
+
+    bin = Path.join(root, "bin")
+    File.mkdir!(bin)
+
+    for name <- ["mkfifo", "cat"],
+        do: File.ln_s!(System.find_executable(name), Path.join(bin, name))
+
+    path = System.get_env("PATH")
+    on_exit(fn -> System.put_env("PATH", path) end)
+    System.put_env("PATH", bin)
+
+    assert {:ok, id} = Jobs.start(session, root, "sleep 30", 60_000)
+    assert :ok = Jobs.kill(session, id)
+    assert {:ok, %{status: :killed}} = Jobs.wait(session, id, 5_000)
+  end
+
+  test "the crash of a revived session ends the jobs it kept", %{root: root} do
+    put_env(:agent_journal, Journal.Memory)
+    put_env(:agent_graph, Graph.Memory)
+    {:ok, session} = Agent.open_session(provider: Scripted, tools: [])
+    assert {:ok, id} = Jobs.start(session, root, "sleep 30", 60_000)
+
+    :ok = GenServer.stop(Agent.whereis(session))
+    assert {:ok, revived} = Agent.revive(session, provider: Scripted)
+    Process.exit(revived, :kill)
+
+    assert {:ok, %{status: :killed}} = Jobs.wait(session, id, 5_000)
+  end
+
   test "runs in the workspace, jailed, with both streams", %{root: root, session: session} do
     System.put_env("COSMO_JOB_TEST_SECRET", "leak")
     on_exit(fn -> System.delete_env("COSMO_JOB_TEST_SECRET") end)

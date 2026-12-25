@@ -101,6 +101,13 @@ defmodule CosmoHost.Agent.Jobs do
   @spec kill(String.t(), String.t()) :: :ok | {:error, String.t()}
   def kill(session_id, id), do: call({:kill, session_id, id}, 30_000)
 
+  @doc """
+  Tie a session's jobs to its process. Every new one says so, or the crash of a
+  revived session would leave its jobs running.
+  """
+  @spec watch(String.t()) :: :ok
+  def watch(session_id), do: GenServer.cast(__MODULE__, {:watch, session_id})
+
   defp call(message, timeout) do
     GenServer.call(__MODULE__, message, timeout)
   catch
@@ -134,13 +141,30 @@ defmodule CosmoHost.Agent.Jobs do
 
     # A job's error fifo is made in the temp directory. A command that could
     # reach it there could point the host's redirect at any file.
-    with false <- String.starts_with?(Path.expand(System.tmp_dir!()) <> "/", root <> "/"),
+    with false <- holds_tmp?(root),
          {:ok, _} <- Exec.cmd("/usr/bin/env", ["-i", bwrap | argv], @probe_timeout_s) do
       {:ok, bwrap}
     else
       _ -> :error
     end
   end
+
+  # By name and by where the names lead: a symlink can spell either directory
+  # so that only one of the two shows it. Unresolved counts as held.
+  defp holds_tmp?(root) do
+    tmp = Path.expand(System.tmp_dir!())
+
+    with {:ok, out} <-
+           Exec.cmd("/usr/bin/realpath", ["-e", "--", root, tmp], @probe_timeout_s),
+         [real_root, real_tmp] <- String.split(out, "\n", trim: true) do
+      under?(tmp, root) or under?(real_tmp, real_root)
+    else
+      _ -> true
+    end
+  end
+
+  defp under?(path, dir),
+    do: String.starts_with?(path <> "/", String.trim_trailing(dir, "/") <> "/")
 
   # The tmpfs mounts come before the bind, so a workspace under them stays visible.
   defp jail(root) do
@@ -233,11 +257,10 @@ defmodule CosmoHost.Agent.Jobs do
   # process group, so the group is killed too.
   defp kill_os(nil), do: :ok
 
+  # The shell's own `kill`: not every system has the program.
   defp kill_os(pid) do
-    for target <- ["-" <> Integer.to_string(pid), Integer.to_string(pid)] do
-      System.cmd("kill", ["-KILL", "--", target], stderr_to_stdout: true)
-    end
-
+    script = ~S(for t; do kill -KILL "$t"; done)
+    System.cmd("/bin/sh", ["-c", script, "sh", "-#{pid}", "#{pid}"], stderr_to_stdout: true)
     :ok
   end
 
@@ -276,8 +299,6 @@ defmodule CosmoHost.Agent.Jobs do
   end
 
   def handle_call({:wait, session_id, id, wait_ms}, {caller, _} = from, state) do
-    state = monitor_session(state, session_id)
-
     case owned(state, session_id, id) do
       nil ->
         {:reply, unknown(id), state}
@@ -306,6 +327,10 @@ defmodule CosmoHost.Agent.Jobs do
         {:reply, {:error, "job #{id} has already ended"}, state}
     end
   end
+
+  @impl true
+  def handle_cast({:watch, session_id}, state),
+    do: {:noreply, monitor_session(state, session_id)}
 
   @impl true
   def handle_info({port, {:data, data}}, %{ports: ports} = state) when is_map_key(ports, port) do

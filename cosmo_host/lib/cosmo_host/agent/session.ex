@@ -41,6 +41,7 @@ defmodule CosmoHost.Agent.Session do
   @impl true
   def init({id, opts}) do
     CosmoHost.Agent.Reviver.watch(id, opts)
+    CosmoHost.Agent.Jobs.watch(id)
     Process.send_after(self(), :idle_check, idle_stop_ms())
 
     case safe_journal_load(Keyword.fetch!(opts, :journal), id) do
