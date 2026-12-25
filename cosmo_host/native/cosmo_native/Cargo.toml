@@ -10,4 +10,5 @@ crate-type = ["cdylib"]
 
 [dependencies]
 cosmo_kernel = { path = "../cosmo_kernel" }
+libc = "0.2"
 rustler = "0.37"

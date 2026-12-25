@@ -44,7 +44,9 @@ defmodule CosmoHost.Agent.Tools do
         CosmoHost.Agent.Tools.Superpose.tools() ++
         CosmoHost.Agent.Tools.SessionSearch.tools() ++
         CosmoHost.Agent.Tools.Plan.tools() ++
-        CosmoHost.Agent.Tools.Ask.tools()
+        CosmoHost.Agent.Tools.Ask.tools() ++
+        CosmoHost.Agent.Tools.Workspace.tools() ++
+        CosmoHost.Agent.Tools.Shell.tools()
   end
 
   @doc "Check every tool and that no two share a name."
@@ -71,9 +73,16 @@ defmodule CosmoHost.Agent.Tools do
   Run one call. Meant to be the body of a supervised task: the work runs in a
   linked child, which is stopped when it passes `timeout_ms` or when `owner`
   (the session) dies, so no call outlives the session that asked for it.
+
+  Arguments that were cut (`"_truncated"`, see `Frame.cap_args/1`) are refused
+  for every tool but a read: nothing is written or run on part of a request.
   """
   @spec run(tool(), map(), context(), pid()) :: {boolean(), binary()}
+  def run(%{class: class}, %{"_truncated" => true}, _context, _owner) when class != "read",
+    do: {false, "refused: the arguments were too large and were cut; nothing was done"}
+
   def run(tool, args, context, owner) do
+    args = Map.delete(args, "_truncated")
     owner_ref = Process.monitor(owner)
     %Task{ref: ref} = task = Task.async(fn -> tool.run.(args, context) end)
 

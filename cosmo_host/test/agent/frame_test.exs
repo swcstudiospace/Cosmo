@@ -37,4 +37,9 @@ defmodule CosmoHost.Agent.FrameTest do
     assert capped["nested"] == %{"content" => "ok"}
     assert byte_size(capped["text"]) <= 65_536
   end
+
+  test "cap_args marks only args that lost something" do
+    assert Frame.cap_args(%{"a" => "b"}) == %{"a" => "b"}
+    assert %{"_truncated" => true} = Frame.cap_args(%{"content" => String.duplicate("x", 70_000)})
+  end
 end

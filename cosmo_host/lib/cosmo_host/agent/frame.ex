@@ -90,10 +90,26 @@ defmodule CosmoHost.Agent.Frame do
   Bounds model call args for journalling, broadcasting and tool execution:
   at most `#{65_536}` encoded bytes per call. String values and keys are
   truncated whole (never split mid-character), excess map entries and list
-  elements are dropped, and non-JSON values become strings.
+  elements are dropped, and non-JSON values become strings. A map that lost
+  anything gains `"_truncated" => true`, and `CosmoHost.Agent.Tools.run/4` runs
+  no tool but a read on it.
   """
   @spec cap_args(term()) :: map()
-  def cap_args(args), do: cap_args(args, @max_args)
+  def cap_args(args) do
+    capped = cap_args(args, @max_args)
+
+    if is_map(args) and capped != args and lossy?(args, capped),
+      do: Map.put(capped, "_truncated", true),
+      else: capped
+  end
+
+  # Atom keys or values that only changed their spelling lost nothing.
+  defp lossy?(args, capped) do
+    case Jason.encode(args) do
+      {:ok, json} -> Jason.decode!(json) != capped
+      {:error, _} -> true
+    end
+  end
 
   defp cap_args(_args, budget) when budget < 1024, do: %{}
 
@@ -102,7 +118,8 @@ defmodule CosmoHost.Agent.Frame do
     capped = if is_map(capped), do: capped, else: %{}
 
     case Jason.encode(capped) do
-      {:ok, json} when byte_size(json) <= @max_args -> capped
+      # The margin is the room the truncation mark takes.
+      {:ok, json} when byte_size(json) <= @max_args - 32 -> capped
       _ -> cap_args(args, div(budget, 2))
     end
   end

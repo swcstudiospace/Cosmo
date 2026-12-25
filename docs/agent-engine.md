@@ -79,6 +79,41 @@ Timeouts, unavailability and 5xx refusals hold the turn like capacity, with
 exponential backoff, for at most `:agent_outage_max_ms` (30 minutes); then the
 turn ends with the provider's error. Status shows `held` and why.
 
+## Workspace and shell tools
+
+Set `COSMO_AGENT_WORKSPACE` (or `:agent_workspace`) to a directory to give
+sessions file and shell tools inside it. Unset, or set to `/`, they are absent.
+
+`workspace_read`, `workspace_list` and `workspace_search` run unasked.
+`workspace_read` shows numbered lines and the file's sha256 (files up to
+256 KiB, 2,000 lines by default). Paths are relative to the workspace; `..`,
+symlinks and anything under `.git` are refused, and search skips binaries and
+files over 1 MiB. A pattern or glob that backtracks too much is refused.
+
+`workspace_edit` and `workspace_write` wait for the operator. An edit is
+`[start, end, text]` with 1-based inclusive lines (`end = start - 1` inserts),
+and may only touch lines the session was shown for that hash, as decided by the
+kernel's edit check. The file must still have that hash; it is replaced by
+rename and keeps its mode. `workspace_write` creates a file (`hash: "absent"`)
+or replaces one that was read whole. After a
+change or a session restart, read the file again.
+
+`shell` and `job_start` also wait for the operator, and exist only when `bwrap`
+(`:agent_bwrap`, else found on `PATH`) can build the jail, and the workspace
+does not contain the system temp directory. The jail has the workspace bound
+read-write with its top `.git` read-only, made empty when there is none (so
+commands cannot commit or plant hooks; a `.git` that is a symlink stops them),
+`/usr` read-only, an empty
+`/tmp`, no network, a cleared environment. Repositories nested below the root
+are writable like other files: do not run git in them on the host without
+looking. There is no unsandboxed fallback. `shell` waits for the command
+(2 minutes by default, at most 10). `job_start` runs it in the background (1
+hour by default, at most 24); `job_wait` returns its status and unread output,
+`job_kill` ends it. A session runs at most 8 commands, and each stream keeps its
+last 256 KiB, saying how much was dropped. When a background job ends on its
+own, the session receives its exit status and output tail as a new input. Jobs
+die with a crashed session, a finished child's turn, or the host.
+
 ## Restarts
 
 Sessions are temporary processes. A crashed one is revived from its journal

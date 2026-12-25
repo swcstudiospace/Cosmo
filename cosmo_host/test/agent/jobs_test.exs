@@ -1,0 +1,246 @@
+defmodule CosmoHost.Agent.JobsTest do
+  use ExUnit.Case, async: false
+
+  alias CosmoHost.Agent
+  alias CosmoHost.Agent.Graph
+  alias CosmoHost.Agent.Journal
+  alias CosmoHost.Agent.Jobs
+  alias CosmoHost.Agent.Provider.Scripted
+  alias CosmoHost.Agent.Tools
+
+  setup do
+    root = Path.join(System.tmp_dir!(), "cosmo-jobs-test-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(root)
+    put_env(:agent_workspace, root)
+    on_exit(fn -> File.rm_rf!(root) end)
+    %{root: root, session: "agt-job-#{System.unique_integer([:positive])}"}
+  end
+
+  test "without a working sandbox nothing runs and the tools are absent", %{
+    root: root,
+    session: session
+  } do
+    put_env(:agent_bwrap, "/usr/bin/false")
+
+    assert Tools.Shell.tools() == []
+    assert {:error, message} = Jobs.run(session, root, "touch ran", 1_000)
+    assert message =~ "sandbox"
+    refute File.exists?(Path.join(root, "ran"))
+  end
+
+  test "offering the tools leaves the workspace alone", %{root: root} do
+    assert {:ok, _} = Jobs.sandbox(root)
+    assert File.ls!(root) == []
+  end
+
+  test "a workspace that holds the temp directory gets no shell", %{session: session} do
+    root = Path.expand(System.tmp_dir!())
+
+    assert Jobs.sandbox(root) == :error
+    assert {:error, message} = Jobs.run(session, root, "true", 1_000)
+    assert message =~ "sandbox"
+  end
+
+  test "a symlink to the temp directory gets no shell either", %{root: root} do
+    link = Path.join(root, "link")
+    File.ln_s!(Path.expand(System.tmp_dir!()), link)
+
+    assert Jobs.sandbox(link) == :error
+  end
+
+  test "kills without a `kill` program on the PATH", %{root: root, session: session} do
+    put_env(:agent_bwrap, System.find_executable("bwrap"))
+    assert {:ok, _} = Jobs.sandbox(root)
+
+    bin = Path.join(root, "bin")
+    File.mkdir!(bin)
+
+    for name <- ["mkfifo", "cat"],
+        do: File.ln_s!(System.find_executable(name), Path.join(bin, name))
+
+    path = System.get_env("PATH")
+    on_exit(fn -> System.put_env("PATH", path) end)
+    System.put_env("PATH", bin)
+
+    assert {:ok, id} = Jobs.start(session, root, "sleep 30", 60_000)
+    assert :ok = Jobs.kill(session, id)
+    assert {:ok, %{status: :killed}} = Jobs.wait(session, id, 5_000)
+  end
+
+  test "the crash of a revived session ends the jobs it kept", %{root: root} do
+    put_env(:agent_journal, Journal.Memory)
+    put_env(:agent_graph, Graph.Memory)
+    {:ok, session} = Agent.open_session(provider: Scripted, tools: [])
+    assert {:ok, id} = Jobs.start(session, root, "sleep 30", 60_000)
+
+    :ok = GenServer.stop(Agent.whereis(session))
+    assert {:ok, revived} = Agent.revive(session, provider: Scripted)
+    Process.exit(revived, :kill)
+
+    assert {:ok, %{status: :killed}} = Jobs.wait(session, id, 5_000)
+  end
+
+  test "runs in the workspace, jailed, with both streams", %{root: root, session: session} do
+    System.put_env("COSMO_JOB_TEST_SECRET", "leak")
+    on_exit(fn -> System.delete_env("COSMO_JOB_TEST_SECRET") end)
+
+    command = "echo hi > made; echo out; echo err >&2; echo [$COSMO_JOB_TEST_SECRET]; ls /home"
+
+    assert {:ok, result} = Jobs.run(session, root, command, 20_000)
+    assert result.status == {:exit, 0}
+    assert result.stdout.data =~ "out\n[]\n"
+    assert result.stderr.data == "err\n"
+    assert File.read!(Path.join(root, "made")) == "hi\n"
+  end
+
+  test "cannot change the workspace's .git", %{root: root, session: session} do
+    File.mkdir_p!(Path.join(root, ".git/hooks"))
+    command = "echo evil > .git/hooks/pre-commit; echo evil > .git/config; mv .git moved"
+
+    assert {:ok, result} = Jobs.run(session, root, command, 20_000)
+    assert result.status != {:exit, 0}
+    assert File.ls!(Path.join(root, ".git")) == ["hooks"]
+    assert File.ls!(Path.join(root, ".git/hooks")) == []
+  end
+
+  test "cannot make a .git where there was none", %{root: root, session: session} do
+    command = "mkdir -p .git/hooks; echo evil > .git/config; mv .git moved; rmdir .git"
+
+    assert {:ok, result} = Jobs.run(session, root, command, 20_000)
+    assert result.status != {:exit, 0}
+    assert File.ls!(Path.join(root, ".git")) == []
+    refute File.exists?(Path.join(root, "moved"))
+  end
+
+  test "a symlinked .git stops every command", %{root: root, session: session} do
+    File.ln_s!("elsewhere", Path.join(root, ".git"))
+
+    assert {:error, message} = Jobs.run(session, root, "touch ran", 20_000)
+    assert message =~ "symlink"
+    refute File.exists?(Path.join(root, "ran"))
+  end
+
+  test "a command that cannot be launched leaves nothing behind", %{
+    root: root,
+    session: session
+  } do
+    before = job_dirs()
+
+    # A NUL cannot be passed to a program, so opening the second port fails.
+    assert {:error, message} = Jobs.start(session, root, "a\0b", 20_000)
+    assert message =~ "could not start"
+    assert job_dirs() -- before == []
+  end
+
+  test "a job whose error reader cannot start leaves nothing behind", %{
+    root: root,
+    session: session
+  } do
+    put_env(:agent_bwrap, System.find_executable("bwrap"))
+    assert {:ok, _} = Jobs.sandbox(root)
+
+    # A PATH with `mkfifo` but no `cat`.
+    bin = Path.join(root, "bin")
+    File.mkdir!(bin)
+    File.ln_s!(System.find_executable("mkfifo"), Path.join(bin, "mkfifo"))
+    path = System.get_env("PATH")
+    on_exit(fn -> System.put_env("PATH", path) end)
+    System.put_env("PATH", bin)
+    before = job_dirs()
+
+    assert {:error, message} = Jobs.start(session, root, "true", 20_000)
+    assert message =~ "could not start"
+    assert job_dirs() -- before == []
+  end
+
+  test "has no network", %{root: root, session: session} do
+    assert {:ok, result} = Jobs.run(session, root, "cat /proc/net/dev | grep -c :", 20_000)
+    assert result.stdout.data == "1\n"
+  end
+
+  test "kills a command at its timeout", %{root: root, session: session} do
+    assert {:ok, %{status: :timeout}} = Jobs.run(session, root, "sleep 30", 300)
+  end
+
+  test "keeps the last 256 KiB and counts what it dropped", %{root: root, session: session} do
+    command = "head -c 300000 /dev/zero | tr '\\0' a"
+
+    assert {:ok, id} = Jobs.start(session, root, command, 20_000)
+    assert {:ok, result} = Jobs.wait(session, id, 20_000)
+    assert result.status == {:exit, 0}
+    assert result.stdout.lost == 300_000 - 262_144
+    assert result.stdout.offset == 300_000 - 262_144
+    assert byte_size(result.stdout.data) + result.stdout.more == 262_144
+
+    # The next wait goes on where this one stopped.
+    assert {:ok, next} = Jobs.wait(session, id, 0)
+    assert next.stdout.offset == result.stdout.offset + byte_size(result.stdout.data)
+    assert next.stdout.lost == 0
+  end
+
+  test "a job belongs to its session, is capped at eight and can be killed", %{
+    root: root,
+    session: session
+  } do
+    ids =
+      for _ <- 1..8 do
+        assert {:ok, id} = Jobs.start(session, root, "sleep 30", 60_000)
+        id
+      end
+
+    assert {:error, message} = Jobs.start(session, root, "true", 60_000)
+    assert message =~ "8 jobs"
+    assert {:error, _} = Jobs.kill("agt-other", hd(ids))
+
+    for id <- ids, do: assert(:ok = Jobs.kill(session, id))
+    for id <- ids, do: assert({:ok, %{status: :killed}} = Jobs.wait(session, id, 10_000))
+  end
+
+  # The sandbox is still being set up: killing it must not leave its first process behind.
+  test "a job killed right after it starts never stays running", %{root: root} do
+    for i <- 1..40 do
+      session = "agt-race-#{i}-#{System.unique_integer([:positive])}"
+      {:ok, id} = Jobs.start(session, root, "sleep 30", 60_000)
+      Process.sleep(rem(i, 20))
+      :ok = Jobs.kill(session, id)
+      assert {:ok, %{status: :killed}} = Jobs.wait(session, id, 5_000)
+    end
+  end
+
+  test "the end of a background job reaches its session", %{root: root} do
+    put_env(:agent_journal, Journal.Memory)
+    put_env(:agent_graph, Graph.Memory)
+    reply = {:ok, %{stop: "end", text: "noted", calls: [], usage: nil}}
+    start_supervised!({Scripted, [reply]})
+
+    {:ok, session} = Agent.open_session(provider: Scripted, tools: [])
+    :ok = Agent.subscribe_turns()
+
+    assert {:ok, id} = Jobs.start(session, root, "echo finished-work; exit 3", 20_000)
+    assert_receive {:agent_turn, ^session, %{"completed" => true}}, 20_000
+
+    assert [request] = Scripted.requests()
+    assert %{role: "user", content: content} = List.last(request.messages)
+    assert content =~ id
+    assert content =~ "exit status 3"
+
+    assert [_, _mark, output] =
+             Regex.run(~r/<(job-output-[0-9a-f]{16})>\n(.*)<\/\1>/s, content)
+
+    assert output =~ "finished-work"
+  end
+
+  defp job_dirs, do: Path.wildcard(Path.join(System.tmp_dir!(), "cosmo-job-*"))
+
+  defp put_env(key, value) do
+    previous = Application.fetch_env(:cosmo_host, key)
+    Application.put_env(:cosmo_host, key, value)
+
+    on_exit(fn ->
+      case previous do
+        {:ok, old} -> Application.put_env(:cosmo_host, key, old)
+        :error -> Application.delete_env(:cosmo_host, key)
+      end
+    end)
+  end
+end

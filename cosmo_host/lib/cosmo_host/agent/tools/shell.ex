@@ -1,0 +1,153 @@
+defmodule CosmoHost.Agent.Tools.Shell do
+  @moduledoc """
+  `shell` and the background job tools, run by `CosmoHost.Agent.Jobs` in its
+  jail. They exist only with a workspace and a working `bwrap`. Starting a
+  command waits for the operator.
+  """
+
+  alias CosmoHost.Agent.Jobs
+  alias CosmoHost.Agent.Tools
+  alias CosmoHost.Agent.Workspace
+
+  @shell_timeout_ms 120_000
+  @max_shell_timeout_ms 600_000
+  @job_timeout_ms 3_600_000
+  @max_job_timeout_ms 86_400_000
+  @wait_ms 30_000
+  @max_wait_ms 600_000
+  @max_command 65_536
+
+  @spec tools() :: [Tools.tool()]
+  def tools do
+    with root when is_binary(root) <- Workspace.root(),
+         {:ok, _bwrap} <- Jobs.sandbox(root) do
+      all()
+    else
+      _ -> []
+    end
+  end
+
+  defp all do
+    string = %{"type" => "string"}
+    integer = %{"type" => "integer", "minimum" => 0}
+
+    [
+      tool(
+        "shell",
+        "execute",
+        "ask",
+        "Run a shell command in the workspace and wait for it: no network, only the " <>
+          "workspace is writable. timeout_ms defaults to 2 minutes, at most 10.",
+        %{"command" => string, "timeout_ms" => integer},
+        ["command"],
+        &shell/2
+      ),
+      tool(
+        "job_start",
+        "execute",
+        "ask",
+        "Start a shell command in the background, in the same sandbox as shell. You are " <>
+          "told when it ends. timeout_ms defaults to 1 hour, at most 24.",
+        %{"command" => string, "timeout_ms" => integer},
+        ["command"],
+        &job_start/2
+      ),
+      %{
+        tool(
+          "job_wait",
+          "read",
+          "allow",
+          "Wait for a background job (wait_ms defaults to 30 seconds, at most 10 minutes) " <>
+            "and get its status and the output you have not read.",
+          %{"id" => string, "wait_ms" => integer},
+          ["id"],
+          &job_wait/2
+        )
+        | interruptible: true
+      },
+      tool(
+        "job_kill",
+        "execute",
+        "allow",
+        "Kill one of your background jobs.",
+        %{"id" => string},
+        ["id"],
+        &job_kill/2
+      )
+    ]
+  end
+
+  defp tool(name, class, decision, description, properties, required, run) do
+    %{
+      name: name,
+      class: class,
+      decision: decision,
+      interruptible: false,
+      ends_turn: false,
+      required: required,
+      description: description,
+      schema: %{"type" => "object", "properties" => properties, "required" => required},
+      # Past the longest the command or the wait may take.
+      timeout_ms: @max_shell_timeout_ms + 60_000,
+      run: run
+    }
+  end
+
+  defp shell(args, context) do
+    with {:ok, root, command} <- prepare(args),
+         {:ok, timeout} <- duration(args, "timeout_ms", @shell_timeout_ms, @max_shell_timeout_ms),
+         {:ok, result} <- Jobs.run(context.session_id, root, command, max(timeout, 1)) do
+      text =
+        Jobs.describe(result.status) <>
+          "\n" <>
+          Jobs.section("stdout", result.stdout) <> Jobs.section("stderr", result.stderr)
+
+      if result.status == {:exit, 0}, do: {:ok, text}, else: {:error, text}
+    end
+  end
+
+  defp job_start(args, context) do
+    with {:ok, root, command} <- prepare(args),
+         {:ok, timeout} <- duration(args, "timeout_ms", @job_timeout_ms, @max_job_timeout_ms),
+         {:ok, id} <- Jobs.start(context.session_id, root, command, max(timeout, 1)) do
+      {:ok, "started #{id}"}
+    end
+  end
+
+  defp job_wait(%{"id" => id} = args, context) when is_binary(id) do
+    with {:ok, wait} <- duration(args, "wait_ms", @wait_ms, @max_wait_ms),
+         {:ok, result} <- Jobs.wait(context.session_id, id, wait) do
+      {:ok,
+       "#{result.id}: #{Jobs.describe(result.status)}\n" <>
+         Jobs.section("stdout", result.stdout) <> Jobs.section("stderr", result.stderr)}
+    end
+  end
+
+  defp job_wait(_args, _context), do: {:error, "id is required"}
+
+  defp job_kill(%{"id" => id}, context) when is_binary(id) do
+    with :ok <- Jobs.kill(context.session_id, id), do: {:ok, "killed #{id}"}
+  end
+
+  defp job_kill(_args, _context), do: {:error, "id is required"}
+
+  defp prepare(%{"command" => command})
+       when is_binary(command) and command != "" and byte_size(command) <= @max_command do
+    cond do
+      String.contains?(command, <<0>>) -> {:error, "command must not contain NUL"}
+      root = Workspace.root() -> {:ok, root, command}
+      true -> {:error, "no workspace is configured"}
+    end
+  end
+
+  defp prepare(_args), do: {:error, "command must be a non-empty string"}
+
+  # A longer request than the limit is given the limit.
+  defp duration(args, key, default, most) do
+    case Map.get(args, key) do
+      nil -> {:ok, default}
+      value when is_integer(value) and value >= 0 -> {:ok, min(value, most)}
+      _ -> {:error, "#{key} must be a non-negative integer"}
+    end
+  end
+end
