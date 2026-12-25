@@ -277,6 +277,15 @@ defmodule CosmoHost.Forge.IntegrityTest do
     end)
   end
 
+  test "a source declaring another tool's name is not loaded", ctx do
+    file = Path.join(ctx.tmp_dir, "other.ex")
+
+    ExUnit.CaptureIO.capture_io(:stderr, fn ->
+      assert {:error, "no module declares" <> _} =
+               Registry.load_module(file, module_source("other"), "another_tool")
+    end)
+  end
+
   test "promotion reports a filesystem fault instead of raising", ctx do
     ledger(ctx.tmp_dir, ctx.verified, @verified_states)
     File.write!(Forge.promoted_root(), "not a directory")

@@ -115,8 +115,8 @@ defmodule CosmoHost.Forge.Registry do
   @doc """
   Load (or re-load, when the bytes changed) the module of `source`,
   compiled as `file`. Returns the module whose `__forge__/0` names
-  `artefact_id`, or the first module compiled. Production path only:
-  shadow trials run in the jail (`CosmoHost.Forge.Trial`).
+  `artefact_id`, and refuses a source declaring none. Production path
+  only: shadow trials run in the jail (`CosmoHost.Forge.Trial`).
   """
   def load_module(file, source, artefact_id) do
     hash = sha256(source)
@@ -133,18 +133,17 @@ defmodule CosmoHost.Forge.Registry do
 
   defp compile(file, source, artefact_id, hash) do
     compiled = Code.compile_string(source, file)
-    mods = Enum.map(compiled, fn {mod, _} -> mod end)
 
     mod =
-      Enum.find(mods, List.first(mods), fn m ->
-        function_exported?(m, :__forge__, 0) and m.__forge__()["name"] == artefact_id
+      Enum.find_value(compiled, fn {m, _} ->
+        if function_exported?(m, :__forge__, 0) and m.__forge__()["name"] == artefact_id, do: m
       end)
 
     if mod do
       :persistent_term.put({:forge_loaded, file}, {hash, mod, mod.module_info(:md5)})
       {:ok, mod}
     else
-      {:error, "no module compiled from #{file}"}
+      {:error, "no module declares the forged tool #{artefact_id}"}
     end
   rescue
     e -> {:error, "candidate failed to compile: #{Exception.message(e)}"}
