@@ -39,6 +39,14 @@ defmodule CosmoHost.Forge.VerifierTest do
     {:ok, dir: dir}
   end
 
+  test "trees that split the same bytes into other files have other refs" do
+    refute Verifier.content_ref([{"tool.ex", "a"}, {"z.md", "b"}]) ==
+             Verifier.content_ref([{"tool.ex", <<"a", "z.md", 0, "b">>}])
+
+    refute Verifier.content_ref([{"a", "xb"}, {"c", ""}]) ==
+             Verifier.content_ref([{"a", "x"}, {"bc", ""}])
+  end
+
   test "candidate_ref is content-addressed and .git is not part of the artefact", %{dir: dir} do
     File.write!(Path.join(dir, "ping_tool.ex"), @module)
     ref = Verifier.candidate_ref(dir)

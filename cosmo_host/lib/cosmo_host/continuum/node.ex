@@ -165,8 +165,7 @@ defmodule CosmoHost.Continuum.Node do
     GenServer.call(via(node_id), message, @call_timeout)
   catch
     :exit, {reason, _} when reason in [:noproc, :normal] and retries > 0 ->
-      {:ok, _pid} = ensure_node(node_id)
-      call(node_id, message, retries - 1)
+      with {:ok, _pid} <- ensure_node(node_id), do: call(node_id, message, retries - 1)
   end
 
   # ------------------------------------------------------------------

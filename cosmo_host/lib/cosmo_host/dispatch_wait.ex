@@ -421,12 +421,12 @@ defmodule CosmoHost.DispatchWait do
   defp complete(wait, meta, state) do
     node_id = wait["node_id"]
     events = state.provider.fetch_events(wait["dispatch_id"])
-    reply = state.provider.extract_reply(meta, events)
+    reply = reply_text(state.provider.extract_reply(meta, events))
     receipt_id = "rcpt-dispatch-" <> wait["dispatch_id"]
 
     detail =
       "hello dispatch completed: dispatch=#{wait["dispatch_id"]} status=#{meta["status"]} " <>
-        "reply=#{String.slice(to_string(reply || ""), 0, 200)}"
+        "reply=#{String.slice(reply || "", 0, 200)}"
 
     with :ok <- seed(state, receipt_id, "session.dispatch", "completed", detail, node_id),
          {:ok, _landed} <- state.harness.land(node_id, "ledger://receipts/" <> receipt_id) do
@@ -534,7 +534,11 @@ defmodule CosmoHost.DispatchWait do
     end
   end
 
-  # Replies are decoded JSON strings, so they are valid UTF-8; the limit counts
+  # A provider may answer with any JSON value; what is not text is kept as JSON.
+  defp reply_text(reply) when is_binary(reply) or is_nil(reply), do: reply
+  defp reply_text(reply), do: Jason.encode!(reply)
+
+  # Replies come from decoded JSON, so they are valid UTF-8; the limit counts
   # graphemes, the same unit as String.length/1.
   defp put_reply(wait, reply) when is_binary(reply) do
     kept = String.slice(reply, 0, @max_reply_chars)
@@ -542,7 +546,7 @@ defmodule CosmoHost.DispatchWait do
     Map.merge(wait, %{"reply" => kept, "reply_truncated" => byte_size(kept) < byte_size(reply)})
   end
 
-  defp put_reply(wait, reply), do: Map.put(wait, "reply", reply)
+  defp put_reply(wait, nil), do: Map.put(wait, "reply", nil)
 
   defp check_window(ms) when is_integer(ms) and ms > 0 and ms <= @max_window_ms, do: :ok
 

@@ -277,6 +277,23 @@ defmodule CosmoHost.Forge.IntegrityTest do
     end)
   end
 
+  test "concurrent first loads of a tool all get its module", ctx do
+    file = Path.join(ctx.tmp_dir, "concurrent.ex")
+
+    # The pause keeps the module "being defined" while the other loads arrive.
+    source =
+      String.replace(module_source("concurrent"), "  def run", "  Process.sleep(100)\n  def run")
+
+    ExUnit.CaptureIO.capture_io(:stderr, fn ->
+      results =
+        1..4
+        |> Enum.map(fn _ -> Task.async(fn -> Registry.load_module(file, source, @name) end) end)
+        |> Task.await_many(30_000)
+
+      assert Enum.all?(results, &match?({:ok, CosmoHost.ForgedIntegrityProbe}, &1))
+    end)
+  end
+
   test "a source declaring another tool's name is not loaded", ctx do
     file = Path.join(ctx.tmp_dir, "other.ex")
 
@@ -336,21 +353,6 @@ defmodule CosmoHost.Forge.IntegrityTest do
 
     assert {:error, {:not_in_shadow, "archived"}} = Forge.promote_answer(@graph, "approve")
     refute File.exists?(Path.join(Forge.promoted_root(), @name))
-  end
-
-  test "a tool promoted as its module file alone still loads", ctx do
-    File.write!(Path.join(Forge.staging_dir(@graph), "notes.md"), "staged beside the module")
-    sha = Verifier.candidate_ref(Forge.staging_dir(@graph))
-    dir = Path.join(Forge.promoted_root(), @name)
-    File.mkdir_p!(dir)
-    File.cp!(staged(), Path.join(dir, @file_name))
-    ledger(ctx.tmp_dir, sha, %{}, registry: "promoted")
-
-    assert {:ok, %{"marker" => "verified"}} = Registry.invoke(@name, %{})
-
-    File.write!(Path.join(dir, @file_name), module_source("swapped"))
-    assert {:error, message} = Registry.invoke(@name, %{})
-    assert message =~ "content_sha256"
   end
 
   test "an unreadable verify history does not reset the attempt cap", ctx do

@@ -60,6 +60,16 @@ defmodule CosmoHost.HarnessLedgerTest do
     assert {:ok, %{"detail" => "ship?"}} = Relay.pending(id)
   end
 
+  test "an unreadable question receipt is an error, not a question without one", %{tmp_dir: tmp} do
+    ledger(tmp, [{"'hitl.question'", {:error, "ledger down"}}])
+    id = unique_id("unread")
+    {:ok, _} = Node.ensure_node(id)
+    {:ok, _} = Node.send_event(id, %{"type" => "ACTIVATE"})
+    {:ok, _} = Node.send_event(id, %{"type" => "GATE", "question" => "ship?"})
+
+    assert {:error, "ledger down"} = Relay.pending(id)
+  end
+
   test "the driver applies the outcome-typed guard to a direct LAND", %{tmp_dir: tmp} do
     ledger(tmp, [
       {"SELECT receipt_id FROM", [["r"]]},

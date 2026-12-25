@@ -90,5 +90,6 @@ defmodule CosmoHost.Forge.SpecTest do
     bad = put_in(@skill_job, ["contract", "frontmatter"], %{"name" => "ledger-readback"})
     assert {:error, _} = Spec.validate_job(bad)
     assert {:error, _} = Spec.validate_job(%{@skill_job | "name" => "snake_name"})
+    assert {:error, _} = Spec.validate_job(%{@skill_job | "name" => "ledger-readback\n"})
   end
 end

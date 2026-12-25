@@ -11,6 +11,8 @@ defmodule CosmoHostWeb.ContinuumController do
 
   alias CosmoHost.Continuum.{Driver, Ledger, Node, Reconciler}
 
+  require Logger
+
   def seed_receipt(
         conn,
         %{"receipt_id" => id, "tool" => tool, "outcome" => outcome, "detail" => detail} = params
@@ -53,7 +55,7 @@ defmodule CosmoHostWeb.ContinuumController do
             })
 
           {:error, reason} ->
-            conn |> put_status(503) |> json(%{ok: false, error: inspect(reason)})
+            unavailable(conn, node_id, reason)
         end
 
       nil ->
@@ -70,9 +72,15 @@ defmodule CosmoHostWeb.ContinuumController do
             conn |> put_status(404) |> json(%{error: "no such node: #{node_id}"})
 
           {:error, reason} ->
-            conn |> put_status(503) |> json(%{ok: false, error: inspect(reason)})
+            unavailable(conn, node_id, reason)
         end
     end
+  end
+
+  # Ledger errors can carry endpoint and response details: log them, never send them.
+  defp unavailable(conn, node_id, reason) do
+    Logger.warning("continuum node #{inspect(node_id)} unavailable: #{inspect(reason)}")
+    conn |> put_status(503) |> json(%{ok: false, error: "node unavailable"})
   end
 
   def board(conn, params) do

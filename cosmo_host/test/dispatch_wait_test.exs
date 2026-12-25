@@ -128,6 +128,14 @@ defmodule CosmoHost.DispatchWaitTest do
     assert %{"phase" => "landed", "reply" => "hello"} = tick(node_id)
   end
 
+  test "a reply that is not text lands and is kept as JSON" do
+    start_watcher()
+    {:ok, %{"node_id" => node_id}} = DispatchWait.start_wait("hi", server: @server)
+    World.put(:meta, %{"status" => "completed", "reply" => %{"answer" => 42}})
+
+    assert %{"phase" => "landed", "reply" => ~s({"answer":42})} = tick(node_id)
+  end
+
   test "a harness error or raise does not crash the watcher" do
     World.put(:harness, {:error, :unavailable})
     pid = start_watcher()
