@@ -19,6 +19,7 @@ iceberg-replay = ["dep:iceberg", "dep:iceberg-catalog-rest", "dep:iceberg-storag
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["arbitrary_precision"] }
 sha2 = "0.10"
+ed25519-dalek = "2"
 # These use their crates' default feature sets: iceberg-catalog-rest
 # and iceberg-storage-opendal require their reqwest/hyper/opendal
 # stacks transitively, so Cargo.lock does include them (no
@@ -39,6 +40,15 @@ bytes = { version = "1", optional = true }
 typetag = { version = "0.2", optional = true }
 
 [[bin]]
+name = "witness_anchor"
+path = "src/bin/witness_anchor.rs"
+
+[[bin]]
 name = "iceberg_replay"
 path = "src/bin/iceberg_replay.rs"
 required-features = ["iceberg-replay"]
+
+# For tests/witness_anchor_cli.rs: assert the binary's stdout contract
+# by parsing its output as JSON.
+[dev-dependencies]
+serde_json = { version = "1", features = ["arbitrary_precision"] }

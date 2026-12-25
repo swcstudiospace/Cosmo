@@ -6,13 +6,14 @@
 //! exec stdio streaming, forward, upload/download (no VM ever came up).
 //! Port of src/core/providers/openshell.ts.
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
 
 use crate::auth::free_port;
 use crate::config::{self, root};
-use crate::util::{exec_capture, launched_wait, rid, wait_http, ExecOpts, SpawnCfg, StdioProc};
+use crate::util::{exec_capture, launched_wait, rid, wait_http, ExecOpts, OwnedPid, SpawnCfg, StdioProc};
 
 use super::broker_relay::{BrokerRelay, SANDBOX_RELAY_JS};
 use super::types::{ExecOptsTier, SandboxTier, SpawnOptsTier, TierErr, TierUnavailable};
@@ -84,13 +85,13 @@ pub struct OpenShellTier {
     broker_target: Option<(String, u16)>,
     url: String,
     token: String,
-    children: Vec<u32>,
-    created: bool,
+    children: Mutex<Vec<OwnedPid>>,
+    created: AtomicBool,
 }
 
 impl OpenShellTier {
     pub fn new() -> OpenShellTier {
-        OpenShellTier { id: rid("os"), env: Vec::new(), fwd: None, relay: None, broker_target: None, url: String::new(), token: config::random_hex(18), children: Vec::new(), created: false }
+        OpenShellTier { id: rid("os"), env: Vec::new(), fwd: None, relay: None, broker_target: None, url: String::new(), token: config::random_hex(18), children: Mutex::new(Vec::new()), created: AtomicBool::new(false) }
     }
 
     /// Base `openshell sandbox exec` argv: explicit guest PATH/HOME, non-secret env only, no env-file sourcing.
@@ -167,7 +168,7 @@ impl SandboxTier for OpenShellTier {
         if c.code != Some(0) {
             return Err(Box::new(TierUnavailable::new("openshell", format!("create failed: {}", crate::gsd::tail(&c.stderr, 500)))));
         }
-        self.created = true;
+        self.created.store(true, Ordering::SeqCst);
         // Stage the env file first (secrets via stdin into a 0600 file; never argv), so every later exec can load it.
         let env_lines = self.env.iter().map(|(k, v)| format!("export {k}='{}'", v.replace('\'', "'\\''"))).collect::<Vec<_>>().join("\n") + "\n";
         let w = os(
@@ -205,13 +206,17 @@ impl SandboxTier for OpenShellTier {
             SpawnCfg { env: Some(os_env()), env_full: true, ..Default::default() },
         )?;
         if let Some(pid) = agent.pid {
-            self.children.push(pid);
+            self.children.lock().unwrap().push(OwnedPid::of(pid));
         }
         let fwd = StdioProc::spawn(
             &config::openshell_bin(),
             &["forward".into(), "start".into(), self.id.clone(), format!("{port}:2468")],
             SpawnCfg { env: Some(os_env()), env_full: true, ..Default::default() },
         )?;
+        // Nothing reads these; dropping the receivers keeps the pipes drained without queueing.
+        for p in [&agent, &fwd] {
+            drop((p.take_stdout_rx(), p.take_stderr_rx()));
+        }
         self.url = format!("http://127.0.0.1:{port}");
         let url = format!("{}/v1/health", self.url);
         let token = self.token.clone();
@@ -227,11 +232,11 @@ impl SandboxTier for OpenShellTier {
         (self.url.clone(), self.token.clone())
     }
 
-    fn spawn_stdio(&mut self, argv: &[String], opts: &SpawnOptsTier) -> std::io::Result<StdioProc> {
+    fn spawn_stdio(&self, argv: &[String], opts: &SpawnOptsTier) -> std::io::Result<StdioProc> {
         let args = self.exec_args(argv, &ExecOptsTier { cwd: opts.cwd.clone(), env: opts.env.clone(), ..Default::default() });
         let p = StdioProc::spawn(&config::openshell_bin(), &args, SpawnCfg { env: Some(os_env()), env_full: true, ..Default::default() })?;
         if let Some(pid) = p.pid {
-            self.children.push(pid);
+            self.children.lock().unwrap().push(OwnedPid::of(pid));
         }
         Ok(p)
     }
@@ -253,14 +258,12 @@ impl SandboxTier for OpenShellTier {
     }
 
     fn owned(&self) -> serde_json::Value {
-        json!({"sandbox": if self.created { json!(self.id) } else { Value::Null }, "forwardPid": self.fwd.as_ref().and_then(|f| f.pid), "relayPid": self.relay.as_ref().and_then(|r| r.proc.pid)})
+        json!({"sandbox": if self.created.load(Ordering::SeqCst) { json!(self.id) } else { Value::Null }, "forwardPid": self.fwd.as_ref().and_then(|f| f.pid), "relayPid": self.relay.as_ref().and_then(|r| r.proc.pid)})
     }
 
-    fn dispose(&mut self) -> Vec<String> {
-        for pid in &self.children {
-            unsafe {
-                libc::kill(*pid as i32, libc::SIGTERM);
-            }
+    fn dispose(&self) -> Vec<String> {
+        for child in self.children.lock().unwrap().iter() {
+            child.signal(libc::SIGTERM);
         }
         if let Some(f) = &self.fwd {
             f.kill(false);
@@ -269,13 +272,13 @@ impl SandboxTier for OpenShellTier {
             r.stop();
         }
         let mut leftovers = Vec::new();
-        if self.created {
+        if self.created.load(Ordering::SeqCst) {
             let d = os(&["sandbox".into(), "delete".into(), self.id.clone()], ExecOpts { timeout_ms: Some(120_000), ..Default::default() });
             let l = os(&["sandbox".into(), "list".into()], ExecOpts { timeout_ms: Some(30_000), ..Default::default() });
             if d.code != Some(0) || l.stdout.contains(&self.id) {
                 leftovers.push(format!("openshell sandbox {}", self.id));
             }
-            self.created = false;
+            self.created.store(false, Ordering::SeqCst);
         }
         leftovers
     }

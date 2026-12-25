@@ -211,11 +211,13 @@ others (`chmod 600`); otherwise the connector routes answer 404.
 
 ### Connector scope
 
-The connector token only reads: `qua_secret_scan`, `qua_supply_chain_check`,
-`skill_read`, the `lead_*` desk reads, `omega_capacity`, `durable_status`,
-`cron_jobs_list` and the `ult_*` reads. `qua_gates_run`, `forge_run`,
-`dispatch` and promoted forged tools answer 403 and are left out of
-`GET /connector/tools`. To opt in, name them when starting the host:
+By default the connector token holds only `qua_supply_chain_check`,
+`skill_read`, `omega_capacity` and `cron_jobs_list`. Everything else answers 403
+and is left out of `GET /connector/tools`: the sensitive reads
+(`qua_secret_scan`, `lead_doctor`, `lead_brief`, `lead_roster_status`,
+`lead_receipt_check`, `durable_status` and the `ult_*` reads), `qua_gates_run`,
+`forge_run`, `dispatch` and promoted forged tools. To opt in, name them when
+starting the host:
 
 ```bash
 COSMO_CONNECTOR_ALLOW=dispatch,forge_run mix phx.server

@@ -221,7 +221,7 @@ fn convert_agents(tier: &dyn SandboxTier, host_work: Option<&Path>) -> Result<us
     Ok(n)
 }
 
-pub fn ensure_gsd(tier: &mut dyn SandboxTier) -> Result<serde_json::Value, String> {
+pub fn ensure_gsd(tier: &dyn SandboxTier) -> Result<serde_json::Value, String> {
     let host_work = host_work_dir(tier)?;
     let shared = tier.workspace_host_path().is_some();
     let cache = cache_dir();

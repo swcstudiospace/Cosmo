@@ -24,21 +24,22 @@ fn main() {
 }
 
 fn run(core: &Arc<Mutex<Core>>, cmd: &str, rest: &[String]) -> Result<(), Box<dyn std::error::Error>> {
-    let up = core.lock().unwrap().up(&UpOpts::from_json(&json!({})))?;
+    let up = Core::up_shared(core, &UpOpts::from_json(&json!({})))?;
     eprintln!("{}", serde_json::to_string_pretty(&up).unwrap());
     if cmd == "run" {
         let stage = rest.first().cloned().unwrap_or_default();
         let gsd_command = rest.get(1).cloned().unwrap_or_default();
         let file = rest.get(2).cloned().unwrap_or_default();
         let task = std::fs::read_to_string(&file)?;
-        // Auto-answer questions with the recommended option (empty AnswerInput).
+        // Auto-answer questions with the recommended option (empty AnswerInput); a confirm needs an explicit yes.
         let core2 = core.clone();
         core.lock().unwrap().events.on(Arc::new(move |e: serde_json::Value| {
             eprintln!("{}", serde_json::to_string(&e).unwrap());
             if e.get("event").and_then(|x| x.as_str()) == Some("question") {
                 let stage_id = e.get("stageId").and_then(|x| x.as_str()).unwrap_or("").to_string();
                 let request_id = e.get("requestId").and_then(|x| x.as_str()).unwrap_or("").to_string();
-                let _ = core2.lock().unwrap().answer(&stage_id, &request_id, &AnswerInput::default());
+                let selected = (e.get("method").and_then(|x| x.as_str()) == Some("confirm")).then(|| vec!["yes".to_string()]);
+                let _ = core2.lock().unwrap().answer(&stage_id, &request_id, &AnswerInput { selected, ..Default::default() });
             }
         }));
         let started = Core::run_stage(core, &json!({"stage": stage, "gsdCommand": gsd_command, "task": task}))?;

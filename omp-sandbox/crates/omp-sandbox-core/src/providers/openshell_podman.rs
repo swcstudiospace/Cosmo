@@ -17,6 +17,7 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -24,7 +25,8 @@ use serde_json::json;
 
 use crate::config::{self, openshell_gateway_bin, openshell_gateway_port, openshell_mount_gateway_port, openshell_tls, podman_bin, podman_image, root, sandbox_agent_bin, state};
 use crate::paths::{pin_dir, pin_still_named, pinned_path, PinnedDir};
-use crate::util::{exec_capture, launched_wait, pid_alive, rid, wait_http, ExecOpts, SpawnCfg, StdioProc};
+pub use crate::util::proc_start_ticks;
+use crate::util::{exec_capture, launched_wait, pid_alive, rid, wait_http, ExecOpts, OwnedPid, SpawnCfg, StdioProc};
 
 use super::broker_relay::{BrokerRelay, SANDBOX_RELAY_JS};
 use super::openshell::{os_env, parse_host_port, set_env};
@@ -45,17 +47,19 @@ pub fn mount_driver_config(host_path: &str, target: &str) -> serde_json::Value {
 
 /// The checked-in sandbox/policy-podman.yaml with exactly the run-as values substituted — single source of
 /// truth, so filesystem_policy, landlock and the default-deny network_policies stay byte-identical.
-pub fn podman_policy_yaml(run_as_user: &str, run_as_group: &str) -> String {
+pub fn podman_policy_yaml(run_as_user: &str, run_as_group: &str) -> Result<String, String> {
     // This file IS the sandbox's default-deny policy: an unreadable/empty policy must fail
     // loud, never silently write a policy-less config (unwrap_or_default did exactly that).
     // (Review F-30.)
     let path = root().join("sandbox").join("policy-podman.yaml");
-    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("podman_policy_yaml: cannot read {}: {e} — refusing to write a policy-less sandbox config", path.display()));
-    assert!(!text.trim().is_empty(), "podman_policy_yaml: {} is empty — refusing to write a policy-less sandbox config", path.display());
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("podman_policy_yaml: cannot read {}: {e} — refusing to write a policy-less sandbox config", path.display()))?;
+    if text.trim().is_empty() {
+        return Err(format!("podman_policy_yaml: {} is empty — refusing to write a policy-less sandbox config", path.display()));
+    }
     let re_u = regex::Regex::new(r"(?m)^(\s*run_as_user:).*").unwrap();
     let re_g = regex::Regex::new(r"(?m)^(\s*run_as_group:).*").unwrap();
     let text = re_u.replace(&text, format!("${{1}} \"{run_as_user}\"")).into_owned();
-    re_g.replace(&text, format!("${{1}} \"{run_as_group}\"")).into_owned()
+    Ok(re_g.replace(&text, format!("${{1}} \"{run_as_group}\"")).into_owned())
 }
 
 /// Gateway TOML. The mount variant adds exactly the settings bind mounts need; the default gateway keeps them off.
@@ -174,13 +178,6 @@ pub struct ServiceRec {
 pub struct SharedServices {
     pub gateway: Option<ServiceRec>,
     pub podman_service: Option<ServiceRec>,
-}
-
-/// Kernel start time of `pid` (clock ticks since boot, /proc/<pid>/stat field 22); null if the process is gone.
-pub fn proc_start_ticks(pid: u32, proc_dir: &str) -> Option<u64> {
-    let stat = std::fs::read_to_string(format!("{proc_dir}/{pid}/stat")).ok()?;
-    let after = &stat[stat.rfind(')')? + 2..];
-    after.split(' ').nth(19).and_then(|s| s.parse().ok())
 }
 
 /// A recorded service is still the process we started only if its pid is alive with the same start time (no pid reuse).
@@ -535,9 +532,9 @@ pub struct OpenShellPodmanTier {
     fwd: Option<StdioProc>,
     agent_url: String,
     agent_token: String,
-    children: Vec<u32>,
-    created: bool,
-    pub info: serde_json::Map<String, serde_json::Value>,
+    children: Mutex<Vec<OwnedPid>>,
+    created: AtomicBool,
+    pub info: Mutex<serde_json::Map<String, serde_json::Value>>,
     pub workspace_host_path: Option<String>,
     port: u16,
     gw_leases: PathBuf,
@@ -564,9 +561,9 @@ impl OpenShellPodmanTier {
             fwd: None,
             agent_url: String::new(),
             agent_token: config::random_hex(18),
-            children: Vec::new(),
-            created: false,
-            info: serde_json::Map::new(),
+            children: Mutex::new(Vec::new()),
+            created: AtomicBool::new(false),
+            info: Mutex::new(serde_json::Map::new()),
             workspace_host_path,
             port,
             gw_leases: gw_state_v.join("gateway-leases"),
@@ -578,13 +575,17 @@ impl OpenShellPodmanTier {
         }
     }
 
+    fn note(&self, key: &str, value: serde_json::Value) {
+        self.info.lock().unwrap().insert(key.into(), value);
+    }
+
     fn os(&self, args: &[String], timeout_ms: Option<u64>, input: Option<Vec<u8>>) -> crate::util::ExecResult {
         exec_capture(&config::openshell_bin(), args, ExecOpts { env: Some(self.os_env_v.clone()), env_full: true, timeout_ms, input, ..Default::default() })
     }
 
     fn ensure_socket(&mut self, sock: &str) -> Result<(), TierErr> {
         if ping(sock) {
-            self.info.insert("podmanSocket".into(), json!({"path": sock, "startedByTier": false}));
+            self.note("podmanSocket", json!({"path": sock, "startedByTier": false}));
             return Ok(());
         }
         if let Some(parent) = Path::new(sock).parent() {
@@ -614,14 +615,14 @@ impl OpenShellPodmanTier {
                 e.into()
             }
         })?;
-        self.info.insert("podmanSocket".into(), json!({"path": sock, "startedByTier": true, "pid": pid}));
+        self.note("podmanSocket", json!({"path": sock, "startedByTier": true, "pid": pid}));
         self.svc = Some(svc);
         Ok(())
     }
 
     fn ensure_image(&mut self) -> Result<(), TierErr> {
         if pm(&["image".into(), "exists".into(), podman_image()], None).code == Some(0) {
-            self.info.insert("image".into(), json!({"ref": podman_image(), "built": false}));
+            self.note("image", json!({"ref": podman_image(), "built": false}));
             return Ok(());
         }
         let src = root().join("sandbox").join("image");
@@ -638,7 +639,7 @@ impl OpenShellPodmanTier {
         if b.code != Some(0) {
             return Err(Box::new(TierUnavailable::new("openshell-podman", format!("image build failed: {}", crate::gsd::tail(&b.stderr, 500)))));
         }
-        self.info.insert("image".into(), json!({"ref": podman_image(), "built": true}));
+        self.note("image", json!({"ref": podman_image(), "built": true}));
         Ok(())
     }
 
@@ -648,7 +649,7 @@ impl OpenShellPodmanTier {
         }
         let s = self.os(&["status".into()], Some(15_000), None);
         if s.code == Some(0) && s.stdout.contains("Connected") {
-            self.info.insert("gateway".into(), json!({"startedByTier": false, "endpoint": format!("https://127.0.0.1:{}", self.port), "mountGateway": self.workspace_host_path.is_some()}));
+            self.note("gateway", json!({"startedByTier": false, "endpoint": format!("https://127.0.0.1:{}", self.port), "mountGateway": self.workspace_host_path.is_some()}));
             return Ok(());
         }
         std::fs::create_dir_all(&self.gw_state_v)?;
@@ -681,7 +682,7 @@ impl OpenShellPodmanTier {
             if l.contains("Using compute driver driver=podman") && l.contains("Gateway listener bound") {
                 let st = self.os(&["status".into()], Some(15_000), None);
                 if st.stdout.contains("Connected") {
-                    self.info.insert("gateway".into(), json!({"startedByTier": true, "pid": pid, "driver": "podman", "endpoint": format!("https://127.0.0.1:{}", self.port), "mtls": true, "mountGateway": self.workspace_host_path.is_some()}));
+                    self.note("gateway", json!({"startedByTier": true, "pid": pid, "driver": "podman", "endpoint": format!("https://127.0.0.1:{}", self.port), "mtls": true, "mountGateway": self.workspace_host_path.is_some()}));
                     break;
                 }
             }
@@ -795,7 +796,7 @@ impl OpenShellPodmanTier {
             let got = if r.stdout.trim().is_empty() { crate::gsd::tail(&r.stderr, 200) } else { r.stdout.trim().to_string() };
             return Err(Box::new(TierUnavailable::new("openshell-podman", format!("mounted workspace is not the checked directory (want {want}, got {got})"))));
         }
-        self.info.insert("workspaceVerified".into(), json!({"devIno": want}));
+        self.note("workspaceVerified", json!({"devIno": want}));
         Ok(())
     }
 }
@@ -854,7 +855,7 @@ impl SandboxTier for OpenShellPodmanTier {
             let r = pm(&["info".into(), "--format".into(), "{{.Host.Pasta.Executable}}".into()], Some(60_000));
             r.stdout.trim().to_string()
         };
-        self.info.insert("podman".into(), json!({"version": version, "rootless": true, "pasta": pasta}));
+        self.note("podman", json!({"version": version, "rootless": true, "pasta": pasta}));
         for dir in [leases_dir(), self.gw_leases.clone()] {
             std::fs::create_dir_all(&dir)?;
             set_mode_700(&dir);
@@ -879,7 +880,7 @@ impl SandboxTier for OpenShellPodmanTier {
         if self.workspace_host_path.is_some() {
             std::fs::create_dir_all(&self.gw_state_v)?;
             policy_path = self.gw_state_v.join("policy-podman.yaml");
-            std::fs::write(&policy_path, podman_policy_yaml(&run_as_user, &run_as_group))?;
+            std::fs::write(&policy_path, podman_policy_yaml(&run_as_user, &run_as_group).map_err(|e| -> TierErr { e.into() })?)?;
         }
         if let Some(pin) = &self.pin {
             if !pin_still_named(pin) {
@@ -894,9 +895,9 @@ impl SandboxTier for OpenShellPodmanTier {
         if c.code != Some(0) {
             return Err(Box::new(TierUnavailable::new("openshell-podman", format!("sandbox create failed: {}", crate::gsd::tail(if c.stderr.is_empty() { &c.stdout } else { &c.stderr }, 500)))));
         }
-        self.created = true;
+        self.created.store(true, Ordering::SeqCst);
         if let Some(ws) = &self.workspace_host_path {
-            self.info.insert("workspace".into(), json!({"hostPath": ws, "sandboxPath": "/sandbox/work", "mode": "bind-rw", "userns": "keep-id", "gatewayPort": self.port, "policy": policy_path.to_string_lossy(), "runAsUser": run_as_user, "runAsGroup": run_as_group}));
+            self.note("workspace", json!({"hostPath": ws, "sandboxPath": "/sandbox/work", "mode": "bind-rw", "userns": "keep-id", "gatewayPort": self.port, "policy": policy_path.to_string_lossy(), "runAsUser": run_as_user, "runAsGroup": run_as_group}));
         }
         self.wait_ready()?;
         if let Some(pin) = self.pin.take() {
@@ -908,7 +909,7 @@ impl SandboxTier for OpenShellPodmanTier {
         if !ctrs.iter().any(|n| n.starts_with("openshell-supervisor-")) || !ctrs.iter().any(|n| n.starts_with("openshell-")) {
             return Err(Box::new(TierUnavailable::new("openshell-podman", format!("gateway did not create Podman containers for {} (is it using another driver?)", self.id))));
         }
-        self.info.insert("containers".into(), json!(ctrs));
+        self.note("containers", json!(ctrs));
 
         let env_lines = self.env.iter().map(|(k, v)| format!("export {k}='{}'", v.replace('\'', "'\\''"))).collect::<Vec<_>>().join("\n") + "\n";
         let w = self.os(&self.raw(&["sh".into(), "-c".into(), format!("umask 077; mkdir -p /sandbox/home /sandbox/work; cat > {ENV_FILE}")], "/sandbox", &[]), Some(120_000), Some(env_lines.into_bytes()));
@@ -936,7 +937,7 @@ impl SandboxTier for OpenShellPodmanTier {
             agent_log,
         )?;
         if let Some(pid) = agent.pid {
-            self.children.push(pid);
+            self.children.lock().unwrap().push(OwnedPid::of(pid));
         }
         let fwd = StdioProc::spawn(
             &config::openshell_bin(),
@@ -1000,21 +1001,22 @@ impl SandboxTier for OpenShellPodmanTier {
         (self.agent_url.clone(), self.agent_token.clone())
     }
 
-    fn spawn_stdio(&mut self, argv: &[String], opts: &SpawnOptsTier) -> std::io::Result<StdioProc> {
+    fn spawn_stdio(&self, argv: &[String], opts: &SpawnOptsTier) -> std::io::Result<StdioProc> {
         let tag = config::random_hex(6);
         let args = self.exec_args(argv, &ExecOptsTier { cwd: opts.cwd.clone(), env: opts.env.clone(), ..Default::default() }, Some(&tag));
         let p = StdioProc::spawn(&config::openshell_bin(), &args, SpawnCfg { env: Some(self.os_env_v.clone()), env_full: true, ..Default::default() })?;
         if let Some(pid) = p.pid {
-            self.children.push(pid);
+            let child = OwnedPid::of(pid);
+            self.children.lock().unwrap().push(child);
             // Killing the local exec client does not kill the remote process tree, so on exit we kill the
             // whole remote session. `settled(p)` waits for that cleanup.
             let slot: Arc<(Mutex<Option<Result<(), String>>>, std::sync::Condvar)> = Arc::new((Mutex::new(None), std::sync::Condvar::new()));
             self.settles.lock().unwrap().insert(pid, slot.clone());
-            let created = self.created;
+            let created = self.created.load(Ordering::SeqCst);
             let os_env_v = self.os_env_v.clone();
             let id = self.id.clone();
             std::thread::spawn(move || {
-                while crate::util::pid_alive(Some(pid)) {
+                while child.alive() {
                     std::thread::sleep(Duration::from_millis(25));
                 }
                 let r = if !created {
@@ -1035,7 +1037,7 @@ impl SandboxTier for OpenShellPodmanTier {
         Ok(p)
     }
 
-    fn settled(&mut self, proc: &StdioProc) -> Result<(), String> {
+    fn settled(&self, proc: &StdioProc) -> Result<(), String> {
         match proc.pid.and_then(|pid| self.settles.lock().unwrap().get(&pid).cloned()) {
             Some(slot) => {
                 let (m, cv) = &*slot;
@@ -1074,34 +1076,24 @@ impl SandboxTier for OpenShellPodmanTier {
 
     fn owned(&self) -> serde_json::Value {
         json!({
-            "sandbox": if self.created { json!(self.id) } else { serde_json::Value::Null }, "image": podman_image(),
+            "sandbox": if self.created.load(Ordering::SeqCst) { json!(self.id) } else { serde_json::Value::Null }, "image": podman_image(),
             "gatewayPid": self.gw.as_ref().and_then(|g| g.pid), "podmanServicePid": self.svc.as_ref().and_then(|s| s.pid),
             "relayPid": self.relay.as_ref().and_then(|r| r.proc.pid),
             "relay": self.relay.as_ref().map(|r| { let s = r.stats.lock().unwrap(); json!({"connections": s.connections, "bytesIn": s.bytes_in, "bytesOut": s.bytes_out}) }),
             "forwardPid": self.fwd.as_ref().and_then(|f| f.pid),
-            "children": self.children, "info": self.info,
+            "children": self.children.lock().unwrap().iter().map(|c| c.pid).collect::<Vec<_>>(), "info": *self.info.lock().unwrap(),
         })
     }
 
-    fn dispose(&mut self) -> Vec<String> {
+    fn dispose(&self) -> Vec<String> {
         let mut leftovers: Vec<String> = Vec::new();
-        self.pin = None;
-        let mut pids: Vec<u32> = Vec::new();
-        if let Some(r) = &self.relay {
-            if let Some(p) = r.proc.pid {
-                pids.push(p);
-            }
-        }
-        if let Some(f) = &self.fwd {
-            if let Some(p) = f.pid {
-                pids.push(p);
-            }
-        }
-        pids.extend(self.children.iter().copied());
-        for pid in &self.children {
-            unsafe {
-                libc::kill(*pid as i32, libc::SIGTERM);
-            }
+        let children = self.children.lock().unwrap().clone();
+        // Only processes still running are ours to signal: a reaped number may have been reused.
+        let procs = [self.relay.as_ref().map(|r| &*r.proc), self.fwd.as_ref()];
+        let mut pids: Vec<OwnedPid> = procs.into_iter().flatten().filter(|p| !p.exited()).filter_map(|p| p.pid).map(OwnedPid::of).collect();
+        pids.extend(children.iter().copied());
+        for child in &children {
+            child.signal(libc::SIGTERM);
         }
         if let Some(r) = &self.relay {
             r.stop();
@@ -1109,7 +1101,7 @@ impl SandboxTier for OpenShellPodmanTier {
         if let Some(f) = &self.fwd {
             f.kill(false);
         }
-        if self.created {
+        if self.created.load(Ordering::SeqCst) {
             let d = self.os(&["sandbox".into(), "delete".into(), self.id.clone()], Some(180_000), None);
             if d.code != Some(0) {
                 leftovers.push(format!("openshell sandbox delete failed: {}", crate::gsd::tail(if d.stderr.is_empty() { &d.stdout } else { &d.stderr }, 200)));
@@ -1132,15 +1124,11 @@ impl SandboxTier for OpenShellPodmanTier {
             }
             let vols = pm(&["volume".into(), "ls".into(), "--format".into(), "{{.Name}}".into()], Some(30_000));
             leftovers.extend(vols.stdout.lines().filter(|v| v.contains(&self.id)).map(|v| format!("podman volume {v}")));
-            self.created = false;
+            self.created.store(false, Ordering::SeqCst);
         }
         sleep(500);
         for pid in &pids {
-            if pid_alive(Some(*pid)) {
-                unsafe {
-                    libc::kill(*pid as i32, libc::SIGKILL);
-                }
-            }
+            pid.signal(libc::SIGKILL);
         }
         // Shared gateway / Podman service ownership: stop only when no other lease/user remains.
         let _ = std::fs::remove_file(leases_dir().join(&self.id));
@@ -1189,9 +1177,9 @@ impl SandboxTier for OpenShellPodmanTier {
             }
         }
         if !kept.is_empty() {
-            self.info.insert("sharedServicesLeftRunning".into(), serde_json::Value::Object(kept));
+            self.note("sharedServicesLeftRunning", serde_json::Value::Object(kept));
         }
-        leftovers.extend(pids.iter().filter(|p| pid_alive(Some(**p))).map(|p| format!("pid {p}")));
+        leftovers.extend(pids.iter().filter(|p| p.alive()).map(|p| format!("pid {}", p.pid)));
         leftovers
     }
 }

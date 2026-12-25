@@ -104,10 +104,7 @@ pub fn check_block_gaps(events: &[MarketEvent]) -> Vec<DqFlag> {
         blocks.sort_by_key(|b| b.block_number().unwrap_or(0));
         for pair in blocks.windows(2) {
             let (a, b) = (pair[0], pair[1]);
-            let (na, nb) = (
-                a.block_number().unwrap_or(0),
-                b.block_number().unwrap_or(0),
-            );
+            let (na, nb) = (a.block_number().unwrap_or(0), b.block_number().unwrap_or(0));
             // Checked comparison (F-22): `na + 1` overflows at
             // u64::MAX; saturating arithmetic keeps the verdict sane.
             if nb > na.saturating_add(1) {
@@ -138,7 +135,10 @@ pub fn check_price_disagreement(
 ) -> Vec<DqFlag> {
     let mut by_instrument: BTreeMap<&str, Vec<&MarketEvent>> = BTreeMap::new();
     for ev in events.iter().filter(|e| e.kind == EventKind::PriceTick) {
-        by_instrument.entry(ev.instrument.as_str()).or_default().push(ev);
+        by_instrument
+            .entry(ev.instrument.as_str())
+            .or_default()
+            .push(ev);
     }
     let mut flags = Vec::new();
     for (instrument, ticks) in by_instrument {
@@ -155,7 +155,28 @@ pub fn check_price_disagreement(
                 }
                 let (pa, pb) = match (a.price_f64(), b.price_f64()) {
                     (Some(x), Some(y)) if x > 0.0 && y > 0.0 => (x, y),
-                    _ => continue,
+                    // PR #277 F-3: a compared pair where either
+                    // price is unusable (unparseable, non-finite,
+                    // or non-positive) must not pass silently —
+                    // agreement cannot be verified for the pair,
+                    // so it flags as a disagreement with the
+                    // reason named. Before this, a corrupted
+                    // price tick was invisible to the check and
+                    // the pair read as clean.
+                    _ => {
+                        flags.push(DqFlag {
+                            kind: FlagKind::PriceDisagreement,
+                            event_ids: vec![a.event_id.clone(), b.event_id.clone()],
+                            detail: format!(
+                                "{instrument}: {}={} vs {}={} — unusable price, agreement unverifiable",
+                                a.source,
+                                a.price.as_ref().map(|p| p.price.as_str()).unwrap_or("?"),
+                                b.source,
+                                b.price.as_ref().map(|p| p.price.as_str()).unwrap_or("?"),
+                            ),
+                        });
+                        continue;
+                    }
                 };
                 let lo = pa.min(pb);
                 let hi = pa.max(pb);
@@ -201,10 +222,7 @@ pub fn check_chain_linkage(events: &[MarketEvent]) -> Vec<DqFlag> {
         blocks.sort_by_key(|b| b.block_number().unwrap_or(0));
         for pair in blocks.windows(2) {
             let (a, b) = (pair[0], pair[1]);
-            let (na, nb) = (
-                a.block_number().unwrap_or(0),
-                b.block_number().unwrap_or(0),
-            );
+            let (na, nb) = (a.block_number().unwrap_or(0), b.block_number().unwrap_or(0));
             // Checked (F-22): `na + 1` overflows at u64::MAX.
             if na.checked_add(1) != Some(nb) {
                 continue;
@@ -259,10 +277,7 @@ pub fn check_duplicate_blocks(events: &[MarketEvent]) -> Vec<DqFlag> {
             flags.push(DqFlag {
                 kind: FlagKind::DuplicateBlock,
                 event_ids: dupes.iter().map(|e| e.event_id.clone()).collect(),
-                detail: format!(
-                    "{chain}: block {number} recorded {} times",
-                    dupes.len()
-                ),
+                detail: format!("{chain}: block {number} recorded {} times", dupes.len()),
             });
         }
     }
@@ -309,6 +324,34 @@ mod tests {
             },
             ts,
         )
+    }
+
+    /// W7 (PR #246 F-31/F-36, semantics settled by PR #277 F-3):
+    /// non-finite price strings ("inf", "NaN", "1e999") never
+    /// produce a NUMERIC spread — price_f64 filters them, as the
+    /// mirror's Float.parse rejects them — but a compared pair
+    /// carrying one is not clean either: agreement is
+    /// unverifiable for the pair, so it flags once, naming the
+    /// unusable price. Both verifiers implement this identically.
+    #[test]
+    fn w7_non_finite_prices_flag_unusable_not_numeric_spread() {
+        for bad in ["inf", "NaN", "1e999", "-inf"] {
+            let events = vec![
+                tick("dia", "PLUME", bad, 1_700_000_000),
+                tick("coinmarketcap", "PLUME", "0.0088", 1_700_000_000),
+            ];
+            let flags = check_price_disagreement(&events, 500, 300);
+            assert_eq!(flags.len(), 1, "price {bad} must flag exactly once");
+            assert!(
+                flags[0].detail.contains("unusable price"),
+                "flag must name the reason: {}",
+                flags[0].detail
+            );
+        }
+        // A lone unusable tick with nothing to compare against
+        // stays silent: there is no pair to verify.
+        let events = vec![tick("dia", "PLUME", "inf", 1_700_000_000)];
+        assert!(check_price_disagreement(&events, 500, 300).is_empty());
     }
 
     fn tick(source: &str, instrument: &str, price: &str, ts: i64) -> MarketEvent {
@@ -358,7 +401,11 @@ mod tests {
         let flags = check_block_gaps(&corrupted_stream());
         assert_eq!(flags.len(), 1);
         assert_eq!(flags[0].kind, FlagKind::BlockGap);
-        assert!(flags[0].detail.contains("102..103"), "got: {}", flags[0].detail);
+        assert!(
+            flags[0].detail.contains("102..103"),
+            "got: {}",
+            flags[0].detail
+        );
     }
 
     #[test]

@@ -130,7 +130,8 @@ defmodule CosmoHost.Trading.Manifest do
       :crypto.hash(:sha256, archive_bytes)
       |> Base.encode16(case: :lower)
 
-    with :ok <- check_count(count, length(lines)),
+    with :ok <- check_manifest_shape(manifest),
+         :ok <- check_count(count, length(lines)),
          :ok <- check_sha(sha, actual_sha),
          {:ok, events} <- decode_events(lines),
          :ok <- check_dq(manifest, events),
@@ -143,6 +144,87 @@ defmodule CosmoHost.Trading.Manifest do
   def verify(_archive_bytes, _manifest) do
     {:error, "manifest must carry integer event_count and string sha256"}
   end
+
+  # W7 (PR #246 F-30): Rust cannot even deserialise a manifest
+  # whose typed fields carry the wrong JSON types, but the
+  # mirror's verify/2 pattern-matched only event_count/sha256
+  # and read the rest leniently — a non-list completeness, a
+  # string `verified` flag or a non-map dq passed here as long
+  # as the manifest did not claim verified. Every known field,
+  # when present, must carry the type the Rust Manifest struct
+  # declares. (Unknown keys are ignored, exactly like serde.)
+  # PR #277 F-1/F-4: the bounds are Rust's fixed widths —
+  # schema_version is u32, the window stamps are i64, counts are
+  # usize (u64 here) — and completeness entries carry the
+  # SourceCompleteness shape, not just a list type. A value
+  # outside its Rust width fails deserialisation there, so it
+  # fails here too.
+  @u32_range 0..4_294_967_295
+  @i64_range -9_223_372_036_854_775_808..9_223_372_036_854_775_807
+  @u64_range 0..18_446_744_073_709_551_615
+
+  defp check_manifest_shape(manifest) do
+    if not Map.has_key?(manifest, "schema_version") do
+      {:error, "manifest field \"schema_version\" is missing"}
+    else
+      check_manifest_fields(manifest)
+    end
+  end
+
+  defp check_manifest_fields(manifest) do
+    checks = [
+      {"schema_version", fn v -> is_integer(v) and v in @u32_range end},
+      {"first_event_ts", fn v -> is_nil(v) or (is_integer(v) and v in @i64_range) end},
+      {"last_event_ts", fn v -> is_nil(v) or (is_integer(v) and v in @i64_range) end},
+      {"verified", &is_boolean/1},
+      {"completeness", fn v -> is_list(v) and Enum.all?(v, &valid_completeness_entry?/1) end},
+      {"dq", fn v -> is_map(v) and valid_dq_shape?(v) end}
+    ]
+
+    Enum.reduce_while(checks, :ok, fn {key, type?}, :ok ->
+      case Map.fetch(manifest, key) do
+        :error ->
+          {:cont, :ok}
+
+        {:ok, value} ->
+          if type?.(value) do
+            {:cont, :ok}
+          else
+            {:halt, {:error, "manifest field #{inspect(key)} has the wrong type"}}
+          end
+      end
+    end)
+  end
+
+  # PR #277 F-5: serde ignores unknown struct fields, so the
+  # dq check constrains only the five known DqSummary counts
+  # (when present) and leaves other keys alone — constraining
+  # every value in the map would reject manifests Rust accepts.
+  @dq_keys ~w(stale block_gap price_disagreement chain_link_break duplicate_block)
+
+  defp valid_dq_shape?(dq) do
+    Enum.all?(@dq_keys, fn key ->
+      not Map.has_key?(dq, key) or (is_integer(dq[key]) and dq[key] in @u64_range)
+    end)
+  end
+
+  # PR #277 F-6: serde REQUIRES every SourceCompleteness field
+  # without a default — source, expected (nullable), received,
+  # complete, detail must be present with the right types;
+  # only `events` carries a serde default and may be absent.
+  defp valid_completeness_entry?(entry) when is_map(entry) do
+    int_or_nil = fn v -> is_nil(v) or (is_integer(v) and v in @u64_range) end
+    count = fn v -> is_integer(v) and v in @u64_range end
+
+    is_binary(entry["source"]) and
+      is_boolean(entry["complete"]) and
+      count.(entry["received"]) and
+      int_or_nil.(entry["expected"]) and
+      is_binary(entry["detail"]) and
+      (not Map.has_key?(entry, "events") or count.(entry["events"]))
+  end
+
+  defp valid_completeness_entry?(_), do: false
 
   defp check_count(count, actual) do
     if count == actual do
@@ -206,17 +288,36 @@ defmodule CosmoHost.Trading.Manifest do
              "source" => &is_binary/1,
              "instrument" => &is_binary/1,
              "chain" => &is_binary/1,
-             "event_ts" => &is_integer/1,
-             "ingest_ts" => &is_integer/1,
+             "event_ts" => &i64?/1,
+             "ingest_ts" => &i64?/1,
              "confidence_bps" => &u32?/1
            }),
-         :ok <- validate_payload(ev) do
+         :ok <- validate_payload(ev),
+         :ok <- validate_other_payloads(ev, payload_key(ev)) do
       :ok
     end
   end
 
+  defp payload_key(%{"kind" => "chain_block"}), do: "block"
+  defp payload_key(%{"kind" => "chain_tx"}), do: "tx"
+  defp payload_key(%{"kind" => "chain_log"}), do: "log"
+  defp payload_key(%{"kind" => "price_tick"}), do: "price"
+  defp payload_key(_other), do: nil
+
   defp u32?(v), do: is_integer(v) and v >= 0 and v <= @u32_max
-  defp u64?(v), do: is_integer(v) and v >= 0
+  # W7 (PR #246 F-29): Elixir integers are arbitrary precision,
+  # so the mirror must bound them explicitly to what Rust's
+  # fixed-width decoding accepts — u64? previously had no upper
+  # bound at all, and event_ts/ingest_ts (Rust i64) and expo
+  # (Rust i32) were checked with bare is_integer.
+  @u64_max 18_446_744_073_709_551_615
+  @i64_min -9_223_372_036_854_775_808
+  @i64_max 9_223_372_036_854_775_807
+  @i32_min -2_147_483_648
+  @i32_max 2_147_483_647
+  defp u64?(v), do: is_integer(v) and v >= 0 and v <= @u64_max
+  defp i64?(v), do: is_integer(v) and v >= @i64_min and v <= @i64_max
+  defp i32?(v), do: is_integer(v) and v >= @i32_min and v <= @i32_max
 
   defp require_fields(map, fields) when is_map(map) do
     Enum.reduce_while(fields, :ok, fn {key, type?}, :ok ->
@@ -284,7 +385,7 @@ defmodule CosmoHost.Trading.Manifest do
 
   defp validate_payload(%{"kind" => "price_tick", "price" => price}) do
     with :ok <- require_fields(price, %{"price" => &is_binary/1, "quote" => &is_binary/1}),
-         :ok <- optional_field(price, "expo", &is_integer/1),
+         :ok <- optional_field(price, "expo", &i32?/1),
          :ok <- optional_field(price, "volume_24h", &is_binary/1) do
       :ok
     end
@@ -292,6 +393,44 @@ defmodule CosmoHost.Trading.Manifest do
 
   defp validate_payload(%{"kind" => kind}) do
     {:error, "kind #{inspect(kind)} is missing its payload object"}
+  end
+
+  # W7 (PR #246 F-28): Rust deserialisation into MarketEvent
+  # validates EVERY present payload field — the struct carries
+  # block/tx/log/price as optional fields and serde decodes (and
+  # type-checks) whichever are present, whatever `kind` says.
+  # The mirror previously validated only the payload matching
+  # kind, so a price_tick line carrying a malformed `block`
+  # object passed here and failed in Rust. After the kind's own
+  # payload validates, any other present payload object must
+  # validate too.
+  defp validate_other_payloads(ev, own_key) do
+    Enum.reduce_while(
+      [
+        {"block", "chain_block"},
+        {"tx", "chain_tx"},
+        {"log", "chain_log"},
+        {"price", "price_tick"}
+      ],
+      :ok,
+      fn
+        {^own_key, _kind}, :ok ->
+          {:cont, :ok}
+
+        {key, kind}, :ok ->
+          # PR #277 F-2: a present-but-null other payload is
+          # how serde writes an empty Option — Rust reads it as
+          # None and accepts; only a non-null payload validates.
+          if Map.has_key?(ev, key) and not is_nil(ev[key]) do
+            case validate_payload(Map.put(ev, "kind", kind)) do
+              :ok -> {:cont, :ok}
+              {:error, _} = err -> {:halt, err}
+            end
+          else
+            {:cont, :ok}
+          end
+      end
+    )
   end
 
   # --- Data-quality recomputation (mirrors `summarise_dq`) -----------
@@ -386,6 +525,10 @@ defmodule CosmoHost.Trading.Manifest do
   end
 
   defp disagreement?(a, b) do
+    # PR #277 F-3 (mirror of quality.rs): a compared pair where
+    # either price is unusable (unparseable, non-finite, or
+    # non-positive) counts as a disagreement — agreement cannot
+    # be verified for the pair, so it must not read as clean.
     with {:ok, pa} <- price_value(a),
          {:ok, pb} <- price_value(b),
          true <- pa > 0 and pb > 0 do
@@ -393,7 +536,7 @@ defmodule CosmoHost.Trading.Manifest do
       hi = max(pa, pb)
       round((hi - lo) / lo * 10_000) > @price_tolerance_bps
     else
-      _ -> false
+      _ -> true
     end
   end
 

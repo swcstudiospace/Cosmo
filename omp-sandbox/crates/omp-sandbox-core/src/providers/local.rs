@@ -1,5 +1,6 @@
 //! agentos-local tier: last-resort, labelled "no isolation". Runs the Sandbox Agent server and omp as
-//! plain host processes in a private work dir with HOME redirected. Use only when bwrap is missing.
+//! plain host processes in a private work dir with HOME redirected. Only used when the tier configuration
+//! names it (never as an automatic fallback).
 //! Port of src/core/providers/local.ts.
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -21,7 +22,7 @@ pub struct LocalTier {
     agent: Option<StdioProc>,
     url: String,
     token: String,
-    children: Vec<u32>,
+    children: Mutex<Vec<u32>>,
     groups: Arc<Mutex<HashSet<u32>>>,
     settles: Arc<Mutex<HashMap<u32, Arc<(Mutex<bool>, std::sync::Condvar)>>>>,
 }
@@ -45,7 +46,7 @@ impl LocalTier {
             agent: None,
             url: String::new(),
             token: config::random_hex(18),
-            children: Vec::new(),
+            children: Mutex::new(Vec::new()),
             groups: Arc::new(Mutex::new(HashSet::new())),
             settles: Arc::new(Mutex::new(HashMap::new())),
         }
@@ -193,7 +194,7 @@ impl SandboxTier for LocalTier {
         (self.url.clone(), self.token.clone())
     }
 
-    fn spawn_stdio(&mut self, argv: &[String], opts: &SpawnOptsTier) -> std::io::Result<StdioProc> {
+    fn spawn_stdio(&self, argv: &[String], opts: &SpawnOptsTier) -> std::io::Result<StdioProc> {
         let p = StdioProc::spawn(
             &argv[0],
             &argv[1..],
@@ -202,7 +203,7 @@ impl SandboxTier for LocalTier {
         self.prune();
         if let Some(pid) = p.pid {
             self.groups.lock().unwrap().insert(pid);
-            self.children.push(pid);
+            self.children.lock().unwrap().push(pid);
             // A session owns its whole process group: once the parent exits the group is stopped and
             // confirmed empty before `settled(p)` resolves.
             let slot: Arc<(Mutex<bool>, std::sync::Condvar)> = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
@@ -216,7 +217,7 @@ impl SandboxTier for LocalTier {
                 while crate::util::pid_alive(Some(pid)) {
                     std::thread::sleep(Duration::from_millis(25));
                 }
-                let tier = LocalTier { id, host_root: host, env: Vec::new(), agent: None, url: String::new(), token: String::new(), children: Vec::new(), groups, settles: Arc::new(Mutex::new(HashMap::new())) };
+                let tier = LocalTier { id, host_root: host, env: Vec::new(), agent: None, url: String::new(), token: String::new(), children: Mutex::new(Vec::new()), groups, settles: Arc::new(Mutex::new(HashMap::new())) };
                 let _ = marker;
                 let _ = tier.stop_group(pid, 3000);
                 let (m, cv) = &*slot;
@@ -227,7 +228,7 @@ impl SandboxTier for LocalTier {
         Ok(p)
     }
 
-    fn settled(&mut self, proc: &StdioProc) -> Result<(), String> {
+    fn settled(&self, proc: &StdioProc) -> Result<(), String> {
         match proc.pid.and_then(|pid| self.settles.lock().unwrap().get(&pid).cloned()) {
             Some(slot) => {
                 let (m, cv) = &*slot;
@@ -261,7 +262,6 @@ impl SandboxTier for LocalTier {
                 env_full: true,
                 timeout_ms: Some(opts.timeout_ms.unwrap_or(600_000)),
                 input: opts.input.as_ref().map(|s| s.as_bytes().to_vec()),
-                kill_group: true,
                 on_spawn: Some(Box::new(move |pid| {
                     prune_groups(&groups, &marker);
                     groups.lock().unwrap().insert(pid);
@@ -301,10 +301,10 @@ impl SandboxTier for LocalTier {
 
     fn owned(&self) -> serde_json::Value {
         self.prune();
-        json!({"hostRoot": self.host_root.to_string_lossy(), "sandboxAgentPid": self.agent.as_ref().and_then(|a| a.pid), "children": self.children, "processGroups": self.groups.lock().unwrap().iter().copied().collect::<Vec<_>>()})
+        json!({"hostRoot": self.host_root.to_string_lossy(), "sandboxAgentPid": self.agent.as_ref().and_then(|a| a.pid), "children": *self.children.lock().unwrap(), "processGroups": self.groups.lock().unwrap().iter().copied().collect::<Vec<_>>()})
     }
 
-    fn dispose(&mut self) -> Vec<String> {
+    fn dispose(&self) -> Vec<String> {
         self.prune();
         let groups: Vec<u32> = self.groups.lock().unwrap().iter().copied().collect();
         for g in &groups {

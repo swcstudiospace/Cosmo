@@ -49,10 +49,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 use trading_core::archive::{
-    build_archive_with_completeness, verify_archive, Manifest, SourceCompleteness,
+    build_archive_with_completeness, sha256_hex, verify_archive, Manifest, SourceCompleteness,
 };
 use trading_core::event::EventKind;
-use trading_core::source::{CmcAdapter, DiaAdapter, PythHermesAdapter, SourceAdapter, SqdPortalAdapter, PYTH_FEEDS};
+use trading_core::source::{
+    CmcAdapter, DiaAdapter, PythHermesAdapter, SourceAdapter, SqdPortalAdapter, PYTH_FEEDS,
+};
 
 const SQD_BASE: &str = "https://portal.sqd.dev/datasets/plume-mainnet";
 const DIA_URL: &str = "https://api.diadata.org/v1/quotation/PLUME";
@@ -78,8 +80,12 @@ fn curl_to_file(args: &[&str], out: &Path) -> Result<u32, String> {
         .output()
         .map_err(|e| format!("curl spawn: {e}"))?;
     let code = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    code.parse::<u32>()
-        .map_err(|_| format!("curl: unexpected status output {code:?} stderr={}", String::from_utf8_lossy(&output.stderr)))
+    code.parse::<u32>().map_err(|_| {
+        format!(
+            "curl: unexpected status output {code:?} stderr={}",
+            String::from_utf8_lossy(&output.stderr)
+        )
+    })
 }
 
 fn curl_stdout(args: &[&str]) -> Result<String, String> {
@@ -164,6 +170,19 @@ fn fetch(dir: &Path) -> Result<(), String> {
         std::thread::sleep(std::time::Duration::from_millis(500));
     }
     std::fs::write(&sqd_path, &sqd_file).map_err(|e| format!("write sqd: {e}"))?;
+    // W7 (PR #246 F-35): bind the fetch record to the payload —
+    // meta.json is an unsigned envelope sitting next to the
+    // payloads, so the build step must not trust its SQD range
+    // claim against a payload it cannot recognise. The fetch
+    // records the stream's SHA-256 in meta; the build step
+    // re-hashes the on-disk stream and refuses the range claim
+    // on any mismatch. (Same-directory trust boundary stands —
+    // see the F-13 note in the module docs: this binds the
+    // record to the payload, it does not sign either.)
+    meta.insert(
+        "sqd_stream_sha256".to_string(),
+        json!(sha256_hex(&sqd_file)),
+    );
     // Fetch record (F-6, demoted by F-13): these numbers are an
     // operator note for humans — the build step does NOT attest from
     // them (it derives completeness from the payloads themselves);
@@ -189,7 +208,12 @@ fn fetch(dir: &Path) -> Result<(), String> {
 
     // --- Pyth: feed catalogue (PLUME lookup) + latest prices for the universe.
     let feeds_code = curl_to_file(
-        &["-s", "-m", "30", &format!("{PYTH_BASE}/v2/price_feeds?query=PLUME&asset_type=crypto")],
+        &[
+            "-s",
+            "-m",
+            "30",
+            &format!("{PYTH_BASE}/v2/price_feeds?query=PLUME&asset_type=crypto"),
+        ],
         &dir.join("pyth_feeds_plume.json"),
     )?;
     let mut latest_url = format!("{PYTH_BASE}/v2/updates/price/latest?");
@@ -199,7 +223,10 @@ fn fetch(dir: &Path) -> Result<(), String> {
         }
         latest_url.push_str(&format!("ids[]={id}"));
     }
-    let latest_code = curl_to_file(&["-s", "-m", "30", &latest_url], &dir.join("pyth_latest.json"))?;
+    let latest_code = curl_to_file(
+        &["-s", "-m", "30", &latest_url],
+        &dir.join("pyth_latest.json"),
+    )?;
     meta.insert(
         "pyth".to_string(),
         json!({"feeds_http": feeds_code, "latest_http": latest_code, "url": latest_url}),
@@ -215,7 +242,10 @@ fn fetch(dir: &Path) -> Result<(), String> {
         serde_json::to_string_pretty(&meta_json).unwrap(),
     )
     .map_err(|e| format!("write meta: {e}"))?;
-    println!("fetch complete: {}", serde_json::to_string(&meta_json).unwrap());
+    println!(
+        "fetch complete: {}",
+        serde_json::to_string(&meta_json).unwrap()
+    );
     Ok(())
 }
 
@@ -223,9 +253,30 @@ fn read_opt(path: &Path) -> Option<String> {
     std::fs::read_to_string(path).ok()
 }
 
+/// W7 (PR #246 F-26): Pyth completeness by feed identity.
+/// Returns (received, missing): how many of PYTH_FEEDS'
+/// instruments are present at least once, and which are missing.
+/// Extracted from build() so the masking cases are unit-testable
+/// (PR #275 F-6).
+fn pyth_completeness(evs: &[trading_core::event::MarketEvent]) -> (usize, Vec<&'static str>) {
+    let present: std::collections::BTreeSet<&str> =
+        evs.iter().map(|e| e.instrument.as_str()).collect();
+    let expected_instruments: Vec<&str> = PYTH_FEEDS.iter().map(|(_, inst)| *inst).collect();
+    let received = expected_instruments
+        .iter()
+        .filter(|inst| present.contains(*inst))
+        .count();
+    let missing: Vec<&str> = expected_instruments
+        .iter()
+        .filter(|inst| !present.contains(*inst))
+        .copied()
+        .collect();
+    (received, missing)
+}
+
 fn build(dir: &Path, out: &Path) -> Result<(), String> {
-    let meta_raw = std::fs::read_to_string(dir.join("meta.json"))
-        .map_err(|e| format!("meta.json: {e}"))?;
+    let meta_raw =
+        std::fs::read_to_string(dir.join("meta.json")).map_err(|e| format!("meta.json: {e}"))?;
     let meta: Value = serde_json::from_str(&meta_raw).map_err(|e| format!("meta.json: {e}"))?;
     let ingest_ts = meta
         .get("ingest_ts")
@@ -265,6 +316,22 @@ fn build(dir: &Path, out: &Path) -> Result<(), String> {
     ) {
         (Some(lo), Some(hi)) if hi >= lo => Some((lo, hi)),
         _ => None,
+    };
+    // W7 (F-35): the meta range claim is only as good as its
+    // binding to the payload — if the recorded stream hash does
+    // not match the on-disk stream, the range is unattestable
+    // and the source is incomplete, whatever meta claims.
+    let sqd_range_attestable = match (
+        meta.get("sqd_stream_sha256").and_then(Value::as_str),
+        read_opt(&dir.join("sqd_stream.jsonl")),
+    ) {
+        (Some(recorded), Some(raw)) => sha256_hex(&raw) == recorded,
+        _ => false,
+    };
+    let sqd_requested = if sqd_range_attestable {
+        sqd_requested
+    } else {
+        None
     };
     match read_opt(&dir.join("sqd_stream.jsonl")) {
         Some(raw) => match SqdPortalAdapter.parse(&raw, ingest_ts) {
@@ -407,15 +474,27 @@ fn build(dir: &Path, out: &Path) -> Result<(), String> {
         Some(raw) => match PythHermesAdapter.parse(&raw, ingest_ts) {
             Ok(evs) => {
                 counts.push(("pyth_hermes".into(), evs.len()));
-                let received = evs.len();
+                // W7 (PR #246 F-26): completeness is by feed
+                // IDENTITY, not by count — four entries for one
+                // feed (or any duplicated feed masking a missing
+                // one) previously attested complete. Each feed in
+                // PYTH_FEEDS maps to a distinct instrument, so the
+                // payload is complete only when every feed's
+                // instrument is present at least once.
+                let (received, missing) = pyth_completeness(&evs);
                 completeness.push(SourceCompleteness {
                     source: "pyth_hermes".into(),
                     expected: Some(PYTH_FEEDS.len()),
                     received,
-                    complete: received == PYTH_FEEDS.len(),
+                    complete: missing.is_empty(),
                     detail: format!(
-                        "payload-derived: feeds {received}/{}",
-                        PYTH_FEEDS.len()
+                        "payload-derived: distinct feeds {received}/{}; missing: {}",
+                        PYTH_FEEDS.len(),
+                        if missing.is_empty() {
+                            "none".to_string()
+                        } else {
+                            missing.join(",")
+                        }
                     ),
                     events: 0,
                 });
@@ -476,7 +555,9 @@ fn build(dir: &Path, out: &Path) -> Result<(), String> {
             c.source,
             c.complete,
             c.received,
-            c.expected.map(|n| n.to_string()).unwrap_or_else(|| "?".into()),
+            c.expected
+                .map(|n| n.to_string())
+                .unwrap_or_else(|| "?".into()),
             c.detail
         );
     }
@@ -499,10 +580,10 @@ fn build(dir: &Path, out: &Path) -> Result<(), String> {
 }
 
 fn verify(out: &Path) -> Result<(), String> {
-    let bytes = std::fs::read_to_string(out.join("archive.jsonl"))
-        .map_err(|e| format!("archive: {e}"))?;
-    let manifest_raw = std::fs::read_to_string(out.join("manifest.json"))
-        .map_err(|e| format!("manifest: {e}"))?;
+    let bytes =
+        std::fs::read_to_string(out.join("archive.jsonl")).map_err(|e| format!("archive: {e}"))?;
+    let manifest_raw =
+        std::fs::read_to_string(out.join("manifest.json")).map_err(|e| format!("manifest: {e}"))?;
     let manifest: Manifest =
         serde_json::from_str(&manifest_raw).map_err(|e| format!("manifest: {e}"))?;
     verify_archive(&bytes, &manifest)?;
@@ -524,7 +605,9 @@ fn verify(out: &Path) -> Result<(), String> {
             c.source,
             c.complete,
             c.received,
-            c.expected.map(|n| n.to_string()).unwrap_or_else(|| "?".into()),
+            c.expected
+                .map(|n| n.to_string())
+                .unwrap_or_else(|| "?".into()),
             c.detail
         );
     }
@@ -556,10 +639,7 @@ mod tests {
     /// with the opposite claims changes nothing in the manifest.
     #[test]
     fn f13_completeness_derived_from_payloads_not_meta() {
-        let base = std::env::temp_dir().join(format!(
-            "trading-f13-{}",
-            std::process::id()
-        ));
+        let base = std::env::temp_dir().join(format!("trading-f13-{}", std::process::id()));
         let dir = base.join("envelope");
         let out1 = base.join("out1");
         let out2 = base.join("out2");
@@ -622,10 +702,7 @@ mod tests {
     /// max - min + 1 of what arrived).
     #[test]
     fn f15_sqd_completeness_measured_against_requested_range() {
-        let base = std::env::temp_dir().join(format!(
-            "trading-f15-{}",
-            std::process::id()
-        ));
+        let base = std::env::temp_dir().join(format!("trading-f15-{}", std::process::id()));
         let dir = base.join("envelope");
         std::fs::create_dir_all(&dir).unwrap();
         // Payload: blocks 10..12, internally contiguous.
@@ -641,7 +718,10 @@ mod tests {
         // attest complete, and expected is the requested size.
         std::fs::write(
             dir.join("meta.json"),
-            r#"{"ingest_ts":1798111800,"sqd":{"from_block":10,"to_block":15}}"#,
+            format!(
+                r#"{{"ingest_ts":1798111800,"sqd":{{"from_block":10,"to_block":15}},"sqd_stream_sha256":"{}"}}"#,
+                sha256_hex(&payload)
+            ),
         )
         .unwrap();
         let out_short = base.join("out-short");
@@ -658,15 +738,17 @@ mod tests {
         // Requested exactly 10..12: the same payload is complete.
         std::fs::write(
             dir.join("meta.json"),
-            r#"{"ingest_ts":1798111800,"sqd":{"from_block":10,"to_block":12}}"#,
+            format!(
+                r#"{{"ingest_ts":1798111800,"sqd":{{"from_block":10,"to_block":12}},"sqd_stream_sha256":"{}"}}"#,
+                sha256_hex(&payload)
+            ),
         )
         .unwrap();
         let out_full = base.join("out-full");
         build(&dir, &out_full).unwrap();
-        let m: Manifest = serde_json::from_str(
-            &std::fs::read_to_string(out_full.join("manifest.json")).unwrap(),
-        )
-        .unwrap();
+        let m: Manifest =
+            serde_json::from_str(&std::fs::read_to_string(out_full.join("manifest.json")).unwrap())
+                .unwrap();
         let sqd = sqd_entry(&m);
         assert_eq!(sqd.expected, Some(3));
         assert_eq!(sqd.received, 3);
@@ -676,10 +758,9 @@ mod tests {
         std::fs::write(dir.join("meta.json"), r#"{"ingest_ts":1798111800}"#).unwrap();
         let out_none = base.join("out-none");
         build(&dir, &out_none).unwrap();
-        let m: Manifest = serde_json::from_str(
-            &std::fs::read_to_string(out_none.join("manifest.json")).unwrap(),
-        )
-        .unwrap();
+        let m: Manifest =
+            serde_json::from_str(&std::fs::read_to_string(out_none.join("manifest.json")).unwrap())
+                .unwrap();
         let sqd = sqd_entry(&m);
         assert_eq!(sqd.expected, None);
         assert!(!sqd.complete);
@@ -692,10 +773,7 @@ mod tests {
     /// manifest's DQ summary as `duplicate_block`.
     #[test]
     fn f19_build_counts_distinct_blocks_and_flags_duplicates() {
-        let base = std::env::temp_dir().join(format!(
-            "trading-f19-{}",
-            std::process::id()
-        ));
+        let base = std::env::temp_dir().join(format!("trading-f19-{}", std::process::id()));
         let dir = base.join("envelope");
         let out = base.join("out");
         std::fs::create_dir_all(&dir).unwrap();
@@ -712,14 +790,61 @@ mod tests {
         )
         .unwrap();
         build(&dir, &out).unwrap();
-        let m: Manifest = serde_json::from_str(
-            &std::fs::read_to_string(out.join("manifest.json")).unwrap(),
-        )
-        .unwrap();
+        let m: Manifest =
+            serde_json::from_str(&std::fs::read_to_string(out.join("manifest.json")).unwrap())
+                .unwrap();
         let sqd = sqd_entry(&m);
         assert_eq!(sqd.received, 2, "duplicates must not inflate received");
         assert_eq!(m.dq.duplicate_block, 1);
         std::fs::remove_dir_all(&base).ok();
     }
-}
 
+    #[test]
+    fn w7_pyth_completeness_counts_distinct_feeds_not_events() {
+        use trading_core::event::{MarketEvent, PriceData};
+        let tick = |inst: &str, ts: i64| {
+            MarketEvent::price_tick(
+                "pyth_hermes",
+                "ethereum",
+                inst,
+                ts,
+                10_000,
+                PriceData {
+                    price: "1".into(),
+                    quote: "USD".into(),
+                    expo: None,
+                    volume_24h: None,
+                },
+                ts,
+            )
+        };
+        // Masking case: four events, all one feed — the old count
+        // attested 4/4 complete; identity attests 1/4.
+        let dupes = vec![
+            tick("BTC", 100),
+            tick("BTC", 101),
+            tick("BTC", 102),
+            tick("BTC", 103),
+        ];
+        let (received, missing) = pyth_completeness(&dupes);
+        assert_eq!(received, 1);
+        assert_eq!(missing.len(), PYTH_FEEDS.len() - 1);
+        // Invariant the identity check rests on: PYTH_FEEDS
+        // maps each feed id to a DISTINCT instrument (PR #275
+        // F-16) — if a second feed ever maps to an existing
+        // instrument, this fails and the counting must change.
+        let mut instruments: Vec<&str> = PYTH_FEEDS.iter().map(|(_, i)| *i).collect();
+        instruments.sort_unstable();
+        instruments.dedup();
+        assert_eq!(instruments.len(), PYTH_FEEDS.len());
+        // Full set: every feed's instrument present -> complete.
+        let full: Vec<MarketEvent> = PYTH_FEEDS
+            .iter()
+            .enumerate()
+            .map(|(i, (_, inst))| tick(inst, 200 + i as i64))
+            .collect();
+        let (received, missing) = pyth_completeness(&full);
+        assert_eq!(received, PYTH_FEEDS.len());
+        assert!(missing.is_empty());
+    }
+}

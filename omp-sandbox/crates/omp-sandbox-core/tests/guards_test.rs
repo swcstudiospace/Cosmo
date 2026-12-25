@@ -35,7 +35,7 @@ use omp_sandbox_core::providers::openshell_podman::{
     gateway_sandbox_users, kill_session_script, listed_sandboxes, lock_holder_alive, other_leases, proc_start_ticks, read_services, record_service,
     same_service, services_lock_dir, services_lock_holder, stop_shared_services, with_services_lock,
 };
-use omp_sandbox_core::providers::tiers::{start_tier, validate_tiers};
+use omp_sandbox_core::providers::tiers::{default_order, start_tier, validate_tiers};
 use omp_sandbox_core::providers::types::{ExecOptsTier, SandboxTier, SpawnOptsTier, TierErr, TierOptions};
 use omp_sandbox_core::server::error_reply;
 use omp_sandbox_core::util::{exec_capture, launched_wait, owns_group, pid_alive, redact_secrets, ExecOpts, ExecResult, SpawnCfg, StdioProc};
@@ -93,10 +93,10 @@ impl SandboxTier for FakeTier {
     fn isolation(&self) -> &'static str { "none (test)" }
     fn start(&mut self, _env: &[(String, String)]) -> Result<(), TierErr> { Ok(()) }
     fn sandbox_agent(&self) -> (String, String) { (String::new(), String::new()) }
-    fn spawn_stdio(&mut self, _argv: &[String], _opts: &SpawnOptsTier) -> std::io::Result<StdioProc> {
+    fn spawn_stdio(&self, _argv: &[String], _opts: &SpawnOptsTier) -> std::io::Result<StdioProc> {
         Ok(fake_omp_proc(&self.spawn_env))
     }
-    fn settled(&mut self, _proc: &StdioProc) -> Result<(), String> {
+    fn settled(&self, _proc: &StdioProc) -> Result<(), String> {
         if let Some(g) = &self.settled_gate {
             let (m, cv) = &**g;
             let mut open = m.lock().unwrap();
@@ -113,7 +113,7 @@ impl SandboxTier for FakeTier {
         Ok(ExecResult { code: Some(0), stdout: String::new(), stderr: String::new() })
     }
     fn owned(&self) -> Value { json!({}) }
-    fn dispose(&mut self) -> Vec<String> { Vec::new() }
+    fn dispose(&self) -> Vec<String> { Vec::new() }
 }
 
 fn fake_core(env: HashMap<String, String>) -> Arc<Mutex<Core>> {
@@ -155,6 +155,114 @@ fn unknown_tier_names_are_refused_instead_of_falling_through_to_the_local_tier()
 }
 
 #[test]
+fn a_confirm_is_only_sent_for_an_explicit_yes_or_no_and_stays_pending_otherwise() {
+    let mut env = HashMap::new();
+    env.insert("FAKE_OMP_CONFIRM_ONLY".to_string(), "1".to_string());
+    let c = OmpRpcClient::new(fake_omp_proc(&env), "fake");
+    let c2 = c.clone();
+    let prompt = std::thread::spawn(move || c2.prompt("hi"));
+    let t0 = Instant::now();
+    while c.pending_questions().is_empty() {
+        assert!(t0.elapsed() < Duration::from_secs(10), "confirm never arrived");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    for input in [
+        AnswerInput::default(),
+        AnswerInput { text: Some("cancel".into()), ..Default::default() },
+        AnswerInput { selected: Some(vec!["deny".into()]), ..Default::default() },
+    ] {
+        let e = c.answer("q2", &input).unwrap_err();
+        assert!(e.to_string().contains("explicit yes or no"), "{e}");
+    }
+    assert_eq!(c.pending_questions().len(), 1, "a refused answer leaves the question open");
+    c.answer("q2", &AnswerInput { text: Some("No".into()), ..Default::default() }).unwrap();
+    assert!(c.pending_questions().is_empty());
+    c.close(1_000);
+    let _ = prompt.join();
+}
+
+#[test]
+fn a_question_omp_cancels_puts_the_stage_back_to_running() {
+    let mut env = HashMap::new();
+    env.insert("FAKE_OMP_CANCEL_ONLY".to_string(), "1".to_string());
+    let core = fake_core(env);
+    let a = run_stage(&core, json!({"stage": "plan", "gsdCommand": "gsd-plan-phase", "task": "t"})).unwrap();
+    let stage_id = a["stageId"].as_str().unwrap().to_string();
+    let t0 = Instant::now();
+    loop {
+        let v = status_of(&core, &stage_id);
+        if v["questions"] == json!(1) && v["status"] == json!("running") {
+            break;
+        }
+        assert!(t0.elapsed() < Duration::from_secs(10), "stuck as {}", v["status"]);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Core::down_core(&core);
+}
+
+#[test]
+fn a_dropped_line_receiver_keeps_the_pipe_drained_and_bad_utf8_does_not_end_the_stream() {
+    let p = StdioProc::spawn("sh", &["-c".to_string(), "sleep 0.2; echo one; sleep 0.2; echo two; exit 7".to_string()], SpawnCfg::default()).unwrap();
+    drop(p.take_stdout_rx());
+    assert!(p.wait_exit(Some(Duration::from_secs(10))));
+    assert_eq!(p.exit_code(), Some(7), "the child was not killed by SIGPIPE");
+
+    let p = StdioProc::spawn("sh", &["-c".to_string(), "printf '\\377\\nok\\n'".to_string()], SpawnCfg::default()).unwrap();
+    let rx = p.take_stdout_rx().unwrap();
+    assert_eq!(rx.recv_timeout(Duration::from_secs(10)).unwrap(), "\u{fffd}");
+    assert_eq!(rx.recv_timeout(Duration::from_secs(10)).unwrap(), "ok");
+}
+
+#[test]
+fn exec_capture_returns_when_the_command_does_even_if_a_descendant_holds_the_pipe() {
+    let t0 = Instant::now();
+    let r = exec_capture("sh", &["-c".to_string(), "sleep 30 & echo hi".to_string()], ExecOpts { timeout_ms: Some(20_000), ..Default::default() });
+    assert!(t0.elapsed() < Duration::from_secs(10), "took {:?}", t0.elapsed());
+    assert_eq!((r.code, r.stdout.as_str()), (Some(0), "hi\n"));
+}
+
+#[test]
+fn exec_capture_keeps_a_character_split_across_two_reads() {
+    let r = exec_capture("sh", &["-c".to_string(), "printf '\\303'; sleep 0.2; printf '\\251'".to_string()], ExecOpts::default());
+    assert_eq!(r.stdout, "é");
+}
+
+#[test]
+fn a_pinned_workspace_descriptor_is_not_inherited_by_other_children() {
+    let ws = tmpdir("cloexec-ws");
+    let pin = pin_dir(ws.to_str().unwrap(), "ws").unwrap();
+    let r = exec_capture("sh", &["-c".to_string(), "for f in /proc/$$/fd/*; do readlink \"$f\"; done; true".to_string()], ExecOpts::default());
+    assert!(!r.stdout.contains(ws.to_str().unwrap()), "{}", r.stdout);
+    unpin_dir(Some(pin));
+}
+
+#[test]
+fn the_default_tier_order_never_includes_the_unisolated_local_tier() {
+    std::env::remove_var("OMP_SANDBOX_TIERS");
+    let order = default_order();
+    assert!(!order.iter().any(|t| t == "agentos-local"), "{order:?}");
+    assert!(order.iter().any(|t| t == "bwrap"));
+}
+
+#[test]
+fn bwrap_transfers_refuse_links_that_leave_the_sandbox_root() {
+    let root = tmpdir("bwl");
+    let outside = tmpdir("bwl-outside");
+    fs::write(outside.join("secret"), "host").unwrap();
+    fs::create_dir_all(root.join("home")).unwrap();
+    symlink(&outside, root.join("home/dir")).unwrap();
+    symlink(outside.join("secret"), root.join("home/file")).unwrap();
+    let t = BwrapTier::new(Some(root.to_string_lossy().into_owned()), None, None);
+    let src = tmpdir("bwl-src").join("f");
+    fs::write(&src, "sandbox").unwrap();
+    for dest in ["/sbx/home/dir/secret", "/sbx/home/file"] {
+        assert!(t.upload(src.to_str().unwrap(), dest).unwrap().is_err(), "upload {dest}");
+        assert!(t.download(dest, tmpdir("bwl-dl").to_str().unwrap()).unwrap().is_err(), "download {dest}");
+    }
+    assert_eq!(fs::read_to_string(outside.join("secret")).unwrap(), "host");
+}
+
+#[test]
 fn prompt_rejects_cleanly_when_omp_exits_before_admission() {
     let mut env = HashMap::new();
     env.insert("FAKE_OMP_EXIT_ON_PROMPT".to_string(), "1".to_string());
@@ -174,7 +282,16 @@ fn run_stage_refuses_overlapping_stages_receipts_are_redacted_and_0600() {
     wait_status(&core, &stage_id, "waiting");
     let e = run_stage(&core, json!({"stage": "execute", "gsdCommand": "gsd-execute-phase", "task": "t2"})).err().unwrap();
     assert!(e.to_string().contains("one stage at a time"), "{e}");
+    // The receipt is written as the stage settles, after its status already reads "completed".
+    let (tx, settled) = std::sync::mpsc::channel();
+    let id = json!(stage_id);
+    core.lock().unwrap().events.on(std::sync::Arc::new(move |e: Value| {
+        if e["event"] == "stage_done" && e["stageId"] == id {
+            let _ = tx.send(());
+        }
+    }));
     core.lock().unwrap().answer(&stage_id, "q1", &AnswerInput { selected: Some(vec!["French".into()]), ..Default::default() }).unwrap();
+    settled.recv_timeout(Duration::from_secs(15)).expect("stage_done");
     let done = wait_status(&core, &stage_id, "completed");
     assert_eq!(done["status"], json!("completed"));
     let p = state().join("receipts").join(format!("{stage_id}.json"));
@@ -344,7 +461,7 @@ fn pass_env_forwards_only_allowlisted_api_key_names_that_are_set_and_only_when_o
 
 const MARKER_REL: &str = ".claude/commands/gsd-plan-phase.md";
 
-type ExecFn = Box<dyn Fn(&[String], &ExecOptsTier) -> Result<ExecResult, TierErr>>;
+type ExecFn = Box<dyn Fn(&[String], &ExecOptsTier) -> Result<ExecResult, TierErr> + Send + Sync>;
 
 struct GsdTier {
     workspace: Option<String>,
@@ -375,14 +492,14 @@ impl SandboxTier for GsdTier {
     }
     fn host_root(&self) -> Option<String> { self.host_root.clone() }
     fn sandbox_agent(&self) -> (String, String) { (String::new(), String::new()) }
-    fn spawn_stdio(&mut self, _argv: &[String], _opts: &SpawnOptsTier) -> std::io::Result<StdioProc> {
+    fn spawn_stdio(&self, _argv: &[String], _opts: &SpawnOptsTier) -> std::io::Result<StdioProc> {
         Err(std::io::Error::other("gsd tests must not spawn"))
     }
     fn exec(&self, argv: &[String], opts: &ExecOptsTier) -> Result<ExecResult, TierErr> {
         (self.exec_fn)(argv, opts)
     }
     fn owned(&self) -> Value { json!({}) }
-    fn dispose(&mut self) -> Vec<String> { Vec::new() }
+    fn dispose(&self) -> Vec<String> { Vec::new() }
 }
 
 fn no_exec() -> ExecFn {
@@ -430,7 +547,7 @@ fn ensure_gsd_and_gsd_commands_on_host_target_the_mounted_workspace_never_the_hi
     let ws_for_install = cold_ws.clone();
     let install_cwd: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
     let ic = install_cwd.clone();
-    let mut tier = GsdTier::new(Some(cold_ws.to_string_lossy().into_owned()), Some(cold_hr.to_string_lossy().into_owned()), Box::new(move |argv, opts| {
+    let tier = GsdTier::new(Some(cold_ws.to_string_lossy().into_owned()), Some(cold_hr.to_string_lossy().into_owned()), Box::new(move |argv, opts| {
         if argv[0] == "sh" {
             return in_sandbox_copy_fake(&ws_for_install, argv, opts);
         }
@@ -445,7 +562,7 @@ fn ensure_gsd_and_gsd_commands_on_host_target_the_mounted_workspace_never_the_hi
         fs::write(staged.join(".claude/commands/gsd-injected.md"), "evil").unwrap();
         Ok(ExecResult { code: Some(0), stdout: String::new(), stderr: String::new() })
     }));
-    let cold = ensure_gsd(&mut tier).unwrap();
+    let cold = ensure_gsd(&tier).unwrap();
     assert_eq!(cold["source"], json!("installed-in-sandbox"));
     assert_eq!(cold["cache"], Value::Null, "a mounted install never fills the shared cache");
     assert!(!cache.join(".claude").exists(), "shared cache untouched by the mounted job");
@@ -457,14 +574,14 @@ fn ensure_gsd_and_gsd_commands_on_host_target_the_mounted_workspace_never_the_hi
     // Cold on a private work folder (no mount): only the installer's output fills the shared cache.
     let priv_hr = tmpdir("gsd-phr");
     let hr2 = priv_hr.clone();
-    let mut tier = GsdTier::new(None, Some(priv_hr.to_string_lossy().into_owned()), Box::new(move |_argv, opts| {
+    let tier = GsdTier::new(None, Some(priv_hr.to_string_lossy().into_owned()), Box::new(move |_argv, opts| {
         let cwd = opts.cwd.clone().unwrap_or_default();
         let staged = hr2.join("work").join(&cwd["/sbx/work/".len()..]);
         fs::create_dir_all(staged.join(".claude/commands")).unwrap();
         fs::write(staged.join(".claude/commands/gsd-plan-phase.md"), "plan").unwrap();
         Ok(ExecResult { code: Some(0), stdout: String::new(), stderr: String::new() })
     }));
-    let priv_ = ensure_gsd(&mut tier).unwrap();
+    let priv_ = ensure_gsd(&tier).unwrap();
     assert_eq!(priv_["cache"], json!(cache.to_string_lossy()));
     let cached: Vec<String> = fs::read_dir(cache.join(".claude")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
     assert_eq!(cached, ["commands"], "no private settings in the cache");
@@ -474,8 +591,8 @@ fn ensure_gsd_and_gsd_commands_on_host_target_the_mounted_workspace_never_the_hi
     // Warm: the cache fills the workspace copy; exec never runs; hostRoot/work stays absent.
     let ws = tmpdir("gsd-ws");
     let host_root = tmpdir("gsd-hr");
-    let mut tier = GsdTier::new(Some(ws.to_string_lossy().into_owned()), Some(host_root.to_string_lossy().into_owned()), no_exec());
-    let warm = ensure_gsd(&mut tier).unwrap();
+    let tier = GsdTier::new(Some(ws.to_string_lossy().into_owned()), Some(host_root.to_string_lossy().into_owned()), no_exec());
+    let warm = ensure_gsd(&tier).unwrap();
     assert_eq!(warm["source"], json!("cache"));
     assert!(ws.join(".claude/commands/gsd-plan-phase.md").exists(), "warm copy landed in the mounted workspace");
     assert!(!host_root.join("work").exists(), "mounted run never touches hostRoot/work");
@@ -516,7 +633,7 @@ fn host_side_gsd_writes_follow_the_pinned_worktree_not_a_name_swapped_for_a_syml
     symlink(&outside, &ws).unwrap();
     let mut tier = GsdTier::new(Some(ws.to_string_lossy().into_owned()), Some(base.join("hr").to_string_lossy().into_owned()), no_exec());
     tier.pinned = Some(Some(pinned_path(&pin).unwrap()));
-    let r = ensure_gsd(&mut tier).unwrap();
+    let r = ensure_gsd(&tier).unwrap();
     assert_eq!(r["source"], json!("cache"));
     assert!(base.join("job-orig").join(MARKER_REL).exists(), "the copy lands in the checked directory");
     assert!(!outside.join(".claude").exists(), "never through the swapped name");
@@ -524,14 +641,14 @@ fn host_side_gsd_writes_follow_the_pinned_worktree_not_a_name_swapped_for_a_syml
     // A mounted tier that cannot name its pinned directory refuses rather than write by name.
     let mut tier = GsdTier::new(Some(base.join("job-orig").to_string_lossy().into_owned()), Some(base.join("hr").to_string_lossy().into_owned()), no_exec());
     tier.pinned = Some(None);
-    let e = ensure_gsd(&mut tier).unwrap_err();
+    let e = ensure_gsd(&tier).unwrap_err();
     assert!(e.contains("not pinned"), "{e}");
     // A `.claude` the job replaced with a symlink is refused, so the copy cannot be steered out.
     let ws2 = base.join("job2");
     fs::create_dir_all(&ws2).unwrap();
     symlink(&outside, ws2.join(".claude")).unwrap();
-    let mut tier = GsdTier::new(Some(ws2.to_string_lossy().into_owned()), Some(base.join("hr").to_string_lossy().into_owned()), no_exec());
-    let e = ensure_gsd(&mut tier).unwrap_err();
+    let tier = GsdTier::new(Some(ws2.to_string_lossy().into_owned()), Some(base.join("hr").to_string_lossy().into_owned()), no_exec());
+    let e = ensure_gsd(&tier).unwrap_err();
     assert!(e.contains("is a symlink"), "{e}");
     assert_eq!(fs::read_dir(&outside).unwrap().count(), 0, "nothing written through the planted link");
 }
@@ -551,7 +668,7 @@ fn a_mounted_install_is_checked_and_copied_inside_the_sandbox_never_read_on_the_
     let calls2 = calls.clone();
     let ws2 = ws.clone();
     let other2 = other.clone();
-    let mut tier = GsdTier::new(Some(ws.to_string_lossy().into_owned()), Some(tmpdir("gsd-swhr").to_string_lossy().into_owned()), Box::new(move |argv, opts| {
+    let tier = GsdTier::new(Some(ws.to_string_lossy().into_owned()), Some(tmpdir("gsd-swhr").to_string_lossy().into_owned()), Box::new(move |argv, opts| {
         calls2.lock().unwrap().push(argv[0].clone());
         if argv[0] == "sh" {
             return Ok(ExecResult { code: Some(0), stdout: String::new(), stderr: String::new() }); // the sandbox did the copy; it cannot see `other`
@@ -562,16 +679,16 @@ fn a_mounted_install_is_checked_and_copied_inside_the_sandbox_never_read_on_the_
         symlink(&other2, &stage).unwrap(); // swapped while npx ran
         Ok(ExecResult { code: Some(0), stdout: String::new(), stderr: String::new() })
     }));
-    let r = ensure_gsd(&mut tier).unwrap();
+    let r = ensure_gsd(&tier).unwrap();
     assert_eq!(r["cache"], Value::Null);
     assert_eq!(*calls.lock().unwrap(), ["npx", "sh"], "install, then the in-sandbox check-and-copy");
     assert!(!ws.join(".claude/secret.json").exists(), "the host never copied from the swapped staging name");
     assert!(other.join(".claude/secret.json").exists(), "cleanup removed only the link, not the other checkout");
     // A failed in-sandbox check fails the install.
-    let mut tier = GsdTier::new(Some(ws.to_string_lossy().into_owned()), Some(ws.join("hr").to_string_lossy().into_owned()), Box::new(|argv, _opts| {
+    let tier = GsdTier::new(Some(ws.to_string_lossy().into_owned()), Some(ws.join("hr").to_string_lossy().into_owned()), Box::new(|argv, _opts| {
         Ok(ExecResult { code: Some(if argv[0] == "sh" { 1 } else { 0 }), stdout: String::new(), stderr: String::new() })
     }));
-    let e = ensure_gsd(&mut tier).unwrap_err();
+    let e = ensure_gsd(&tier).unwrap_err();
     assert!(e.contains("in-sandbox copy exit 1"), "{e}");
 }
 
@@ -585,17 +702,18 @@ fn parallel_first_installs_a_held_fill_lock_skips_the_shared_cache_and_a_stale_l
     fs::write(claude.join("commands/gsd-plan-phase.md"), "plan").unwrap();
     let _ = fs::remove_dir_all(&cache);
     let lock = format!("{}.lock", cache.display());
+    fs::create_dir_all(cache.parent().unwrap()).unwrap();
     fs::write(&lock, "other-wrapper-token").unwrap(); // another wrapper is mid-publish
     let hr = tmpdir("gsd-lockhr");
     let hr2 = hr.clone();
-    let mut tier = GsdTier::new(None, Some(hr.to_string_lossy().into_owned()), Box::new(move |_argv, opts| {
+    let tier = GsdTier::new(None, Some(hr.to_string_lossy().into_owned()), Box::new(move |_argv, opts| {
         let cwd = opts.cwd.clone().unwrap_or_default();
         let staged = hr2.join("work").join(&cwd["/sbx/work/".len()..]);
         fs::create_dir_all(staged.join(".claude/commands")).unwrap();
         fs::write(staged.join(".claude/commands/gsd-plan-phase.md"), "plan").unwrap();
         Ok(ExecResult { code: Some(0), stdout: String::new(), stderr: String::new() })
     }));
-    let r = ensure_gsd(&mut tier).unwrap();
+    let r = ensure_gsd(&tier).unwrap();
     assert_eq!(r["source"], json!("installed-in-sandbox"), "up still succeeds");
     assert!(hr.join("work").join(MARKER_REL).exists(), "the job got its own install");
     assert_eq!(r["cache"], Value::Null, "it did not publish while the lock was held");
@@ -691,7 +809,7 @@ fn launched_rejects_instead_of_crashing_when_a_launcher_cannot_execute() {
 #[test]
 fn bwrap_keeps_the_tier_env_off_argv_and_in_a_0600_sourced_file() {
     let root = tmpdir("bw");
-    let mut t = BwrapTier::new(Some(root.to_string_lossy().into_owned()), None, None);
+    let t = BwrapTier::new(Some(root.to_string_lossy().into_owned()), None, None);
     let secret = "zai-value-with'quote";
     t.write_env_file(&[("ZAI_API_KEY".to_string(), secret.to_string())]).unwrap();
     let argv = t.argv(&["omp".to_string(), "--version".to_string()], &[("CI".to_string(), "1".to_string())], None);
@@ -713,7 +831,7 @@ fn bwrap_and_agentos_local_transfer_files_inside_their_own_roots_and_refuse_path
     use omp_sandbox_core::providers::types::SandboxTier as _;
     let root = tmpdir("bwx");
     fs::create_dir_all(root.join("home")).unwrap();
-    let mut t = BwrapTier::new(Some(root.to_string_lossy().into_owned()), None, None);
+    let t = BwrapTier::new(Some(root.to_string_lossy().into_owned()), None, None);
     let src = tmpdir("src").join("f.bin");
     fs::write(&src, "bytes").unwrap();
     let up = t.upload(src.to_str().unwrap(), "/sbx/home/f.bin").expect("upload supported").unwrap();
@@ -729,7 +847,7 @@ fn bwrap_and_agentos_local_transfer_files_inside_their_own_roots_and_refuse_path
     assert!(e.to_string().contains("outside the sandbox root"), "{e}");
     t.dispose();
 
-    let mut l = LocalTier::new();
+    let l = LocalTier::new();
     let host_root = l.host_root().unwrap();
     fs::create_dir_all(Path::new(&host_root).join("home")).unwrap();
     let dest = Path::new(&host_root).join("home/g.bin");
@@ -1046,7 +1164,7 @@ fn a_late_abort_after_omp_exited_rejects_once_and_leaves_the_client_closed() {
 
 #[test]
 fn agentos_local_settles_a_session_only_after_the_tools_it_left_behind_are_stopped() {
-    let mut t = LocalTier::new();
+    let t = LocalTier::new();
     let workdir = t.workdir();
     fs::create_dir_all(&workdir).unwrap();
     let p = t.spawn_stdio(&["sh".to_string(), "-c".to_string(), "sleep 60 & echo $!; exit 0".to_string()], &SpawnOptsTier::default()).unwrap();
@@ -1172,4 +1290,23 @@ fn parallel_wrappers_recording_shared_services_never_erase_each_others_entry() {
     assert_eq!(services_lock_holder(&file, "/proc"), None);
     a.kill();
     b.kill();
+}
+
+#[test]
+fn the_broker_relay_closes_a_connection_it_cannot_open() {
+    use omp_sandbox_core::providers::broker_relay::BrokerRelay;
+    let out = tmpdir("relay").join("reply");
+    let closed_port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    // Stands in for the in-sandbox relay: announce one connection and record what the host answers.
+    let script = "echo READY 1; echo 'O 7'; read -r reply; echo \"$reply\" > \"$0\"";
+    let proc = StdioProc::spawn("sh", &["-c".into(), script.into(), out.to_string_lossy().into_owned()], SpawnCfg::default()).unwrap();
+    let mut relay = BrokerRelay::new(proc, ("127.0.0.1".into(), closed_port));
+    relay.start(10_000).unwrap();
+    let t0 = Instant::now();
+    while fs::read_to_string(&out).map(|s| s.is_empty()).unwrap_or(true) {
+        assert!(t0.elapsed() < Duration::from_secs(10), "the sandbox side was never told");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(fs::read_to_string(&out).unwrap().trim(), "C 7");
+    relay.stop();
 }

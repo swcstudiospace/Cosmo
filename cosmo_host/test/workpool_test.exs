@@ -85,6 +85,10 @@ defmodule CosmoHost.WorkpoolTest do
     assert {:error, why} = Workpool.validate_manifest(manifest([unit("high")], "lowest"))
     assert why =~ "risk_ceiling"
     assert {:error, _} = Workpool.validate_manifest(manifest([unit(), unit()]))
+
+    nameless = Map.delete(unit(), "suffix")
+    assert {:error, why} = Workpool.validate_manifest(manifest([nameless, nameless]))
+    assert why =~ "needs a suffix"
   end
 
   defmodule Deps do
@@ -128,6 +132,41 @@ defmodule CosmoHost.WorkpoolTest do
     assert_received {:dispatched, "docs"}
     refute_received {:dispatched, "impl"}
     assert [%{"task_id" => "TEST-impl", "already_dispatched" => true}, _] = bindings
+  end
+
+  test "an unreadable binding receipt holds back only the unit it names" do
+    pool = manifest([unit()])["pool_id"]
+    units = [unit(), %{unit() | "suffix" => "docs"}]
+    Deps.seed_receipt("a", "workpool.dispatch", "dispatched", "node_id=#{pool}/impl", pool)
+    Deps.seed_receipt("b", "workpool.dispatch", "dispatched", "{not json", pool)
+
+    assert {:ok, %{"failed" => ["impl"]}} = Workpool.open_pool(manifest(units), @deps)
+    assert_received {:dispatched, "docs"}
+    refute_received {:dispatched, "impl"}
+  end
+
+  test "a text binding receipt is still read, and cannot forge a task id" do
+    pool = manifest([unit()])["pool_id"]
+    units = [unit(), %{unit() | "suffix" => "docs"}]
+
+    for {suffix, task} <- [{"impl", "TEST-impl"}, {"docs", "OTHER-1 correlation=x-docs"}] do
+      detail = "node_id=#{pool}/#{suffix} task_id=#{task} correlation=#{pool}"
+      Deps.seed_receipt(suffix, "workpool.dispatch", "dispatched", detail, pool)
+    end
+
+    assert {:ok, %{"failed" => ["docs"], "bindings" => [impl, _]}} =
+             Workpool.open_pool(manifest(units), @deps)
+
+    assert %{"task_id" => "TEST-impl", "already_dispatched" => true} = impl
+    refute_received {:dispatched, _}
+  end
+
+  test "a prefix or correlation id that could forge fields is refused" do
+    for field <- ["prefix", "correlation_id"] do
+      forged = Map.put(manifest([unit()]), field, "victim correlation=x")
+      assert {:error, why} = Workpool.validate_manifest(forged)
+      assert why =~ field
+    end
   end
 
   test "an open in which every unit failed is an error" do
