@@ -1141,8 +1141,8 @@ function EnterpriseView({
       >
         <p className="text-sm font-bold">Backup &amp; restore</p>
         <p className="mt-1 text-[13px] leading-relaxed text-[var(--dim)]">
-          A backup stores a named snapshot of the full Space data inside this Space&apos;s own
-          storage. Restore is additive-safe: it never deletes anything, and a task whose id already
+          A backup stores a named snapshot of tasks, waves, thread entries, evidence and saved
+          filters (not decisions, approvals or budgets) inside this Space&apos;s own storage. Restore is additive-safe: it never deletes anything, and a task whose id already
           exists is skipped and reported, not overwritten.
         </p>
         <form
