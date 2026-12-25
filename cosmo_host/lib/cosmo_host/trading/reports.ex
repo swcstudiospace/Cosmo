@@ -47,8 +47,8 @@ defmodule CosmoHost.Trading.Reports do
       "mode" => "paper",
       "key_posture" => posture,
       "live_gate_policy" => policy_field(status),
-      "lessons" => integer_field(status, :lessons, 0),
-      "halts_active" => integer_field(status, :halts_active, 0)
+      "lessons" => integer_field_in(status, :lessons, 0, 0, 1_000_000_000),
+      "halts_active" => integer_field_in(status, :halts_active, 0, 0, 1_000_000)
     })
   end
 
@@ -64,11 +64,11 @@ defmodule CosmoHost.Trading.Reports do
       "surface" => "risk_report",
       "mode" => "paper",
       "limits" => %{
-        "max_position_pct" => number_field(risk, :max_position_pct, 2),
-        "daily_loss_halt_pct" => number_field(risk, :daily_loss_halt_pct, 2),
-        "max_drawdown_halt_pct" => number_field(risk, :max_drawdown_halt_pct, 10)
+        "max_position_pct" => number_field_in(risk, :max_position_pct, 2, 0, 100),
+        "daily_loss_halt_pct" => number_field_in(risk, :daily_loss_halt_pct, 2, 0, 100),
+        "max_drawdown_halt_pct" => number_field_in(risk, :max_drawdown_halt_pct, 10, 0, 100)
       },
-      "halts_active" => integer_field(risk, :halts_active, 0),
+      "halts_active" => integer_field_in(risk, :halts_active, 0, 0, 1_000_000),
       "receipts_by_kind" => string_map_field(risk, :receipts_by_kind)
     })
   end
@@ -88,8 +88,8 @@ defmodule CosmoHost.Trading.Reports do
         %{
           "run_hash" => string_field(run, :run_hash, ""),
           "input_archive_sha256" => string_field(run, :input_archive_sha256, ""),
-          "fills" => integer_field(run, :fills, 0),
-          "lessons_captured" => integer_field(run, :lessons_captured, 0)
+          "fills" => integer_field_in(run, :fills, 0, 0, 1_000_000_000),
+          "lessons_captured" => integer_field_in(run, :lessons_captured, 0, 0, 1_000_000_000)
         }
       end)
       |> Enum.reject(fn run -> run["run_hash"] == "" or run["input_archive_sha256"] == "" end)
@@ -118,7 +118,7 @@ defmodule CosmoHost.Trading.Reports do
           "instrument" => string_field(lesson, :instrument, ""),
           "regime" => string_field(lesson, :regime, ""),
           "origin" => string_field(lesson, :origin, ""),
-          "confidence_bps" => integer_field(lesson, :confidence_bps, 0),
+          "confidence_bps" => integer_field_in(lesson, :confidence_bps, 0, 0, 10_000),
           "run_id" => string_field(lesson, :run_id, "")
         }
       end)
@@ -204,12 +204,22 @@ defmodule CosmoHost.Trading.Reports do
   defp posture_fields(status) do
     fingerprint = fingerprint_field(status)
     dev_default = boolean_field(status, :key_is_dev_default, true)
+    source = source_field(status)
 
-    if dev_default == false and fingerprint == "" do
+    # W7 (PR #258 F-25/F-33): the joint validation runs in both
+    # directions of the provisioned claim. A snapshot claiming a
+    # provisioned posture (is_dev_default false) must corroborate
+    # it with BOTH a well-formed fingerprint AND a provisioned
+    # source (secret_file / secret_env): a fingerprint alone is
+    # not proof of provisioning, and a dev_default source cannot
+    # corroborate a provisioned claim. Any inconsistency renders
+    # in the safe direction — dev source, dev flag, no
+    # fingerprint.
+    if dev_default == false and (fingerprint == "" or source == "dev_default") do
       %{"source" => "dev_default", "fingerprint" => "", "is_dev_default" => true}
     else
       %{
-        "source" => source_field(status),
+        "source" => source,
         "fingerprint" => fingerprint,
         "is_dev_default" => dev_default
       }
@@ -252,16 +262,22 @@ defmodule CosmoHost.Trading.Reports do
     end
   end
 
-  defp integer_field(map, key, default) do
+  # W7 (PR #258 F-29): counts, basis points and percentage
+  # limits are only meaningful inside their ranges — a negative
+  # lesson count or a confidence of 99999 bps is a malformed
+  # snapshot, not a value. Range-checked variants fall back to
+  # the caller's safe default when the value is out of range,
+  # exactly like a wrongly-typed field.
+  defp integer_field_in(map, key, default, min, max) do
     case Map.get(map, key) do
-      value when is_integer(value) -> value
+      value when is_integer(value) and value >= min and value <= max -> value
       _ -> default
     end
   end
 
-  defp number_field(map, key, default) do
+  defp number_field_in(map, key, default, min, max) do
     case Map.get(map, key) do
-      value when is_number(value) -> value
+      value when is_number(value) and value >= min and value <= max -> value
       _ -> default
     end
   end
