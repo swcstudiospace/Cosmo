@@ -21,6 +21,58 @@ defmodule CosmoHost.Trading.MarketEventTest do
     assert ev.price["price"] == "0.008846748264270335"
   end
 
+  # --- PR #277 round-2 parity (F-1/F-2/F-3/F-4) -------------------
+
+  test "w7 manifest fixed-width bounds match Rust (F-1/F-4)" do
+    archive = archive_bytes([tick("dia", "0.0088", 1_798_111_799)])
+
+    # schema_version is u32 in Rust: 2^32 fails deserialisation there.
+    manifest = manifest_for(archive, %{"schema_version" => 4_294_967_296})
+    assert {:error, msg} = Manifest.verify(archive, manifest)
+    assert msg =~ "schema_version"
+
+    # first_event_ts is i64: 2^63 fails there too.
+    manifest = manifest_for(archive, %{"first_event_ts" => 9_223_372_036_854_775_808})
+    assert {:error, msg} = Manifest.verify(archive, manifest)
+    assert msg =~ "first_event_ts"
+
+    # Completeness entries carry the SourceCompleteness shape:
+    # a stringly-typed received count is not a count.
+    bad_entry = %{
+      "source" => "dia",
+      "expected" => 1,
+      "received" => "1",
+      "complete" => true,
+      "detail" => "x",
+      "events" => 1
+    }
+
+    manifest = manifest_for(archive, %{"completeness" => [bad_entry]})
+    assert {:error, msg} = Manifest.verify(archive, manifest)
+    assert msg =~ "completeness"
+  end
+
+  test "w7 present-but-null other payload is serde's None (F-2)" do
+    ev = tick("dia", "0.0088", 1_798_111_799) |> Map.put("block", nil)
+    archive = archive_bytes([ev])
+    manifest = manifest_for(archive, %{})
+    assert Manifest.verify(archive, manifest) == :ok
+  end
+
+  test "w7 unusable price in a compared pair counts as disagreement (F-3)" do
+    archive =
+      archive_bytes([
+        tick("dia", "inf", 1_798_111_799),
+        tick("coinmarketcap", "0.0088", 1_798_111_799)
+      ])
+
+    # Claiming a clean DQ summary is a mismatch: the pair's
+    # agreement is unverifiable, so the recomputation counts 1.
+    manifest = manifest_for(archive, %{})
+    assert {:error, msg} = Manifest.verify(archive, manifest)
+    assert msg =~ "dq summary mismatch"
+  end
+
   test "manifest verification accepts a well-formed archive" do
     archive =
       archive_bytes([
@@ -80,6 +132,9 @@ defmodule CosmoHost.Trading.MarketEventTest do
   defp manifest_for(bytes, extra) do
     Map.merge(
       %{
+        # Model a real Rust manifest: schema_version is a
+        # required field there (no serde default).
+        "schema_version" => 1,
         "event_count" => bytes |> String.split("\n") |> Enum.count(&(String.trim(&1) != "")),
         "sha256" => :crypto.hash(:sha256, bytes) |> Base.encode16(case: :lower)
       },
@@ -193,6 +248,7 @@ defmodule CosmoHost.Trading.MarketEventTest do
 
     assert {:error, msg} =
              Manifest.verify("{\"event\":1}\n{\"event\":3}\n", %{
+               "schema_version" => 1,
                "event_count" => 2,
                "sha256" => sha
              })
@@ -200,7 +256,11 @@ defmodule CosmoHost.Trading.MarketEventTest do
     assert msg =~ "sha256 mismatch"
 
     assert {:error, msg} =
-             Manifest.verify(archive, %{"event_count" => 3, "sha256" => sha})
+             Manifest.verify(archive, %{
+               "schema_version" => 1,
+               "event_count" => 3,
+               "sha256" => sha
+             })
 
     assert msg =~ "event count mismatch"
 
@@ -337,5 +397,104 @@ defmodule CosmoHost.Trading.MarketEventTest do
       manifest_for(bytes, %{"verified" => true, "completeness" => ["bogus"]})
 
     assert {:error, _msg} = Manifest.verify(bytes, manifest)
+  end
+
+  # --- W7 parity tests (PR #246 F-28/F-29/F-30/F-31/F-36) ----------
+
+  test "w7_f29_integer_fields_are_bounded_like_rust_fixed_width" do
+    # A block number above u64::MAX cannot deserialise in Rust.
+    big_block = block(18_446_744_073_709_551_616, "0xa", "0xb")
+    bytes = archive_bytes([big_block])
+    manifest = manifest_for(bytes, %{})
+
+    assert {:error, msg} = Manifest.verify(bytes, manifest)
+    assert msg =~ "wrong type"
+
+    # An event_ts above i64::MAX likewise.
+    big_ts = tick("dia", "0.0088", 9_223_372_036_854_775_808)
+    bytes = archive_bytes([big_ts])
+    manifest = manifest_for(bytes, %{})
+
+    assert {:error, msg} = Manifest.verify(bytes, manifest)
+    assert msg =~ "wrong type"
+  end
+
+  test "w7_f28_every_present_payload_is_validated_not_only_the_kinds_own" do
+    # A price_tick carrying a malformed block object: Rust's
+    # deserialisation type-checks the present block field, so
+    # the mirror must refuse it too.
+    ev =
+      tick("dia", "0.0088", @ingest - 1)
+      |> Map.put("block", %{"number" => "not-a-number", "hash" => "0xa", "tx_count" => 0})
+
+    bytes = archive_bytes([ev])
+    manifest = manifest_for(bytes, %{})
+
+    assert {:error, msg} = Manifest.verify(bytes, manifest)
+    assert msg =~ "wrong type"
+  end
+
+  test "w7_f30_manifest_field_types_are_checked_even_without_a_verified_claim" do
+    bytes = archive_bytes([tick("dia", "0.0088", @ingest - 1)])
+
+    for extra <- [
+          %{"verified" => "yes"},
+          %{"completeness" => %{"source" => "dia"}},
+          %{"dq" => []},
+          %{"schema_version" => "1"}
+        ] do
+      manifest = manifest_for(bytes, extra)
+
+      assert {:error, msg} = Manifest.verify(bytes, manifest),
+             "manifest #{inspect(extra)} must yield an error verdict"
+
+      assert msg =~ "wrong type"
+    end
+  end
+
+  test "w7_f31_non_finite_prices_flag_unusable_in_compared_pairs" do
+    # Semantics settled by PR #277 F-3, identical in Rust and
+    # the mirror: "inf" / "1e999" prices never produce a numeric
+    # spread (filtered before comparison), but a compared pair
+    # carrying one has unverifiable agreement and counts as ONE
+    # disagreement — so a dq manifest recording 1 verifies, and
+    # one claiming a clean 0 mismatches (see the F-3 test).
+    bytes =
+      archive_bytes([
+        tick("dia", "inf", @ingest - 1),
+        tick("coinmarketcap", "0.0088", @ingest - 1)
+      ])
+
+    manifest =
+      manifest_for(bytes, %{
+        "dq" => %{
+          "stale" => 0,
+          "block_gap" => 0,
+          "price_disagreement" => 1,
+          "chain_link_break" => 0,
+          "duplicate_block" => 0
+        }
+      })
+
+    assert Manifest.verify(bytes, manifest) == :ok
+
+    bytes =
+      archive_bytes([
+        tick("dia", "1e999", @ingest - 1),
+        tick("coinmarketcap", "0.0088", @ingest - 1)
+      ])
+
+    manifest =
+      manifest_for(bytes, %{
+        "dq" => %{
+          "stale" => 0,
+          "block_gap" => 0,
+          "price_disagreement" => 1,
+          "chain_link_break" => 0,
+          "duplicate_block" => 0
+        }
+      })
+
+    assert Manifest.verify(bytes, manifest) == :ok
   end
 end

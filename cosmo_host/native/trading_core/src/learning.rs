@@ -173,6 +173,53 @@ impl LessonKeyring {
         self.key == Self::dev_default().key
     }
 
+    /// True when `other` holds the same key, compared over the
+    /// full 32 bytes. Crate-internal: custody comparisons must
+    /// never rely on the truncated public fingerprint
+    /// (review round 2, F-9).
+    pub(crate) fn key_eq(&self, other: &Self) -> bool {
+        self.key
+            .iter()
+            .zip(other.key.iter())
+            .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+            == 0
+    }
+
+    /// A non-secret identifier for this keyring: the first 16 hex
+    /// chars of a domain-separated SHA-256 over the derived key.
+    /// Lets the host report WHICH key is provisioned (and detect
+    /// the dev default) without the key ever leaving custody.
+    pub fn fingerprint(&self) -> String {
+        let mut hasher = Sha256::new();
+        hasher.update(b"cosmo.trading.lesson-key-fingerprint/v1");
+        hasher.update(self.key);
+        let digest = hasher.finalize();
+        digest[..8].iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    /// Mint an attestation MAC (hex) over a payload under this key,
+    /// domain-separated from lesson ids. This is the host custody
+    /// act behind run attestation (W5, F-33 residue / F-38 class):
+    /// only a holder of the provisioned key can attest a run.
+    pub fn attest(&self, payload: &[u8]) -> String {
+        let mut mac = self.mac();
+        mac.update(b"cosmo.trading.run-attestation/v1");
+        mac.update(&(payload.len() as u64).to_be_bytes());
+        mac.update(payload);
+        mac.finalize().iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    /// Verify an attestation MAC minted by the attest method above.
+    pub fn verify_attestation(&self, payload: &[u8], mac_hex: &str) -> bool {
+        let expected = self.attest(payload);
+        expected.len() == mac_hex.len()
+            && expected
+                .bytes()
+                .zip(mac_hex.bytes())
+                .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+                == 0
+    }
+
     fn mac(&self) -> HmacSha256 {
         HmacSha256::new(&self.key)
     }

@@ -268,7 +268,16 @@ impl MarketEvent {
     /// The event's price as an `f64`, if it is a price tick. Used only by
     /// the data-quality comparisons; the stored form stays a string.
     pub fn price_f64(&self) -> Option<f64> {
-        self.price.as_ref().and_then(|p| p.price.parse().ok())
+        // W7 (PR #246 F-31/F-36): f64 parsing accepts "inf",
+        // "NaN" and overflow strings like "1e999" — a non-finite
+        // "price" then saturates the disagreement spread and
+        // flags, while the Elixir mirror's Float.parse rejects
+        // the same strings outright, so the two verifiers
+        // disagreed. Only finite prices participate, both sides.
+        self.price
+            .as_ref()
+            .and_then(|p| p.price.parse::<f64>().ok())
+            .filter(|f| f.is_finite())
     }
 
     /// Serialise to the canonical one-line JSON form used in archives.
@@ -354,10 +363,12 @@ pub fn scaled_decimal(raw: &str, expo: i32) -> Result<String, String> {
 /// field yields `None`, never a silently-wrong unix time.
 pub fn rfc3339_to_unix(s: &str) -> Option<i64> {
     let s = s.trim();
-    let (date, rest) = s
-        .split_once('T')
-        .or_else(|| s.split_once('t'))
-        .or_else(|| s.split_once(' '))?;
+    // W7 (PR #246 F-33): strict RFC 3339 — the separator is 'T'
+    // (or lowercase 't'); a space separator is not RFC 3339 and
+    // a timestamp with no UTC offset is naive, not UTC. Both were
+    // previously accepted, so a source sending a naive local
+    // timestamp was silently read as UTC.
+    let (date, rest) = s.split_once('T').or_else(|| s.split_once('t'))?;
 
     // Strict field syntax (PR #246 finding F-3, round 2): the round-1
     // fix range-checked the fields but still *parsed* laxly — extra
@@ -381,12 +392,11 @@ pub fn rfc3339_to_unix(s: &str) -> Option<i64> {
     let month: i64 = field(dparts[1], 2)?;
     let day: i64 = field(dparts[2], 2)?;
 
-    let (time, offset_secs) = if let Some(t) = rest.strip_suffix(['Z', 'z']) {
-        (t, 0i64)
-    } else if let Some(idx) = rest.find(['+', '-']) {
-        // The time part (digits, ':', '.') contains no '+'/'-', so the
-        // first such character is the offset sign. The offset must be
-        // exactly `HH:MM` — no missing minutes, no trailing junk.
+    // The time part (digits, ':', '.') contains no '+'/'-', so the
+    // first such character is the offset sign. The offset must be
+    // exactly `HH:MM` — no missing minutes, no trailing junk.
+    fn parse_offset(rest: &str) -> Option<(&str, i64)> {
+        let idx = rest.find(['+', '-'])?;
         let (t, off) = rest.split_at(idx);
         let sign: i64 = if rest.as_bytes()[idx] == b'+' { 1 } else { -1 };
         let oparts: Vec<&str> = off[1..].split(':').collect();
@@ -398,9 +408,16 @@ pub fn rfc3339_to_unix(s: &str) -> Option<i64> {
         if !(0..=23).contains(&oh) || !(0..=59).contains(&om) {
             return None;
         }
-        (t, sign * (oh * 3600 + om * 60))
+        Some((t, sign * (oh * 3600 + om * 60)))
+    }
+
+    let (time, offset_secs) = if let Some(t) = rest.strip_suffix(['Z', 'z']) {
+        (t, 0i64)
+    } else if rest.contains(['+', '-']) {
+        parse_offset(rest)?
     } else {
-        (rest, 0)
+        // No offset suffix: not an RFC 3339 timestamp (F-33).
+        return None;
     };
     // Fractional seconds, when present, must be a non-empty digit run —
     // they are truncated to whole seconds, never guessed at.
@@ -526,6 +543,37 @@ mod tests {
         assert!(at_bound.starts_with("42"));
     }
 
+    /// PR #275 F-15 (analysis + pins): parse_offset splits at
+    /// the FIRST '+'/'-' in the time part, and every field on
+    /// both sides of the split is fixed-width digits — so junk
+    /// around the offset cannot slip through: a sign inside the
+    /// fractional seconds makes the offset side fail its field
+    /// checks, a doubled sign fails, and trailing offset junk
+    /// fails. Pinned here so the strictness is visible, not just
+    /// argued.
+    #[test]
+    fn w7_rfc3339_offset_junk_is_rejected() {
+        for bad in [
+            // Sign inside the fractional seconds.
+            "2026-01-01T11:29:59.5-3-05:00",
+            "2026-01-01T11:29:59.+05:00",
+            // Doubled / malformed offsets.
+            "2026-01-01T11:29:59--05:00",
+            "2026-01-01T11:29:59+05:00:00",
+            "2026-01-01T11:29:59+0500",
+            "2026-01-01T11:29:59+05:0",
+            // Offset plus a spurious Z.
+            "2026-01-01T11:29:59+05:00Z",
+            // Empty fractional part.
+            "2026-01-01T11:29:59.+05:00",
+        ] {
+            assert_eq!(rfc3339_to_unix(bad), None, "{bad} must be rejected");
+        }
+        // The well-formed forms on both sides of the split parse.
+        assert!(rfc3339_to_unix("2026-01-01T11:29:59.5-05:00").is_some());
+        assert!(rfc3339_to_unix("2026-01-01T11:29:59.123+05:30").is_some());
+    }
+
     #[test]
     fn rfc3339_parses_zulu_and_offsets() {
         assert_eq!(rfc3339_to_unix("1970-01-01T00:00:00Z"), Some(0));
@@ -578,10 +626,7 @@ mod tests {
     #[test]
     fn f11_scaled_decimal_strict_syntax_and_zero() {
         for bad in ["12a3", "1.5", "+5", "", "-", "--5", " 5", "5 ", "0x10"] {
-            assert!(
-                scaled_decimal(bad, -2).is_err(),
-                "must reject {bad:?}"
-            );
+            assert!(scaled_decimal(bad, -2).is_err(), "must reject {bad:?}");
         }
         assert_eq!(scaled_decimal("0", 2).unwrap(), "0");
         assert_eq!(scaled_decimal("0", -2).unwrap(), "0");
@@ -617,14 +662,16 @@ mod tests {
             assert_eq!(rfc3339_to_unix(bad), None, "must reject {bad}");
         }
         // Leap day in a leap year, and the largest legal offset, still parse.
-        assert_eq!(
-            rfc3339_to_unix("2028-02-29T00:00:00Z"),
-            Some(1_835_395_200)
-        );
+        assert_eq!(rfc3339_to_unix("2028-02-29T00:00:00Z"), Some(1_835_395_200));
         assert_eq!(
             rfc3339_to_unix("2026-12-24T11:29:59+23:59"),
             rfc3339_to_unix("2026-12-23T11:30:59Z")
         );
+        // W7 (PR #246 F-33): naive timestamps and space separators
+        // are not RFC 3339 — both must refuse, not parse as UTC.
+        assert_eq!(rfc3339_to_unix("2026-12-24T11:29:59"), None);
+        assert_eq!(rfc3339_to_unix("2026-12-24 11:29:59Z"), None);
+        assert_eq!(rfc3339_to_unix("2026-12-24 11:29:59+01:00"), None);
     }
 
     /// Regression (F-3, round 2): the round-1 fix range-checked values
@@ -634,21 +681,21 @@ mod tests {
     #[test]
     fn f3r_rfc3339_rejects_lax_syntax() {
         for bad in [
-            "2026-01-01-99T00:00:00Z",     // extra date segment (was ignored)
-            "2026-01-01T00:00:00:00Z",     // extra time segment (was ignored)
-            "2026-01-01T00:00Z",           // missing seconds
-            "+2026-01-01T00:00:00Z",       // signed year (parse accepted it)
-            "10000-01-01T00:00:00Z",       // five-digit year
-            "2026-1-01T00:00:00Z",         // unpadded month
-            "2026-01-1T00:00:00Z",         // unpadded day
-            "2026-01-01T0:00:00Z",         // unpadded hour
-            "2026-01-01T00:00:00.Z",       // empty fractional seconds
-            "2026-01-01T00:00:00.5xZ",     // junk in fractional seconds
-            "2026-01-01T00:00:00+0100",    // offset without colon
-            "2026-01-01T00:00:00+01",      // offset missing minutes
-            "2026-01-01T00:00:00+01:0",    // unpadded offset minute
-            "2026-01-01T00:00:00+01:00x",  // trailing junk after offset
-            "2026/01/01T00:00:00Z",        // wrong date separator
+            "2026-01-01-99T00:00:00Z",    // extra date segment (was ignored)
+            "2026-01-01T00:00:00:00Z",    // extra time segment (was ignored)
+            "2026-01-01T00:00Z",          // missing seconds
+            "+2026-01-01T00:00:00Z",      // signed year (parse accepted it)
+            "10000-01-01T00:00:00Z",      // five-digit year
+            "2026-1-01T00:00:00Z",        // unpadded month
+            "2026-01-1T00:00:00Z",        // unpadded day
+            "2026-01-01T0:00:00Z",        // unpadded hour
+            "2026-01-01T00:00:00.Z",      // empty fractional seconds
+            "2026-01-01T00:00:00.5xZ",    // junk in fractional seconds
+            "2026-01-01T00:00:00+0100",   // offset without colon
+            "2026-01-01T00:00:00+01",     // offset missing minutes
+            "2026-01-01T00:00:00+01:0",   // unpadded offset minute
+            "2026-01-01T00:00:00+01:00x", // trailing junk after offset
+            "2026/01/01T00:00:00Z",       // wrong date separator
         ] {
             assert_eq!(rfc3339_to_unix(bad), None, "must reject {bad}");
         }
@@ -658,10 +705,7 @@ mod tests {
             rfc3339_to_unix("2026-12-24T11:29:59.000Z"),
             Some(1_798_111_799)
         );
-        assert_eq!(
-            rfc3339_to_unix("2026-12-24t11:29:59z"),
-            Some(1_798_111_799)
-        );
+        assert_eq!(rfc3339_to_unix("2026-12-24t11:29:59z"), Some(1_798_111_799));
         assert_eq!(
             rfc3339_to_unix("2026-12-24T11:29:59.5+00:00"),
             Some(1_798_111_799)

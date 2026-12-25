@@ -339,7 +339,8 @@ defmodule CosmoHostWeb.HarnessController do
   end
 
   # A form-encoded request sends digits as a string; anything else is left for
-  # DispatchWait to refuse.
+  # DispatchWait to refuse. Floats are refused on purpose: a float wait was
+  # skipped on rebuild and could never expire.
   defp parse_window(nil), do: 600_000
 
   defp parse_window(value) when is_binary(value) do

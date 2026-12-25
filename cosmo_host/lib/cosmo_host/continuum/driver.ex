@@ -66,7 +66,7 @@ defmodule CosmoHost.Continuum.Driver do
   Returns `{:ok, record}`, `{:refused, why}` (evidence unresolved, or
   the machine refused — nothing was mirrored either way), or
   `{:error, reason}`. `{:error, :invalid_node_id}` when `node_id` is
-  not a non-empty string without whitespace.
+  not a `CosmoHost.Continuum.valid_id?/1` id.
   `{:error, {:snapshot_stale, node_id}}` means the ledger is ahead of
   the node's snapshot and its rows do not replay, so no seq can safely
   be assigned. `{:error, {:mirror_failed, event, reason}}` is loud,
@@ -177,7 +177,7 @@ defmodule CosmoHost.Continuum.Driver do
         record =
           record
           |> pending("publish_pending", published, node_id, fn ->
-            mirror.republish.(node_id, seq, record)
+            Node.queue_republish(mirror.republish, node_id, seq, record)
           end)
           |> pending("snapshot_pending", saved, node_id, fn ->
             Node.resave_snapshot_later(mirror.snapshot, graph_id)
@@ -194,7 +194,17 @@ defmodule CosmoHost.Continuum.Driver do
 
   defp pending(record, flag, {:error, reason}, node_id, repair) do
     Logger.warning("continuum driver: #{node_id} committed with #{flag}: #{inspect(reason)}")
-    repair.()
+
+    repaired =
+      attempt(fn ->
+        repair.()
+        :ok
+      end)
+
+    with {:error, failure} <- repaired do
+      Logger.error("continuum driver: #{node_id} #{flag} repair not queued: #{inspect(failure)}")
+    end
+
     Map.put(record, flag, true)
   end
 
@@ -246,10 +256,11 @@ defmodule CosmoHost.Continuum.Driver do
   end
 
   defp check_graph_id(graph_id) do
-    if Continuum.valid_id?(graph_id),
+    if Continuum.valid_graph_id?(graph_id),
       do: :ok,
       else:
-        {:error, "invalid graph_id #{inspect(graph_id)}: a non-empty string without whitespace"}
+        {:error,
+         "invalid graph_id #{inspect(graph_id)}: a non-empty string without whitespace or \"/\""}
   end
 
   defp drive_node!(scenario, node_spec) do

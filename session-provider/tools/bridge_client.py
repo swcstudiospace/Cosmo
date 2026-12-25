@@ -3,6 +3,7 @@
 this module; token values are never printed or passed on a command line."""
 import json
 import os
+import pwd
 import re
 import urllib.request
 import urllib.error
@@ -11,6 +12,8 @@ from pathlib import Path
 BASE = Path(os.environ.get("KBRIDGE_HOME", Path.home() / "workspace" / "harness" / "kanbanos-bridge"))
 URL = os.environ.get("KBRIDGE_URL", "http://127.0.0.1:18743")
 TOKEN_FILES = {"kanbanos": "bridge-token", "seat": "seat-token", "operator": "operator-token"}
+# Where these tools are installed: <bridge home>/tools.
+INSTALL_BASE = Path(__file__).resolve().parent.parent
 
 
 def token_for(role):
@@ -59,13 +62,50 @@ def load_claim_token(dispatch_id):
         return ""
 
 
-def host_exec_secret():
-    """F-2: the wrapper-held HMAC secret (host_exec.py only). Env
-    overrides are seat-controlled and never trusted for the secret."""
-    override = os.environ.get("KBRIDGE_HOST_EXEC_SECRET_FILE", "").strip()
-    path = Path(override) if override else _run_dir() / "host-exec-token"
+def _env_file(path):
+    """A systemd EnvironmentFile read as data; {} when unreadable."""
     try:
-        return path.read_text().strip()
+        text = path.read_text(errors="replace")
+    except OSError:
+        return {}
+    out = {}
+    for line in text.splitlines():
+        key, sep, value = line.strip().partition("=")
+        if sep:
+            if len(value) > 1 and value[0] == value[-1] and value[0] in "\"'":
+                value = value[1:-1]
+            out[key] = value
+    return out
+
+
+def provider_run_dirs():
+    """Every run/ directory the provider can be using, preferred first:
+    what bridge.env configures, then the default, for the install these
+    tools sit in and for the account's passwd home. Never taken from this
+    process's environment, which the seat controls."""
+    account_home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    out = []
+    for base in (INSTALL_BASE,
+                 account_home / "workspace" / "harness" / "kanbanos-bridge"):
+        env = _env_file(base / "run" / "bridge.env")
+        if env.get("KBRIDGE_RUN_DIR"):
+            out.append(base / env["KBRIDGE_RUN_DIR"])
+        elif env.get("KBRIDGE_HOME"):
+            out.append(base / env["KBRIDGE_HOME"] / "run")
+        out.append(base / "run")
+    return out
+
+
+def host_exec_secret_path():
+    dirs = provider_run_dirs()
+    return next((d for d in dirs if (d / "host-exec-token").is_file()),
+                dirs[0]) / "host-exec-token"
+
+
+def host_exec_secret():
+    """F-2: the wrapper-held HMAC secret (host_exec.py only)."""
+    try:
+        return host_exec_secret_path().read_text().strip()
     except OSError:
         return ""
 

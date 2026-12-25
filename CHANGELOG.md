@@ -1,6 +1,7 @@
 ## Unreleased
 - Host security hardening; operators will notice:
-  - The connector token is read-only by default. `qua_gates_run`, `forge_run`, `dispatch` and promoted forged tools answer 403 unless named in `COSMO_CONNECTOR_ALLOW`.
+  - The connector token holds only `qua_supply_chain_check`, `skill_read`, `omega_capacity` and `cron_jobs_list` by default. Sensitive reads (`qua_secret_scan`, `lead_doctor`, `lead_brief`, `lead_roster_status`, `lead_receipt_check`, `durable_status`, `ult_*`), `qua_gates_run`, `forge_run`, `dispatch` and promoted forged tools answer 403 unless named in `COSMO_CONNECTOR_ALLOW`.
+  - Agent `lead_receipt_check` now waits for approval and runs only in primary sessions.
   - A connector token file that is a symlink or readable by group or others is refused (`chmod 600`).
   - Agent `memory` and `lesson_mint` writes, `lead_brief` and `ult_ship_assess` now wait for approval; child sessions cannot write memory.
   - Open console pages close within seconds of an operator token rotation.

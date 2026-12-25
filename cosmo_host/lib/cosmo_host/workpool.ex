@@ -41,9 +41,12 @@ defmodule CosmoHost.Workpool do
   alias CosmoHost.SafeText
   alias CosmoHost.Telemetry
 
+  require Logger
+
   @manifest_version "1.0.0"
   @risk_order %{"low" => 0, "medium" => 1, "high" => 2}
-  # Ids become flow subjects and node ids: no whitespace, dots or slashes.
+  # Ids become flow subjects, node ids, task ids and script arguments: no
+  # whitespace, dots or slashes.
   @id_pattern ~r/\A[A-Za-z0-9_-]+\z/
   @dispatch_tool "workpool.dispatch"
   @bindings_limit 10_000
@@ -84,7 +87,8 @@ defmodule CosmoHost.Workpool do
 
   @doc """
   Validate a pool manifest (version 1.0.0): identity fields present,
-  `pool_id` and unit suffixes made of letters, digits, `_` and `-`,
+  `pool_id`, `correlation_id`, `prefix` and unit suffixes made of
+  letters, digits, `_` and `-`,
   at least one unit, suffixes unique, a known risk ceiling, every unit
   inside it and carrying the dispatch shape's required fields.
   """
@@ -104,8 +108,14 @@ defmodule CosmoHost.Workpool do
       not present?(manifest["correlation_id"]) ->
         {:error, "correlation_id is required"}
 
+      not id?(manifest["correlation_id"]) ->
+        {:error, "correlation_id may hold only letters, digits, _ and -"}
+
       not present?(manifest["prefix"]) ->
         {:error, "prefix is required"}
+
+      not id?(manifest["prefix"]) ->
+        {:error, "prefix may hold only letters, digits, _ and -"}
 
       not (is_list(manifest["units"]) and manifest["units"] != [] and
                Enum.all?(manifest["units"], &is_map/1)) ->
@@ -114,11 +124,10 @@ defmodule CosmoHost.Workpool do
       not Map.has_key?(@risk_order, ceiling) ->
         {:error, "risk_ceiling must be low, medium or high"}
 
-      length(Enum.uniq_by(manifest["units"], & &1["suffix"])) != length(manifest["units"]) ->
-        {:error, "unit suffixes must be unique"}
-
       true ->
-        case Enum.find_value(manifest["units"], &unit_error(&1, ceiling)) do
+        units = manifest["units"]
+
+        case Enum.find_value(units, &unit_error(&1, ceiling)) || repeated_suffix(units) do
           nil -> {:ok, manifest}
           why -> {:error, why}
         end
@@ -126,6 +135,11 @@ defmodule CosmoHost.Workpool do
   end
 
   def validate_manifest(_), do: {:error, "manifest must be an object"}
+
+  defp repeated_suffix(units) do
+    if length(Enum.uniq_by(units, & &1["suffix"])) != length(units),
+      do: "unit suffixes must be unique"
+  end
 
   defp unit_error(unit, ceiling) do
     cond do
@@ -173,8 +187,10 @@ defmodule CosmoHost.Workpool do
 
   A unit already bound by an earlier call is not dispatched again
   (`"already_dispatched"`). Units that failed carry `"error"` in their
-  binding and are named in `"failed"`; when every unit failed, or the
-  existing bindings cannot be read, the call returns `{:error, reason}`.
+  binding and are named in `"failed"`; a unit whose binding receipt is
+  unreadable fails that way and is not dispatched. When every unit
+  failed, or the receipts cannot be fetched, the call returns
+  `{:error, reason}`.
 
   `deps` replaces the collaborator modules `harness`, `swarm`, `driver`
   and `ledger`.
@@ -185,6 +201,13 @@ defmodule CosmoHost.Workpool do
       bindings =
         Enum.map(manifest["units"], fn unit ->
           case Map.fetch(bound, node_id(manifest, unit)) do
+            {:ok, :unreadable} ->
+              %{
+                "unit" => unit["suffix"],
+                "node_id" => node_id(manifest, unit),
+                "error" => "its binding receipt is unreadable, so it was not dispatched again"
+              }
+
             {:ok, task} ->
               %{
                 "unit" => unit["suffix"],
@@ -229,24 +252,70 @@ defmodule CosmoHost.Workpool do
     end
   end
 
-  # `%{node_id => task_id}` from the pool's binding receipts.
+  # `%{node_id => task_id | :unreadable}` from the pool's binding receipts.
   defp existing_bindings(manifest, deps) do
     ledger = Keyword.get(deps, :ledger, Ledger)
 
     case ledger.receipts_for_correlation(manifest["pool_id"], @bindings_limit) do
       {:ok, receipts} ->
-        {:ok,
-         for %{"tool" => @dispatch_tool, "detail" => detail} <- receipts,
-             [_, node, task] <- [Regex.run(~r/\Anode_id=(\S+) task_id=(\S+)/, detail)],
-             into: %{} do
-           {node, task}
-         end}
+        {:ok, Enum.reduce(receipts, %{}, &add_binding/2)}
 
       {:error, reason} ->
         {:error, "workpool open: cannot read existing bindings: " <> SafeText.reason(reason)}
     end
   end
 
+  # A readable receipt wins over an unreadable one for the same node.
+  defp add_binding(%{"tool" => @dispatch_tool, "detail" => detail}, bound) do
+    case read_binding(detail) do
+      {node, :unreadable} ->
+        warn_unreadable(detail)
+        Map.put_new(bound, node, :unreadable)
+
+      {node, task} ->
+        Map.put(bound, node, task)
+
+      # It names no unit to hold back; the store reuses an identical plan.
+      nil ->
+        warn_unreadable(detail)
+        bound
+    end
+  end
+
+  defp add_binding(_receipt, bound), do: bound
+
+  defp warn_unreadable(detail) do
+    Logger.warning(
+      "workpool open: unreadable binding receipt: " <>
+        inspect(detail, limit: 20, printable_limit: 200)
+    )
+  end
+
+  defp read_binding("{" <> _ = detail) do
+    case Jason.decode(detail) do
+      {:ok, %{"node_id" => node} = saved} when is_binary(node) ->
+        {node, readable_task(saved["task_id"])}
+
+      _ ->
+        nil
+    end
+  end
+
+  # The earlier text form. The task id is taken up to the last ` correlation=`,
+  # so one carrying that text itself reads as unreadable, not as a shorter id.
+  defp read_binding(detail) do
+    case Regex.run(~r/\Anode_id=(\S+)(?: task_id=(.*) correlation=)?/s, detail) do
+      [_, node, task] -> {node, readable_task(task)}
+      [_, node] -> {node, :unreadable}
+      nil -> nil
+    end
+  end
+
+  defp readable_task(task), do: if(id?(task), do: task, else: :unreadable)
+
+  # A unit dispatched but left unbound is safe to dispatch again: the store keys
+  # its task `<prefix>-<suffix>` and reuses an identical plan, refusing a changed
+  # one, so the retry only records the missing binding.
   defp open_unit(manifest, unit, deps) do
     harness = Keyword.get(deps, :harness, Harness)
     swarm = Keyword.get(deps, :swarm, SwarmOps)
@@ -450,7 +519,11 @@ defmodule CosmoHost.Workpool do
         "-" <> (:crypto.strong_rand_bytes(3) |> Base.encode16(case: :lower))
 
     detail =
-      "node_id=#{node_id(manifest, unit)} task_id=#{task} correlation=#{manifest["correlation_id"]}"
+      Jason.encode!(%{
+        "node_id" => node_id(manifest, unit),
+        "task_id" => task,
+        "correlation_id" => manifest["correlation_id"]
+      })
 
     case driver.seed_receipt(id, @dispatch_tool, "dispatched", detail, manifest["pool_id"]) do
       {:ok, _} -> :ok

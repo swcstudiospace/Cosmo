@@ -184,7 +184,7 @@ defmodule CosmoHost.DispatchWaitTest do
     {:ok, %{"node_id" => second}} = DispatchWait.start_wait("two", server: @server)
     World.put(:meta, %{"status" => "completed", "reply" => String.duplicate("x", 20_000)})
 
-    assert %{"phase" => "landed", "reply" => reply} = tick(first)
+    assert %{"phase" => "landed", "reply" => reply, "reply_truncated" => true} = tick(first)
     assert String.length(reply) == 16_000
     assert %{"phase" => "landed"} = tick(second)
     assert DispatchWait.status(first, @server) == nil

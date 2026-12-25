@@ -22,7 +22,9 @@ pub struct SpawnOptsTier {
 
 pub type TierErr = Box<dyn std::error::Error + Send + Sync>;
 
-pub trait SandboxTier {
+/// `start` is the only exclusive call; everything after it is `&self` so a status, abort or teardown never waits
+/// behind a long exec.
+pub trait SandboxTier: Sync {
     fn name(&self) -> &'static str;
     fn id(&self) -> &str;
     /// Sandbox-side project directory (GSD + omp cwd).
@@ -47,10 +49,10 @@ pub trait SandboxTier {
     /// Base URL + token of the Sandbox Agent server inside the sandbox (agentOS external-sandbox contract).
     fn sandbox_agent(&self) -> (String, String);
     /// Long-lived process with piped stdio (omp --mode rpc).
-    fn spawn_stdio(&mut self, argv: &[String], opts: &SpawnOptsTier) -> std::io::Result<StdioProc>;
+    fn spawn_stdio(&self, argv: &[String], opts: &SpawnOptsTier) -> std::io::Result<StdioProc>;
     /// Resolves once everything `proc` started inside the sandbox is gone, not just the local process.
     /// Err if that cleanup failed, in which case the workdir may still be changing.
-    fn settled(&mut self, _proc: &StdioProc) -> Result<(), String> {
+    fn settled(&self, _proc: &StdioProc) -> Result<(), String> {
         Ok(())
     }
     fn exec(&self, argv: &[String], opts: &ExecOptsTier) -> Result<crate::util::ExecResult, TierErr>;
@@ -68,7 +70,8 @@ pub trait SandboxTier {
     }
     /// Resources this tier owns that must be gone after dispose (pids, sandbox names, dirs).
     fn owned(&self) -> Value;
-    fn dispose(&mut self) -> Vec<String>;
+    /// Stop everything the tier owns. Safe to call while an exec is running: that is how it gets stopped.
+    fn dispose(&self) -> Vec<String>;
 }
 
 #[derive(Debug)]

@@ -62,9 +62,7 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
     if bytes.len() > MAX_ARCHIVE_BYTES {
-        eprintln!(
-            "archive {path} is over the {MAX_ARCHIVE_BYTES}-byte ingestion bound"
-        );
+        eprintln!("archive {path} is over the {MAX_ARCHIVE_BYTES}-byte ingestion bound");
         return ExitCode::from(2);
     }
     // Event bound enforced during parsing, not after it.
@@ -118,6 +116,35 @@ fn main() -> ExitCode {
             return ExitCode::from(1);
         }
     };
+    // W7 (PR #247 F-5): the demo used to retain the entire first
+    // result while the identical second run repeated every
+    // allocation, doubling the retained peak on top of each run's
+    // own transients. The fingerprint below binds the CONTENT of
+    // every result field without retaining the fields: the run
+    // hash (a SHA-256 over the canonical serialisation of the
+    // whole result), a content hash of each collection field,
+    // and the final report compared whole (PR #280 F-2/F-8 —
+    // lengths alone would not detect a same-length difference).
+    let content_hash = |v: &serde_json::Value| -> String {
+        trading_core::archive::sha256_hex(
+            &serde_json::to_string(v).expect("serialisation is infallible"),
+        )
+    };
+    let first_fingerprint = (
+        first.run_hash.clone(),
+        first.input_archive_sha256.clone(),
+        first.ticks_considered,
+        content_hash(&serde_json::to_value(&first.outcomes).expect("serialisation is infallible")),
+        content_hash(&serde_json::to_value(&first.fills).expect("serialisation is infallible")),
+        content_hash(
+            &serde_json::to_value(&first.equity_curve).expect("serialisation is infallible"),
+        ),
+        content_hash(
+            &serde_json::to_value(&first.halt_receipts).expect("serialisation is infallible"),
+        ),
+        first.final_report.clone(),
+    );
+    drop(first);
     let second = match run_backtest(&events, &spec) {
         Ok(result) => result,
         Err(e) => {
@@ -126,19 +153,38 @@ fn main() -> ExitCode {
         }
     };
 
-    let reproducible = first.run_hash == second.run_hash && first == second;
+    let reproducible = first_fingerprint.0 == second.run_hash
+        && first_fingerprint.1 == second.input_archive_sha256
+        && first_fingerprint.2 == second.ticks_considered
+        && first_fingerprint.3
+            == content_hash(
+                &serde_json::to_value(&second.outcomes).expect("serialisation is infallible"),
+            )
+        && first_fingerprint.4
+            == content_hash(
+                &serde_json::to_value(&second.fills).expect("serialisation is infallible"),
+            )
+        && first_fingerprint.5
+            == content_hash(
+                &serde_json::to_value(&second.equity_curve).expect("serialisation is infallible"),
+            )
+        && first_fingerprint.6
+            == content_hash(
+                &serde_json::to_value(&second.halt_receipts).expect("serialisation is infallible"),
+            )
+        && first_fingerprint.7 == second.final_report;
     let summary = serde_json::json!({
         "archive": path,
         "events": events.len(),
         "instrument": instrument,
-        "input_archive_sha256": first.input_archive_sha256,
-        "ticks_considered": first.ticks_considered,
-        "outcomes": first.outcomes.len(),
-        "fills": first.fills.len(),
-        "final_equity": first.final_report.equity.to_string(),
-        "realized_pnl": first.final_report.realized_pnl.to_string(),
-        "total_fees": first.final_report.total_fees.to_string(),
-        "run_hash_first": first.run_hash,
+        "input_archive_sha256": second.input_archive_sha256,
+        "ticks_considered": second.ticks_considered,
+        "outcomes": second.outcomes.len(),
+        "fills": second.fills.len(),
+        "final_equity": second.final_report.equity.to_string(),
+        "realized_pnl": second.final_report.realized_pnl.to_string(),
+        "total_fees": second.final_report.total_fees.to_string(),
+        "run_hash_first": first_fingerprint.0,
         "run_hash_second": second.run_hash,
         "reproducible": reproducible,
     });

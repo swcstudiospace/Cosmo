@@ -2,7 +2,6 @@
 //! the broker keeps refresh tokens and hands sandboxed omp short-lived access tokens over loopback.
 //! The bearer token is read into memory only; it is never logged, written into the repo, or printed.
 //! Port of src/core/auth.ts.
-use std::io::Read;
 use std::time::{Duration, Instant};
 
 use crate::config::omp_bin;
@@ -110,9 +109,4 @@ impl AuthBroker {
     pub fn is_running(&self) -> bool {
         self.proc.is_some()
     }
-}
-
-/// Read helper retained for parity with freePort callers in tiers.
-pub fn read_to_string_limited(r: &mut impl Read, buf: &mut String) -> std::io::Result<usize> {
-    r.read_to_string(buf)
 }

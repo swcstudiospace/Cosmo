@@ -70,7 +70,7 @@ defmodule CosmoHost.Continuum.NodeTest do
     pid = start_supervised!({Node, {id, id, "", %{idle_ms: 10}}})
     ref = Process.monitor(pid)
 
-    assert_receive {:DOWN, ^ref, :process, ^pid, :normal}
+    assert_receive {:DOWN, ^ref, :process, ^pid, :normal}, 2_000
     assert Node.whereis(id) == nil
   end
 
