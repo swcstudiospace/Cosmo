@@ -196,6 +196,22 @@ defmodule CosmoHost.Agent.JobsTest do
     for id <- ids, do: assert({:ok, %{status: :killed}} = Jobs.wait(session, id, 10_000))
   end
 
+  test "a long job is still known after sixteen newer ones ended before it", %{
+    root: root,
+    session: session
+  } do
+    assert {:ok, old} = Jobs.start(session, root, "sleep 30", 60_000)
+
+    for _ <- 1..16 do
+      assert {:ok, id} = Jobs.start(session, root, "true", 20_000)
+      assert {:ok, %{status: {:exit, 0}}} = Jobs.wait(session, id, 20_000)
+    end
+
+    assert :ok = Jobs.kill(session, old)
+    assert {:ok, %{status: :killed}} = Jobs.wait(session, old, 10_000)
+    assert {:ok, %{status: :killed}} = Jobs.wait(session, old, 0)
+  end
+
   # The sandbox is still being set up: killing it must not leave its first process behind.
   test "a job killed right after it starts never stays running", %{root: root} do
     for i <- 1..40 do
@@ -216,13 +232,15 @@ defmodule CosmoHost.Agent.JobsTest do
     {:ok, session} = Agent.open_session(provider: Scripted, tools: [])
     :ok = Agent.subscribe_turns()
 
-    assert {:ok, id} = Jobs.start(session, root, "echo finished-work; exit 3", 20_000)
+    assert {:ok, id} = Jobs.start(session, root, "echo finished-work\nexit 3", 20_000)
     assert_receive {:agent_turn, ^session, %{"completed" => true}}, 20_000
 
     assert [request] = Scripted.requests()
     assert %{role: "user", content: content} = List.last(request.messages)
     assert content =~ id
     assert content =~ "exit status 3"
+    # Outside the fence the command stays on its own line.
+    assert content =~ ~S(command: "echo finished-work\nexit 3")
 
     assert [_, _mark, output] =
              Regex.run(~r/<(job-output-[0-9a-f]{16})>\n(.*)<\/\1>/s, content)

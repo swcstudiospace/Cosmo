@@ -61,6 +61,7 @@ defmodule CosmoHost.Agent.PlanningTest do
 
     refute Planning.needed?("fix issue #123")
     refute Planning.needed?("see https://example.org/page#section")
+    refute Planning.needed?("see https://example.org/?tab=#section and ?#top")
     refute Planning.needed?("# Heading")
     refute Planning.needed?("run /ultrathink-status for me")
     refute Planning.needed?("what does /ultrathink do")
@@ -94,13 +95,19 @@ defmodule CosmoHost.Agent.PlanningTest do
 
   test "the token budget ends planning and every reply's usage is reported" do
     test = self()
-    opts = [max_tokens: 5, on_usage: &send(test, {:used, &1})]
+    opts = [max_tokens: 13, on_usage: &send(test, {:used, &1})]
 
     assert {:ok, :partial, text} = plan([reply("UPLIFT"), reply("bad")], opts)
     assert text =~ "token budget"
     assert length(Scripted.requests()) == 2
     assert_received {:used, %{"kind" => "usage", "estimated" => true}}
     assert_received {:used, %{"kind" => "usage"}}
+  end
+
+  test "a prompt larger than the budget is not sent" do
+    assert {:error, reason} = plan([], max_tokens: 5)
+    assert reason =~ "token budget"
+    assert Scripted.requests() == []
   end
 
   test "a spent budget makes no model request" do

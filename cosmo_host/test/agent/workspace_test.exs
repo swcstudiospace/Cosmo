@@ -136,7 +136,23 @@ defmodule CosmoHost.Agent.WorkspaceTest do
 
     refute File.exists?(Path.join(root, "../new"))
     assert File.read!(Path.join(root, "../secret.txt")) == "outside needle\n"
-    assert {:error, {:io, _}} = Native.fs_read(root, ["..", "secret.txt"], 100)
+
+    for bad <- ["..", ".", "", "a.txt/b", "a\0b"] do
+      assert {:error, {:io, _}} = Native.fs_read(root, ["lib", bad], 100), inspect(bad)
+    end
+  end
+
+  test "rereading a file at the file cap forgets nothing", %{session: session, root: root} do
+    # 256 is the most files one session keeps shown lines for.
+    for n <- 1..256 do
+      File.write!(Path.join(root, "f#{n}"), "x\ny\n")
+      {:ok, _} = Workspace.read(session, "f#{n}", 1, 1)
+    end
+
+    {:ok, _} = Workspace.read(session, "f1", 2, 1)
+
+    assert {:ok, _} = Workspace.edit(session, "f1", sha("x\ny\n"), [[1, 2, "z"]])
+    assert {:ok, _} = Workspace.edit(session, "f2", sha("x\ny\n"), [[1, 1, "z"]])
   end
 
   test "reads no more than the limit and replaces only what it expected", %{root: root} do

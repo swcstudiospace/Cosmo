@@ -24,6 +24,11 @@ defmodule CosmoHost.Agent.EngineTest do
     def before_tool(_call, _context), do: :cont
   end
 
+  defmodule Malformed do
+    def before_model(_context), do: {:stop, :budget}
+    def stop(_context), do: {:continue, ""}
+  end
+
   defmodule Crashing do
     @behaviour CosmoHost.Agent.Hook
 
@@ -171,6 +176,17 @@ defmodule CosmoHost.Agent.EngineTest do
              %{"status" => "ok", "content" => "rewritten"},
              %{"status" => "not_executed", "content" => "not executed: denied — not on a Friday"}
            ] = entries(id, "tool_result")
+  end
+
+  test "a stop or before_model verdict of the wrong shape is logged" do
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert :cont = CosmoHost.Agent.Hooks.before_model([Malformed], %{})
+        assert :cont = CosmoHost.Agent.Hooks.stop([Malformed], %{nudged: MapSet.new()})
+      end)
+
+    assert log =~ "before_model verdict ignored: {:stop, :budget}"
+    assert log =~ ~s(stop verdict ignored: {:continue, ""})
   end
 
   test "a crashing guard denies the call" do
@@ -342,6 +358,9 @@ defmodule CosmoHost.Agent.EngineTest do
     assert [%{"id" => qid, "question" => "Which store?"}] = status(id)["questions"]
 
     assert {:error, :operator_only} = Agent.answer_question(id, qid, "a")
+
+    assert {:error, :invalid_content} =
+             Agent.answer_question(id, qid, <<"a", 255>>, principal: "operator")
 
     assert {:ok, input_id} = Agent.answer_question(id, qid, "a", principal: "operator")
     assert %{"completed" => true} = turn_end(id)

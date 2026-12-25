@@ -27,6 +27,8 @@ defmodule CosmoHost.Agent.Workspace do
   # Leaves room for the header within the engine's 64 KiB tool result cap.
   @max_output 60_000
   @max_entries 1_000
+  # `fs_list` gives more than this many only when the directory holds more.
+  @max_listed 100_000
   @max_matches 200
   @max_search_output 48_000
   @max_search_file 1_048_576
@@ -112,7 +114,13 @@ defmodule CosmoHost.Agent.Workspace do
               {name, _kind, size} -> "#{printable(name)} (#{size} bytes)"
             end)
 
-          more = if rest == [], do: [], else: ["[#{length(rest)} more entries not shown]"]
+          at_least = if length(found) > @max_listed, do: "at least "
+
+          more =
+            if rest == [],
+              do: [],
+              else: ["[#{at_least}#{length(rest)} more entries not shown]"]
+
           {:ok, Enum.join(entries ++ more, "\n")}
 
         {:error, fault} ->
@@ -139,7 +147,8 @@ defmodule CosmoHost.Agent.Workspace do
         files: 0,
         bytes: 0,
         skipped: 0,
-        capped: false
+        capped: false,
+        truncated: false
       }
 
       search_from(parts, rel, acc)
@@ -148,7 +157,7 @@ defmodule CosmoHost.Agent.Workspace do
 
   defp search_from(parts, rel, acc) do
     case Native.fs_list(acc.root, parts) do
-      {:ok, entries} -> {:ok, report(walk(entries, parts, rel, acc))}
+      {:ok, entries} -> {:ok, report(walk_listing(entries, parts, rel, acc))}
       {:error, :not_directory} -> {:ok, report(visit(parts, rel, 0, acc))}
       {:error, fault} -> {:error, explain("search", fault)}
     end
@@ -159,7 +168,8 @@ defmodule CosmoHost.Agent.Workspace do
   defp report(acc) do
     notes =
       [
-        acc.capped && "[search stopped at a limit; narrow the path, glob or pattern]",
+        (acc.capped or acc.truncated) &&
+          "[search stopped at a limit; narrow the path, glob or pattern]",
         acc.skipped > 0 && "[#{acc.skipped} large files skipped]",
         acc.count == 0 && "no matches"
       ]
@@ -514,6 +524,12 @@ defmodule CosmoHost.Agent.Workspace do
     "(?:" <> Enum.map_join(choices, "|", &Regex.escape/1) <> ")"
   end
 
+  # A directory too large to list whole is searched as far as it was listed.
+  defp walk_listing(entries, parts, rel, acc) do
+    acc = %{acc | truncated: acc.truncated or length(entries) > @max_listed}
+    walk(entries, parts, rel, acc)
+  end
+
   defp walk(entries, parts, rel, acc) do
     entries
     |> Enum.reject(fn {name, _, _} -> String.valid?(name) and git?(name) end)
@@ -532,7 +548,7 @@ defmodule CosmoHost.Agent.Workspace do
 
   defp enter(:directory, parts, rel, _size, acc) do
     case Native.fs_list(acc.root, parts) do
-      {:ok, entries} -> walk(entries, parts, rel, acc)
+      {:ok, entries} -> walk_listing(entries, parts, rel, acc)
       {:error, _} -> acc
     end
   end
@@ -616,13 +632,28 @@ defmodule CosmoHost.Agent.Workspace do
   def handle_call({:record, session_id, pid, abs, hash, run}, _from, state) do
     state = monitor(state, session_id, pid)
     files = Map.get(state.sessions, session_id, %{})
-    files = if map_size(files) >= @max_files_per_session, do: %{}, else: files
-    files = Map.update(files, {abs, hash}, merge([], run), &merge(&1, run))
+
+    # One entry per file: runs shown for an earlier hash of it are of no further use.
+    runs =
+      case files do
+        %{^abs => {^hash, runs}} -> runs
+        _ -> []
+      end
+
+    files =
+      if map_size(files) >= @max_files_per_session and not is_map_key(files, abs),
+        do: %{},
+        else: files
+
+    files = Map.put(files, abs, {hash, merge(runs, run)})
     {:reply, :ok, put_in(state.sessions[session_id], files)}
   end
 
   def handle_call({:shown, session_id, abs, hash}, _from, state) do
-    {:reply, Map.fetch(Map.get(state.sessions, session_id, %{}), {abs, hash}), state}
+    case state.sessions do
+      %{^session_id => %{^abs => {^hash, runs}}} -> {:reply, {:ok, runs}, state}
+      _ -> {:reply, :error, state}
+    end
   end
 
   @impl true

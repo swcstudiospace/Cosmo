@@ -11,12 +11,14 @@ use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::PermissionsExt;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Once;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use libc::c_int;
 use rustler::{Atom, Binary, Env, NifTaggedEnum};
 
-/// The most entries one listing gives.
+/// The most entries of one directory that are of use. A listing gives one more when there are
+/// more, so that the caller can tell.
 const MAX_LISTED: usize = 100_000;
 
 mod atoms {
@@ -116,7 +118,7 @@ fn walk(root: &[u8], parts: &[Binary], create: bool) -> Result<OwnedFd, Fault> {
         let part = name(part.as_slice())?;
         if create {
             // SAFETY: `part` is NUL-terminated.
-            let made = check(unsafe { libc::mkdirat(dir.as_raw_fd(), part.as_ptr(), 0o777) });
+            let made = check(unsafe { libc::mkdirat(dir.as_raw_fd(), part.as_ptr(), 0o755) });
             match made {
                 Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {
                     return Err(error.into())
@@ -235,11 +237,20 @@ fn fs_list<'a>(
     }
 
     let mut entries = Vec::new();
-    while entries.len() < MAX_LISTED {
+    while entries.len() <= MAX_LISTED {
+        // `readdir` returns null both at the end and on an error; only an error sets `errno`.
+        // SAFETY: `errno` is this thread's own.
+        unsafe { *libc::__errno_location() = 0 };
         // SAFETY: the stream is open and used by this thread alone.
         let entry = unsafe { libc::readdir(stream) };
         if entry.is_null() {
-            break;
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() == Some(0) {
+                break;
+            }
+            // SAFETY: the stream is open and not used again.
+            unsafe { libc::closedir(stream) };
+            return Err(error.into());
         }
         // SAFETY: `d_name` is NUL-terminated and lives until the next `readdir`.
         let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) };
@@ -320,6 +331,14 @@ fn fs_replace(
         Ok(_) => {}
         // A filesystem without exchange: rename over, with only the check above.
         Err(error) if matches!(error.raw_os_error(), Some(libc::EINVAL | libc::ENOSYS)) => {
+            // Said once, so that the operator learns of the weaker guarantee.
+            static WARNED: Once = Once::new();
+            WARNED.call_once(|| {
+                eprintln!(
+                    "cosmo_native: the workspace filesystem cannot exchange files ({error}); \
+                     a write racing an edit may be lost"
+                );
+            });
             // SAFETY: both names are NUL-terminated.
             check(unsafe { libc::renameat(fd, temp.name.as_ptr(), fd, last.as_ptr()) })?;
             return Ok(atoms::done());

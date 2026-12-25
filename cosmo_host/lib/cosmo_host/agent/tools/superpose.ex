@@ -40,6 +40,8 @@ defmodule CosmoHost.Agent.Tools.Superpose do
 
   @score ~r/^[ \t*-]*SCORE[ \t]+(\d+)[ \t]+truth[ \t]*=[ \t]*(\d+)[ \t,]+beauty[ \t]*=[ \t]*(\d+)[ \t,]+power[ \t]*=[ \t]*(\d+)[ \t,]+veto[ \t]*=[ \t]*(yes|no)\b/im
   @winner ~r/^[ \t*-]*WINNER[ \t]+(\d+)\b/im
+  # The start of a candidate's line that reads as part of a verdict.
+  @verdict_line ~r/^(?=[ \t*-]*(?:SCORE|WINNER)\b)/im
 
   @spec tools() :: [Tools.tool()]
   def tools do
@@ -138,14 +140,15 @@ defmodule CosmoHost.Agent.Tools.Superpose do
     end)
   end
 
+  # The lens and the rules come first: a prompt that must cut a long task or
+  # context cuts its end.
   defp candidate_content(task, extra, lens, how) do
     context = if extra == "", do: "", else: "\n\nContext:\n" <> extra
 
-    task <>
-      context <>
-      "\n\nApproach: #{lens}: #{how}\n" <>
+    "Approach: #{lens}: #{how}\n" <>
       "You are one of several candidates answering this independently. You can only read; " <>
-      "describe any change instead. Your final reply is your whole answer."
+      "describe any change instead. Your final reply is your whole answer.\n\n" <>
+      "Task:\n" <> task <> context
   end
 
   defp judge(task, extra, candidates, answered, context) do
@@ -156,7 +159,7 @@ defmodule CosmoHost.Agent.Tools.Superpose do
         verdict(verdict, candidates, answered)
 
       {:error, reason} ->
-        {:error, "the judge failed: #{reason}\n\n" <> archive(answered)}
+        {:error, "the judge failed: #{reason}" <> archive(answered, %{})}
     end
   end
 
@@ -167,7 +170,8 @@ defmodule CosmoHost.Agent.Tools.Superpose do
 
     blocks =
       Enum.map_join(answered, "\n\n", fn %{n: n, result: {:ok, answer}} ->
-        "[candidate #{n} #{tag}]\n" <> clip(answer, each)
+        # Quoted, so a judge repeating the line casts no score and names no winner.
+        "[candidate #{n} #{tag}]\n" <> clip(Regex.replace(@verdict_line, answer, "> "), each)
       end)
 
     context =
@@ -198,7 +202,7 @@ defmodule CosmoHost.Agent.Tools.Superpose do
     scores = parse_scores(verdict)
 
     if scores == %{} do
-      {:error, "the judge returned no scores\n\n" <> archive(answered)}
+      {:error, "the judge returned no scores" <> archive(answered, %{})}
     else
       survivors =
         Enum.filter(answered, fn %{n: n} -> match?(%{veto: false}, scores[n]) end)
@@ -207,12 +211,17 @@ defmodule CosmoHost.Agent.Tools.Superpose do
     end
   end
 
-  # A line with a score out of range scores nothing.
+  # A line with a score out of range scores nothing. A candidate given two
+  # different scores has none: a quoted line cannot override the judge's own.
   defp parse_scores(verdict) do
-    for [_line, n, truth, beauty, power, veto] <- Regex.scan(@score, verdict),
-        score = score(truth, beauty, power, veto),
-        into: %{},
-        do: {String.to_integer(n), score}
+    lines =
+      for [_line, n, truth, beauty, power, veto] <- Regex.scan(@score, verdict),
+          score = score(truth, beauty, power, veto),
+          do: {String.to_integer(n), score}
+
+    by_candidate = lines |> Enum.uniq() |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+
+    for {n, [score]} <- by_candidate, into: %{}, do: {n, score}
   end
 
   defp score(truth, beauty, power, veto) do
@@ -224,14 +233,15 @@ defmodule CosmoHost.Agent.Tools.Superpose do
     end
   end
 
-  # The judge's choice if it survived the veto, else the best-scored survivor.
+  # The judge's choice if it named one that survived the veto, else (none, or
+  # two different ones) the best-scored survivor.
   defp pick(_verdict, [], _scores), do: nil
 
   defp pick(verdict, survivors, scores) do
     chosen =
-      case Regex.run(@winner, verdict) do
-        [_, n] -> Enum.find(survivors, &(&1.n == String.to_integer(n)))
-        nil -> nil
+      case @winner |> Regex.scan(verdict, capture: :all_but_first) |> Enum.uniq() do
+        [[n]] -> Enum.find(survivors, &(&1.n == String.to_integer(n)))
+        _ -> nil
       end
 
     chosen ||
@@ -244,7 +254,7 @@ defmodule CosmoHost.Agent.Tools.Superpose do
   defp report(nil, candidates, answered, scores) do
     "no winner: every candidate failed Truth\n\n" <>
       "scores (truth/beauty/power, 0-10):\n" <>
-      score_lines(candidates, scores, nil) <> "\n\n" <> archive(answered)
+      score_lines(candidates, scores, nil) <> archive(answered, scores)
   end
 
   defp report(%{n: n, lens: lens, result: {:ok, answer}}, candidates, answered, scores) do
@@ -253,8 +263,7 @@ defmodule CosmoHost.Agent.Tools.Superpose do
     "winner: candidate #{n} (#{lens})\n\n" <>
       clip(answer, @winner_bytes) <>
       "\n\nscores (truth/beauty/power, 0-10):\n" <>
-      score_lines(candidates, scores, n) <>
-      if(others == [], do: "", else: "\n\n" <> archive(others))
+      score_lines(candidates, scores, n) <> archive(others, scores)
   end
 
   defp score_lines(candidates, scores, winner) do
@@ -280,11 +289,19 @@ defmodule CosmoHost.Agent.Tools.Superpose do
     "#{truth}/#{beauty}/#{power}" <> mark
   end
 
-  defp archive(answered) do
-    "archive (shortened):\n" <>
-      Enum.map_join(answered, "\n\n", fn %{n: n, lens: lens, result: {:ok, answer}} ->
-        "[candidate #{n} #{lens}]\n" <> clip(answer, @excerpt_bytes)
-      end)
+  # A vetoed candidate's text goes no further: it may be addressed to whoever
+  # reads it, and the caller holds tools the candidate did not.
+  defp archive(answered, scores) do
+    case Enum.reject(answered, &match?(%{veto: true}, scores[&1.n])) do
+      [] ->
+        ""
+
+      kept ->
+        "\n\narchive (shortened):\n" <>
+          Enum.map_join(kept, "\n\n", fn %{n: n, lens: lens, result: {:ok, answer}} ->
+            "[candidate #{n} #{lens}]\n" <> clip(answer, @excerpt_bytes)
+          end)
+    end
   end
 
   defp clip(text, limit) when byte_size(text) <= limit, do: text

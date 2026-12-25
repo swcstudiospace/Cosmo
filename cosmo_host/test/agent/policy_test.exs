@@ -40,6 +40,8 @@ defmodule CosmoHost.Agent.PolicyTest do
           ":(){ :|: };:",
           "dd if=/dev/zero of=/dev/nvme0n1",
           "echo x > /dev/sda",
+          "cp image.img /dev/sda 2>/dev/null",
+          "install -m644 image.img /dev/sda",
           ":(){ :|:& };:"
         ] do
       assert {:deny, _} = decide("shell", %{"command" => command}), command
@@ -55,7 +57,8 @@ defmodule CosmoHost.Agent.PolicyTest do
           "find /tmp/ -name '*.log' -delete",
           "ls / ",
           "dd if=a of=b",
-          "echo hi > /dev/null"
+          "echo hi > /dev/null",
+          "cp /dev/sda /tmp/disk.img"
         ] do
       assert decide("shell", %{"command" => command}) == :allow, command
     end
@@ -68,6 +71,21 @@ defmodule CosmoHost.Agent.PolicyTest do
 
     assert {:ask, _} = decide("workspace_edit", %{"path" => ".github/workflows/ci.yml"}, "write")
     assert decide("workspace_edit", %{"path" => "lib/env.ex"}, "write") == :allow
+  end
+
+  test "asking the operator does not verify a change" do
+    result = &%{"kind" => "tool_result", "status" => "ok", "name" => &1}
+
+    context = %{
+      kind: "primary",
+      turn_records: [result.("workspace_write"), result.("ask_operator")],
+      tools: [
+        %{name: "workspace_write", class: "write"},
+        %{name: "ask_operator", class: "read"}
+      ]
+    }
+
+    assert {:continue, _note} = CosmoHost.Agent.Guards.Verify.stop(context)
   end
 
   test "configured rules apply and a malformed list fails closed" do

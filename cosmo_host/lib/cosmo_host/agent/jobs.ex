@@ -454,7 +454,8 @@ defmodule CosmoHost.Agent.Jobs do
           stderr: ring(),
           waiters: [],
           owner: nil,
-          order: state.order
+          # Set when the job ends: the oldest ended jobs are forgotten first.
+          order: nil
         })
 
       ports =
@@ -462,7 +463,7 @@ defmodule CosmoHost.Agent.Jobs do
         |> Map.put(job.out, {id, :stdout})
         |> Map.put(job.err, {id, :stderr})
 
-      state = %{state | jobs: Map.put(state.jobs, id, job), ports: ports, order: state.order + 1}
+      state = %{state | jobs: Map.put(state.jobs, id, job), ports: ports}
       {:ok, id, monitor_session(state, session_id)}
     else
       false -> {:error, "#{@max_running} jobs are already running; wait for one or kill one"}
@@ -498,10 +499,10 @@ defmodule CosmoHost.Agent.Jobs do
     case state.jobs[id] do
       %{status: :running, code: code, err_done: true} = job when code != nil ->
         File.rm_rf(job.dir)
-        job = %{job | status: job.reason || {:exit, code}}
+        job = %{job | status: job.reason || {:exit, code}, order: state.order}
         if job.notify, do: notify(job)
         job = answer(job)
-        state = %{state | jobs: Map.put(state.jobs, id, job)}
+        state = %{state | jobs: Map.put(state.jobs, id, job), order: state.order + 1}
         if job.kind == :shell, do: drop(state, id), else: prune(state, job.session_id)
 
       _ ->
@@ -587,7 +588,7 @@ defmodule CosmoHost.Agent.Jobs do
 
     content =
       "Background job #{job.id} ended: #{describe(job.status)}.\n" <>
-        "command: #{String.slice(job.command, 0, 500)}\n" <> fence(output)
+        "command: #{inspect(String.slice(job.command, 0, 500))}\n" <> fence(output)
 
     session_id = job.session_id
 
