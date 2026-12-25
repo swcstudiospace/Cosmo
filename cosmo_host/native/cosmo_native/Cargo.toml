@@ -10,5 +10,4 @@ crate-type = ["cdylib"]
 
 [dependencies]
 cosmo_kernel = { path = "../cosmo_kernel" }
-trading_core = { path = "../trading_core" }
 rustler = "0.37"
