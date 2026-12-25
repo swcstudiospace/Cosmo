@@ -32,6 +32,12 @@ defmodule CosmoHost.Agent.PolicyTest do
           "find / -exec rm -rf {} +",
           "find / -type f -execdir /bin/rm {} \\;",
           "mkfs.ext4 /dev/sda1",
+          "rm -rf ${IFS}/",
+          "rm -rf $IFS/",
+          "rm -rf $'/'",
+          "rm -rf \\\n/",
+          ~s|"mkfs.ext4" /dev/sda1|,
+          ":(){ :|: };:",
           "dd if=/dev/zero of=/dev/nvme0n1",
           "echo x > /dev/sda",
           ":(){ :|:& };:"

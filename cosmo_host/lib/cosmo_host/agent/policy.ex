@@ -61,8 +61,10 @@ defmodule CosmoHost.Agent.Policy do
   defp builtin(_call), do: :allow
 
   defp dangerous(command) do
+    command = unquoted(command)
+
     cond do
-      Regex.match?(~r/([^\s;&|(){}]+)\s*\(\s*\)\s*\{\s*\1\s*\|\s*\1\s*&/, command) ->
+      Regex.match?(~r/([^\s;&|(){}]+)\s*\(\s*\)\s*\{\s*\1\s*\|\s*\1(?=[\s;&|}])/, command) ->
         "is a fork bomb"
 
       formats_disk?(command) ->
@@ -77,6 +79,14 @@ defmodule CosmoHost.Agent.Policy do
       true ->
         nil
     end
+  end
+
+  # What the shell makes of the words: `$IFS` separates them and quoting
+  # (`"x"`, `'x'`, `$'x'`, `\x`) drops out.
+  defp unquoted(command) do
+    command
+    |> String.replace(~r/\$\{IFS\}|\$IFS\b/, " ")
+    |> String.replace(~r/\$(?=["'])|\\\n|["'\\]/, "")
   end
 
   defp formats_disk?(command) do
@@ -94,11 +104,11 @@ defmodule CosmoHost.Agent.Policy do
     before =
       ~S"(?:>\|?\s*|\bof=|\b(?:tee|shred|blkdiscard|cp|mv)\s+(?:[^\s;&|]+\s+)*)"
 
-    Regex.match?(Regex.compile!(before <> ~S|["']?| <> @device), command)
+    Regex.match?(Regex.compile!(before <> @device), command)
   end
 
   defp deletes_root?(segment) do
-    words = segment |> String.split() |> Enum.map(&String.replace(&1, ["\"", "'", "\\"], ""))
+    words = String.split(segment)
     rm_root?(words) or find_root?(words)
   end
 
