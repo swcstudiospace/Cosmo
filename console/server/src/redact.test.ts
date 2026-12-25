@@ -44,6 +44,11 @@ describe("redactSecrets", () => {
     ["password: correct horse battery", "correct", "horse", "battery"],
     ["DB_PASSPHRASE=correct horse, battery", "horse", "battery"],
     ["aws secret access key: abc123", "abc123"],
+    ["aws secret access key is abc123", "abc123"],
+    ["password is hunter", "hunter"],
+    ["the token is swordfish.", "swordfish"],
+    ["api key is hunter", "hunter"],
+    ["send Bearer sword", "sword"],
   ])("hides the secret in %p", (input, ...secrets) => {
     const out = redactSecrets(input);
     expect(out).toContain("[redacted]");
@@ -55,6 +60,7 @@ describe("redactSecrets", () => {
     "The token budget is exceeded",
     "secret scanning is enabled",
     "the token is expired",
+    "the token was not stored",
     "password is required",
     "the bearer of bad news",
     "Send it as a Bearer token.",

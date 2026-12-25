@@ -28,27 +28,14 @@ function redactProseValue(value: string): string {
     : value;
 }
 
-// "password <word>" names the password, so the word goes unless it only continues
-// a sentence about passwords. No word boundary: DB_PASSWORD, PGPASSWORD.
-const PASSWORD_WORD = /(?=[^\s"'])(?<=(?:password|passwd)[ \t]+)[^\s"']+/gi;
-const PASSWORD_PROSE =
-  /^(?:is|was|are|were|reset|resets|required|field|manager|policy|protected|protection|change|changed|expired|expiry|for|to|of|and|or|in|on|the|a|an|must|should|can|will|has|file|hash|hashing|prompt|auth|authentication|login|strength|length|rules?|rotation|storage|flow|page|form|check|validation)$/i;
-
-function redactPasswordWord(value: string): string {
-  if (value.startsWith("[redacted]")) return value;
-  const word = value.replace(/[.,;:!?)\]}]+$/, "");
-  return word === "" || PASSWORD_PROSE.test(word)
-    ? value
-    : `[redacted]${value.slice(word.length)}`;
-}
-
 // "Bearer" is followed by a token far more often than by prose, so only the
-// words that follow it in prose, and words too short to be a credential, stay.
-const BEARER_PROSE = /^(?:tokens?|authentication|authorization|header|scheme)$/i;
+// words that follow it in prose stay, however short a credential may be.
+const BEARER_PROSE =
+  /^(?:tokens?|auth|authentication|authorization|header|scheme|of|is|was|for|to|in|and|or|the|a|an)$/i;
 
 function redactBearerValue(value: string): string {
   const word = value.replace(/[.,;:!?)\]}"']+$/, "");
-  const plain = BEARER_PROSE.test(word) || /^[A-Za-z]?[a-z]{0,4}$/.test(word);
+  const plain = word === "" || BEARER_PROSE.test(word);
   return plain ? value : `[redacted]${value.slice(word.length)}`;
 }
 
@@ -78,11 +65,30 @@ const SPACED_VALUE = new RegExp(
   `(?![\\\\"'\\s])(?<=(?:password|passwd|passphrase)(?: ${TAIL}){0,2}(?:\\\\?["'])?[ \\t]*[:=][ \\t]*)[^\\r\\n]+`,
   "gi",
 );
+// A keyword as it is written in a sentence, with up to two words extending it.
+const SPOKEN = `${KEYWORD.replace("[-_]?", "[-_ ]?")}(?:\\s+${TAIL}){0,2}`;
 // "password hunter2", "token is abc123".
 const PROSE = new RegExp(
-  `(?=\\S)(?<=${KEYWORD.replace("[-_]?", "[-_ ]?")}(?:\\s+${TAIL})?\\s+(?:(?:is|was)\\s+)?)(?:"[^"\\n]*"|'[^'\\n]*'|[^\\s"']+)`,
+  `(?=\\S)(?<=${SPOKEN}\\s+(?:(?:is|was)\\s+)?)(?:"[^"\\n]*"|'[^'\\n]*'|[^\\s"']+)`,
   "gi",
 );
+// "password <word>" names the password and "token is <word>" states the value,
+// so the word goes, credential-shaped or not, unless it only continues a
+// sentence. No word boundary: DB_PASSWORD, PGPASSWORD.
+const NAMED_WORD = new RegExp(
+  `(?=[^\\s"'])(?<=(?:password|passwd)[ \\t]+|${SPOKEN}\\s+(?:is|was)\\s+)[^\\s"']+`,
+  "gi",
+);
+const NAMED_PROSE =
+  /^(?:is|was|are|were|reset|resets|required|field|manager|policy|protected|protection|change|changed|expired|expiry|for|to|of|and|or|in|on|the|a|an|must|should|can|will|has|file|hash|hashing|prompt|auth|authentication|login|strength|length|rules?|rotation|storage|flow|page|form|check|validation|not|no|now|still|missing|invalid|incorrect|wrong|valid|revoked|rotated|set|unset|empty|stored|used|optional)$/i;
+
+function redactNamedWord(value: string): string {
+  if (value.startsWith("[redacted]")) return value;
+  const word = value.replace(/[.,;:!?)\]}]+$/, "");
+  return word === "" || NAMED_PROSE.test(word)
+    ? value
+    : `[redacted]${value.slice(word.length)}`;
+}
 
 export function redactSecrets(text: string): string {
   let out = text;
@@ -92,5 +98,5 @@ export function redactSecrets(text: string): string {
     .replace(SPACED_VALUE, "[redacted]")
     .replace(ASSIGNMENT, "[redacted]")
     .replace(PROSE, redactProseValue)
-    .replace(PASSWORD_WORD, redactPasswordWord);
+    .replace(NAMED_WORD, redactNamedWord);
 }
