@@ -4,12 +4,18 @@ defmodule CosmoHost.Agent.MuseProviderTest do
   alias CosmoHost.Agent.Provider.{Muse, Prompt}
 
   defmodule FakeSession do
-    def submit(_prompt, _opts), do: {:ok, "dsp-fake"}
+    def submit(prompt, _opts) do
+      if pid = Application.get_env(:cosmo_host, :fake_muse_observer),
+        do: send(pid, {:submitted, prompt})
+
+      {:ok, "dsp-fake"}
+    end
 
     def fetch(_id) do
       case Application.fetch_env!(:cosmo_host, :fake_muse_mode) do
         :complete -> {:ok, %{"status" => "completed", "result" => %{"text" => "done"}}}
         :fail -> {:ok, %{"status" => "failed"}}
+        :raw -> {:ok, %{"status" => "completed", "result" => %{"text" => ~s({"score": 1})}}}
         :hang -> {:ok, %{"status" => "queued"}}
       end
     end
@@ -68,6 +74,28 @@ defmodule CosmoHost.Agent.MuseProviderTest do
     on_exit(fn -> Application.delete_env(:cosmo_host, :fake_muse_raise_once) end)
     assert {{:started, _pid}, ref} = submit()
     assert_receive {:agent_model, ^ref, {:ok, %{stop: "end", text: "done", calls: []}}}, 2_000
+  end
+
+  test "a planning request is sent and answered raw" do
+    mode(:raw)
+    Application.put_env(:cosmo_host, :fake_muse_observer, self())
+    on_exit(fn -> Application.delete_env(:cosmo_host, :fake_muse_observer) end)
+    ref = make_ref()
+
+    request = %{
+      purpose: :planning,
+      system: "plan system",
+      user: "plan user",
+      session_id: "agt-0000000000000000",
+      turn: 1,
+      messages: [],
+      tools: [],
+      nudge: false
+    }
+
+    assert {:started, _pid} = Muse.request(request, self(), ref)
+    assert_receive {:submitted, "plan system\n\nplan user"}, 1_000
+    assert_receive {:agent_model, ^ref, {:ok, %{text: ~s({"score": 1}), calls: []}}}, 1_000
   end
 
   test "a failed dispatch is an error" do

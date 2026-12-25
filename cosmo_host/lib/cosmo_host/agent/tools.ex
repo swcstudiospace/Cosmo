@@ -43,6 +43,8 @@ defmodule CosmoHost.Agent.Tools do
         CosmoHost.Agent.Tools.Delegate.tools() ++
         CosmoHost.Agent.Tools.Superpose.tools() ++
         CosmoHost.Agent.Tools.SessionSearch.tools() ++
+        CosmoHost.Agent.Tools.Plan.tools() ++
+        CosmoHost.Agent.Tools.Ask.tools() ++
         CosmoHost.Agent.Tools.Workspace.tools() ++
         CosmoHost.Agent.Tools.Shell.tools()
   end

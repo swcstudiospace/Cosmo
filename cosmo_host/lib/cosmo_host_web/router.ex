@@ -107,6 +107,9 @@ defmodule CosmoHostWeb.Router do
     post "/agent/sessions/:id/input", AgentController, :input
     post "/agent/sessions/:id/approvals/:call_id", AgentController, :approval
     post "/agent/sessions/:id/cancel", AgentController, :cancel
+    post "/agent/sessions/:id/mode", AgentController, :mode
+    post "/agent/sessions/:id/questions/:qid", AgentController, :question
+    get "/agent/sessions/:id/trace", TraceController, :show
 
     # Its schedules and standing goals.
     get "/agent/schedules", AgentScheduleController, :index
