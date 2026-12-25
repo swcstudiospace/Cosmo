@@ -589,48 +589,72 @@ pub fn run_backtest(events: &[MarketEvent], spec: &BacktestSpec) -> Result<Backt
                 Ok(())
             }
         }
-        let mut writer = HashWriter(sha2::Sha256::new());
-        let fields: [(&str, serde_json::Value); 8] = [
-            (
-                "equity_curve",
-                serde_json::to_value(&equity_curve).expect("result serialisation is infallible"),
-            ),
-            (
-                "fills",
-                serde_json::to_value(&fills).expect("result serialisation is infallible"),
-            ),
-            (
-                "final_report",
-                serde_json::to_value(&final_report).expect("result serialisation is infallible"),
-            ),
-            (
-                "halt_receipts",
-                serde_json::to_value(&halt_receipts).expect("result serialisation is infallible"),
-            ),
-            (
-                "input_archive_sha256",
-                serde_json::Value::String(input_archive_sha256.clone()),
-            ),
-            (
-                "outcomes",
-                serde_json::to_value(&outcomes).expect("result serialisation is infallible"),
-            ),
-            (
-                "spec",
-                serde_json::to_value(spec).expect("result serialisation is infallible"),
-            ),
-            ("ticks_considered", serde_json::Value::from(ticks.len())),
-        ];
         use std::io::Write as _;
+        let mut writer = HashWriter(sha2::Sha256::new());
         writer.write_all(b"{").expect("hash writer cannot fail");
-        for (i, (key, value)) in fields.iter().enumerate() {
-            if i > 0 {
-                writer.write_all(b",").expect("hash writer cannot fail");
-            }
-            serde_json::to_writer(&mut writer, key).expect("hash writer cannot fail");
-            writer.write_all(b":").expect("hash writer cannot fail");
-            serde_json::to_writer(&mut writer, value).expect("hash writer cannot fail");
-        }
+        // PR #278 F-6: fields are built, written and dropped ONE
+        // at a time — an eager array of all eight Values would
+        // retain the whole tree the streaming exists to avoid.
+        // Peak extra memory is the largest single field.
+        let mut first_field = true;
+        let write_field =
+            |writer: &mut HashWriter, first: &mut bool, key: &str, value: serde_json::Value| {
+                if !*first {
+                    writer.write_all(b",").expect("hash writer cannot fail");
+                }
+                *first = false;
+                serde_json::to_writer(&mut *writer, key).expect("hash writer cannot fail");
+                writer.write_all(b":").expect("hash writer cannot fail");
+                serde_json::to_writer(&mut *writer, &value).expect("hash writer cannot fail");
+            };
+        write_field(
+            &mut writer,
+            &mut first_field,
+            "equity_curve",
+            serde_json::to_value(&equity_curve).expect("result serialisation is infallible"),
+        );
+        write_field(
+            &mut writer,
+            &mut first_field,
+            "fills",
+            serde_json::to_value(&fills).expect("result serialisation is infallible"),
+        );
+        write_field(
+            &mut writer,
+            &mut first_field,
+            "final_report",
+            serde_json::to_value(&final_report).expect("result serialisation is infallible"),
+        );
+        write_field(
+            &mut writer,
+            &mut first_field,
+            "halt_receipts",
+            serde_json::to_value(&halt_receipts).expect("result serialisation is infallible"),
+        );
+        write_field(
+            &mut writer,
+            &mut first_field,
+            "input_archive_sha256",
+            serde_json::Value::String(input_archive_sha256.clone()),
+        );
+        write_field(
+            &mut writer,
+            &mut first_field,
+            "outcomes",
+            serde_json::to_value(&outcomes).expect("result serialisation is infallible"),
+        );
+        write_field(
+            &mut writer,
+            &mut first_field,
+            "spec",
+            serde_json::to_value(spec).expect("result serialisation is infallible"),
+        );
+        write_field(
+            &mut writer,
+            &mut first_field,
+            "ticks_considered",
+            serde_json::Value::from(ticks.len()),
+        );
         writer.write_all(b"}").expect("hash writer cannot fail");
         writer
             .0

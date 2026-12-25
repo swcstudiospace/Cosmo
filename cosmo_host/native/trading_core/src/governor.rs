@@ -816,7 +816,7 @@ impl Governor {
     /// re-bases the day and never clears an active daily-loss halt;
     /// that halt resumes solely via the next-day `on_tick` rollover.
     pub fn owner_reset_drawdown(&mut self, owner_id: &str, ts: i64) -> Option<HaltReceipt> {
-        if owner_id.is_empty() || !self.drawdown_latched {
+        if owner_id.trim().is_empty() || !self.drawdown_latched {
             return None;
         }
         let reset_day = day_of(ts);
@@ -1017,7 +1017,7 @@ impl Governor {
         owner_id: &str,
         ts: i64,
     ) -> Option<HaltReceipt> {
-        if owner_id.is_empty() {
+        if owner_id.trim().is_empty() {
             return None;
         }
         // Clearing re-admits the instrument for every fault kind:
@@ -1095,7 +1095,7 @@ impl Governor {
         // W7 (PR #250 F-3): an empty owner is refused before any
         // switch is touched — resetting kill switches is an
         // operator act and the receipt names who did it.
-        if owner_id.is_empty() {
+        if owner_id.trim().is_empty() {
             return None;
         }
         let mut cleared: Vec<String> = Vec::new();
