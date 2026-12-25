@@ -59,10 +59,11 @@ const WHOLE_PATTERNS: RegExp[] = [
 const BEARER = /(?=\S)(?<=\bbearer\s+["']?)[^\s"']+/gi;
 // key=value and "key": "value".
 const ASSIGNMENT = new RegExp(`${NAME}(?:\\\\?["'])?\\s*[:=]\\s*${VALUE}`, "gi");
-// An unquoted password may hold spaces, so it runs to the end of the line.
+// An unquoted password may hold spaces, so it runs to the end of the line,
+// also under a longer name: password_confirmation, passwordValue, PASSWORD_1.
 // Other credentials cannot, and keep the text that follows them.
 const SPACED_VALUE = new RegExp(
-  `(?![\\\\"'\\s])(?<=(?:password|passwd|passphrase)(?: ${TAIL}){0,2}(?:\\\\?["'])?[ \\t]*[:=][ \\t]*)[^\\r\\n]+`,
+  `(?![\\\\"'\\s])(?<=(?:password|passwd|passphrase)(?:[ _-]?${TAIL}|[_-]?\\d+){0,2}(?:\\\\?["'])?[ \\t]*[:=][ \\t]*)[^\\r\\n]+`,
   "gi",
 );
 // A keyword as it is written in a sentence, with up to two words extending it.
