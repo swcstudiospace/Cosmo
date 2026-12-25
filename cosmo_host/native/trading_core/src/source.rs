@@ -91,6 +91,9 @@ fn validated_volume(v: &Value, ctx: &str) -> Result<String, String> {
 fn get_opt_str_strict(obj: &Value, key: &str, ctx: &str) -> Result<Option<String>, String> {
     match obj.get(key) {
         None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) if s.is_empty() => Err(format!(
+            "sqd payload: {key} is an empty string (malformed provenance)"
+        )),
         Some(Value::String(s)) => Ok(Some(s.clone())),
         Some(other) => Err(format!(
             "{ctx}: field {key} has unexpected JSON type {}",
@@ -273,15 +276,28 @@ impl SourceAdapter for SqdPortalAdapter {
                     // topic" — error rather than dropping it.
                     let topic0 = match log.get("topics") {
                         None | Some(Value::Null) => None,
-                        Some(Value::Array(topics)) => match topics.first() {
-                            None => None,
-                            Some(Value::String(t)) => Some(t.clone()),
-                            Some(other) => {
+                        Some(Value::Array(topics)) => {
+                            // PR #275 F-8: every element must be a
+                            // string, not only topics[0] (the only
+                            // one stored) — a wrongly-typed later
+                            // element is malformed provenance.
+                            if let Some(other) =
+                                topics.iter().find(|t| !matches!(t, Value::String(_)))
+                            {
                                 return Err(format!(
-                                    "{ctx}: log topics[0] has unexpected JSON type {other}"
-                                ))
+                                    "{ctx}: log topics element has unexpected JSON type {other}"
+                                ));
                             }
-                        },
+                            match topics.first() {
+                                None => None,
+                                Some(Value::String(t)) => Some(t.clone()),
+                                Some(other) => {
+                                    return Err(format!(
+                                        "{ctx}: log topics[0] has unexpected JSON type {other}"
+                                    ))
+                                }
+                            }
+                        }
                         Some(other) => {
                             return Err(format!(
                                 "{ctx}: log topics has unexpected JSON type {other}"

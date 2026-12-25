@@ -444,22 +444,31 @@ pub fn verify_archive(bytes: &str, manifest: &Manifest) -> Result<(), String> {
             crate::event::SCHEMA_VERSION
         ));
     }
-    let first_ts = events.iter().map(|e| e.event_ts).min();
-    let last_ts = events.iter().map(|e| e.event_ts).max();
+    // PR #275 F-3: the window is derived the builder's way —
+    // build_archive stamps first/last from the canonically
+    // ordered sequence (canonical_order sorts by event_ts first,
+    // so these equal the min/max, but the derivation is the
+    // builder's, not a parallel one).
+    let mut reordered = events.clone();
+    canonical_order(&mut reordered);
+    let first_ts = reordered.first().map(|e| e.event_ts);
+    let last_ts = reordered.last().map(|e| e.event_ts);
     if manifest.first_event_ts != first_ts || manifest.last_event_ts != last_ts {
         return Err(format!(
             "event window mismatch: manifest {:?}..{:?}, archive {:?}..{:?}",
             manifest.first_event_ts, manifest.last_event_ts, first_ts, last_ts
         ));
     }
-    // Canonical order: re-serialising the parsed events in
-    // canonical order must reproduce the archive bytes exactly
-    // (the hash above pins the bytes; this pins that the bytes
-    // ARE the canonical serialisation, in canonical order).
-    let mut reordered = events.clone();
-    canonical_order(&mut reordered);
-    if archive_bytes(&reordered) != bytes {
-        return Err("archive lines are not in canonical order / canonical form".to_string());
+    // PR #275 F-2: the canonical-order check compares the PARSED
+    // event sequence against its canonical sort — order is a
+    // property of the events, not of the byte framing. The
+    // earlier byte-equality form also rejected archives whose
+    // lines were semantically canonical but framed differently
+    // (missing trailing newline, CRLF endings, non-canonical
+    // per-line spacing), even with a matching manifest hash; the
+    // hash above already pins the bytes themselves.
+    if reordered != events {
+        return Err("archive lines are not in canonical order".to_string());
     }
     // F-14: the recorded DQ outcome must be the outcome the archive's
     // events actually produce — a doctored summary is a mismatch.

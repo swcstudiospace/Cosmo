@@ -253,6 +253,27 @@ fn read_opt(path: &Path) -> Option<String> {
     std::fs::read_to_string(path).ok()
 }
 
+/// W7 (PR #246 F-26): Pyth completeness by feed identity.
+/// Returns (received, missing): how many of PYTH_FEEDS'
+/// instruments are present at least once, and which are missing.
+/// Extracted from build() so the masking cases are unit-testable
+/// (PR #275 F-6).
+fn pyth_completeness(evs: &[trading_core::event::MarketEvent]) -> (usize, Vec<&'static str>) {
+    let present: std::collections::BTreeSet<&str> =
+        evs.iter().map(|e| e.instrument.as_str()).collect();
+    let expected_instruments: Vec<&str> = PYTH_FEEDS.iter().map(|(_, inst)| *inst).collect();
+    let received = expected_instruments
+        .iter()
+        .filter(|inst| present.contains(*inst))
+        .count();
+    let missing: Vec<&str> = expected_instruments
+        .iter()
+        .filter(|inst| !present.contains(*inst))
+        .copied()
+        .collect();
+    (received, missing)
+}
+
 fn build(dir: &Path, out: &Path) -> Result<(), String> {
     let meta_raw =
         std::fs::read_to_string(dir.join("meta.json")).map_err(|e| format!("meta.json: {e}"))?;
@@ -460,19 +481,7 @@ fn build(dir: &Path, out: &Path) -> Result<(), String> {
                 // PYTH_FEEDS maps to a distinct instrument, so the
                 // payload is complete only when every feed's
                 // instrument is present at least once.
-                let present: std::collections::BTreeSet<&str> =
-                    evs.iter().map(|e| e.instrument.as_str()).collect();
-                let expected_instruments: Vec<&str> =
-                    PYTH_FEEDS.iter().map(|(_, inst)| *inst).collect();
-                let received = expected_instruments
-                    .iter()
-                    .filter(|inst| present.contains(*inst))
-                    .count();
-                let missing: Vec<&str> = expected_instruments
-                    .iter()
-                    .filter(|inst| !present.contains(*inst))
-                    .copied()
-                    .collect();
+                let (received, missing) = pyth_completeness(&evs);
                 completeness.push(SourceCompleteness {
                     source: "pyth_hermes".into(),
                     expected: Some(PYTH_FEEDS.len()),
@@ -788,5 +797,46 @@ mod tests {
         assert_eq!(sqd.received, 2, "duplicates must not inflate received");
         assert_eq!(m.dq.duplicate_block, 1);
         std::fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn w7_pyth_completeness_counts_distinct_feeds_not_events() {
+        use trading_core::event::{MarketEvent, PriceData};
+        let tick = |inst: &str, ts: i64| {
+            MarketEvent::price_tick(
+                "pyth_hermes",
+                "ethereum",
+                inst,
+                ts,
+                10_000,
+                PriceData {
+                    price: "1".into(),
+                    quote: "USD".into(),
+                    expo: None,
+                    volume_24h: None,
+                },
+                ts,
+            )
+        };
+        // Masking case: four events, all one feed — the old count
+        // attested 4/4 complete; identity attests 1/4.
+        let dupes = vec![
+            tick("BTC", 100),
+            tick("BTC", 101),
+            tick("BTC", 102),
+            tick("BTC", 103),
+        ];
+        let (received, missing) = pyth_completeness(&dupes);
+        assert_eq!(received, 1);
+        assert_eq!(missing.len(), PYTH_FEEDS.len() - 1);
+        // Full set: every feed's instrument present -> complete.
+        let full: Vec<MarketEvent> = PYTH_FEEDS
+            .iter()
+            .enumerate()
+            .map(|(i, (_, inst))| tick(inst, 200 + i as i64))
+            .collect();
+        let (received, missing) = pyth_completeness(&full);
+        assert_eq!(received, PYTH_FEEDS.len());
+        assert!(missing.is_empty());
     }
 }
