@@ -160,6 +160,14 @@ defmodule CosmoHost.Trading.Manifest do
   @u64_range 0..18_446_744_073_709_551_615
 
   defp check_manifest_shape(manifest) do
+    if not Map.has_key?(manifest, "schema_version") do
+      {:error, "manifest field \"schema_version\" is missing"}
+    else
+      check_manifest_fields(manifest)
+    end
+  end
+
+  defp check_manifest_fields(manifest) do
     checks = [
       {"schema_version", fn v -> is_integer(v) and v in @u32_range end},
       {"first_event_ts", fn v -> is_nil(v) or (is_integer(v) and v in @i64_range) end},
@@ -207,7 +215,6 @@ defmodule CosmoHost.Trading.Manifest do
     is_binary(entry["source"]) and
       is_boolean(entry["complete"]) and
       count.(entry["received"]) and
-      Map.has_key?(entry, "expected") and
       int_or_nil.(entry["expected"]) and
       is_binary(entry["detail"]) and
       (not Map.has_key?(entry, "events") or count.(entry["events"]))

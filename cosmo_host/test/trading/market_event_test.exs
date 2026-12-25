@@ -132,6 +132,9 @@ defmodule CosmoHost.Trading.MarketEventTest do
   defp manifest_for(bytes, extra) do
     Map.merge(
       %{
+        # Model a real Rust manifest: schema_version is a
+        # required field there (no serde default).
+        "schema_version" => 1,
         "event_count" => bytes |> String.split("\n") |> Enum.count(&(String.trim(&1) != "")),
         "sha256" => :crypto.hash(:sha256, bytes) |> Base.encode16(case: :lower)
       },
@@ -245,6 +248,7 @@ defmodule CosmoHost.Trading.MarketEventTest do
 
     assert {:error, msg} =
              Manifest.verify("{\"event\":1}\n{\"event\":3}\n", %{
+               "schema_version" => 1,
                "event_count" => 2,
                "sha256" => sha
              })
@@ -252,7 +256,11 @@ defmodule CosmoHost.Trading.MarketEventTest do
     assert msg =~ "sha256 mismatch"
 
     assert {:error, msg} =
-             Manifest.verify(archive, %{"event_count" => 3, "sha256" => sha})
+             Manifest.verify(archive, %{
+               "schema_version" => 1,
+               "event_count" => 3,
+               "sha256" => sha
+             })
 
     assert msg =~ "event count mismatch"
 
