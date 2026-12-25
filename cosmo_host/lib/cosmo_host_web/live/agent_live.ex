@@ -2,7 +2,8 @@ defmodule CosmoHostWeb.AgentLive do
   @moduledoc """
   The Agents page of the console face: the agent engine's sessions,
   the open session's transcript (inputs, replies, tool calls and
-  results), input submission, approval answers and cancel.
+  results), input submission, approval and question answers, the
+  execute/plan mode, the session's plan and cancel.
 
   Everything goes through `CosmoHost.Agent`; the page holds no agent
   state of its own. The open session's `{:agent_event, ...}` messages
@@ -110,6 +111,20 @@ defmodule CosmoHostWeb.AgentLive do
     end
   end
 
+  def handle_event("mode", %{"mode" => mode}, socket) do
+    case Agent.set_mode(socket.assigns.selected, mode, principal: @principal) do
+      :ok -> {:noreply, socket |> clear_flash() |> load()}
+      {:error, reason} -> {:noreply, failed(socket, "mode switch", reason)}
+    end
+  end
+
+  def handle_event("answer_question", %{"question_id" => qid, "answer" => answer}, socket) do
+    case Agent.answer_question(socket.assigns.selected, qid, answer, principal: @principal) do
+      {:ok, _input_id} -> {:noreply, socket |> clear_flash() |> load()}
+      {:error, reason} -> {:noreply, socket |> failed("answer", reason) |> load()}
+    end
+  end
+
   def handle_event("cancel", _params, socket) do
     case Agent.cancel(socket.assigns.selected) do
       :ok -> {:noreply, socket |> clear_flash() |> load()}
@@ -183,6 +198,7 @@ defmodule CosmoHostWeb.AgentLive do
   defp state_class("running"), do: "cx-badge-active"
   defp state_class("awaiting_approval"), do: "cx-badge-gated"
   defp state_class("held"), do: "cx-badge-held"
+  defp state_class("planning"), do: "cx-badge-active"
   defp state_class(_idle), do: "cx-badge-proposed"
 
   defp encode_args(args) do
@@ -231,14 +247,71 @@ defmodule CosmoHostWeb.AgentLive do
           <span class={["cx-badge", state_class(@status["state"])]}>{@status["state"]}</span>
           turn {@status["turn"]}
           <span :if={@status["last_reason"]}>· last: {@status["last_reason"]}</span>
+          <span :if={@status["effort"]}>· effort: {@status["effort"]}</span>
+          <span :if={@status["planning"] && @status["state"] != "planning"}>· planning</span>
+          <span :if={@status["usage"]}>
+            · tokens: {tokens(@status["usage"]["turn"])} this turn, {tokens(
+              @status["usage"]["session"]
+            )} in all
+          </span>
         </p>
+        <p :if={@status["held_reason"]} class="cx-node-detail">{@status["held_reason"]}</p>
         <button type="button" phx-click="cancel" class="cx-btn cx-btn-danger">Cancel</button>
+        <button
+          :if={@status["mode"]}
+          type="button"
+          id="agent-mode-toggle"
+          phx-click="mode"
+          phx-value-mode={other_mode(@status["mode"])}
+          class="cx-btn"
+        >
+          Mode: {@status["mode"]} (switch to {other_mode(@status["mode"])})
+        </button>
+
+        <div :if={@status["questions"] not in [nil, []]} class="cx-gates">
+          <h3>Questions</h3>
+          <div :for={question <- @status["questions"]} class="cx-gate">
+            <.text_block text={question["question"]} />
+            <form
+              phx-submit="answer_question"
+              class="cx-gate-form"
+              id={"agent-question-#{question["id"]}"}
+            >
+              <input type="hidden" name="question_id" value={question["id"]} />
+              <input
+                type="text"
+                name="answer"
+                list={"agent-choices-#{question["id"]}"}
+                placeholder="your answer"
+                aria-label="Answer"
+                maxlength="100000"
+                autocomplete="off"
+                required
+              />
+              <datalist id={"agent-choices-#{question["id"]}"}>
+                <option :for={choice <- question["choices"] || []} value={choice}></option>
+              </datalist>
+              <button type="submit" class="cx-btn cx-btn-primary">Answer</button>
+            </form>
+            <p :if={question["choices"] not in [nil, []]} class="cx-node-meta">
+              choices: {Enum.join(question["choices"], " · ")}
+            </p>
+          </div>
+        </div>
+
+        <div :if={@status["plan"] not in [nil, []]} id="agent-plan">
+          <h3>Plan</h3>
+          <ol>
+            <li :for={item <- @status["plan"]}>{item["status"]} · {item["step"]}</li>
+          </ol>
+        </div>
 
         <div :if={@status["pending_approvals"] != []} class="cx-gates">
           <h3>Pending approvals</h3>
           <div :for={{call, idx} <- Enum.with_index(@status["pending_approvals"])} class="cx-gate">
             <div class="cx-gate-node">{call["name"]}</div>
             <.text_block text={encode_args(call["args"])} />
+            <p :if={call["reason"]} class="cx-node-detail">{call["reason"]}</p>
             <div :if={idx == 0} class="cx-gate-form">
               <button
                 type="button"
@@ -288,6 +361,11 @@ defmodule CosmoHostWeb.AgentLive do
     </section>
     """
   end
+
+  defp other_mode("plan"), do: "execute"
+  defp other_mode(_execute), do: "plan"
+
+  defp tokens(%{"input" => input, "output" => output}), do: input + output
 
   attr :entry, :map, required: true
 

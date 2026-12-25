@@ -71,9 +71,9 @@ defmodule CosmoHost.SupervisionTest do
     assert Process.whereis(CosmoHost.Supervisor) == app
     assert Process.whereis(CosmoHostWeb.Endpoint) == endpoint
 
-    # The continuum comes back after its backoff.
+    # The continuum comes back after its backoff; a supervisor registers before its children start.
     assert is_pid(wait_for_new_pid(CosmoHost.Continuum.Supervisor, tree))
-    assert is_pid(Process.whereis(CosmoHost.Continuum.NodeSupervisor))
+    assert is_pid(wait_for_new_pid(CosmoHost.Continuum.NodeSupervisor, nil))
   end
 
   defp crash_until_down(_ref, 0), do: flunk("the continuum tree never gave up")

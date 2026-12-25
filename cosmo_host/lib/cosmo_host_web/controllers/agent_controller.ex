@@ -2,7 +2,7 @@ defmodule CosmoHostWeb.AgentController do
   @moduledoc """
   The operator JSON surface of the agent engine (`CosmoHost.Agent`):
   open, list and read sessions, submit input, answer approvals and
-  cancel. Mounted behind the operator bearer pipeline; the acting
+  questions, switch the mode and cancel. Mounted behind the operator bearer pipeline; the acting
   principal comes from `conn.assigns`, never from params.
 
   Refusals are JSON `{"ok": false, "error": ...}`: 400 for a bad
@@ -14,6 +14,7 @@ defmodule CosmoHostWeb.AgentController do
   alias CosmoHost.Agent
 
   @lanes ~w(steering aside follow_up continuation)
+  @modes ~w(execute plan)
   @session_id ~r/\Aagt-[0-9a-f]{16}\z/
   @max_title 200
   @max_content 100_000
@@ -89,6 +90,38 @@ defmodule CosmoHostWeb.AgentController do
 
       _ ->
         bad_request(conn, "approved must be a boolean")
+    end
+  end
+
+  def mode(conn, %{"id" => id}) do
+    case conn.body_params do
+      %{"mode" => mode} when mode in @modes ->
+        case Agent.set_mode(id, mode, principal: conn.assigns.principal) do
+          :ok -> json(conn, %{ok: true})
+          {:error, reason} -> refuse(conn, reason)
+        end
+
+      _ ->
+        bad_request(conn, "mode must be one of: #{Enum.join(@modes, ", ")}")
+    end
+  end
+
+  def question(conn, %{"id" => id, "qid" => qid}) do
+    answer = conn.body_params["answer"]
+
+    if text?(answer, @max_content) do
+      case Agent.answer_question(id, qid, answer, principal: conn.assigns.principal) do
+        {:ok, input_id} ->
+          conn |> put_status(202) |> json(%{ok: true, input_id: input_id})
+
+        {:error, :unknown_question} ->
+          error(conn, 404, "no such question")
+
+        {:error, reason} ->
+          refuse(conn, reason)
+      end
+    else
+      bad_request(conn, "answer must be a non-blank string of at most #{@max_content} characters")
     end
   end
 

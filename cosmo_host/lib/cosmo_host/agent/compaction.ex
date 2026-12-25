@@ -148,7 +148,9 @@ defmodule CosmoHost.Agent.Compaction do
 
   defp after_seq(records, seq), do: Enum.filter(records, &(&1["seq"] > seq))
 
-  defp size(messages) do
+  @doc "The bytes of the messages' text and call arguments."
+  @spec size([CosmoHost.Agent.Provider.message()]) :: non_neg_integer()
+  def size(messages) do
     Enum.reduce(messages, 0, fn message, total ->
       calls =
         Enum.reduce(Map.get(message, :calls, []), 0, fn call, sum ->

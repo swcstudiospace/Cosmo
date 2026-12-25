@@ -29,12 +29,67 @@ reaches later sessions; this includes the writes of a review session, which
 stays open until answered. `lead_brief` and `ult_ship_assess` ask first and run
 only for a primary session, like the reads they compose.
 
+## Guards
+
+The kernel asks the host's guards before each model request, before each call
+and before a turn stops. `:agent_hooks` lists the guard modules
+(`CosmoHost.Agent.Hook`); the first deny wins. A guard that crashes denies the
+call it was asked about. A denied call's result reads
+`not executed: denied — <reason>`.
+
+- Policy: shell and job commands that delete the filesystem root, format disks,
+  write raw devices or fork-bomb are denied, as are workspace writes under
+  `.git/` or to `.env*`; writes under `.github/` are asked. `:agent_policy` adds
+  rules `%{tool: name | :any, arg: key, match: ~r/.../, action: :deny | :ask,
+  reason: text}`. A malformed rule list denies every call that is not a read.
+- Stall: a call that already returned the same result twice in the turn, or that
+  continues an A-B-A-B alternation with identical results, is denied.
+- Budget: a turn stops before a model request once `max_turn_tokens`,
+  `max_session_tokens` or `max_turn_ms` is exceeded (session options, else
+  `:agent_budgets`; unset is unlimited). The turn's detail names the budget.
+  Tokens are the provider's count, else estimated at four bytes each. Planning
+  an input counts toward the session's total and stops asking the model at
+  `max_turn_tokens` or at what is left of `max_session_tokens`. A child session
+  gets its parent's own limits.
+- Verify: a primary session about to stop after a change it has not looked at
+  since is sent back once (`:agent_verify`, default on).
+- Open plan: a session about to stop with open plan steps is sent back once.
+
+Neither sends a turn back that has no model call or budget left.
+
+Without an explicit `max_model_calls`, a turn's model calls follow the size of
+the request: 8 (low), 32 (medium) or 64 (high). Status shows the effort.
+
+## Plan mode, plans and questions
+
+The operator switches a session between `execute` and `plan`
+(`POST .../:id/mode {"mode": "plan"}` or the console toggle). In plan mode only
+reads, `plan_write` and `ask_operator` run.
+
+`plan_write` and `plan_read` keep a step list (`pending`, `in_progress`, `done`)
+that status and the console show.
+
+`ask_operator` records a question and ends the turn. Answer it with
+`POST .../:id/questions/:qid {"answer": "..."}` or on the console; the answer
+arrives as a new input. Status lists the unanswered questions.
+
+## Provider outages
+
+Timeouts, unavailability and 5xx refusals hold the turn like capacity, with
+exponential backoff, for at most `:agent_outage_max_ms` (30 minutes); then the
+turn ends with the provider's error. Status shows `held` and why.
+
 ## Restarts
 
 Sessions are temporary processes. A crashed one is revived from its journal
 after a backoff, with the options it was opened with; after five crashes in a row
 it stays stopped until something calls it. At boot, sessions with unfinished work
 resume with only the tools they were granted.
+
+A call that was waiting for approval cannot be asked about again: it is reported
+as not run, and the session gets one input naming it, so the model can repeat it
+and the operator is asked again. An input that was being planned starts without
+its plan.
 
 ## Learning
 
@@ -63,6 +118,24 @@ four per parent, never more tools than the parent and never `memory`,
 `lesson_mint` or `ask_operator`. `session_search` finds past
 inputs, replies and summaries. Idle sessions stop after ten minutes and are
 revived by the next call.
+
+## Planning, words and traces
+
+An operator input with a `#word`, or starting `/ultrathink`, is planned before
+its turn starts; status shows `planning`, and later operator follow-ups wait
+behind it. The host model answers the Ultrathink connection's planning
+prompts and the plan is appended to the input as `<ultrathink_plan>`. Planning
+is bounded by `:agent_planning_timeout_ms` (15 minutes) and
+`:agent_planning_max_prompts` (60); a bound keeps only the accepted uplift,
+labelled incomplete, and a failure starts the turn without a plan.
+
+Registered Magic Words in an operator input are appended as `loaded_word`
+sections: spelling, capability, governed clause and, when the capability names a
+carried skill, its description. If the registry cannot be read they are skipped.
+
+`GET /agent/sessions/:id/trace` returns the session's spans (turns, model
+requests, tool calls, journal writes) from the last 2,000 the host keeps in
+memory; `/console/telemetry` shows the newest ones. A restart clears them.
 
 ## Superposition
 
@@ -95,7 +168,8 @@ sample when the ledger is off or unreachable), `cosmo_beam_memory_bytes` and
 
 Behind the operator token: `POST /agent/sessions`, `GET /agent/sessions[/:id]`,
 `GET .../:id/transcript`, `POST .../:id/input`,
-`POST .../:id/approvals/:call_id`, `POST .../:id/cancel`, and the console page
+`POST .../:id/approvals/:call_id`, `POST .../:id/cancel`,
+`POST .../:id/mode`, `POST .../:id/questions/:qid`, and the console page
 `/console/agents`. Schedules and goals: `GET|POST /agent/schedules`,
 `DELETE /agent/schedules/:id`, `POST .../:id/pause|resume`, and
 `PUT|GET|DELETE /agent/sessions/:id/goal`.
@@ -105,4 +179,6 @@ Behind the operator token: `POST /agent/sessions`, `GET /agent/sessions[/:id]`,
 `:agent_provider`, `:agent_tools`, `:agent_backoff_ms`, `:agent_revive_ms`,
 `:agent_muse_window_ms` (default 30 minutes), `:agent_muse_poll_ms`,
 `:agent_learning`, `:agent_review_every` (10), `:agent_compact_bytes`,
-`:agent_idle_stop_ms`.
+`:agent_idle_stop_ms`, `:agent_hooks`, `:agent_policy`, `:agent_budgets`,
+`:agent_verify`, `:agent_outage_max_ms`, `:agent_planning_timeout_ms`,
+`:agent_planning_max_prompts`.
