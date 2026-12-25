@@ -40,8 +40,8 @@ def write_refusal(principal, route, code, detail):
             f"'{sql_escape(principal)}','{sql_escape(route)}',"
             f"'{sql_escape(code)}','{sql_escape(str(detail)[:300])}')",
             database=DB_NAME)
-    except Exception:  # noqa: BLE001 — the refusal itself stands
-        pass
+    except Exception as e:  # noqa: BLE001 — the refusal itself stands
+        log(f"refusal ledger write failed ({principal} {route} {code}): {e}")
 
 
 def write_audit(principal, action, dispatch_id, detail=""):
@@ -56,8 +56,9 @@ def write_audit(principal, action, dispatch_id, detail=""):
             f"'{sql_escape(dispatch_id)}',"
             f"'{sql_escape(str(detail)[:300])}')",
             database=DB_NAME)
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as e:  # noqa: BLE001
+        log(f"audit ledger write failed ({principal} {action} "
+            f"{dispatch_id}): {e}")
 
 
 def write_receipt(correlation_id, caller, tool, outcome, duration_ms,

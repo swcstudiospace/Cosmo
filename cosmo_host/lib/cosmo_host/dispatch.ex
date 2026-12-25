@@ -20,7 +20,7 @@ defmodule CosmoHost.Dispatch do
       `KANBANOS_BRIDGE`, subject `kb.event.<dispatch_id>` — the
       stream the production bridge on the Muse VM consumes from
       (ack-after-persist, in order), via
-      `CosmoHost.Continuum.Flow.publish_bridge_event/2`.
+      `CosmoHost.Continuum.Flow.publish_bridge_event/3`.
 
   The dispatch is asynchronous store-and-forward: origination
   returns the receipt immediately and never waits for a seat.
@@ -34,9 +34,22 @@ defmodule CosmoHost.Dispatch do
     * `idempotency_key` deduplicates: a repeat origination with the
       same key returns the original receipt, no second work order.
 
-  An origination that fails part-way (ledger or flow) marks its row
-  FAILED with stage `origination_failed`: it holds no in-flight slot,
-  and a retry with the same key originates again.
+  An origination that fails part-way ends one of two ways:
+
+    * the intent was **definitely not sent** (the ledger failed
+      first, no flow connection, the stream refused it): the row is
+      marked FAILED with stage `origination_failed`, holds no
+      in-flight slot, and a retry with the same key originates again
+      under the same ids;
+    * the outcome is **unknown** (the publish timed out or exited):
+      the row stays QUEUED with stage `publish_unconfirmed` and keeps
+      counting against the bounds. A retry with the same key publishes
+      the recorded events again, unchanged: each carries the JetStream
+      message id `<dispatch_id>/<class>`, and consumers dedupe on
+      `(dispatch_id, seq)`.
+
+  A row the ledger would not let us mark is remembered on this node
+  and marked before the next origination.
 
   Every origination outcome — success, duplicate, bounded refusal —
   writes a telemetry record through `CosmoHost.Telemetry` (the
@@ -65,6 +78,10 @@ defmodule CosmoHost.Dispatch do
   require Logger
 
   @origination_failed "origination_failed"
+  @publish_unconfirmed "publish_unconfirmed"
+  @event_classes ["job.stage", "dispatch.intent"]
+  @unsettled_key :dispatch_unsettled
+  @max_unsettled 32
   @max_in_flight 3
   @max_per_hour 10
   @max_prompt_bytes 65_536
@@ -136,30 +153,63 @@ defmodule CosmoHost.Dispatch do
   end
 
   defp originate_exclusively(seat, task, idem) do
+    unsettled = settle()
+
     case find_by_idempotency_key(idem) do
-      {:ok, %{"dispatch_id" => existing} = duplicate} ->
-        note(
-          "duplicate_suppressed",
-          "idempotency_key already originated #{existing}",
-          duplicate["correlation_id"]
-        )
-
-        {:ok, duplicate_receipt(duplicate)}
-
       {:ok, nil} ->
-        originate_fresh(seat, task, idem)
+        ids = %{
+          "dispatch_id" => "dsp-" <> unique_hex(),
+          "correlation_id" => "corr-" <> unique_hex()
+        }
+
+        originate_fresh(seat, task, idem, ids)
+
+      {:ok, row} ->
+        repeat(seat, task, idem, row, unsettled)
 
       {:error, _} = error ->
         error
     end
   end
 
-  defp originate_fresh(seat, task, idem) do
+  # A repeated key: originate a never-sent work order again, publish an
+  # unconfirmed one again, and otherwise return the original receipt.
+  defp repeat(seat, task, idem, %{"dispatch_id" => id} = row, unsettled) do
+    fix = if row["status"] == "QUEUED", do: unsettled[id]
+
+    cond do
+      row["stage"] == @origination_failed or fix == :failed ->
+        originate_fresh(seat, task, idem, row)
+
+      row["status"] == "QUEUED" and
+          (row["stage"] == @publish_unconfirmed or fix == :unconfirmed) ->
+        case guarded(fn -> recorded_events(id) end) do
+          # The intent was never recorded, so nothing was sent: originate it again.
+          :incomplete ->
+            abandon(row)
+            originate_fresh(seat, task, idem, row)
+
+          recorded ->
+            republish(row, recorded)
+        end
+
+      true ->
+        note(
+          "duplicate_suppressed",
+          "idempotency_key already originated #{id}",
+          row["correlation_id"]
+        )
+
+        {:ok, duplicate_receipt(row)}
+    end
+  end
+
+  defp originate_fresh(seat, task, idem, ids) do
     with {:ok, in_flight} <- count_in_flight(),
          :ok <- check_in_flight_bound(in_flight),
          {:ok, hourly} <- count_last_hour(),
          :ok <- check_hourly_bound(hourly) do
-      persist_and_publish(seat, task, idem)
+      persist_and_publish(seat, task, idem, ids)
     else
       {:refused, reason} ->
         note("refused", reason, "")
@@ -184,9 +234,8 @@ defmodule CosmoHost.Dispatch do
 
   defp check_hourly_bound(_n), do: :ok
 
-  defp persist_and_publish(seat, task, idem) do
-    dispatch_id = "dsp-" <> unique_hex()
-    correlation = "corr-" <> unique_hex()
+  defp persist_and_publish(seat, task, idem, ids) do
+    %{"dispatch_id" => dispatch_id, "correlation_id" => correlation} = ids
     ts = now_iso()
     title = task |> first_line_text() |> String.slice(0, 200)
 
@@ -218,7 +267,9 @@ defmodule CosmoHost.Dispatch do
         "reason" => reason,
         "board_ref" => "",
         "status" => "QUEUED",
-        "stage" => "queued",
+        # Until both publishes are known to have arrived, so that a row whose
+        # outcome is never marked stays recoverable by a retry.
+        "stage" => @publish_unconfirmed,
         "claimed_by" => "",
         "version" => 1,
         "created_at" => ts,
@@ -245,6 +296,7 @@ defmodule CosmoHost.Dispatch do
 
       case record_and_publish(record, intent) do
         {:ok, events} ->
+          mark(dispatch_id, :published)
           note("ok", "originated #{dispatch_id} for seat #{seat}", correlation)
 
           {:ok,
@@ -265,54 +317,168 @@ defmodule CosmoHost.Dispatch do
                "async store-and-forward: the work order is recorded in the plane ledger (kanbanos_bridge.dispatches) and its events are on JetStream stream KANBANOS_BRIDGE (kb.event.>); the production bridge claims it asynchronously — dispatch does not wait for completion"
            }}
 
-        {:error, reason} ->
+        {:not_sent, reason} ->
           abandon(record)
           {:error, "dispatch: " <> SafeText.reason(reason)}
+
+        {:unknown, reason} ->
+          mark(dispatch_id, :unconfirmed)
+          note("unconfirmed", "publish outcome unknown: #{dispatch_id}", correlation)
+          unconfirmed(dispatch_id, reason)
       end
     else
       {:error, reason} -> {:error, "dispatch: " <> SafeText.reason(reason)}
     end
   end
 
+  # Only the intent carries the work order: while its publish has not been
+  # attempted, the work order is definitely not sent.
   defp record_and_publish(record, intent) do
     dispatch_id = record["dispatch_id"]
     queued = %{"status" => "QUEUED", "stage" => "queued", "version" => 1}
 
-    with :ok <- persist_dispatch(record),
-         {:ok, stage_event} <- emit_event(dispatch_id, "job.stage", "bridge", queued),
-         {:ok, intent_event} <- emit_event(dispatch_id, "dispatch.intent", @caller, intent) do
-      {:ok, [stage_event, intent_event]}
+    with :ok <- guarded(fn -> persist_dispatch(record) end),
+         # The rewritten row supersedes a mark still pending from an earlier attempt.
+         :ok <- forget(dispatch_id),
+         {:ok, stage_event} <- emit_event(dispatch_id, "job.stage", "bridge", queued) do
+      case emit_event(dispatch_id, "dispatch.intent", @caller, intent) do
+        {:ok, intent_event} -> {:ok, [stage_event, intent_event]}
+        failed -> failed
+      end
+    else
+      {_kind, reason} -> {:not_sent, reason}
     end
+  end
+
+  # A ledger call that raises or exits is an error like any other.
+  defp guarded(fun) do
+    fun.()
   catch
-    # A publish call that times out or finds no flow process exits.
     kind, reason -> {:error, {kind, reason}}
   end
 
   # A row left QUEUED would hold an in-flight slot for good and answer a retry
   # as a duplicate of a work order that was never published.
   defp abandon(record) do
+    mark(record["dispatch_id"], :failed)
+    note("failed", "origination failed: #{record["dispatch_id"]}", record["correlation_id"])
+  end
+
+  # Publishes the recorded events again. The row already counts against the
+  # bounds, and no failure here says anything about the earlier attempt.
+  defp republish(%{"dispatch_id" => id, "correlation_id" => correlation} = row, recorded) do
+    with {:ok, messages} <- recorded,
+         {:ok, events} <- publish_all(messages) do
+      mark(id, :published)
+      note("republished", "published #{id} again", correlation)
+
+      {:ok, Map.merge(duplicate_receipt(row), %{"stage" => "queued", "events" => events})}
+    else
+      {_kind, reason} -> unconfirmed(id, reason)
+    end
+  end
+
+  defp publish_all([stage, intent]) do
+    with {:ok, stage_event} <- publish_event(stage),
+         {:ok, intent_event} <- publish_event(intent) do
+      {:ok, [stage_event, intent_event]}
+    end
+  end
+
+  # The latest recorded row of each origination class, as it was published.
+  defp recorded_events(dispatch_id) do
+    classes = Enum.map_join(@event_classes, ",", &lit/1)
+
+    sql =
+      "SELECT seq, event_class, author, payload, ts FROM events " <>
+        "WHERE dispatch_id = #{lit(dispatch_id)} AND event_class IN (#{classes}) ORDER BY seq"
+
+    with {:ok, rows} <- Ledger.query(sql) do
+      latest =
+        Map.new(rows, fn [seq, class, author, payload, ts] ->
+          {class,
+           %{
+             "dispatch_id" => dispatch_id,
+             "seq" => to_int(seq),
+             "class" => class,
+             "author" => author,
+             "payload" => Jason.decode!(payload),
+             "ts" => ts
+           }}
+        end)
+
+      case Enum.map(@event_classes, &latest[&1]) do
+        [%{}, %{}] = messages -> {:ok, messages}
+        _ -> :incomplete
+      end
+    end
+  end
+
+  defp unconfirmed(dispatch_id, reason) do
+    {:error,
+     "dispatch: publish outcome unknown (#{SafeText.reason(reason)}) — #{dispatch_id} stays " <>
+       "QUEUED and counts against the bounds; retry with the same idempotency_key to publish it again"}
+  end
+
+  # ------------------------------------------------------------------
+  # Row marks. Each touches a row only while it is QUEUED, so a claimed one is
+  # never overwritten. One the ledger refuses is kept for `settle/0`. All of
+  # this runs under the origination lock.
+
+  defp mark(dispatch_id, fix) do
+    case mark_row(dispatch_id, fix) do
+      :ok ->
+        forget(dispatch_id)
+
+      error ->
+        log_unmarked(dispatch_id, error)
+        kept = [{dispatch_id, fix} | List.keydelete(unsettled(), dispatch_id, 0)]
+        Application.put_env(:cosmo_host, @unsettled_key, Enum.take(kept, @max_unsettled))
+    end
+  end
+
+  # Stops at the first mark that fails: the ledger is not back yet.
+  defp settle do
+    left =
+      unsettled()
+      |> Enum.reverse()
+      |> Enum.drop_while(fn {id, fix} -> mark_row(id, fix) == :ok end)
+      |> Enum.reverse()
+
+    Application.put_env(:cosmo_host, @unsettled_key, left)
+    Map.new(left)
+  end
+
+  defp unsettled, do: Application.get_env(:cosmo_host, @unsettled_key, [])
+
+  defp forget(dispatch_id) do
+    Application.put_env(:cosmo_host, @unsettled_key, List.keydelete(unsettled(), dispatch_id, 0))
+  end
+
+  defp mark_row(dispatch_id, fix) do
+    guarded(fn ->
+      Ledger.exec(
+        "UPDATE dispatches SET #{assignments(fix)} " <>
+          "WHERE dispatch_id = #{lit(dispatch_id)} AND status = 'QUEUED'"
+      )
+    end)
+  end
+
+  defp assignments(:published), do: "stage_name = 'queued'"
+  defp assignments(:unconfirmed), do: "stage_name = #{lit(@publish_unconfirmed)}"
+
+  defp assignments(:failed) do
     ts = now_iso()
 
-    failed = %{
-      record
-      | "status" => "FAILED",
-        "stage" => @origination_failed,
-        "version" => 2,
-        "updated_at" => ts,
-        "completed_at" => ts,
-        "summary" => "origination failed: the work order was not published"
-    }
+    "status = 'FAILED', stage_name = #{lit(@origination_failed)}, version = 2, " <>
+      "updated_at = #{lit(ts)}, completed_at = #{lit(ts)}, " <>
+      "summary = 'origination failed: the work order was not published'"
+  end
 
-    case persist_dispatch(failed) do
-      :ok ->
-        note("failed", "origination failed: #{record["dispatch_id"]}", record["correlation_id"])
-
-      {:error, reason} ->
-        Logger.warning(
-          "dispatch #{record["dispatch_id"]}: origination failed and its row could not be " <>
-            "marked FAILED: #{SafeText.reason(reason)}"
-        )
-    end
+  defp log_unmarked(dispatch_id, {:error, reason}) do
+    Logger.warning(
+      "dispatch #{dispatch_id}: its row could not be marked: #{SafeText.reason(reason)}"
+    )
   end
 
   defp duplicate_receipt(d) do
@@ -376,8 +542,18 @@ defmodule CosmoHost.Dispatch do
   `events` row, then publish the flow copy to
   `kb.event.<dispatch_id>` (stream KANBANOS_BRIDGE) and report the
   stream sequence from the JetStream ack.
+
+  A failure is `{:not_sent, reason}` when the event certainly did not
+  reach the stream, and `{:unknown, reason}` when it may have.
   """
   def emit_event(dispatch_id, class, author, payload) do
+    case guarded(fn -> record_event(dispatch_id, class, author, payload) end) do
+      {:ok, message} -> publish_event(message)
+      {:error, reason} -> {:not_sent, reason}
+    end
+  end
+
+  defp record_event(dispatch_id, class, author, payload) do
     with {:ok, seq} <- next_seq(dispatch_id),
          ts <- now_iso(),
          payload = payload |> Map.put_new("schema_version", "1"),
@@ -388,19 +564,45 @@ defmodule CosmoHost.Dispatch do
              "INSERT INTO events VALUES ('#{sql_escape(dispatch_id)}',#{seq}," <>
                "'#{sql_escape(class)}','#{sql_escape(author)}'," <>
                "'#{sql_escape(Jason.encode!(payload))}','#{ts}')"
-           ),
-         {:ok, stream_seq} <-
-           Flow.publish_bridge_event("kb.event." <> dispatch_id, %{
-             "dispatch_id" => dispatch_id,
-             "seq" => seq,
-             "class" => class,
-             "author" => author,
-             "payload" => payload,
-             "ts" => ts
-           }) do
-      {:ok, %{"class" => class, "seq" => seq, "stream_seq" => stream_seq, "ts" => ts}}
+           ) do
+      {:ok,
+       %{
+         "dispatch_id" => dispatch_id,
+         "seq" => seq,
+         "class" => class,
+         "author" => author,
+         "payload" => payload,
+         "ts" => ts
+       }}
     end
   end
+
+  defp publish_event(%{"dispatch_id" => id, "class" => class} = message) do
+    case Flow.publish_bridge_event("kb.event." <> id, message, id <> "/" <> class) do
+      {:ok, stream_seq} ->
+        {:ok, message |> Map.take(["class", "seq", "ts"]) |> Map.put("stream_seq", stream_seq)}
+
+      {:error, reason} ->
+        {delivery(reason), reason}
+    end
+  catch
+    # No flow process: the call was never made. Any other exit may follow a send.
+    :exit, {:noproc, _} = reason -> {:not_sent, reason}
+    kind, reason -> {:unknown, {kind, reason}}
+  end
+
+  defp delivery(reason)
+       when reason in [
+              :flow_unavailable,
+              :invalid_subject,
+              :no_responders,
+              :max_payload_exceeded,
+              :no_inbox
+            ],
+       do: :not_sent
+
+  defp delivery({kind, _}) when kind in [:jetstream, :unencodable_payload], do: :not_sent
+  defp delivery(_reason), do: :unknown
 
   defp next_seq(dispatch_id) do
     case Ledger.query(
@@ -415,8 +617,7 @@ defmodule CosmoHost.Dispatch do
   defp find_by_idempotency_key(idem) do
     sql =
       "SELECT dispatch_id, correlation_id, status, stage_name FROM dispatches " <>
-        "WHERE idempotency_key = '#{sql_escape(idem)}' " <>
-        "AND stage_name <> '#{@origination_failed}'"
+        "WHERE idempotency_key = '#{sql_escape(idem)}'"
 
     case Ledger.query(sql) do
       {:ok, [[id, correlation, status, stage] | _]} ->
@@ -436,6 +637,9 @@ defmodule CosmoHost.Dispatch do
     end
   end
 
+  # Counted by status: a never-sent origination is FAILED and holds no slot (its
+  # retry reuses the dispatch_id, so one key never has two rows); an unconfirmed
+  # one stays QUEUED and counts.
   defp count_in_flight do
     states = Enum.map_join(@in_flight_states, ",", &"'#{&1}'")
 
@@ -476,6 +680,10 @@ defmodule CosmoHost.Dispatch do
     end
 
     :ok
+  catch
+    # Also called while the ledger is the thing failing.
+    kind, reason ->
+      Logger.warning("dispatch telemetry failed: #{Exception.format_banner(kind, reason)}")
   end
 
   defp unique_hex, do: :crypto.strong_rand_bytes(6) |> Base.encode16(case: :lower)

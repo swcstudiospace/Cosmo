@@ -15,10 +15,8 @@ defmodule CosmoHost.Agent.Tools.Builtin do
   @max_output 65_536
   @max_deadline_ms 50_000
 
-  # Reads that ask first and run only for a primary session. `lead_brief` and
-  # `ult_ship_assess` compose other reads on this list.
-  @sensitive ~w(qua_secret_scan lead_doctor ult_session_get ult_sessions_list ult_status
-                lead_roster_status durable_status lead_brief ult_ship_assess)
+  # These reads ask first and run only for a primary session.
+  @sensitive KeptTools.sensitive_tools()
 
   @doc "The default tool list."
   @spec tools() :: [map()]

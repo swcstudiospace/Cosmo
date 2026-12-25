@@ -54,8 +54,8 @@ defmodule CosmoHost.Harness do
   absent). Idempotent: an existing node is returned as it stands.
   """
   def propose(graph_id, node_name, title, owner, opts \\ []) do
-    with :ok <- require_id("graph_id", graph_id),
-         :ok <- require_id("node_name", node_name),
+    with :ok <- require_graph_id(graph_id),
+         :ok <- require_node_name(node_name),
          node_id = graph_id <> "/" <> node_name,
          :ok <- require_operator("propose", node_id, opts) do
       result =
@@ -135,8 +135,11 @@ defmodule CosmoHost.Harness do
   `"approve"` drives GATE_APPROVE (gated → active), `"reject"`
   drives GATE_REJECT (gated → held, origin gated, question
   preserved in the relay record). Refused when the node is not
-  gated. The answer is receipted once the transition has been taken,
-  so a failed transition leaves the question answerable.
+  gated. The answer is receipted before the node moves: without its
+  receipt (`{:error, {:answer_not_receipted, reason}}`) no transition
+  is attempted. Pending is decided by the node's state, so a failed
+  receipt or transition leaves the question answerable. The returned
+  map's `"answer_receipt"` is the receipt id.
   """
   def answer_gate(node_id, decision, note \\ "", opts \\ [])
 
@@ -166,22 +169,25 @@ defmodule CosmoHost.Harness do
         %{"type" => "GATE_REJECT", "reason" => if(note == "", do: "gate rejected", else: note)}
       end
 
+    case Relay.answer(node_id, decision, note) do
+      {:ok, answer_id} ->
+        apply_answer(node_id, decision, event, answer_id)
+
+      {:error, reason} ->
+        {:error, {:answer_not_receipted, reason}}
+    end
+  end
+
+  defp apply_answer(node_id, decision, event, answer_id) do
     case Driver.transition(node_id, event) do
       {:ok, record} ->
-        case Relay.answer(node_id, decision, note) do
-          {:ok, _answer_id} ->
-            :ok
-
-          {:error, reason} ->
-            Logger.error("harness: answer receipt for #{node_id} failed: #{inspect(reason)}")
-        end
-
         {:ok,
          %{
            "node_id" => node_id,
            "decision" => decision,
            "state" => current_state(node_id),
-           "record" => record
+           "record" => record,
+           "answer_receipt" => answer_id
          }}
 
       {:refused, why} ->
@@ -332,7 +338,21 @@ defmodule CosmoHost.Harness do
   defp require_id(name, id) do
     if Continuum.valid_id?(id),
       do: :ok,
-      else: {:error, "#{name} must be a non-empty string without whitespace"}
+      else:
+        {:error,
+         "#{name} must be a non-empty string without whitespace, \"*\", \">\" or empty \".\" or \"/\" tokens"}
+  end
+
+  defp require_graph_id(id) do
+    if Continuum.valid_graph_id?(id),
+      do: :ok,
+      else: {:error, "graph_id must be a non-empty string without whitespace or \"/\""}
+  end
+
+  defp require_node_name(id) do
+    if Continuum.valid_node_name?(id),
+      do: :ok,
+      else: {:error, "node_name must be a non-empty string without whitespace, \"/\" or \".\""}
   end
 
   defp steer(op, node_id, event, opts) do

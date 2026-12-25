@@ -128,12 +128,15 @@ pub fn boot_vm(tier: &dyn SandboxTier) -> Result<(Vm, u64), String> {
             }
         });
     }
+    // Not read; dropping the receiver keeps the pipe drained without queueing.
+    drop(proc.take_stderr_rx());
     let vm = Vm { proc: Arc::new(proc), pending, seq: AtomicU64::new(0) };
     let mut a = serde_json::Map::new();
     a.insert("baseUrl".into(), json!(base_url));
     a.insert("token".into(), json!(token));
     a.insert("sandboxRoot".into(), json!(tier.sandbox_root()));
-    let r = vm.call("boot", a)?;
+    // Nothing else holds the shim yet: a failed or timed-out boot must stop node here.
+    let r = vm.call("boot", a).inspect_err(|_| vm.proc.close(1000))?;
     let boot_ms = r.get("bootMs").and_then(|x| x.as_u64()).unwrap_or(0);
     Ok((vm, boot_ms))
 }

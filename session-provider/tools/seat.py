@@ -56,7 +56,7 @@ def main(argv):
                            body={"seat_id": seat_id, "capabilities": caps})
         if status == 200:
             return out_claim(status, obj)
-        if status == 403 and obj.get("error_code") == "GATE_REFUSAL" \
+        if status == 409 and obj.get("error_code") == "GATE_REFUSAL" \
                 and "no claimable" in str(obj.get("detail", "")):
             print(json.dumps({"ok": False, "reason": "queue-empty"}))
             return 3

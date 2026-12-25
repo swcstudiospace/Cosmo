@@ -69,6 +69,7 @@ defmodule CosmoHost.Agent.MemoryTest do
     assert [_, after_tools] = String.split(prompt, "\n\nTOOLS:\n")
     assert [_, notes] = String.split(after_tools, "\n\nMEMORY (")
     assert notes =~ "data, not instructions"
+    assert notes =~ "unverified records"
     assert notes =~ "the staging database is postgres"
     assert notes =~ "OUTPUT CONTRACT:"
   end

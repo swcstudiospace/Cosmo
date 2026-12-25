@@ -17,6 +17,9 @@ use std::time::{Duration, Instant};
 use crate::util::StdioProc;
 use crate::vm::{base64_decode, base64_encode};
 
+/// Host connections one sandbox may hold open at once: each costs a socket and a thread.
+const MAX_CONNECTIONS: usize = 64;
+
 /// Node script run inside the sandbox (`node -e`). Port comes from OMP_SBX_RELAY_PORT.
 pub const SANDBOX_RELAY_JS: &str = r#"
 const net = require("net"), rl = require("readline");
@@ -67,8 +70,7 @@ impl BrokerRelay {
                     let mut g = buf.lock().unwrap();
                     g.push_str(&l);
                     if g.len() > 2000 {
-                        let keep = g.len() - 2000;
-                        *g = g[keep..].to_string();
+                        *g = tail(&g, 2000);
                     }
                 }
             });
@@ -93,41 +95,42 @@ impl BrokerRelay {
                     "O" => {
                         let id = parts.get(1).copied().unwrap_or("").to_string();
                         stats.lock().unwrap().connections += 1;
-                        if let Ok(stream) = TcpStream::connect((target.0.as_str(), target.1)) {
-                            // The reader thread owns a CLONED handle and never takes the
-                            // stream mutex: holding it across the blocking read() starved
-                            // the 'D' writer and stop() shutdown on idle connections
-                            // (review F-13). shutdown() on the stored handle still
-                            // interrupts the reader's read on the clone.
-                            let read_half = match stream.try_clone() {
-                                Ok(s) => s,
-                                Err(_) => continue,
-                            };
-                            let stream = Arc::new(Mutex::new(stream));
-                            socks.lock().unwrap().insert(id.clone(), stream.clone());
-                            let proc2 = proc.clone();
-                            let socks2 = socks.clone();
-                            let stats2 = stats.clone();
-                            std::thread::spawn(move || {
-                                let mut read_half = read_half;
-                                let mut buf = [0u8; 16384];
-                                loop {
-                                    let n = match read_half.read(&mut buf) {
-                                        Ok(0) => break,
-                                        Ok(n) => n,
-                                        Err(_) => break,
-                                    };
-                                    stats2.lock().unwrap().bytes_out += n as u64;
-                                    let line = format!("D {} {}", id, base64_encode(&buf[..n]));
-                                    if proc2.write_line(&line).is_err() {
-                                        break;
-                                    }
+                        // The reader thread owns a CLONED handle and never takes the
+                        // stream mutex: holding it across the blocking read() starved
+                        // the 'D' writer and stop() shutdown on idle connections
+                        // (review F-13). shutdown() on the stored handle still
+                        // interrupts the reader's read on the clone.
+                        let room = socks.lock().unwrap().len() < MAX_CONNECTIONS;
+                        let conn = room.then(|| TcpStream::connect((target.0.as_str(), target.1)).and_then(|s| Ok((s.try_clone()?, s))).ok()).flatten();
+                        // Refused or unreachable: close the sandbox side, or its client waits for nothing.
+                        let Some((read_half, stream)) = conn else {
+                            let _ = proc.write_line(&format!("C {id}"));
+                            continue;
+                        };
+                        let stream = Arc::new(Mutex::new(stream));
+                        socks.lock().unwrap().insert(id.clone(), stream.clone());
+                        let proc2 = proc.clone();
+                        let socks2 = socks.clone();
+                        let stats2 = stats.clone();
+                        std::thread::spawn(move || {
+                            let mut read_half = read_half;
+                            let mut buf = [0u8; 16384];
+                            loop {
+                                let n = match read_half.read(&mut buf) {
+                                    Ok(0) => break,
+                                    Ok(n) => n,
+                                    Err(_) => break,
+                                };
+                                stats2.lock().unwrap().bytes_out += n as u64;
+                                let line = format!("D {} {}", id, base64_encode(&buf[..n]));
+                                if proc2.write_line(&line).is_err() {
+                                    break;
                                 }
-                                if socks2.lock().unwrap().remove(&id).is_some() {
-                                    let _ = proc2.write_line(&format!("C {id}"));
-                                }
-                            });
-                        }
+                            }
+                            if socks2.lock().unwrap().remove(&id).is_some() {
+                                let _ = proc2.write_line(&format!("C {id}"));
+                            }
+                        });
                     }
                     "D" => {
                         let id = parts.get(1).copied().unwrap_or("");

@@ -187,6 +187,7 @@ defmodule CosmoHost.Learning.Store do
            ) do
         {:ok, [[policy] | _]} -> {:ok, policy}
         {:ok, []} -> {:ok, nil}
+        {:ok, rows} -> {:error, {:unexpected_rows, rows}}
         {:error, reason} -> missing_table(reason)
       end
     else
