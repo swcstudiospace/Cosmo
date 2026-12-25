@@ -29,9 +29,9 @@ defmodule CosmoHost.Forge.Spec do
   @categories ~w(read write send execute deploy)
   @tool_checks ~w(unit_tests secret_scan supply_chain trial_invocation host_suite_isolation)
   @skill_checks ~w(frontmatter_parse content_policy trial_invocation)
-  @tool_name ~r/^[a-z][a-z0-9_]{2,63}$/
-  @skill_name ~r/^[a-z][a-z0-9-]{2,63}$/
-  @version ~r/^\d+\.\d+\.\d+$/
+  @tool_name ~r/\A[a-z][a-z0-9_]{2,63}\z/
+  @skill_name ~r/\A[a-z][a-z0-9-]{2,63}\z/
+  @version ~r/\A\d+\.\d+\.\d+\z/
 
   def kinds, do: @kinds
   def risk_classes, do: @risk_classes
