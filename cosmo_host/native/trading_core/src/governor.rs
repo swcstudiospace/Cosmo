@@ -868,11 +868,19 @@ impl Governor {
                 continue;
             }
             let key = (e.source.clone(), e.instrument.clone());
-            let stale = self
+            // Replace unless the retained tick is strictly newer
+            // — with one exception (PR #280 F-9): a retained tick
+            // dated far ahead of the incoming one is
+            // future-poison (a single bad future-dated tick would
+            // otherwise block its source's picture forever, since
+            // every real tick is "older"). An hour of skew is
+            // beyond any feed's clock error; past it, the newer
+            // observation wins.
+            let keep = self
                 .recent_ticks
                 .get(&key)
-                .is_some_and(|old| old.event_ts > e.event_ts);
-            if !stale {
+                .is_some_and(|old| old.event_ts > e.event_ts && old.event_ts - e.event_ts <= 3_600);
+            if !keep {
                 self.recent_ticks.insert(key, e.clone());
             }
         }
@@ -1029,6 +1037,13 @@ impl Governor {
     /// operator re-admits the instrument). Halts receipted stay in
     /// the log; clearing is an admission decision, not an erasure.
     ///
+    /// Caller audit (PR #280 F-4): across the whole cosmo_host
+    /// tree, the only production caller of this method is the
+    /// backtest replay loop (backtest.rs), which readmits under
+    /// its own engine identity; every other reference is this
+    /// module's tests. The Governor type is not exposed through
+    /// the NIF or any other crate.
+    ///
     /// W7 (PR #250 F-3): clearing a latched halt is an operator
     /// act and names its owner, exactly like
     /// `owner_reset_drawdown` — an empty `owner_id` is refused
@@ -1057,9 +1072,7 @@ impl Governor {
                 HaltKind::InstrumentHaltCleared,
                 Some(instrument.to_string()),
                 None,
-                format!(
-                    "instrument halt cleared for {instrument} by operator decision (owner {owner_id})"
-                ),
+                format!("instrument halt cleared for {instrument} (owner {owner_id})"),
                 values,
                 ts,
                 None,
@@ -1551,6 +1564,38 @@ mod tests {
     /// over the ticks it has seen — no caller-driven check_*
     /// calls — and the second execution is refused by the halt
     /// the first one latched.
+    /// PR #280 F-9: one future-dated tick must not poison a
+    /// source's retained picture forever — a later real tick
+    /// replaces it once the gap exceeds any plausible clock skew.
+    #[test]
+    fn w7_future_dated_tick_does_not_poison_retained_picture() {
+        let mut gov = governor(5);
+        let future = tick("dia", "PLUME", "10", NOW + 86_400);
+        gov.check_disagreement(std::slice::from_ref(&future));
+        // A real tick a day behind the poisoned one still replaces
+        // it (gap > 3600s), so disagreement evaluation sees the
+        // real price, not the phantom.
+        let real = tick("dia", "PLUME", "10", NOW);
+        gov.check_disagreement(std::slice::from_ref(&real));
+        let retained = gov
+            .recent_ticks
+            .get(&("dia".to_string(), "PLUME".to_string()))
+            .expect("dia tick retained");
+        assert_eq!(retained.event_ts, NOW);
+        // And a tick merely seconds behind a legitimately newer
+        // one does NOT replace it (out-of-order slices cannot
+        // move the picture backwards).
+        let newer = tick("dia", "PLUME", "10", NOW + 60);
+        gov.check_disagreement(std::slice::from_ref(&newer));
+        let older = tick("dia", "PLUME", "10", NOW + 30);
+        gov.check_disagreement(std::slice::from_ref(&older));
+        let retained = gov
+            .recent_ticks
+            .get(&("dia".to_string(), "PLUME".to_string()))
+            .expect("dia tick retained");
+        assert_eq!(retained.event_ts, NOW + 60);
+    }
+
     #[test]
     fn w7_execute_self_evaluates_disagreement() {
         let mut gov = governor(5);

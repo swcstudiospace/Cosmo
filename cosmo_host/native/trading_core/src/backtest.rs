@@ -425,11 +425,14 @@ pub fn run_backtest(events: &[MarketEvent], spec: &BacktestSpec) -> Result<Backt
             stale_active = stale_fired || stale_now;
             let clean = !stale_fired && !stale_now && !disagree_now;
             if was_data_halted && clean && !marking_overflow_active {
-                // PR #250 F-3: readmission is the replay operator's
-                // act, named as such in the clearing receipt.
+                // PR #250 F-3 / PR #280 F-7: readmission here is
+                // the replay ENGINE's automatic act on clean data,
+                // not a human operator's decision — the clearing
+                // receipt names the engine as its owner so the
+                // attribution is honest about who acted.
                 governor.clear_instrument_halt(
                     &spec.instrument,
-                    "backtest-replay-operator",
+                    "backtest-replay-engine",
                     tick.event_ts,
                 );
                 data_halt_active = false;

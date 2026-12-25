@@ -119,18 +119,29 @@ fn main() -> ExitCode {
     // W7 (PR #247 F-5): the demo used to retain the entire first
     // result while the identical second run repeated every
     // allocation, doubling the retained peak on top of each run's
-    // own transients. The reproducibility evidence is the run
-    // hash — a hash of the canonical serialisation of EVERY
-    // result field — plus the final report compared whole. Keep
-    // that fingerprint, drop the full first result, then re-run.
+    // own transients. The fingerprint below binds the CONTENT of
+    // every result field without retaining the fields: the run
+    // hash (a SHA-256 over the canonical serialisation of the
+    // whole result), a content hash of each collection field,
+    // and the final report compared whole (PR #280 F-2/F-8 —
+    // lengths alone would not detect a same-length difference).
+    let content_hash = |v: &serde_json::Value| -> String {
+        trading_core::archive::sha256_hex(
+            &serde_json::to_string(v).expect("serialisation is infallible"),
+        )
+    };
     let first_fingerprint = (
         first.run_hash.clone(),
         first.input_archive_sha256.clone(),
         first.ticks_considered,
-        first.outcomes.len(),
-        first.fills.len(),
-        first.equity_curve.len(),
-        first.halt_receipts.len(),
+        content_hash(&serde_json::to_value(&first.outcomes).expect("serialisation is infallible")),
+        content_hash(&serde_json::to_value(&first.fills).expect("serialisation is infallible")),
+        content_hash(
+            &serde_json::to_value(&first.equity_curve).expect("serialisation is infallible"),
+        ),
+        content_hash(
+            &serde_json::to_value(&first.halt_receipts).expect("serialisation is infallible"),
+        ),
         first.final_report.clone(),
     );
     drop(first);
@@ -145,10 +156,22 @@ fn main() -> ExitCode {
     let reproducible = first_fingerprint.0 == second.run_hash
         && first_fingerprint.1 == second.input_archive_sha256
         && first_fingerprint.2 == second.ticks_considered
-        && first_fingerprint.3 == second.outcomes.len()
-        && first_fingerprint.4 == second.fills.len()
-        && first_fingerprint.5 == second.equity_curve.len()
-        && first_fingerprint.6 == second.halt_receipts.len()
+        && first_fingerprint.3
+            == content_hash(
+                &serde_json::to_value(&second.outcomes).expect("serialisation is infallible"),
+            )
+        && first_fingerprint.4
+            == content_hash(
+                &serde_json::to_value(&second.fills).expect("serialisation is infallible"),
+            )
+        && first_fingerprint.5
+            == content_hash(
+                &serde_json::to_value(&second.equity_curve).expect("serialisation is infallible"),
+            )
+        && first_fingerprint.6
+            == content_hash(
+                &serde_json::to_value(&second.halt_receipts).expect("serialisation is infallible"),
+            )
         && first_fingerprint.7 == second.final_report;
     let summary = serde_json::json!({
         "archive": path,
