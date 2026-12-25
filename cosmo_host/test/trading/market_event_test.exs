@@ -21,6 +21,58 @@ defmodule CosmoHost.Trading.MarketEventTest do
     assert ev.price["price"] == "0.008846748264270335"
   end
 
+  # --- PR #277 round-2 parity (F-1/F-2/F-3/F-4) -------------------
+
+  test "w7 manifest fixed-width bounds match Rust (F-1/F-4)" do
+    archive = archive_bytes([tick("dia", "0.0088", 1_798_111_799)])
+
+    # schema_version is u32 in Rust: 2^32 fails deserialisation there.
+    manifest = manifest_for(archive, %{"schema_version" => 4_294_967_296})
+    assert {:error, msg} = Manifest.verify(archive, manifest)
+    assert msg =~ "schema_version"
+
+    # first_event_ts is i64: 2^63 fails there too.
+    manifest = manifest_for(archive, %{"first_event_ts" => 9_223_372_036_854_775_808})
+    assert {:error, msg} = Manifest.verify(archive, manifest)
+    assert msg =~ "first_event_ts"
+
+    # Completeness entries carry the SourceCompleteness shape:
+    # a stringly-typed received count is not a count.
+    bad_entry = %{
+      "source" => "dia",
+      "expected" => 1,
+      "received" => "1",
+      "complete" => true,
+      "detail" => "x",
+      "events" => 1
+    }
+
+    manifest = manifest_for(archive, %{"completeness" => [bad_entry]})
+    assert {:error, msg} = Manifest.verify(archive, manifest)
+    assert msg =~ "completeness"
+  end
+
+  test "w7 present-but-null other payload is serde's None (F-2)" do
+    ev = tick("dia", "0.0088", 1_798_111_799) |> Map.put("block", nil)
+    archive = archive_bytes([ev])
+    manifest = manifest_for(archive, %{})
+    assert Manifest.verify(archive, manifest) == :ok
+  end
+
+  test "w7 unusable price in a compared pair counts as disagreement (F-3)" do
+    archive =
+      archive_bytes([
+        tick("dia", "inf", 1_798_111_799),
+        tick("coinmarketcap", "0.0088", 1_798_111_799)
+      ])
+
+    # Claiming a clean DQ summary is a mismatch: the pair's
+    # agreement is unverifiable, so the recomputation counts 1.
+    manifest = manifest_for(archive, %{})
+    assert {:error, msg} = Manifest.verify(archive, manifest)
+    assert msg =~ "dq summary mismatch"
+  end
+
   test "manifest verification accepts a well-formed archive" do
     archive =
       archive_bytes([
@@ -392,11 +444,13 @@ defmodule CosmoHost.Trading.MarketEventTest do
     end
   end
 
-  test "w7_f31_non_finite_price_strings_never_count_as_disagreement" do
-    # Rust (after the price_f64 finite filter) and the mirror
-    # agree: "inf" / "1e999" prices do not participate, so the
-    # pair below produces zero disagreement flags and a clean
-    # dq manifest verifies.
+  test "w7_f31_non_finite_prices_flag_unusable_in_compared_pairs" do
+    # Semantics settled by PR #277 F-3, identical in Rust and
+    # the mirror: "inf" / "1e999" prices never produce a numeric
+    # spread (filtered before comparison), but a compared pair
+    # carrying one has unverifiable agreement and counts as ONE
+    # disagreement — so a dq manifest recording 1 verifies, and
+    # one claiming a clean 0 mismatches (see the F-3 test).
     bytes =
       archive_bytes([
         tick("dia", "inf", @ingest - 1),
@@ -408,7 +462,7 @@ defmodule CosmoHost.Trading.MarketEventTest do
         "dq" => %{
           "stale" => 0,
           "block_gap" => 0,
-          "price_disagreement" => 0,
+          "price_disagreement" => 1,
           "chain_link_break" => 0,
           "duplicate_block" => 0
         }
@@ -427,7 +481,7 @@ defmodule CosmoHost.Trading.MarketEventTest do
         "dq" => %{
           "stale" => 0,
           "block_gap" => 0,
-          "price_disagreement" => 0,
+          "price_disagreement" => 1,
           "chain_link_break" => 0,
           "duplicate_block" => 0
         }

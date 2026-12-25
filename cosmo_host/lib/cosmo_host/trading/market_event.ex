@@ -149,14 +149,24 @@ defmodule CosmoHost.Trading.Manifest do
   # as the manifest did not claim verified. Every known field,
   # when present, must carry the type the Rust Manifest struct
   # declares. (Unknown keys are ignored, exactly like serde.)
+  # PR #277 F-1/F-4: the bounds are Rust's fixed widths —
+  # schema_version is u32, the window stamps are i64, counts are
+  # usize (u64 here) — and completeness entries carry the
+  # SourceCompleteness shape, not just a list type. A value
+  # outside its Rust width fails deserialisation there, so it
+  # fails here too.
+  @u32_range 0..4_294_967_295
+  @i64_range -9_223_372_036_854_775_808..9_223_372_036_854_775_807
+  @u64_range 0..18_446_744_073_709_551_615
+
   defp check_manifest_shape(manifest) do
     checks = [
-      {"schema_version", &is_integer/1},
-      {"first_event_ts", fn v -> is_integer(v) or is_nil(v) end},
-      {"last_event_ts", fn v -> is_integer(v) or is_nil(v) end},
+      {"schema_version", fn v -> is_integer(v) and v in @u32_range end},
+      {"first_event_ts", fn v -> is_nil(v) or (is_integer(v) and v in @i64_range) end},
+      {"last_event_ts", fn v -> is_nil(v) or (is_integer(v) and v in @i64_range) end},
       {"verified", &is_boolean/1},
-      {"completeness", &is_list/1},
-      {"dq", &is_map/1}
+      {"completeness", fn v -> is_list(v) and Enum.all?(v, &valid_completeness_entry?/1) end},
+      {"dq", fn v -> is_map(v) and valid_dq_shape?(v) end}
     ]
 
     Enum.reduce_while(checks, :ok, fn {key, type?}, :ok ->
@@ -173,6 +183,24 @@ defmodule CosmoHost.Trading.Manifest do
       end
     end)
   end
+
+  defp valid_dq_shape?(dq) do
+    Enum.all?(dq, fn {_k, v} -> is_integer(v) and v in @u64_range end)
+  end
+
+  defp valid_completeness_entry?(entry) when is_map(entry) do
+    int_or_nil = fn v -> is_nil(v) or (is_integer(v) and v in @u64_range) end
+    count = fn v -> is_integer(v) and v in @u64_range end
+
+    (not Map.has_key?(entry, "source") or is_binary(entry["source"])) and
+      (not Map.has_key?(entry, "complete") or is_boolean(entry["complete"])) and
+      (not Map.has_key?(entry, "received") or count.(entry["received"])) and
+      (not Map.has_key?(entry, "events") or count.(entry["events"])) and
+      (not Map.has_key?(entry, "expected") or int_or_nil.(entry["expected"])) and
+      (not Map.has_key?(entry, "detail") or is_binary(entry["detail"]))
+  end
+
+  defp valid_completeness_entry?(_), do: false
 
   def verify(_archive_bytes, _manifest) do
     {:error, "manifest must carry integer event_count and string sha256"}
@@ -370,7 +398,10 @@ defmodule CosmoHost.Trading.Manifest do
           {:cont, :ok}
 
         {key, kind}, :ok ->
-          if Map.has_key?(ev, key) do
+          # PR #277 F-2: a present-but-null other payload is
+          # how serde writes an empty Option — Rust reads it as
+          # None and accepts; only a non-null payload validates.
+          if Map.has_key?(ev, key) and not is_nil(ev[key]) do
             case validate_payload(Map.put(ev, "kind", kind)) do
               :ok -> {:cont, :ok}
               {:error, _} = err -> {:halt, err}
@@ -474,6 +505,10 @@ defmodule CosmoHost.Trading.Manifest do
   end
 
   defp disagreement?(a, b) do
+    # PR #277 F-3 (mirror of quality.rs): a compared pair where
+    # either price is unusable (unparseable, non-finite, or
+    # non-positive) counts as a disagreement — agreement cannot
+    # be verified for the pair, so it must not read as clean.
     with {:ok, pa} <- price_value(a),
          {:ok, pb} <- price_value(b),
          true <- pa > 0 and pb > 0 do
@@ -481,7 +516,7 @@ defmodule CosmoHost.Trading.Manifest do
       hi = max(pa, pb)
       round((hi - lo) / lo * 10_000) > @price_tolerance_bps
     else
-      _ -> false
+      _ -> true
     end
   end
 
