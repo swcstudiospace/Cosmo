@@ -79,11 +79,13 @@ defmodule CosmoHost.Continuum.Flow do
   space (`KANBANOS_BRIDGE`) on the same plane connection, waiting
   for the JetStream ack for THAT stream (Cosmo Tool Manipulation
   W3: the `dispatch` tool's flow copy — the production bridge
-  consumes origination events from this stream). Returns
-  `{:ok, stream_seq}` or `{:error, reason}`.
+  consumes origination events from this stream). `msg_id` is sent
+  as `Nats-Msg-Id`, so JetStream drops a repeat of it inside its
+  duplicate window. Returns `{:ok, stream_seq}` or
+  `{:error, reason}`.
   """
-  def publish_bridge_event(subject, payload) do
-    GenServer.call(__MODULE__, {:publish_bridge_event, subject, payload}, 30_000)
+  def publish_bridge_event(subject, payload, msg_id) do
+    GenServer.call(__MODULE__, {:publish_bridge_event, subject, payload, msg_id}, 30_000)
   end
 
   @doc "Publish a graph-level announcement (taxonomy: `continuum.graph.<graph_id>`)."
@@ -202,8 +204,15 @@ defmodule CosmoHost.Continuum.Flow do
     {:reply, publish(subject, payload, &js_publish(conn, subject, &1)), state}
   end
 
-  def handle_call({:publish_bridge_event, subject, payload}, _from, %{conn: conn} = state) do
-    {:reply, publish(subject, payload, &js_publish(conn, subject, &1, "KANBANOS_BRIDGE")), state}
+  def handle_call(
+        {:publish_bridge_event, subject, payload, msg_id},
+        _from,
+        %{conn: conn} = state
+      ) do
+    headers = [{"Nats-Msg-Id", msg_id}]
+    send = &js_publish(conn, subject, &1, "KANBANOS_BRIDGE", headers)
+    # An exit here may follow the send, so it is not :flow_unavailable.
+    {:reply, publish(subject, payload, send, :connection_lost), state}
   end
 
   def handle_call({:announce, subject, payload}, _from, %{conn: conn} = state) do
@@ -363,17 +372,17 @@ defmodule CosmoHost.Continuum.Flow do
   end
 
   # Gnat raises in the caller on a subject it cannot frame.
-  defp publish(subject, payload, send) do
+  defp publish(subject, payload, send, lost \\ :flow_unavailable) do
     if subject != "" and :binary.match(subject, [" ", "\t", "\r", "\n"]) == :nomatch,
-      do: guarded(fn -> encoded(payload, send) end),
+      do: guarded(fn -> encoded(payload, send) end, lost),
       else: {:error, :invalid_subject}
   end
 
   # The connection can die between the call arriving and Gnat serving it.
-  defp guarded(request) do
+  defp guarded(request, lost \\ :flow_unavailable) do
     request.()
   catch
-    :exit, _ -> {:error, :flow_unavailable}
+    :exit, _ -> {:error, lost}
   end
 
   # An unencodable payload is the caller's error; it must not take down the

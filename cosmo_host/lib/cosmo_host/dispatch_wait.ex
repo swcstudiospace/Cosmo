@@ -38,6 +38,10 @@ defmodule CosmoHost.DispatchWait do
   harness is a decision rather than an outage, so after 12 of them
   the wait closes as `refused`.
 
+  Only the newest closed waits (100) stay in memory, and a kept reply
+  is cut to 16 000 characters (`"reply_truncated"` says whether it
+  was).
+
   Each wait is persisted as a `dispatch.wait` receipt under an
   "open" correlation and moved to a "closed" one when it ends. When
   the ledger is enabled a (re)started process rebuilds its open waits
@@ -60,14 +64,21 @@ defmodule CosmoHost.DispatchWait do
   @rebuild_limit 10_000
   @max_refusals 12
   @tick_ms 5_000
+  @default_window_ms 600_000
+  @max_window_ms 86_400_000
+  @max_closed 100
+  @unrecorded_factor 10
+  @max_reply_chars 16_000
+  # The server does ledger I/O in its callbacks, so a read can queue behind it.
+  @call_timeout 60_000
 
   # ------------------------------------------------------------------
   # Client API
 
   @doc """
   Start the watcher. Options (for isolation in tests): `name`
-  (default `#{inspect(__MODULE__)}`), `tick_ms`, and the collaborator
-  modules `provider`, `harness` and `ledger`.
+  (default `#{inspect(__MODULE__)}`), `tick_ms`, `max_closed`, and the
+  collaborator modules `provider`, `harness` and `ledger`.
   """
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts \\ []) do
@@ -81,23 +92,25 @@ defmodule CosmoHost.DispatchWait do
 
   @doc """
   Submit a hello dispatch and start watching it. Options:
-  `window_ms` (default 600_000, the W2 window), `title`, `server`.
+  `window_ms` (default 600_000, the W2 window; an integer from 1 to
+  86_400_000), `title`, `server`.
   Returns `{:ok, %{"node_id" => ..., "dispatch_id" => ...}}` once the
   dispatch exists, or `{:error, reason}` when submission failed.
   """
   @spec start_wait(String.t(), keyword()) :: {:ok, map()} | {:error, String.t()}
   def start_wait(prompt, opts \\ []) do
     {server, opts} = Keyword.pop(opts, :server, __MODULE__)
-    GenServer.call(server, {:start_wait, prompt, opts}, 60_000)
+    GenServer.call(server, {:start_wait, prompt, opts}, @call_timeout)
   end
 
   @doc "One wait's state: `%{node_id, dispatch_id, phase, ...}` or nil."
   @spec status(String.t(), GenServer.server()) :: map() | nil
-  def status(node_id, server \\ __MODULE__), do: GenServer.call(server, {:status, node_id})
+  def status(node_id, server \\ __MODULE__),
+    do: GenServer.call(server, {:status, node_id}, @call_timeout)
 
   @doc "All waits this process is (or was) watching."
   @spec waits(GenServer.server()) :: [map()]
-  def waits(server \\ __MODULE__), do: GenServer.call(server, :waits)
+  def waits(server \\ __MODULE__), do: GenServer.call(server, :waits, @call_timeout)
 
   @doc """
   Classify a bridge dispatch meta map (pure; tested):
@@ -125,6 +138,7 @@ defmodule CosmoHost.DispatchWait do
     state = %{
       waits: %{},
       tick_ms: Keyword.get(opts, :tick_ms, @tick_ms),
+      max_closed: Keyword.get(opts, :max_closed, @max_closed),
       provider: Keyword.get(opts, :provider, SessionProvider),
       harness: Keyword.get(opts, :harness, Harness),
       ledger: Keyword.get(opts, :ledger, Ledger)
@@ -138,36 +152,40 @@ defmodule CosmoHost.DispatchWait do
 
   @impl true
   def handle_call({:start_wait, prompt, opts}, _from, state) do
-    window_ms = Keyword.get(opts, :window_ms, 600_000)
+    window_ms = Keyword.get(opts, :window_ms, @default_window_ms)
     title = Keyword.get(opts, :title, @default_title)
 
-    case submit(state, prompt, title) do
-      {:ok, dispatch_id} ->
-        node_id = @graph <> "/" <> dispatch_id
+    # Checked before submitting: a bad window must not orphan a dispatch.
+    with :ok <- check_window(window_ms),
+         {:ok, dispatch_id} <- submit(state, prompt, title) do
+      node_id = @graph <> "/" <> dispatch_id
 
-        wait = %{
-          "node_id" => node_id,
-          "dispatch_id" => dispatch_id,
-          "title" => title,
-          "phase" => "queued",
-          "claimed_by" => "",
-          "submitted_at" => Continuum.iso_now(),
-          "deadline_ms" => monotonic_ms() + window_ms,
-          "deadline_at_ms" => System.os_time(:millisecond) + window_ms,
-          "window_ms" => window_ms,
-          "activated" => false,
-          "persisted" => false,
-          "refusals" => 0
-        }
+      wait = %{
+        "node_id" => node_id,
+        "dispatch_id" => dispatch_id,
+        "title" => title,
+        "phase" => "queued",
+        "claimed_by" => "",
+        "submitted_at" => Continuum.iso_now(),
+        "deadline_ms" => monotonic_ms() + window_ms,
+        "deadline_at_ms" => System.os_time(:millisecond) + window_ms,
+        "window_ms" => window_ms,
+        "activated" => false,
+        "persisted" => false,
+        "refusals" => 0
+      }
 
-        # Persist before touching the harness, so the dispatch is not
-        # forgotten if anything after this point fails.
-        wait = guarded(wait, fn -> wait |> persist(state) |> activate(state) end)
-        record("dispatch_wait.submit", "ok", "dispatch=#{dispatch_id}", node_id)
-        schedule(node_id, state)
+      # Persist before touching the harness, so the dispatch is not
+      # forgotten if anything after this point fails.
+      wait = guarded(wait, fn -> wait |> persist(state) |> activate(state) end)
+      record("dispatch_wait.submit", "ok", "dispatch=#{dispatch_id}", node_id)
+      schedule(node_id, state)
 
-        {:reply, {:ok, %{"node_id" => node_id, "dispatch_id" => dispatch_id}},
-         put_in(state.waits[node_id], wait)}
+      {:reply, {:ok, %{"node_id" => node_id, "dispatch_id" => dispatch_id}},
+       put_in(state.waits[node_id], wait)}
+    else
+      {:invalid_window, why} ->
+        {:reply, {:error, why}, state}
 
       {:error, reason} ->
         {:reply, {:error, "dispatch submission failed: #{inspect(reason)}"}, state}
@@ -188,7 +206,8 @@ defmodule CosmoHost.DispatchWait do
       {:ok, wait} ->
         wait = guarded(wait, fn -> step(wait, state) end)
         if open?(wait) or not wait["persisted"], do: schedule(node_id, state)
-        {:noreply, put_in(state.waits[node_id], wait)}
+        waits = state.waits |> Map.put(node_id, wait) |> evict_closed(state.max_closed)
+        {:noreply, %{state | waits: waits}}
 
       :error ->
         {:noreply, state}
@@ -414,7 +433,7 @@ defmodule CosmoHost.DispatchWait do
       record("dispatch_wait.completed", "ok", "dispatch=#{wait["dispatch_id"]}", node_id)
 
       wait
-      |> Map.put("reply", reply)
+      |> put_reply(reply)
       |> close("landed", state)
     else
       {:refused, why} ->
@@ -480,7 +499,55 @@ defmodule CosmoHost.DispatchWait do
     end
   end
 
-  defp close(wait, phase, state), do: persist(%{wait | "phase" => phase}, state)
+  defp close(wait, phase, state) do
+    wait
+    |> Map.put("closed_order", System.unique_integer([:monotonic]))
+    |> Map.put("phase", phase)
+    |> persist(state)
+  end
+
+  # The oldest closed waits are dropped. One whose close is not yet recorded is
+  # kept for its retry, up to a larger bound so a long ledger outage cannot grow
+  # memory without limit; a dropped one is watched again after a restart.
+  defp evict_closed(waits, max_closed) do
+    waits
+    |> evict_oldest(true, max_closed)
+    |> evict_oldest(false, max_closed * @unrecorded_factor)
+  end
+
+  defp evict_oldest(waits, persisted?, keep) do
+    closed =
+      for {node_id, %{"persisted" => ^persisted?, "closed_order" => order}} <- waits,
+          do: {order, node_id}
+
+    case length(closed) - keep do
+      excess when excess > 0 ->
+        dropped = closed |> Enum.sort() |> Enum.take(excess) |> Enum.map(&elem(&1, 1))
+
+        unless persisted?,
+          do: Logger.warning("dispatch wait: dropping unrecorded closes #{inspect(dropped)}")
+
+        Map.drop(waits, dropped)
+
+      _ ->
+        waits
+    end
+  end
+
+  # Replies are decoded JSON strings, so they are valid UTF-8; the limit counts
+  # graphemes, the same unit as String.length/1.
+  defp put_reply(wait, reply) when is_binary(reply) do
+    kept = String.slice(reply, 0, @max_reply_chars)
+
+    Map.merge(wait, %{"reply" => kept, "reply_truncated" => byte_size(kept) < byte_size(reply)})
+  end
+
+  defp put_reply(wait, reply), do: Map.put(wait, "reply", reply)
+
+  defp check_window(ms) when is_integer(ms) and ms > 0 and ms <= @max_window_ms, do: :ok
+
+  defp check_window(_ms),
+    do: {:invalid_window, "window_ms must be an integer from 1 to #{@max_window_ms}"}
 
   defp open?(%{"phase" => phase}), do: phase in ["queued", "claimed"]
 

@@ -24,7 +24,10 @@ defmodule CosmoHostWeb.AgentLive do
 
   @impl true
   def mount(_params, _session, socket) do
-    if connected?(socket), do: Process.send_after(self(), :refresh, @refresh_ms)
+    if connected?(socket) do
+      Process.send_after(self(), :refresh, @refresh_ms)
+      Agent.subscribe_turns()
+    end
 
     {:ok,
      socket
@@ -32,6 +35,8 @@ defmodule CosmoHostWeb.AgentLive do
      |> assign(:page_title, "Agents · Cosmo Console")
      |> assign(:lanes, @lanes)
      |> assign(:selected, nil)
+     # Statuses of stopped sessions, so a refresh does not reload their journals.
+     |> assign(:stopped, %{})
      # Bumped on each accepted input so the form is replaced by an empty one.
      |> assign(:sent, 0)}
   end
@@ -52,6 +57,12 @@ defmodule CosmoHostWeb.AgentLive do
     socket = load_selected(socket)
     {:noreply, update(socket, :sessions, &refresh_row(&1, socket.assigns.status))}
   end
+
+  # A session that ran a turn has a new journal: read it again once it stops.
+  # Refreshes run in this same process, so a turn that ends during one is
+  # handled after it and drops the entry it cached.
+  def handle_info({:agent_turn, id, _summary}, socket),
+    do: {:noreply, update(socket, :stopped, &Map.delete(&1, id))}
 
   def handle_info(_other, socket), do: {:noreply, socket}
 
@@ -120,7 +131,14 @@ defmodule CosmoHostWeb.AgentLive do
     assign(socket, :selected, id)
   end
 
-  defp load(socket), do: socket |> load_selected() |> assign(:sessions, Agent.list())
+  defp load(socket) do
+    socket = load_selected(socket)
+    {sessions, stopped} = Agent.list_cached(socket.assigns.stopped)
+
+    socket
+    |> assign(:sessions, sessions)
+    |> assign(:stopped, stopped)
+  end
 
   defp refresh_row(sessions, nil), do: sessions
 

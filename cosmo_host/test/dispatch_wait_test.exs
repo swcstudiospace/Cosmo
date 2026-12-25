@@ -9,7 +9,15 @@ defmodule CosmoHost.DispatchWaitTest do
   defmodule World do
     def start_link(_) do
       Agent.start_link(
-        fn -> %{receipts: %{}, ledger: :ok, harness: :ok, meta: %{"status" => "QUEUED"}} end,
+        fn ->
+          %{
+            receipts: %{},
+            ledger: :ok,
+            harness: :ok,
+            meta: %{"status" => "QUEUED"},
+            submitted: false
+          }
+        end,
         name: __MODULE__
       )
     end
@@ -58,10 +66,14 @@ defmodule CosmoHost.DispatchWaitTest do
   end
 
   defmodule FakeProvider do
-    def submit(_prompt, _opts), do: {:ok, "dsp-test"}
+    def submit(prompt, _opts) do
+      World.put(:submitted, true)
+      {:ok, "dsp-" <> prompt}
+    end
+
     def fetch(_id), do: {:ok, World.get(:meta)}
     def fetch_events(_id), do: []
-    def extract_reply(_meta, _events), do: "hello"
+    def extract_reply(meta, _events), do: meta["reply"] || "hello"
   end
 
   setup do
@@ -69,14 +81,16 @@ defmodule CosmoHost.DispatchWaitTest do
     :ok
   end
 
-  defp start_watcher do
+  defp start_watcher(opts \\ []) do
     start_supervised!(
       {DispatchWait,
-       name: @server,
-       tick_ms: 60_000,
-       provider: FakeProvider,
-       harness: FakeHarness,
-       ledger: FakeLedger}
+       [
+         name: @server,
+         tick_ms: 60_000,
+         provider: FakeProvider,
+         harness: FakeHarness,
+         ledger: FakeLedger
+       ] ++ opts}
     )
   end
 
@@ -149,5 +163,30 @@ defmodule CosmoHost.DispatchWaitTest do
     :ok = stop_supervised(DispatchWait)
     start_watcher()
     assert DispatchWait.waits(@server) == []
+  end
+
+  test "a bad window is refused before anything is submitted" do
+    pid = start_watcher()
+
+    for window <- ["600000", 1.5, 0, -1, 86_400_001] do
+      assert {:error, why} = DispatchWait.start_wait("hi", window_ms: window, server: @server)
+      assert why =~ "window_ms"
+    end
+
+    refute World.get(:submitted)
+    assert DispatchWait.waits(@server) == []
+    assert Process.whereis(@server) == pid
+  end
+
+  test "only the newest closed waits are kept, with bounded replies" do
+    start_watcher(max_closed: 1)
+    {:ok, %{"node_id" => first}} = DispatchWait.start_wait("one", server: @server)
+    {:ok, %{"node_id" => second}} = DispatchWait.start_wait("two", server: @server)
+    World.put(:meta, %{"status" => "completed", "reply" => String.duplicate("x", 20_000)})
+
+    assert %{"phase" => "landed", "reply" => reply, "reply_truncated" => true} = tick(first)
+    assert String.length(reply) == 16_000
+    assert %{"phase" => "landed"} = tick(second)
+    assert DispatchWait.status(first, @server) == nil
   end
 end
