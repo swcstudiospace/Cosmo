@@ -1,0 +1,36 @@
+name: session-provider-ci
+
+# Offline tests only (no bridge, Databend or NATS). The job only reads
+# the repo.
+permissions:
+  contents: read
+
+on:
+  pull_request:
+    paths:
+      - "session-provider/**"
+      - ".github/workflows/session-provider-ci.yml"
+  push:
+    branches: [main]
+    paths:
+      - "session-provider/**"
+      - ".github/workflows/session-provider-ci.yml"
+
+jobs:
+  session-provider:
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    defaults:
+      run:
+        working-directory: session-provider
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: install lxml and the host_exec sandbox
+        run: |
+          sudo apt-get update && sudo apt-get install -y bubblewrap python3-lxml
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+      - run: /usr/bin/python3 tests/xml_hook_unit_test.py
+      - run: /usr/bin/python3 tests/offline_test.py -v
+        env:
+          # the real-sandbox test must run here, never skip
+          REQUIRE_BWRAP: "1"
