@@ -140,6 +140,9 @@ defmodule CosmoHost.Trading.Manifest do
       :ok
     end
   end
+  def verify(_archive_bytes, _manifest) do
+    {:error, "manifest must carry integer event_count and string sha256"}
+  end
 
   # W7 (PR #246 F-30): Rust cannot even deserialise a manifest
   # whose typed fields carry the wrong JSON types, but the
@@ -221,10 +224,6 @@ defmodule CosmoHost.Trading.Manifest do
   end
 
   defp valid_completeness_entry?(_), do: false
-
-  def verify(_archive_bytes, _manifest) do
-    {:error, "manifest must carry integer event_count and string sha256"}
-  end
 
   defp check_count(count, actual) do
     if count == actual do
