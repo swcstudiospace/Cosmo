@@ -240,6 +240,19 @@ class PublishOutbox(ProviderCase):
         self.assertEqual([m["dispatch_id"] for _, m in self.flow.published],
                          ["dsp-b", "dsp-c"])
 
+    def test_outbox_is_bounded_in_bytes(self):
+        self.flow.down = True
+        with mock.patch.object(events, "MAX_PENDING_BYTES", 6000):
+            events.emit_event("dsp-victim", "session.event", "seat-a", {})
+            for _ in range(3):
+                events.emit_event("dsp-flood", "session.event", "seat-a",
+                                  {"text": "x" * 2000})
+            self.flow.down = False
+            events.flush_outbox()
+        self.assertEqual(
+            [(m["dispatch_id"], m["seq"]) for _, m in self.flow.published],
+            [("dsp-victim", 1), ("dsp-flood", 3)])
+
     def test_flooding_dispatch_cannot_evict_another_dispatch(self):
         self.flow.down = True
         with mock.patch.object(events, "MAX_PENDING", 3):
@@ -263,6 +276,7 @@ class PublishOutbox(ProviderCase):
         with self.assertRaises(RuntimeError):
             self.svc.handle_post(*ask)
         self.ledger.fail_on = None
+        self.assertEqual(store.CACHE[did]["status"], "CLAIMED")
         status, parked = self.svc.handle_post(*ask)
         self.assertEqual(status, 201)
         self.assertNotIn("deduplicated", parked)
@@ -428,6 +442,15 @@ class HostExec(unittest.TestCase):
     def test_home_directory_cwd_is_refused(self):
         with mock.patch.dict(os.environ, {"HOME": str(self.work)}):
             self.assertIsNone(host_exec.sandbox_argv("bwrap", self.work))
+
+    def test_hard_link_in_a_run_subdirectory_stops_every_command(self):
+        queued = RUN / "publish-outbox" / "queued.json"
+        queued.parent.mkdir(exist_ok=True)
+        queued.write_text("prompt")
+        self.addCleanup(queued.unlink)
+        os.link(queued, self.work / "notes")
+        self.addCleanup((self.work / "notes").unlink)
+        self.assert_refused("grep", ".", "notes")
 
     def test_hard_linked_token_stops_every_command(self):
         os.link(RUN / "host-exec-token", self.work / "notes")
