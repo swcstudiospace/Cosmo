@@ -5,7 +5,7 @@ defmodule CosmoHostWeb.Plugs.OperatorAuthTest do
   import Phoenix.LiveViewTest
 
   @token "test-operator-token-not-a-real-secret"
-  @open_paths ["/", "/health"]
+  @open_paths ["/", "/health", "/ready"]
 
   setup do
     path =

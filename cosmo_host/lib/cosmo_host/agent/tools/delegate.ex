@@ -3,7 +3,8 @@ defmodule CosmoHost.Agent.Tools.Delegate do
   The `delegate` tool: one task run by a child session, whose final reply is the
   result. A child gets no tool its parent does not hold and none that writes
   persistent memory, children go two deep, and a parent has at most four
-  running.
+  running. `superpose` runs its children through `with_slot/3` and `run_child/3`,
+  under the same limits.
   """
 
   alias CosmoHost.Agent
@@ -14,7 +15,11 @@ defmodule CosmoHost.Agent.Tools.Delegate do
   @max_children 4
   @max_model_calls 8
   # Persistent notes and lessons reach later sessions: never a child's to write.
-  @parent_only ["memory", "lesson_mint"]
+  # A child's question to the operator would outlive the turn its parent awaits.
+  @parent_only ["memory", "lesson_mint", "ask_operator"]
+  # The tools that open child sessions: withheld from the deepest children.
+  @spawning [@name, "superpose"]
+  @slot_poll_ms 50
 
   @spec tools() :: [Tools.tool()]
   def tools do
@@ -48,20 +53,48 @@ defmodule CosmoHost.Agent.Tools.Delegate do
     do: {:error, "delegation refused: a session at depth #{depth} cannot delegate"}
 
   defp run(%{"task" => task} = args, context) when is_binary(task) and task != "" do
-    case claim(context.session_id) do
-      {:ok, slot} ->
-        try do
-          delegate(content(task, args["context"]), context)
-        after
-          :global.unregister_name(slot)
-        end
+    content = content(task, args["context"])
 
-      :full ->
-        {:error, "delegation refused: #{@max_children} children are already running"}
+    case with_slot(context.session_id, :refuse, fn ->
+           run_child(content, context, title: "delegated: " <> one_line(content))
+         end) do
+      :full -> {:error, "delegation refused: #{@max_children} children are already running"}
+      result -> result
     end
   end
 
   defp run(_args, _context), do: {:error, "task must be a non-empty string"}
+
+  @doc "The depth at which a session may no longer open children."
+  @spec max_depth() :: pos_integer()
+  def max_depth, do: @max_depth
+
+  @doc "How many children one parent may have running."
+  @spec max_children() :: pos_integer()
+  def max_children, do: @max_children
+
+  @doc """
+  Run `fun` while holding one of the parent's child slots. When all are taken,
+  `:refuse` returns `:full` and `:wait` waits for one to be freed.
+  """
+  @spec with_slot(String.t(), :refuse | :wait, (-> result)) :: result | :full when result: var
+  def with_slot(parent, on_full, fun) do
+    case claim(parent) do
+      {:ok, slot} ->
+        try do
+          fun.()
+        after
+          :global.unregister_name(slot)
+        end
+
+      :full when on_full == :wait ->
+        Process.sleep(@slot_poll_ms)
+        with_slot(parent, on_full, fun)
+
+      :full ->
+        :full
+    end
+  end
 
   # Each running child holds one of the parent's numbered names. Registration is
   # atomic, and the name is freed if this process is killed.
@@ -77,26 +110,34 @@ defmodule CosmoHost.Agent.Tools.Delegate do
 
   defp content(task, _context), do: task
 
-  defp delegate(content, context) do
+  @doc """
+  Run `content` in a child of the session in `context` and return its final
+  reply. Options: `:title`; `:tools`, the parent's tools the child may be given
+  (all of them by default); and `:timeout`, after which the child is cancelled.
+  The child is also cancelled when the calling process dies.
+  """
+  @spec run_child(String.t(), Tools.context(), keyword()) ::
+          {:ok, String.t()} | {:error, String.t()}
+  def run_child(content, context, opts) do
     depth = context.depth + 1
 
-    opts = [
+    session = [
       kind: "child",
       depth: depth,
       parent: context.session_id,
       owner: context.principal,
-      title: "delegated: " <> one_line(content),
-      tools: child_tools(context.tools, depth),
+      title: Keyword.fetch!(opts, :title),
+      tools: child_tools(Keyword.get(opts, :tools, context.tools), depth),
       max_model_calls: @max_model_calls
     ]
 
-    with {:ok, child} <- Agent.open_session(opts) do
+    with {:ok, child} <- Agent.open_session(session) do
       :ok = Agent.subscribe_turns()
       watcher = watch(child)
 
       try do
         with {:ok, _input} <- Agent.submit(child, content, lane: "follow_up", source: "runtime") do
-          await(child)
+          await(child, Keyword.get(opts, :timeout, :infinity))
         else
           {:error, reason} -> {:error, "the child did not accept the task: #{inspect(reason)}"}
         end
@@ -111,7 +152,8 @@ defmodule CosmoHost.Agent.Tools.Delegate do
 
   # The parent's own definitions, so a child never gets a looser one.
   defp child_tools(granted, depth) do
-    Enum.reject(granted, &(&1.name in @parent_only or (depth >= @max_depth and &1.name == @name)))
+    withheld = if depth >= @max_depth, do: @parent_only ++ @spawning, else: @parent_only
+    Enum.reject(granted, &(&1.name in withheld))
   end
 
   # This process is killed on timeout and cancellation, so another one has to
@@ -132,13 +174,17 @@ defmodule CosmoHost.Agent.Tools.Delegate do
     watcher
   end
 
-  defp await(child) do
+  defp await(child, timeout) do
     receive do
       {:agent_turn, ^child, %{"completed" => true, "turn" => turn}} ->
         {:ok, final_text(child, turn) || "(the child returned no text)"}
 
       {:agent_turn, ^child, %{"reason" => reason}} ->
         {:error, "the child session #{child} failed: #{reason}"}
+    after
+      timeout ->
+        _ = Agent.cancel(child)
+        {:error, "the child session #{child} did not finish in time"}
     end
   end
 
