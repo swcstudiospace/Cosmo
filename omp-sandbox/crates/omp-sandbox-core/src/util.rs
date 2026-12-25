@@ -421,7 +421,6 @@ fn drain_lines(pipe: Box<dyn Read + Send>, tx: std::sync::mpsc::Sender<String>) 
 
 pub struct StdioProc {
     pub pid: Option<u32>,
-    #[allow(dead_code)] // held, never read
     child: Arc<Mutex<Option<Child>>>,
     stdin: Arc<Mutex<Option<std::process::ChildStdin>>>,
     stdout_rx: std::sync::Mutex<Option<std::sync::mpsc::Receiver<String>>>,
@@ -535,13 +534,14 @@ impl StdioProc {
     }
 
     pub fn kill(&self, sigkill: bool) {
-        // Once reaped the number may belong to someone else.
-        if self.exited() {
-            return;
-        }
-        if let Some(pid) = self.pid {
-            unsafe {
-                libc::kill(pid as i32, if sigkill { libc::SIGKILL } else { libc::SIGTERM });
+        // Once reaped the number may belong to someone else. The child is only reaped under this lock, so it
+        // stays ours until the signal is sent; `exited` is published too late to decide that.
+        let mut child = self.child.lock().unwrap();
+        if let Some(c) = child.as_mut() {
+            if matches!(c.try_wait(), Ok(None)) {
+                unsafe {
+                    libc::kill(c.id() as i32, if sigkill { libc::SIGKILL } else { libc::SIGTERM });
+                }
             }
         }
     }
