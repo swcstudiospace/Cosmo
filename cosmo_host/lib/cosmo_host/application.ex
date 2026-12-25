@@ -106,6 +106,10 @@ defmodule CosmoHost.Application do
       CosmoHost.Learning.Episodes,
       # The newest spans of the agent engine, for the trace read.
       CosmoHost.Tracing,
+      # Counts the agent engine's telemetry for `GET /metrics`.
+      CosmoHost.Metrics,
+      # The one, cached, set of readiness checks behind `GET /ready`.
+      CosmoHost.Readiness,
       # The agent engine: one supervised process per agent session.
       CosmoHost.Agent.Supervisor,
       # Start to serve requests, typically the last entry

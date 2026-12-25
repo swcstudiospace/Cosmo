@@ -32,6 +32,11 @@ defmodule CosmoHostWeb.Router do
     plug CosmoHostWeb.Plugs.OperatorAuth
   end
 
+  # Operator token, any Accept header: scrapers ask for text formats.
+  pipeline :operator_scrape do
+    plug CosmoHostWeb.Plugs.OperatorAuth
+  end
+
   pipeline :operator_browser do
     plug CosmoHostWeb.Plugs.OperatorAuth, mode: :browser
   end
@@ -45,6 +50,13 @@ defmodule CosmoHostWeb.Router do
     pipe_through :api
 
     get "/health", HealthController, :index
+    get "/ready", OpsController, :ready
+  end
+
+  scope "/", CosmoHostWeb do
+    pipe_through :operator_scrape
+
+    get "/metrics", OpsController, :metrics
   end
 
   # Everything else on the JSON surface is operator-only (bearer token).
