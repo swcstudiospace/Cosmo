@@ -1,6 +1,7 @@
 //! Tier selection: OpenShell on rootless Podman first, then OpenShell MicroVM (opt-in, needs working KVM),
-//! then bwrap, then agentos-local. The chosen tier and every refusal
-//! reason are returned so receipts say exactly what ran.
+//! then bwrap. agentos-local has no isolation and is only tried when the tier configuration
+//! (`tiers` or OMP_SANDBOX_TIERS) names it. The chosen tier and every refusal reason are
+//! returned so receipts say exactly what ran.
 //! Port of src/core/providers/tiers.ts.
 use serde_json::json;
 
@@ -39,7 +40,8 @@ fn make_tier(name: &str, ws: Option<String>) -> Box<dyn SandboxTier + Send> {
 pub fn default_order() -> Vec<String> {
     match std::env::var("OMP_SANDBOX_TIERS") {
         Ok(v) => v.split(',').map(|s| s.to_string()).collect(),
-        Err(_) => TIER_NAMES.iter().map(|s| s.to_string()).collect(),
+        // Isolating tiers only: falling through to host processes must be asked for by name.
+        Err(_) => TIER_NAMES.iter().filter(|s| **s != "agentos-local").map(|s| s.to_string()).collect(),
     }
 }
 
@@ -60,8 +62,12 @@ pub fn start_tier(env: &[(String, String)], order: Option<Vec<String>>, opts: &T
                     Some(tu) => tu.detail.clone(),
                     None => format!("{e}"),
                 };
-                skipped.push(json!({"tier": name, "reason": reason}));
-                let _ = t.dispose();
+                let leftovers = t.dispose();
+                let mut entry = json!({"tier": name, "reason": reason});
+                if !leftovers.is_empty() {
+                    entry["leftovers"] = json!(leftovers);
+                }
+                skipped.push(entry);
             }
         }
     }

@@ -45,10 +45,7 @@ fn handle(core: &Arc<Mutex<Core>>, req: &Value) -> Result<Value, Box<dyn std::er
     }
     let op = req.get("op").and_then(|x| x.as_str()).unwrap_or("");
     match op {
-        "up" => {
-            let opts = UpOpts::from_json(&a);
-            core.lock().unwrap().up(&opts)
-        }
+        "up" => Core::up_shared(core, &UpOpts::from_json(&a)),
         "run_gsd_stage" => {
             let args = json!({
                 "stage": a.get("stage"), "gsdCommand": a.get("gsd_command"), "task": a.get("task"),
@@ -78,13 +75,14 @@ fn handle(core: &Arc<Mutex<Core>>, req: &Value) -> Result<Value, Box<dyn std::er
         "abort" => Core::abort_stage(core, a.get("stage_id").and_then(|x| x.as_str()).unwrap_or("")),
         "run_check" => {
             let args = json!({"argv": a.get("argv"), "cwd": a.get("cwd"), "timeout_ms": a.get("timeout_ms"), "label": a.get("label")});
-            core.lock().unwrap().run_check(&args)
+            Core::run_check(core, &args)
         }
         "export_commits" => {
             let args = json!({"out": a.get("out"), "includeDirty": a.get("include_dirty").and_then(|x| x.as_bool()).unwrap_or(false)});
-            core.lock().unwrap().export_commits(&args)
+            Core::export_commits(core, &args)
         }
-        "down" => Ok(Core::down_core(core).to_json()),
+        // Terminal: the server exits after replying.
+        "down" => Ok(Core::shutdown(core).to_json()),
         other => Err(format!("unknown op {other}").into()),
     }
 }
@@ -94,6 +92,27 @@ fn string_of(v: &Value) -> String {
         Value::String(s) => s.clone(),
         Value::Null => String::new(),
         other => other.to_string(),
+    }
+}
+
+/// Run one request and write its reply.
+fn serve(core: &Arc<Mutex<Core>>, req: &Value, write_line: &dyn Fn(&Value)) {
+    let id = req.get("id").cloned().unwrap_or(Value::Null);
+    match handle(core, req) {
+        Ok(result) => write_line(&json!({"id": id, "ok": true, "result": result})),
+        Err(e) => {
+            let mut reply = error_reply_boxed(&e);
+            reply["id"] = id;
+            write_line(&reply);
+        }
+    }
+}
+
+/// Wait, at most `limit`, for requests in flight (each holds a clone of `replies`) to be answered.
+fn flush(replies: &Arc<()>, limit: std::time::Duration) {
+    let until = std::time::Instant::now() + limit;
+    while Arc::strong_count(replies) > 1 && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(10));
     }
 }
 
@@ -119,7 +138,7 @@ pub fn run_server() {
         std::thread::spawn(move || loop {
             std::thread::sleep(std::time::Duration::from_millis(200));
             if TERM_FLAG.load(std::sync::atomic::Ordering::SeqCst) {
-                let _ = Core::down_core(&core);
+                let _ = Core::shutdown(&core);
                 std::process::exit(0);
             }
         });
@@ -138,6 +157,22 @@ pub fn run_server() {
         core.lock().unwrap().events.on(Arc::new(move |e: Value| wl(&e)));
     }
     write_line(&json!({"event": "ready", "pid": std::process::id()}));
+    // One thread per request: a long up, check or export must not delay answers, status, abort or down.
+    let replies = Arc::new(());
+    // `up` starts processes that outlive the request. bwrap's --die-with-parent fires when the
+    // thread that started it exits, so every `up` runs on this one, which lives as long as the server.
+    let (ups, queued) = std::sync::mpsc::channel::<(Value, Arc<()>)>();
+    {
+        let core = core.clone();
+        let write_line = write_line.clone();
+        std::thread::spawn(move || {
+            for (req, _reply) in queued {
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    serve(&core, &req, write_line.as_ref())
+                }));
+            }
+        });
+    }
     let stdin = std::io::stdin();
     for line in stdin.lock().lines() {
         let line = match line {
@@ -154,23 +189,25 @@ pub fn run_server() {
                 continue;
             }
         };
-        let id = req.get("id").cloned().unwrap_or(Value::Null);
-        let is_down = req.get("op").and_then(|x| x.as_str()) == Some("down");
-        match handle(&core, &req) {
-            Ok(result) => {
-                write_line(&json!({"id": id, "ok": true, "result": result}));
-                if is_down {
-                    std::thread::sleep(std::time::Duration::from_millis(200));
-                    std::process::exit(0);
-                }
-            }
-            Err(e) => {
-                let mut reply = error_reply_boxed(&e);
-                reply["id"] = id;
-                write_line(&reply);
-            }
+        let op = req.get("op").and_then(|x| x.as_str());
+        if op == Some("down") {
+            serve(&core, &req, write_line.as_ref());
+            flush(&replies, std::time::Duration::from_secs(5));
+            std::process::exit(0);
         }
+        let reply = replies.clone();
+        if op == Some("up") {
+            let _ = ups.send((req, reply));
+            continue;
+        }
+        let core = core.clone();
+        let write_line = write_line.clone();
+        std::thread::spawn(move || {
+            serve(&core, &req, write_line.as_ref());
+            drop(reply);
+        });
     }
     // Reached only when stdin closes: a `down` op exits the process itself.
-    let _ = Core::down_core(&core);
+    let _ = Core::shutdown(&core);
+    flush(&replies, std::time::Duration::from_secs(5));
 }

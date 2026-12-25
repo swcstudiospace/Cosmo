@@ -23,7 +23,7 @@ The core tries each tier in order and records why it skipped any.
    - Private /sbx (work, home, bin) and /tmp.
    - Unshared pid, ipc and uts; `--die-with-parent`; `--clearenv`.
    - Shares the network and the kernel, so it is **not** a VM boundary.
-4. **agentos-local**: a host directory with no isolation. Labelled as such; last resort.
+4. **agentos-local**: a host directory with no isolation. Labelled as such. It is **not** part of the fallback order: it runs only when `tiers` or `OMP_SANDBOX_TIERS` names it, so a failed probe, image or gateway makes `up` fail instead of running omp unisolated on the host.
 
 ## Login (omp auth-broker)
 

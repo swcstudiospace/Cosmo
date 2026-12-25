@@ -51,8 +51,6 @@ pub struct ExecOpts {
     pub env_full: bool,
     pub timeout_ms: Option<u64>,
     pub input: Option<Vec<u8>>,
-    /// Run the command as its own process group and kill the whole group on timeout.
-    pub kill_group: bool,
     pub on_spawn: Option<Box<dyn FnOnce(u32) + Send>>,
     /// Extra fds handed to the child as fds 3, 4, ... (e.g. a pinned directory for `bwrap --bind-fd 3`).
     pub extra_fds: Vec<i32>,
@@ -81,7 +79,7 @@ pub fn build_command(cmd: &str, args: &[String], opts: &ExecOpts) -> Command {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
-        if opts.kill_group || opts.detached {
+        if opts.detached {
             unsafe {
                 c.pre_exec(|| {
                     libc::setsid();
@@ -95,7 +93,10 @@ pub fn build_command(cmd: &str, args: &[String], opts: &ExecOpts) -> Command {
                 c.pre_exec(move || {
                     for (i, fd) in fds.iter().enumerate() {
                         let target = 3 + i as i32;
-                        if *fd != target && libc::dup2(*fd, target) < 0 {
+                        // dup2 leaves the copy inheritable; a descriptor already on its target keeps
+                        // close-on-exec, so clear it by hand.
+                        let done = if *fd == target { libc::fcntl(target, libc::F_SETFD, 0) } else { libc::dup2(*fd, target) };
+                        if done < 0 {
                             return Err(std::io::Error::last_os_error());
                         }
                     }
@@ -107,8 +108,49 @@ pub fn build_command(cmd: &str, args: &[String], opts: &ExecOpts) -> Command {
     c
 }
 
-/// Spawn + capture with the TS caps: stdout keeps the last 2M chars once past 4M, stderr the last 500k past 1M.
-pub fn exec_capture(cmd: &str, args: &[String], opts: ExecOpts) -> ExecResult {
+/// How long output is still collected after the command and its process group are gone.
+const DRAIN_GRACE: Duration = Duration::from_secs(2);
+
+/// Read `pipe` to its end into `buf`, keeping only the last `keep` bytes once past `max`.
+fn capture(mut pipe: impl Read + Send + 'static, buf: Arc<Mutex<Vec<u8>>>, max: usize, keep: usize, done: std::sync::mpsc::Sender<()>) {
+    std::thread::spawn(move || {
+        let mut chunk = [0u8; 8192];
+        loop {
+            match pipe.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    let mut g = buf.lock().unwrap();
+                    g.extend_from_slice(&chunk[..n]);
+                    if g.len() > max {
+                        let mut at = g.len() - keep;
+                        // Do not start the kept tail inside a UTF-8 character.
+                        while at < g.len() && g[at] & 0xC0 == 0x80 {
+                            at += 1;
+                        }
+                        g.drain(..at);
+                    }
+                }
+            }
+        }
+        let _ = done.send(());
+    });
+}
+
+/// Whether child `pid` has exited, leaving it unreaped so that its pid (and process group id) stays taken.
+fn exited_unreaped(pid: u32) -> std::io::Result<bool> {
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    if unsafe { libc::waitid(libc::P_PID, pid, &mut info, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // With WNOHANG a child that is still running leaves the zeroed struct untouched.
+    Ok(unsafe { info.si_pid() } != 0)
+}
+
+/// Spawn + capture with the TS caps: stdout keeps the last 2M bytes once past 4M, stderr the last 500k past 1M.
+/// The command leads its own process group, which is killed once it exits or times out, so nothing it left
+/// behind outlives the call; `timeout_ms` therefore bounds the wall time.
+pub fn exec_capture(cmd: &str, args: &[String], mut opts: ExecOpts) -> ExecResult {
+    opts.detached = true;
     let mut command = build_command(cmd, args, &opts);
     let mut child = match command.spawn() {
         Ok(ch) => ch,
@@ -131,97 +173,54 @@ pub fn exec_capture(cmd: &str, args: &[String], opts: ExecOpts) -> ExecResult {
     } else if let Some(stdin) = child.stdin.take() {
         drop(stdin);
     }
-    let out_buf = Arc::new(Mutex::new(String::new()));
-    let err_buf = Arc::new(Mutex::new(String::new()));
-    let mut joins = Vec::new();
-    if let Some(mut so) = child.stdout.take() {
-        let b = out_buf.clone();
-        joins.push(std::thread::spawn(move || {
-            let mut chunk = [0u8; 8192];
-            loop {
-                match so.read(&mut chunk) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => {
-                        let mut g = b.lock().unwrap();
-                        g.push_str(&String::from_utf8_lossy(&chunk[..n]));
-                        if g.len() > 4_000_000 {
-                            let keep = g.len() - 2_000_000;
-                            let mut idx = keep;
-                            while idx < g.len() && !g.is_char_boundary(idx) {
-                                idx += 1;
-                            }
-                            *g = g[idx..].to_string();
-                        }
-                    }
-                }
-            }
-        }));
+    let out_buf = Arc::new(Mutex::new(Vec::new()));
+    let err_buf = Arc::new(Mutex::new(Vec::new()));
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let mut readers = 0;
+    if let Some(so) = child.stdout.take() {
+        capture(so, out_buf.clone(), 4_000_000, 2_000_000, done_tx.clone());
+        readers += 1;
     }
-    if let Some(mut se) = child.stderr.take() {
-        let b = err_buf.clone();
-        joins.push(std::thread::spawn(move || {
-            let mut chunk = [0u8; 8192];
-            loop {
-                match se.read(&mut chunk) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => {
-                        let mut g = b.lock().unwrap();
-                        g.push_str(&String::from_utf8_lossy(&chunk[..n]));
-                        if g.len() > 1_000_000 {
-                            let keep = g.len() - 500_000;
-                            let mut idx = keep;
-                            while idx < g.len() && !g.is_char_boundary(idx) {
-                                idx += 1;
-                            }
-                            *g = g[idx..].to_string();
-                        }
-                    }
-                }
-            }
-        }));
+    if let Some(se) = child.stderr.take() {
+        capture(se, err_buf.clone(), 1_000_000, 500_000, done_tx);
+        readers += 1;
     }
     // checked_add: a caller-supplied timeout_ms near u64::MAX must not panic on Instant
     // overflow (run_check input is authenticated-caller-controlled). An unrepresentable
     // deadline is treated as no deadline rather than crashing the core process.
     let deadline = opts.timeout_ms.filter(|t| *t > 0).and_then(|t| Instant::now().checked_add(Duration::from_millis(t)));
-    let code;
+    // Appended after the drain so it follows the command's own last words.
+    let mut note = String::new();
     loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                code = status.code();
-                break;
-            }
-            Ok(None) => {
-                if let Some(d) = deadline {
-                    if Instant::now() >= d {
-                        {
-                            let mut g = err_buf.lock().unwrap();
-                            g.push_str(&format!("\n[omp-sandbox] timeout after {}ms", opts.timeout_ms.unwrap_or(0)));
-                        }
-                        if opts.kill_group {
-                            kill_tree(pid, libc::SIGKILL);
-                        } else {
-                            let _ = child.kill();
-                        }
-                        code = child.wait().ok().and_then(|s| s.code());
-                        break;
-                    }
+        match exited_unreaped(pid) {
+            Ok(true) => break,
+            Ok(false) => {
+                if deadline.is_some_and(|d| Instant::now() >= d) {
+                    note = format!("\n[omp-sandbox] timeout after {}ms", opts.timeout_ms.unwrap_or(0));
+                    break;
                 }
                 std::thread::sleep(Duration::from_millis(5));
             }
             Err(e) => {
-                let mut g = err_buf.lock().unwrap();
-                g.push_str(&format!("{e}"));
-                code = None;
+                note = format!("{e}");
                 break;
             }
         }
     }
-    for j in joins {
-        let _ = j.join();
+    // Whatever is left of the group would hold the pipes open. The leader is reaped only afterwards, so its
+    // number cannot have been given to an unrelated group yet.
+    kill_tree(pid, libc::SIGKILL);
+    let code = child.wait().ok().and_then(|s| s.code());
+    // Bounded: a descendant that moved to another session can still hold a pipe.
+    let until = Instant::now() + DRAIN_GRACE;
+    for _ in 0..readers {
+        if done_rx.recv_timeout(until.saturating_duration_since(Instant::now())).is_err() {
+            break;
+        }
     }
-    let stdout = out_buf.lock().unwrap().clone();
-    let stderr = err_buf.lock().unwrap().clone();
+    let stdout = String::from_utf8_lossy(&out_buf.lock().unwrap()).into_owned();
+    let mut stderr = String::from_utf8_lossy(&err_buf.lock().unwrap()).into_owned();
+    stderr.push_str(&note);
     ExecResult { code, stdout, stderr }
 }
 
@@ -264,6 +263,39 @@ pub fn pid_alive(pid: Option<u32>) -> bool {
     match pid {
         Some(p) if p > 0 => unsafe { libc::kill(p as i32, 0) == 0 },
         _ => false,
+    }
+}
+
+/// Kernel start time of `pid` (clock ticks since boot, /proc/<pid>/stat field 22); None if the process is gone.
+pub fn proc_start_ticks(pid: u32, proc_dir: &str) -> Option<u64> {
+    let stat = std::fs::read_to_string(format!("{proc_dir}/{pid}/stat")).ok()?;
+    let after = &stat[stat.rfind(')')? + 2..];
+    after.split(' ').nth(19).and_then(|s| s.parse().ok())
+}
+
+/// A child pid remembered with its start time, so a later signal cannot reach an unrelated process that was
+/// given the same number.
+#[derive(Debug, Clone, Copy)]
+pub struct OwnedPid {
+    pub pid: u32,
+    start_ticks: Option<u64>,
+}
+
+impl OwnedPid {
+    pub fn of(pid: u32) -> OwnedPid {
+        OwnedPid { pid, start_ticks: proc_start_ticks(pid, "/proc") }
+    }
+
+    pub fn alive(&self) -> bool {
+        self.start_ticks.is_some() && proc_start_ticks(self.pid, "/proc") == self.start_ticks
+    }
+
+    pub fn signal(&self, signal: i32) {
+        if self.alive() {
+            unsafe {
+                libc::kill(self.pid as i32, signal);
+            }
+        }
     }
 }
 
@@ -352,11 +384,43 @@ pub fn launched_wait(child: &StdioProc, what: &str, ready: std::sync::Arc<dyn Fn
 // StdioProc: a long-lived child with piped stdio, the Rust stand-in for
 // ChildProcessWithoutNullStreams. stdout/stderr are drained on threads into
 // line channels; exit is watched on a thread and shared via an atomic state.
+// Drop a receiver you do not read: the pipe is still drained, nothing is queued.
 // ---------------------------------------------------------------------------
+
+/// Longest line handed to a consumer; a longer one is discarded whole.
+const MAX_LINE: usize = 32 << 20;
+
+fn drain_lines(pipe: Box<dyn Read + Send>, tx: std::sync::mpsc::Sender<String>) {
+    use std::io::BufRead;
+    let mut reader = std::io::BufReader::new(pipe);
+    let mut line = Vec::new();
+    // None once the receiver is gone. Reading goes on, so the child never gets EPIPE.
+    let mut tx = Some(tx);
+    loop {
+        line.clear();
+        match (&mut reader).take(MAX_LINE as u64).read_until(b'\n', &mut line) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+        if line.len() == MAX_LINE && line.last() != Some(&b'\n') {
+            if reader.skip_until(b'\n').is_err() {
+                break;
+            }
+            continue;
+        }
+        while matches!(line.last(), Some(b'\n' | b'\r')) {
+            line.pop();
+        }
+        if let Some(sender) = &tx {
+            if sender.send(String::from_utf8_lossy(&line).into_owned()).is_err() {
+                tx = None;
+            }
+        }
+    }
+}
 
 pub struct StdioProc {
     pub pid: Option<u32>,
-    #[allow(dead_code)] // held, never read
     child: Arc<Mutex<Option<Child>>>,
     stdin: Arc<Mutex<Option<std::process::ChildStdin>>>,
     stdout_rx: std::sync::Mutex<Option<std::sync::mpsc::Receiver<String>>>,
@@ -391,23 +455,7 @@ impl StdioProc {
         let line_rx = |pipe: Option<Box<dyn Read + Send>>| {
             let (tx, rx) = std::sync::mpsc::channel::<String>();
             if let Some(p) = pipe {
-                std::thread::spawn(move || {
-                    use std::io::BufRead;
-                    let mut reader = std::io::BufReader::new(p);
-                    let mut line = String::new();
-                    loop {
-                        line.clear();
-                        match reader.read_line(&mut line) {
-                            Ok(0) | Err(_) => break,
-                            Ok(_) => {
-                                let l = line.trim_end_matches(['\n', '\r']).to_string();
-                                if tx.send(l).is_err() {
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                });
+                std::thread::spawn(move || drain_lines(p, tx));
                 Some(rx)
             } else {
                 None
@@ -460,10 +508,6 @@ impl StdioProc {
         *self.exit_code.lock().unwrap()
     }
 
-    pub fn signal_code(&self) -> Option<i32> {
-        None
-    }
-
     /// Write one line to stdin; on failure records input_error (EPIPE parity with omp-rpc.ts).
     pub fn write_line(&self, line: &str) -> Result<(), String> {
         use std::io::Write;
@@ -484,24 +528,20 @@ impl StdioProc {
         }
     }
 
-    pub fn write_raw(&self, data: &[u8]) -> Result<(), String> {
-        use std::io::Write;
-        let mut g = self.stdin.lock().unwrap();
-        match g.as_mut() {
-            Some(stdin) => stdin.write_all(data).and_then(|_| stdin.flush()).map_err(|e| format!("{e}")),
-            None => Err("stdin closed".to_string()),
-        }
-    }
-
     pub fn end_stdin(&self) {
         let mut g = self.stdin.lock().unwrap();
         *g = None;
     }
 
     pub fn kill(&self, sigkill: bool) {
-        if let Some(pid) = self.pid {
-            unsafe {
-                libc::kill(pid as i32, if sigkill { libc::SIGKILL } else { libc::SIGTERM });
+        // Once reaped the number may belong to someone else. The child is only reaped under this lock, so it
+        // stays ours until the signal is sent; `exited` is published too late to decide that.
+        let mut child = self.child.lock().unwrap();
+        if let Some(c) = child.as_mut() {
+            if matches!(c.try_wait(), Ok(None)) {
+                unsafe {
+                    libc::kill(c.id() as i32, if sigkill { libc::SIGKILL } else { libc::SIGTERM });
+                }
             }
         }
     }
