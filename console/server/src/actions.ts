@@ -2697,13 +2697,10 @@ async function appendRuleNote(
         sql`${sql.param(row[key] ?? null, column)}`,
       );
       const headUnmoved = sql`exists (select 1 from ${schema.tasks} where ${schema.tasks.id} = ${values.taskId} and ${schema.tasks.chainHeadHash} is ${task.chainHeadHash})`;
-      // True only when this batch's insert landed.
-      const written = sql`exists (select 1 from ${schema.threadEntries} where ${and(
-        eq(schema.threadEntries.id, next.id),
-        eq(schema.threadEntries.taskId, values.taskId),
-        eq(schema.threadEntries.createdAt, createdAt),
-        eq(schema.threadEntries.body, values.body),
-      )})`;
+      // True only when this batch's insert landed: changes() counts the rows of
+      // the statement just before, and the task update changes a row only then,
+      // so a look-alike row from another writer cannot pass for this one.
+      const written = sql`changes() > 0`;
       const [[entry]] = await db.batch([
         db
           .insert(schema.threadEntries)

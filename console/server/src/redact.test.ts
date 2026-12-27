@@ -43,6 +43,8 @@ describe("redactSecrets", () => {
     ["PGPASSWORD hunter", "hunter"],
     ["password: correct horse battery", "correct", "horse", "battery"],
     ["DB_PASSPHRASE=correct horse, battery", "horse", "battery"],
+    ["password_confirmation: correct horse battery", "horse", "battery"],
+    ["PASSWORD_1=correct horse battery", "horse", "battery"],
     ["aws secret access key: abc123", "abc123"],
     ["aws secret access key is abc123", "abc123"],
     ["password is hunter", "hunter"],

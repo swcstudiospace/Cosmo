@@ -196,6 +196,25 @@ describe("write safety", () => {
     expect(count("notes")).toBe(2);
   });
 
+  test("another writer's identical entry does not pass for the rule note", async () => {
+    const { as, count } = space();
+    await call("createConsumerRule", as(owner), { name: "r", eventTypePattern: "task.created" });
+    await newTask(as(owner));
+    const db = as(owner).db() as unknown as {
+      batch: (statements: PromiseLike<unknown>[]) => Promise<unknown[]>;
+    };
+    const batch = db.batch;
+    db.batch = async (statements) => {
+      db.batch = batch;
+      // The note's own insert, committed first by someone else: same id, time
+      // and body, so this batch's insert then writes nothing.
+      await statements[0];
+      return batch(statements);
+    };
+    await call("runConsumers", as(owner));
+    expect(count("notes")).toBe(2);
+  });
+
   test("a rule note on a chained task extends the audit chain", async () => {
     const { as, count } = space();
     const { id } = await newTask(as(owner));
