@@ -39,7 +39,7 @@ def bind_host(plane=None, nats=None, link=None, flow_tracker=None,
     for mod in (provider, events, store, receipts, hitl, health):
         if ledger_adapter is not None:
             mod.PLANE = ledger_adapter
-    for mod in (provider, events, health):
+    for mod in (provider, events, health, receipts):
         if flow_adapter is not None:
             mod.NATS = flow_adapter
     if link is not None:

@@ -42,7 +42,7 @@ from .health import PLANE_STATE
 from .events import emit_event, emit_events
 from .hitl import hitl_summary, render_hitl_template
 from .ledger import sql_escape
-from .receipts import write_audit
+from .receipts import RECEIPT_WRITE_FAILURES, write_audit
 from .runtime import _SHUTDOWN, ID_RE, Refusal, log, log_event, now_iso
 from .seat_contract import (SEAT_CONTRACT_MISSING, SEAT_CONTRACT_OK,
                             require_seat_contract, seat_contract_check)
@@ -356,6 +356,7 @@ class ProviderService:
                             "mechanical parsing",
                 "hook_version": XML_HOOK_VERSION,
                 "counters": {k: dict(v) for k, v in HOOK_COUNTERS.items()},
+                "receipt_write_failures": dict(RECEIPT_WRITE_FAILURES),
                 "fail_closed": True},
             "seat_contract": {"ok": seat_contract_check()[0],
                               "missing_verbs": seat_contract_check()[1]},
