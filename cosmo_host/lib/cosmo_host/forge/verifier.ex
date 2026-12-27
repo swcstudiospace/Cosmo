@@ -93,9 +93,10 @@ defmodule CosmoHost.Forge.Verifier do
   end
 
   @doc """
-  Content hash over a staged candidate: sha256 of path-sorted
-  `path <> content`. `nil` for an unsafe tree (`check_tree/1`): no
-  bytes of it are hashed.
+  Content hash over a staged candidate: sha256 over its path-sorted
+  files, each path and content prefixed with its byte length, so no
+  two trees share a byte stream. `nil` for an unsafe tree
+  (`check_tree/1`): no bytes of it are hashed.
   """
   def candidate_ref(dir) do
     case read_tree(dir) do
@@ -118,10 +119,22 @@ defmodule CosmoHost.Forge.Verifier do
   def content_ref(entries) do
     entries
     |> Enum.reduce(:crypto.hash_init(:sha256), fn {rel, content}, acc ->
-      :crypto.hash_update(acc, [rel, 0, content])
+      :crypto.hash_update(acc, [<<byte_size(rel)::64>>, rel, <<byte_size(content)::64>>, content])
     end)
     |> :crypto.hash_final()
     |> Base.encode16(case: :lower)
+  end
+
+  @doc """
+  The unframed hash (`path <> 0 <> content`) that tools promoted before
+  `content_ref/1` framed lengths are registered under; only loading them may
+  use it. Its input starts with a file name byte and a framed one with a zero
+  byte, so no tree hashed this way matches a framed hash.
+  """
+  @spec unframed_ref([{String.t(), binary()}]) :: String.t()
+  def unframed_ref(entries) do
+    bytes = Enum.map(entries, fn {rel, content} -> [rel, 0, content] end)
+    Base.encode16(:crypto.hash(:sha256, bytes), case: :lower)
   end
 
   defp read_files([], _dir, entries), do: {:ok, Enum.reverse(entries)}

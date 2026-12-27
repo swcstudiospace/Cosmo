@@ -86,7 +86,7 @@ defmodule CosmoHost.Forge.Registry do
   defp verified_source(tool, dir, graph_id, sha) do
     with {:ok, entries} <- Verifier.read_tree(dir),
          {_, source} <- List.keyfind(entries, tool <> ".ex", 0),
-         true <- Verifier.content_ref(entries) == sha or module_only?(entries, graph_id, sha) do
+         true <- registered?(entries, sha) or module_only?(entries, graph_id, sha) do
       {:ok, source}
     else
       nil ->
@@ -98,15 +98,25 @@ defmodule CosmoHost.Forge.Registry do
     end
   end
 
+  # Tools promoted before hashes framed lengths keep their registered one. That
+  # form reads only one way when no file holds a NUL and each ends in a newline,
+  # so it is trusted for nothing else.
+  defp registered?(entries, sha),
+    do:
+      Verifier.content_ref(entries) == sha or
+        (Enum.all?(entries, &one_reading?/1) and Verifier.unframed_ref(entries) == sha)
+
+  defp one_reading?({rel, content}),
+    do:
+      not String.contains?(rel, "\n") and String.ends_with?(content, "\n") and
+        not String.contains?(content, <<0>>)
+
   # Earlier promotions installed the module file alone, while the registered
   # hash covers the whole staged tree: that file must be the one in that tree.
   defp module_only?([{file, _} = module], graph_id, sha) do
     case Verifier.read_tree(CosmoHost.Forge.staging_dir(graph_id)) do
-      {:ok, staged} ->
-        Verifier.content_ref(staged) == sha and List.keyfind(staged, file, 0) == module
-
-      {:error, _} ->
-        false
+      {:ok, staged} -> registered?(staged, sha) and List.keyfind(staged, file, 0) == module
+      {:error, _} -> false
     end
   end
 
@@ -121,13 +131,27 @@ defmodule CosmoHost.Forge.Registry do
   def load_module(file, source, artefact_id) do
     hash = sha256(source)
 
-    # Another file may declare the same module name and replace its code, so
-    # a cached module is reused only while the VM still runs this file's build.
+    with :miss <- cached(file, hash) do
+      # The compiler refuses a module another process is still defining, so
+      # loads of one file take turns.
+      :global.trans(
+        {{__MODULE__, file}, self()},
+        fn ->
+          with :miss <- cached(file, hash), do: compile(file, source, artefact_id, hash)
+        end,
+        [node()]
+      )
+    end
+  end
+
+  # Another file may declare the same module name and replace its code, so
+  # a cached module is reused only while the VM still runs this file's build.
+  defp cached(file, hash) do
     with {^hash, mod, md5} <- :persistent_term.get({:forge_loaded, file}, nil),
          ^md5 <- mod.module_info(:md5) do
       {:ok, mod}
     else
-      _ -> compile(file, source, artefact_id, hash)
+      _ -> :miss
     end
   end
 

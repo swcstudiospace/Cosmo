@@ -20,6 +20,18 @@ defmodule CosmoHost.Continuum.LedgerQueryTest do
     assert {:ok, [[1], [2]]} = Ledger.query("SELECT n")
   end
 
+  test "a next_uri off the query API is not followed", %{tmp_dir: tmp} do
+    TestDatabend.start!(tmp, fn _sql ->
+      {:response, %{"state" => "Running", "data" => [], "next_uri" => "@ledger.invalid/x"}}
+    end)
+
+    assert {:error, {:unexpected_response, _}} = Ledger.query("SELECT n")
+  end
+
+  test "receipts_for_tool refuses a non-positive limit" do
+    assert {:error, :invalid_input} = Ledger.receipts_for_tool("g", "t", 0)
+  end
+
   test "a transition insert is idempotent on (node_id, seq)", %{tmp_dir: tmp} do
     test = self()
 

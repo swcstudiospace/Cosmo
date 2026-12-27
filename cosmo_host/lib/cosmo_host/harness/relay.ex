@@ -41,30 +41,34 @@ defmodule CosmoHost.Harness.Relay do
 
   @doc """
   The node's pending gate question: `{:ok, receipt}` while the node is
-  gated (`"receipt_id"` is nil when the question's receipt cannot be
-  found), `:none` when it is not, `{:error, reason}` when the node's
-  state cannot be read.
+  gated (`"receipt_id"` is nil when the ledger holds no receipt for the
+  question), `:none` when it is not, `{:error, reason}` when the node's
+  state or the receipt cannot be read.
   """
   def pending(node_id) do
     with {:ok, _pid} <- Node.ensure_node(node_id),
          {:ok, machine} <- Node.read(node_id) do
       if Machine.state(machine) == "gated" do
-        receipt_id =
-          case Ledger.latest_receipt(node_id, "hitl.question") do
-            {:ok, %{"receipt_id" => id}} -> id
-            _ -> nil
-          end
-
-        {:ok,
-         %{
-           "receipt_id" => receipt_id,
-           "correlation_id" => node_id,
-           "tool" => "hitl.question",
-           "detail" => Machine.context(machine)["gateQuestion"]
-         }}
+        with {:ok, receipt_id} <- question_receipt(node_id) do
+          {:ok,
+           %{
+             "receipt_id" => receipt_id,
+             "correlation_id" => node_id,
+             "tool" => "hitl.question",
+             "detail" => Machine.context(machine)["gateQuestion"]
+           }}
+        end
       else
         :none
       end
+    end
+  end
+
+  defp question_receipt(node_id) do
+    case Ledger.latest_receipt(node_id, "hitl.question") do
+      {:ok, %{"receipt_id" => id}} -> {:ok, id}
+      :none -> {:ok, nil}
+      {:error, _} = error -> error
     end
   end
 

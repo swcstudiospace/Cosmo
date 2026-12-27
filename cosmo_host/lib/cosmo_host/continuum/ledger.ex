@@ -113,7 +113,8 @@ defmodule CosmoHost.Continuum.Ledger do
   end
 
   # One response holds one page, possibly empty and possibly while the query is
-  # still running: `next_uri` is followed until it is null.
+  # still running: `next_uri` is followed until it is null. Only a query API path
+  # is followed, so the credentials stay on the configured host.
   defp fetch(method, request, headers, pages, deadline) do
     case :httpc.request(method, request, [timeout: 60_000], body_format: :binary) do
       {:ok, {{_v, 200, _}, _resp_headers, resp_body}} ->
@@ -121,13 +122,16 @@ defmodule CosmoHost.Continuum.Ledger do
           {:ok, %{"error" => %{"message" => message}}} ->
             {:error, message}
 
-          {:ok, %{"next_uri" => next, "data" => rows}} when is_binary(next) and next != "" ->
+          {:ok, %{"next_uri" => "/v1/query/" <> _ = next, "data" => rows}} ->
             if System.monotonic_time(:millisecond) < deadline do
               next_request = {String.to_charlist(url() <> next), headers}
               fetch(:get, next_request, headers, [rows | pages], deadline)
             else
               {:error, :query_timeout}
             end
+
+          {:ok, %{"next_uri" => next} = other} when next not in [nil, ""] ->
+            {:error, {:unexpected_response, other}}
 
           {:ok, %{"state" => "Succeeded", "data" => rows}} ->
             {:ok, Enum.concat(Enum.reverse([rows | pages]))}
@@ -592,6 +596,8 @@ defmodule CosmoHost.Continuum.Ledger do
       )
     end
   end
+
+  def receipts_for_tool(_correlation, _tool, _limit), do: {:error, :invalid_input}
 
   @doc "Receipts of `correlation` with an id after `after_id`, in id order (keyset paging)."
   @spec receipts_after(String.t(), String.t(), pos_integer()) ::
