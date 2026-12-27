@@ -65,10 +65,11 @@ permissions:
   checks: read
   pull-requests: read
 
-# A running review is never cancelled: its own fix push queues the next run (H-A).
+# A newer push cancels the superseded review, except the fix loop's own (bot) push: cancelling then
+# would kill the run that pushed, so no round would ever post its verdict.
 concurrency:
   group: muse-review-${{ github.event.pull_request.number || inputs.pr_number }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event.sender.type != 'Bot' }}
 
 jobs:
   muse-review:
