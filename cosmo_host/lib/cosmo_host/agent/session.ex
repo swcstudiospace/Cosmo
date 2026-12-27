@@ -1241,7 +1241,7 @@ defmodule CosmoHost.Agent.Session do
   end
 
   # The inputs a turn may take now. While one is being planned, the operator's
-  # later follow-ups wait behind it; steering and the runtime's do not.
+  # later follow-ups wait behind it; steering, asides and the runtime's do not.
   defp ready(queue) do
     {before, held} = Enum.split_while(queue, &(!&1["prepare"]))
 
@@ -1547,7 +1547,8 @@ defmodule CosmoHost.Agent.Session do
       kind: state.kind,
       depth: state.depth,
       tools: state.tools,
-      budgets: state.budgets
+      budgets: state.budgets,
+      hooks: state.hooks
     }
 
     span = span_start(:tool, Map.put(span_meta(state, state.turn.n), :name, name))
@@ -1882,7 +1883,11 @@ defmodule CosmoHost.Agent.Session do
       "questions" => state.questions,
       "effort" => state.effort,
       "usage" => %{
-        "turn" => turn_usage(state.records, state.turn_no),
+        # Newest first: nothing older than the turn's first record counts.
+        "turn" =>
+          state.records
+          |> Enum.take_while(&(&1["turn"] >= state.turn_no))
+          |> turn_usage(state.turn_no),
         "session" => state.usage
       },
       "held_reason" => turn && turn.held_reason,

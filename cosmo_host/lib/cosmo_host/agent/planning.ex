@@ -15,7 +15,8 @@ defmodule CosmoHost.Agent.Planning do
   process of its own. It is bounded by `:agent_planning_timeout_ms` (default 15
   minutes) and `:agent_planning_max_prompts` (default 60 model requests); when a
   bound ends it, an accepted uplift is returned as `:partial`, labelled as
-  incomplete planning. `:max_tokens` bounds it the same way.
+  incomplete planning. `:max_tokens` bounds it the same way, and a prompt whose
+  estimated size no longer fits it is not sent.
   """
 
   alias CosmoHost.Agent.Provider
@@ -29,7 +30,7 @@ defmodule CosmoHost.Agent.Planning do
   # Rounds in a row without one accepted answer before planning gives up.
   @idle_rounds 2
 
-  @hash ~r/(?<![\w\/&#])#[A-Za-z][A-Za-z0-9_-]*/
+  @hash ~r/(?<![\w\/&#=?])#[A-Za-z][A-Za-z0-9_-]*/
   @command ~r/\A\s*\/ultrathink(?![\w-])/
 
   @doc "Whether an input asks for planning: a `#word`, or a leading `/ultrathink`."
@@ -175,7 +176,16 @@ defmodule CosmoHost.Agent.Planning do
     case call(config, "ultrathink_show", arguments) do
       {:ok, %{"system" => system, "user" => user} = shown}
       when is_binary(system) and is_binary(user) ->
-        request(config, key, shown, queue, flight, acc)
+        cond do
+          fits?(config, byte_size(system) + byte_size(user), flight, acc) ->
+            request(config, key, shown, queue, flight, acc)
+
+          map_size(flight) == 0 ->
+            {:bounded, :max_tokens, acc}
+
+          true ->
+            await(config, [key | queue], flight, acc)
+        end
 
       {:error, :timeout} ->
         stop(flight)
@@ -185,6 +195,15 @@ defmodule CosmoHost.Agent.Planning do
       _other ->
         round_of(config, queue, flight, acc)
     end
+  end
+
+  # Whether a prompt, with those in flight, is within what is left of the budget,
+  # at the four bytes a token of `Provider.usage_record/3`.
+  defp fits?(%{max_tokens: nil}, _bytes, _flight, _acc), do: true
+
+  defp fits?(%{max_tokens: max}, bytes, flight, acc) do
+    pending = Enum.reduce(flight, bytes, fn {_ref, entry}, sum -> sum + entry.bytes end)
+    acc.tokens + div(pending, 4) <= max
   end
 
   defp request(config, key, %{"system" => system, "user" => user} = shown, queue, flight, acc) do

@@ -5,8 +5,8 @@ defmodule CosmoHost.Agent.Guards.Verify do
   """
   @behaviour CosmoHost.Agent.Hook
 
-  # Bookkeeping: neither a change to verify nor a check of one.
-  @neutral ["plan_write", "plan_read"]
+  # Bookkeeping and questions: neither a change to verify nor a check of one.
+  @neutral ["plan_write", "plan_read", "ask_operator"]
   @checks ["qua_gates_run"]
   @changes ["write", "execute", "external"]
 

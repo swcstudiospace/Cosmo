@@ -103,10 +103,14 @@ defmodule CosmoHost.Agent.Jobs do
 
   @doc """
   Tie a session's jobs to its process. Every new one says so, or the crash of a
-  revived session would leave its jobs running.
+  revived session would leave its jobs running. It returns once the process is
+  monitored, so one that dies right after starting still ends them.
   """
   @spec watch(String.t()) :: :ok
-  def watch(session_id), do: GenServer.cast(__MODULE__, {:watch, session_id})
+  def watch(session_id) do
+    _ = call({:watch, session_id, self()}, 5_000)
+    :ok
+  end
 
   defp call(message, timeout) do
     GenServer.call(__MODULE__, message, timeout)
@@ -328,9 +332,8 @@ defmodule CosmoHost.Agent.Jobs do
     end
   end
 
-  @impl true
-  def handle_cast({:watch, session_id}, state),
-    do: {:noreply, monitor_session(state, session_id)}
+  def handle_call({:watch, session_id, pid}, _from, state),
+    do: {:reply, :ok, monitor_pid(state, session_id, pid)}
 
   @impl true
   def handle_info({port, {:data, data}}, %{ports: ports} = state) when is_map_key(ports, port) do
@@ -395,7 +398,7 @@ defmodule CosmoHost.Agent.Jobs do
       {nil, _} ->
         {:noreply, waiter_down(state, ref)}
 
-      {session_id, sessions} ->
+      {{session_id, _pid}, sessions} ->
         state = %{state | sessions: sessions}
 
         if reason == :normal,
@@ -454,7 +457,8 @@ defmodule CosmoHost.Agent.Jobs do
           stderr: ring(),
           waiters: [],
           owner: nil,
-          order: state.order
+          # Set when the job ends: the oldest ended jobs are forgotten first.
+          order: nil
         })
 
       ports =
@@ -462,7 +466,7 @@ defmodule CosmoHost.Agent.Jobs do
         |> Map.put(job.out, {id, :stdout})
         |> Map.put(job.err, {id, :stderr})
 
-      state = %{state | jobs: Map.put(state.jobs, id, job), ports: ports, order: state.order + 1}
+      state = %{state | jobs: Map.put(state.jobs, id, job), ports: ports}
       {:ok, id, monitor_session(state, session_id)}
     else
       false -> {:error, "#{@max_running} jobs are already running; wait for one or kill one"}
@@ -498,10 +502,10 @@ defmodule CosmoHost.Agent.Jobs do
     case state.jobs[id] do
       %{status: :running, code: code, err_done: true} = job when code != nil ->
         File.rm_rf(job.dir)
-        job = %{job | status: job.reason || {:exit, code}}
+        job = %{job | status: job.reason || {:exit, code}, order: state.order}
         if job.notify, do: notify(job)
         job = answer(job)
-        state = %{state | jobs: Map.put(state.jobs, id, job)}
+        state = %{state | jobs: Map.put(state.jobs, id, job), order: state.order + 1}
         if job.kind == :shell, do: drop(state, id), else: prune(state, job.session_id)
 
       _ ->
@@ -570,12 +574,18 @@ defmodule CosmoHost.Agent.Jobs do
   end
 
   defp monitor_session(state, session_id) do
-    with false <- session_id in Map.values(state.sessions),
-         pid when is_pid(pid) <- Agent.whereis(session_id) do
-      put_in(state.sessions[Process.monitor(pid)], session_id)
-    else
+    case Agent.whereis(session_id) do
+      pid when is_pid(pid) -> monitor_pid(state, session_id, pid)
       _ -> state
     end
+  end
+
+  # By pid: a revived session keeps its id, and the old process's DOWN may still
+  # be on its way.
+  defp monitor_pid(state, session_id, pid) do
+    if Enum.any?(state.sessions, &match?({_ref, {_id, ^pid}}, &1)),
+      do: state,
+      else: put_in(state.sessions[Process.monitor(pid)], {session_id, pid})
   end
 
   # ------------------------------------------------------------------
@@ -587,7 +597,7 @@ defmodule CosmoHost.Agent.Jobs do
 
     content =
       "Background job #{job.id} ended: #{describe(job.status)}.\n" <>
-        "command: #{String.slice(job.command, 0, 500)}\n" <> fence(output)
+        "command: #{inspect(String.slice(job.command, 0, 500))}\n" <> fence(output)
 
     session_id = job.session_id
 

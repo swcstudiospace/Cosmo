@@ -44,6 +44,7 @@ if allow = System.get_env("COSMO_CONNECTOR_ALLOW") do
 end
 
 # The directory the agent's file and shell tools work in. Unset, they are absent.
+# Not read in :test, so that the suite never inherits the caller's workspace.
 if config_env() != :test do
   if workspace = System.get_env("COSMO_AGENT_WORKSPACE") do
     config :cosmo_host, :agent_workspace, workspace

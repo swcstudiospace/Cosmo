@@ -49,7 +49,7 @@ defmodule CosmoHost.Agent.Hooks do
              guarded(hook, fn -> hook.before_model(context) end) do
         {:stop, reason}
       else
-        _ -> nil
+        other -> ignored(hook, :before_model, other)
       end
     end)
   end
@@ -85,10 +85,22 @@ defmodule CosmoHost.Agent.Hooks do
              guarded(hook, fn -> hook.stop(context) end) do
         {:continue, note, name}
       else
-        _ -> nil
+        other -> ignored(hook, :stop, other)
       end
     end)
   end
+
+  # A verdict of the wrong shape must not switch a guard off unnoticed.
+  defp ignored(hook, function, {:ok, verdict}) when verdict != :cont do
+    Logger.error(
+      "agent guard #{inspect(hook)} #{function} verdict ignored: " <>
+        inspect(verdict, limit: 5, printable_limit: 200)
+    )
+
+    nil
+  end
+
+  defp ignored(_hook, _function, _skipped), do: nil
 
   defp tool_verdict(hook, call, context) do
     cond do

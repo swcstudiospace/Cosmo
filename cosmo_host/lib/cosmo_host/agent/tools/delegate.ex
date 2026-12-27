@@ -121,7 +121,9 @@ defmodule CosmoHost.Agent.Tools.Delegate do
   def run_child(content, context, opts) do
     depth = context.depth + 1
 
-    # The limits the parent was opened with bound each child too.
+    # The limits and guards the parent was opened with bind each child too.
+    inherited = Map.merge(Map.get(context, :budgets, %{}), Map.take(context, [:hooks]))
+
     session = [
       kind: "child",
       depth: depth,
@@ -132,9 +134,7 @@ defmodule CosmoHost.Agent.Tools.Delegate do
       max_model_calls: @max_model_calls
     ]
 
-    session = session ++ Map.to_list(Map.get(context, :budgets, %{}))
-
-    with {:ok, child} <- Agent.open_session(session) do
+    with {:ok, child} <- Agent.open_session(session ++ Map.to_list(inherited)) do
       :ok = Agent.subscribe_turns()
       watcher = watch(child)
 

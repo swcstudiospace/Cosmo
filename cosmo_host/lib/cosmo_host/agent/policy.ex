@@ -101,10 +101,15 @@ defmodule CosmoHost.Agent.Policy do
   end
 
   defp writes_device?(command) do
-    before =
-      ~S"(?:>\|?\s*|\bof=|\b(?:tee|shred|blkdiscard|cp|mv)\s+(?:[^\s;&|]+\s+)*)"
+    # Every operand of these is written; `cp` and the like write only the last.
+    before = ~S"(?:>\|?\s*|\bof=|\b(?:tee|shred|blkdiscard)[ \t]+(?:[^\s;&|]+[ \t]+)*)"
+    copy = ~S"\b(?:cp|mv|install|rsync)[ \t]+(?:[^\s;&|]+[ \t]+)*"
+    # Options and words that may expand to nothing can follow the destination.
+    trailing = ~S"(?:(?:-S|--suffix)[ \t]+\S+|-\S+|\$\w+|\$\{\w+\}|\$\([^)]*\))"
+    last = ~S"[^\s;&|()<>`]*(?=(?:[ \t]+" <> trailing <> ~S")*[ \t]*(?:$|[;&|)}\n`<>#]|\d+>))"
 
-    Regex.match?(Regex.compile!(before <> @device), command)
+    Regex.match?(Regex.compile!(before <> @device), command) or
+      Regex.match?(Regex.compile!(copy <> @device <> last), command)
   end
 
   defp deletes_root?(segment) do
