@@ -103,10 +103,14 @@ defmodule CosmoHost.Agent.Jobs do
 
   @doc """
   Tie a session's jobs to its process. Every new one says so, or the crash of a
-  revived session would leave its jobs running.
+  revived session would leave its jobs running. It returns once the process is
+  monitored, so one that dies right after starting still ends them.
   """
   @spec watch(String.t()) :: :ok
-  def watch(session_id), do: GenServer.cast(__MODULE__, {:watch, session_id})
+  def watch(session_id) do
+    _ = call({:watch, session_id, self()}, 5_000)
+    :ok
+  end
 
   defp call(message, timeout) do
     GenServer.call(__MODULE__, message, timeout)
@@ -328,9 +332,8 @@ defmodule CosmoHost.Agent.Jobs do
     end
   end
 
-  @impl true
-  def handle_cast({:watch, session_id}, state),
-    do: {:noreply, monitor_session(state, session_id)}
+  def handle_call({:watch, session_id, pid}, _from, state),
+    do: {:reply, :ok, monitor_pid(state, session_id, pid)}
 
   @impl true
   def handle_info({port, {:data, data}}, %{ports: ports} = state) when is_map_key(ports, port) do
@@ -395,7 +398,7 @@ defmodule CosmoHost.Agent.Jobs do
       {nil, _} ->
         {:noreply, waiter_down(state, ref)}
 
-      {session_id, sessions} ->
+      {{session_id, _pid}, sessions} ->
         state = %{state | sessions: sessions}
 
         if reason == :normal,
@@ -571,12 +574,18 @@ defmodule CosmoHost.Agent.Jobs do
   end
 
   defp monitor_session(state, session_id) do
-    with false <- session_id in Map.values(state.sessions),
-         pid when is_pid(pid) <- Agent.whereis(session_id) do
-      put_in(state.sessions[Process.monitor(pid)], session_id)
-    else
+    case Agent.whereis(session_id) do
+      pid when is_pid(pid) -> monitor_pid(state, session_id, pid)
       _ -> state
     end
+  end
+
+  # By pid: a revived session keeps its id, and the old process's DOWN may still
+  # be on its way.
+  defp monitor_pid(state, session_id, pid) do
+    if Enum.any?(state.sessions, &match?({_ref, {_id, ^pid}}, &1)),
+      do: state,
+      else: put_in(state.sessions[Process.monitor(pid)], {session_id, pid})
   end
 
   # ------------------------------------------------------------------

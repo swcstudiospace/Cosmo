@@ -74,6 +74,16 @@ defmodule CosmoHost.Agent.JobsTest do
     assert {:ok, id} = Jobs.start(session, root, "sleep 30", 60_000)
 
     :ok = GenServer.stop(Agent.whereis(session))
+
+    # The runner is busy while the session comes back and dies at once.
+    :ok = :sys.suspend(Jobs)
+
+    {:ok, _} =
+      Task.start(fn ->
+        Process.sleep(200)
+        :sys.resume(Jobs)
+      end)
+
     assert {:ok, revived} = Agent.revive(session, provider: Scripted)
     Process.exit(revived, :kill)
 
