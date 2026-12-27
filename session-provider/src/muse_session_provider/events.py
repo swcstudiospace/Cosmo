@@ -34,8 +34,8 @@ from .xml_hooks import xml_event_envelope
 PLANE = None  # Ledger adapter — bound by bind_host()
 NATS = None   # Flow adapter — bound by bind_host()
 
-# Unpublished flow messages, name -> (subject, message). Names sort in
-# emit order; each is mirrored to a file so a restart does not lose it.
+# Unpublished flow messages, name -> (subject, message, bytes). Names sort
+# in emit order; each is mirrored to a file so a restart does not lose it.
 _PENDING = {}
 # _PENDING_LOCK guards _PENDING and _outbox_loaded and is never held
 # across a publish; _PUBLISH_LOCK admits one flusher at a time, the only
@@ -49,6 +49,7 @@ MAX_PUBLISH_BYTES = 1_000_000
 # Past this, the oldest entries of the most backlogged dispatch are
 # dropped; the ledger still holds them for POST /dispatch/<id>/replay.
 MAX_PENDING = 10_000
+MAX_PENDING_BYTES = 256_000_000
 
 
 def _outbox_dir():
@@ -71,10 +72,19 @@ def _outbox_put(subject, message):
                          os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
             with os.fdopen(fd, "w") as f:
                 f.write(data)
+                f.flush()
+                os.fsync(fd)
             os.replace(_outbox_dir() / (name + ".tmp"), _outbox_dir() / name)
+            # The rename is durable only once the directory is. Unlinks
+            # are not synced: a resurrected message is deduplicated.
+            dir_fd = os.open(_outbox_dir(), os.O_RDONLY)
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
         except OSError as e:
             log(f"publish outbox write failed (held in memory only): {e}")
-        _PENDING[name] = (subject, message)
+        _PENDING[name] = (subject, message, len(data))
     return name
 
 
@@ -85,7 +95,8 @@ def _load_outbox():
         return
     for path in _outbox_dir().glob("*.json"):
         try:
-            _PENDING.setdefault(path.name, tuple(json.loads(path.read_text())))
+            data = path.read_text()
+            _PENDING.setdefault(path.name, (*json.loads(data), len(data)))
         except (OSError, ValueError) as e:
             log(f"publish outbox entry {path.name} unreadable: {e}")
     _outbox_loaded = True
@@ -101,20 +112,27 @@ def _discard(name):
 
 
 def _evict_overflow(pending):
-    """Drop entries past MAX_PENDING and return the rest, in order. Each
-    drop takes the oldest message of the dispatch with the largest
-    backlog, so one flooding dispatch cannot push out the others'."""
+    """Drop entries past MAX_PENDING or MAX_PENDING_BYTES and return the
+    rest, in order. Each drop takes the oldest message of the dispatch
+    with the largest backlog (by count, then by bytes), so one flooding
+    dispatch cannot push out the others'."""
     excess = len(pending) - MAX_PENDING
-    if excess <= 0:
+    excess_bytes = sum(size for _, (_, _, size) in pending) - MAX_PENDING_BYTES
+    if excess <= 0 and excess_bytes <= 0:
         return pending
-    queues = {}
-    for name, (_, message) in pending:
+    queues, sizes = {}, collections.Counter()
+    for name, (_, message, size) in pending:
         queues.setdefault(message["dispatch_id"], collections.deque()).append(
-            (name, message["seq"]))
+            (name, message["seq"], size))
+        sizes[message["dispatch_id"]] += size
     dropped = set()
-    for _ in range(excess):
-        dispatch_id, backlog = max(queues.items(), key=lambda q: len(q[1]))
-        name, seq = backlog.popleft()
+    while excess > 0 or excess_bytes > 0:
+        dispatch_id = (max(queues, key=lambda d: len(queues[d]))
+                       if excess > 0 else max(sizes, key=sizes.__getitem__))
+        name, seq, size = queues[dispatch_id].popleft()
+        sizes[dispatch_id] -= size
+        excess -= 1
+        excess_bytes -= size
         log_event("publish_dropped", dispatch_id=dispatch_id, seq=seq,
                   reason="outbox-full")
         _discard(name)
@@ -134,7 +152,7 @@ def flush_outbox():
             _load_outbox()
             pending = sorted(_PENDING.items())
         pending = _evict_overflow(pending)
-        for i, (name, (subject, message)) in enumerate(pending):
+        for i, (name, (subject, message, _)) in enumerate(pending):
             try:
                 acks[name] = NATS.js_publish(subject, message)
             except Exception as e:  # noqa: BLE001

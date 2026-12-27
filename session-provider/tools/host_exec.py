@@ -82,7 +82,7 @@ def hard_linked_secret():
     """A file under run/ with a second hard link, or None. The sandbox
     masks paths, so another name for the same inode would expose it."""
     for d in masked_dirs():
-        for p in (*d.glob("*"), *d.glob("seat-claims/*")):
+        for p in d.rglob("*"):
             try:
                 st = p.lstat()
             except OSError:
@@ -136,6 +136,13 @@ def main(argv):
         return 2
     cmd = args[1:]
     tool = Path(cmd[0]).name
+    try:
+        # The token directories to mask are found through the passwd home.
+        pwd.getpwuid(os.getuid())
+    except KeyError:
+        print("host_exec: this uid has no passwd entry; command NOT run "
+              "(fail-closed)", file=sys.stderr)
+        return 70
     run_dirs = [str(d) for d in masked_dirs()]
     def _arg_refuses(arg):
         a = str(arg).lower().strip(" \t'\"`")

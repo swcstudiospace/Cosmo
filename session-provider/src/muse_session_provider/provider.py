@@ -903,6 +903,7 @@ class ProviderService:
                 f"'{sql_escape(hitl_id)}','{sql_escape(dispatch_id)}','{sql_escape(question)}',"
                 f"'{sql_escape(json.dumps(options))}','OPEN','',"
                 f"'{now_iso()}','','')", database=DB_NAME)
+            prior = d["status"], d["stage"]
             try:
                 transition(d, status="WAITING_HITL", stage="hitl")
                 ev = emit_event(dispatch_id, "hitl.question", d["claimed_by"],
@@ -915,10 +916,16 @@ class ProviderService:
                                  "timeout_s": HITL_TIMEOUT_S})
             except Exception:
                 # An OPEN row without its question event would make the
-                # dedupe above swallow the retry.
-                PLANE.query(
-                    "DELETE FROM hitl WHERE "
-                    f"hitl_id='{sql_escape(hitl_id)}'", database=DB_NAME)
+                # dedupe above swallow the retry. The dispatch is unparked
+                # only once that row is gone.
+                try:
+                    PLANE.query(
+                        "DELETE FROM hitl WHERE "
+                        f"hitl_id='{sql_escape(hitl_id)}'", database=DB_NAME)
+                    if (d["status"], d["stage"]) != prior:
+                        transition(d, status=prior[0], stage=prior[1])
+                except Exception as e:  # noqa: BLE001
+                    log(f"hitl {hitl_id} cleanup failed: {e}")
                 raise
         return 201, {"outcome": "parked", "dispatch_id": dispatch_id,
                      "hitl_id": hitl_id, "error_code": "PARKED_HITL",
