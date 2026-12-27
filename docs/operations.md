@@ -1,10 +1,10 @@
 # Operations — production runbook
 
 How Cosmo runs in production on the Texas estate server, how to
-check it, stop it, relaunch it, and roll it back. Written against
-the production arrangement in force at the 2026-12-24 rename.
+check it, deploy it and roll it back. Since 2026-12-27 it serves a
+release copy under systemd.
 
-![Texas production topology: the main checkout serving cosmo_host/ as a nohup mix phx.server process on loopback :4000, worktrees under .wt/ for all programme work, the /data/dev/env.sh toolchain (OTP 29 / Elixir 1.20.5), the Texas data plane, and the Muse connector helper reaching the host over the estate SSH switch with the token at ~/.omega-host/connector-token](assets/operations-texas-topology.png)
+![Texas production topology: cosmo-host.service serving a release copy from /data/opt/cosmo-host on loopback :4000, the source checkout read only by the gate and scan tools, the /data/dev/env.sh toolchain (OTP 29 / Elixir 1.20.5), the Texas data plane, and the Muse connector helper reaching the host over the estate SSH switch with the token at ~/.omega-host/connector-token](assets/operations-texas-topology.png)
 
 *Texas production topology. SVG source: [assets/operations-texas-topology.svg](assets/operations-texas-topology.svg).*
 
@@ -13,19 +13,15 @@ the production arrangement in force at the 2026-12-24 rename.
 | Fact | Value |
 |---|---|
 | Server | Texas dedicated server (the estate home; the VPS is legacy/rollback only) |
-| Checkout | `/home/administrator/src/repos/Cosmo` on Texas — one folder, named `Cosmo` |
-| Production serves from | The **main checkout**: `/home/administrator/src/repos/Cosmo/cosmo_host/` |
+| Source checkout | `/home/administrator/src/repos/Cosmo` — branch work; the `qua_*` gate and scan tools read it (`COSMO_APP_ROOT`) |
+| Production serves from | `/data/opt/cosmo-host/current/cosmo_host`, a release copy built by `cosmo_host/deploy/release.sh` |
 | Host directory | `cosmo_host/` (OTP app `:cosmo_host`) |
-| Log | `/tmp/cosmo-prod.log` |
-| Supervision | A unit ships at `cosmo_host/deploy/cosmo-host.service` ([Run under systemd](#run-under-systemd)). Until it is installed, production is a `nohup mix phx.server` process that nothing restarts if it dies |
+| Log | `journalctl -u cosmo-host` |
+| Supervision | `cosmo-host.service` (`Restart=always`, started at boot) and `cosmo-host-health.timer` ([Supervision](#supervision)) |
 
-**Never work in the main checkout.** It is production's home. All
-programme work happens in worktrees inside the folder
-(`/home/administrator/src/repos/Cosmo/.wt/<name>`), landed by PR to `main`.
-In the commands below `~/src/repos/Cosmo` is shorthand for that same
-`/home/administrator/src/repos/Cosmo` (the `administrator` user's home);
-`readlink /proc/<pid>/cwd` prints the absolute form, so the cwd proof
-must use the absolute path, not `~`.
+The live server never reads the source checkout, so switching branches,
+editing or testing there cannot reach it. The `qua_*` gate and scan tools
+do read it, so they report on whatever is checked out when they run.
 
 ## Toolchain — the env.sh rule
 
@@ -65,76 +61,23 @@ host itself: no model, no plane, just the BEAM):
 kernel version); `error` / `not_loaded` means the host is up but
 its Rust core is not — treat that as not healthy.
 
-## Stop-before-pull — the standing rule
-
-**Never pull (or rename, or move) under a live BEAM.** The
-directory-rename lesson of the rename programme's PR3: a checkout
-that a running production process serves from must be stopped
-before its tree changes underneath it. The sequence for any update
-to the main checkout is always: stop → update → relaunch → verify.
-No exceptions for "small" pulls.
-
-## Relaunch procedure
+## Deploying a release
 
 ```bash
-# 1. Stop the running host (find it first; there is no unit to stop)
-pgrep -af "phx.server"        # candidates only — do not kill from this alone
-# For each candidate BEAM (beam.smp) PID, prove it is production before signalling:
-ps -o pid,ppid,lstart,cmd -p <pid>
-tr '\0' ' ' < /proc/<pid>/cmdline; echo
-readlink /proc/<pid>/cwd      # must be /home/administrator/src/repos/Cosmo/cosmo_host (main checkout)
-# Its cmdline must be the cosmo_host phx.server BEAM and its cwd must be
-# exactly that directory — not a .wt/ worktree or any other server.
-# Record its identity now — start time (lstart) included, so a PID reused
-# within the grace period is not mistaken for it:
-orig_lstart=$(ps -o lstart= -p <pid>)
-orig_cmd=$(tr '\0' ' ' < /proc/<pid>/cmdline)
-# If there is no such PID, more than one, or any mismatch: STOP; do not
-# kill anything and do not pull. Resolve the owner first.
-kill -TERM <pid>              # graceful first
-for i in $(seq 1 30); do kill -0 <pid> 2>/dev/null || break; sleep 1; done
-# Escalation is NEVER based on PID existence (kill -0) alone: a reused PID
-# or a slow graceful shutdown would SIGKILL an unrelated process. Only if
-# the PID still exists after the 30s timeout, re-prove identity in the same
-# command sequence and eyeball the re-run ps output before any KILL:
-if kill -0 <pid> 2>/dev/null; then
-  ps -o pid,ppid,lstart,cmd -p <pid>    # must show the same lstart/cmd as recorded above
-  now_lstart=$(ps -o lstart= -p <pid> 2>/dev/null)
-  now_cmd=$(tr '\0' ' ' < /proc/<pid>/cmdline 2>/dev/null)
-  now_cwd=$(readlink /proc/<pid>/cwd 2>/dev/null)
-  if [ "$now_lstart" = "$orig_lstart" ] && [ "$now_cmd" = "$orig_cmd" ] && [ "$now_cwd" = "/home/administrator/src/repos/Cosmo/cosmo_host" ]; then
-    kill -KILL <pid>   # only reached on exact identity match (lstart+cmdline+cwd), identical PID
-    # SIGKILL delivery is asynchronous — poll bounded, as for TERM above,
-    # until the PID disappears before the still-alive abort below:
-    for i in $(seq 1 30); do kill -0 <pid> 2>/dev/null || break; sleep 1; done
-  else
-    echo "identity changed or process gone — do NOT kill, abort pull"; exit 1
-  fi
-fi
-kill -0 <pid> 2>/dev/null && { echo "production BEAM still alive — abort pull"; exit 1; }
-# Verify gone before step 2: no production BEAM left for that cwd.
-# pgrep -af lists cmdlines, not cwd — prove cwd per candidate, as in step 1:
-for cand in $(pgrep -f "phx.server"); do
-  cand_cwd=$(readlink /proc/$cand/cwd 2>/dev/null)
-  echo "candidate $cand cwd: $cand_cwd"
-  if [ "$cand_cwd" = "/home/administrator/src/repos/Cosmo/cosmo_host" ]; then
-    echo "production BEAM still serving $cand_cwd — abort pull"; exit 1
-  fi
-done
-
-# 2. Update the main checkout (only now — never under a live BEAM)
-cd ~/src/repos/Cosmo || exit 1
-git pull --ff-only            # or the recorded rollback step, below
-
-# 3. Relaunch from the host directory, on the estate toolchain
-source /data/dev/env.sh
-cd ~/src/repos/Cosmo/cosmo_host || exit 1
-nohup mix phx.server > /tmp/cosmo-prod.log 2>&1 &
-
-# 4. Verify
-curl -s http://127.0.0.1:4000/health    # status ok, app cosmo_host, native loaded
-tail -50 /tmp/cosmo-prod.log            # boot clean, no crash loop
+cd /home/administrator/src/repos/Cosmo/cosmo_host
+deploy/release.sh            # main, or: deploy/release.sh <sha or tag>
 ```
+
+The script clones (or reuses) `/data/opt/cosmo-host/releases/<sha>`, checks
+out the commit, fetches dependencies and compiles on the estate toolchain,
+points `/data/opt/cosmo-host/current` at it, restarts `cosmo-host` and waits
+about three minutes for `/health` to report `status: ok` and `native: loaded`.
+If it does not, the script points `current` back at the previous release,
+restarts and exits 1. It needs `gh` signed in and `sudo` for `systemctl`.
+Old releases are not pruned.
+
+Never `git pull` inside a release directory: a release is replaced, not
+updated in place.
 
 ## Operator token
 
@@ -151,30 +94,39 @@ A missing, empty or group/world-readable token file means the operator routes
 answer 404. Rotate with `--force`; console sessions, including open pages, end
 with the old token within seconds.
 
-## Run under systemd
+## Supervision
 
-Installing the unit is a one-time, operator-run step. Stop the `nohup` process
-first with the [relaunch procedure](#relaunch-procedure), then:
+`cosmo-host.service` runs the current release: `Restart=always`, started at
+boot, at most 20 starts in 10 minutes, logs in the journal. Host settings go
+in `~/.omega-host/env` (one `KEY=value` per line, mode 600).
+`cosmo-host-health.timer` probes `/health` every 60 seconds and restarts the
+service after three failures in a row, so a live BEAM that serves errors is
+replaced too. A service an operator stopped stays stopped.
+
+Installing is a one-time, operator-run step:
 
 ```bash
-sudo cp ~/src/repos/Cosmo/cosmo_host/deploy/cosmo-host.service /etc/systemd/system/
+cd /home/administrator/src/repos/Cosmo/cosmo_host/deploy
+sudo install -m 644 cosmo-host.service cosmo-host-health.service cosmo-host-health.timer /etc/systemd/system/
+sudo install -D -m 755 cosmo-host-health.sh /usr/local/lib/cosmo-host/cosmo-host-health.sh
+sudo install -d -o administrator -g administrator /data/opt/cosmo-host
 sudo systemctl daemon-reload
-sudo systemctl enable --now cosmo-host
-systemctl status cosmo-host
-curl -s http://127.0.0.1:4000/health
+./release.sh                 # builds the first release and starts the service
+sudo systemctl enable cosmo-host
+sudo systemctl enable --now cosmo-host-health.timer
 ```
 
-Once installed, stop-before-pull is `sudo systemctl stop cosmo-host`, pull,
-`sudo systemctl start cosmo-host`, then the health check. systemd restarts the
-host if it crashes.
+Check it with `systemctl status cosmo-host cosmo-host-health.timer` and the
+[health check](#health-check). Stop it with `sudo systemctl stop cosmo-host`.
 
 ## Rollback procedure
 
-1. Stop the host (as above).
-2. In `~/src/repos/Cosmo`, check out the last-known-good commit:
-   `git checkout <recorded-good-sha>` (or reset the branch to it,
-   per the programme record for the change being rolled back).
-3. Relaunch (as above) and verify `/health`.
+`release.sh` rolls back by itself when a new release fails its health check.
+To roll back a release that passed it:
+
+1. Pick the last good release: `ls -t /data/opt/cosmo-host/releases`.
+2. `ln -sfn /data/opt/cosmo-host/releases/<sha> /data/opt/cosmo-host/current`
+3. `sudo systemctl restart cosmo-host`, then the [health check](#health-check).
 4. Record the rollback — what was rolled back, to which SHA, and
    why — in the programme record (`.planning/`) in the same run.
    An unrecorded rollback is an undiscovered state change.
