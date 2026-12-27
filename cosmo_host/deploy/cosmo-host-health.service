@@ -1,0 +1,8 @@
+[Unit]
+Description=Probe the Cosmo host's /health and restart it when it stays unhealthy
+After=cosmo-host.service
+
+[Service]
+Type=oneshot
+StateDirectory=cosmo-host-health
+ExecStart=/usr/local/lib/cosmo-host/cosmo-host-health.sh

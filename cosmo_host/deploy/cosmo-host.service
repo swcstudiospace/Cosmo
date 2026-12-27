@@ -1,24 +1,37 @@
-# The Cosmo host under systemd. Install and use: docs/operations.md.
-# It runs the main checkout exactly as the nohup process did; only supervision
-# changes.
+# The Cosmo host under systemd, served from a release copy (deploy/release.sh) so that branch work in the
+# checkout never reaches the live server. Install: docs/operations.md.
 [Unit]
-Description=Cosmo host (Phoenix, cosmo_host/)
+Description=Cosmo host (cosmo_host), run from the release copy in /data/opt/cosmo-host/current
 After=network-online.target
 Wants=network-online.target
+# The toolchain (/data/dev) and the release copies live on /data.
+RequiresMountsFor=/data
+StartLimitIntervalSec=600
+StartLimitBurst=20
 
 [Service]
 Type=simple
 User=administrator
-WorkingDirectory=/home/administrator/src/repos/Cosmo/cosmo_host
-# Optional host settings, one KEY=value per line (mode 600).
+WorkingDirectory=/data/opt/cosmo-host/current/cosmo_host
 EnvironmentFile=-/home/administrator/.omega-host/env
+# The realm_status tool runs a child that needs the realm gateway settings.
+Environment=XDG_RUNTIME_DIR=/run/user/1000
+Environment=REALM_ALLOW_ROOTFUL_PODMAN=1
+Environment=REALM_OMP_ENABLED=1
+Environment=REALM_DRIVER_SOCKET=/home/administrator/.local/state/realm/gateway/driver.sock
+Environment=REALM_DRIVER_GATEWAY_ENDPOINT=https://127.0.0.1:17674
+Environment=REALM_DRIVER_GATEWAY_CA=/home/administrator/.local/state/realm/gateway/pki/ca.crt
+# The qua_* gate and scan tools read this checkout, not the release copy (config/runtime.exs).
+Environment=COSMO_APP_ROOT=/home/administrator/src/repos/Cosmo/cosmo_host
+# env.sh sets the toolchain and COSMO_CONNECTOR_ALLOW; it needs bash, so it is sourced, not an EnvironmentFile.
 ExecStart=/bin/bash -c 'source /data/dev/env.sh && exec mix phx.server'
 Restart=always
 RestartSec=5
 KillSignal=SIGTERM
 TimeoutStopSec=60
-StandardOutput=append:/tmp/cosmo-prod.log
-StandardError=append:/tmp/cosmo-prod.log
+# Logs go to the journal (journalctl -u cosmo-host): appending to a file in /tmp fails under
+# fs.protected_regular when systemd opens it as root.
+SyslogIdentifier=cosmo-host
 
 [Install]
 WantedBy=multi-user.target

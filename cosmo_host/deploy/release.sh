@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# Build a release copy of Cosmo under /data/opt/cosmo-host, point cosmo-host at it, restart, and roll back if it
+# does not answer /health. The source checkout is never read, so branch work there cannot reach the live host.
+# Usage: deploy/release.sh [ref]   (default: main)
+set -euo pipefail
+
+root=${COSMO_HOST_ROOT:-/data/opt/cosmo-host}
+repo=${COSMO_HOST_REPO:-swcstudiospace/Cosmo}
+health=${HEALTH_URL:-http://127.0.0.1:4000/health}
+
+sha=$(gh api "repos/$repo/commits/${1:-main}" --jq .sha)
+dir=$root/releases/${sha:0:12}
+mkdir -p "$root/releases"
+[[ -d $dir/.git ]] || gh repo clone "$repo" "$dir" -- --quiet
+git -C "$dir" checkout --quiet --detach "$sha"
+(
+	cd "$dir/cosmo_host"
+	set +u
+	# shellcheck disable=SC1091
+	source /data/dev/env.sh
+	set -u
+	mix deps.get
+	mix compile
+)
+
+previous=
+[[ -e $root/current ]] && previous=$(readlink -f "$root/current")
+ln -sfn "$dir" "$root/current"
+sudo systemctl restart cosmo-host
+
+healthy() {
+	local body
+	for _ in $(seq 1 90); do
+		if body=$(curl -fsS -m 5 "$health" 2>/dev/null) &&
+			grep -q '"status":"ok"' <<<"$body" && grep -q '"native":"loaded"' <<<"$body"; then
+			return 0
+		fi
+		sleep 2
+	done
+	return 1
+}
+
+if healthy; then
+	echo "cosmo-host now runs ${sha:0:12}"
+	exit 0
+fi
+echo "cosmo-host ${sha:0:12} did not answer $health" >&2
+if [[ -n $previous && $previous != "$dir" ]]; then
+	echo "rolling back to $previous" >&2
+	ln -sfn "$previous" "$root/current"
+	sudo systemctl restart cosmo-host
+	healthy && echo "rolled back" >&2
+fi
+exit 1
