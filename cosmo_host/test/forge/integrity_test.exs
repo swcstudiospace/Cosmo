@@ -355,6 +355,29 @@ defmodule CosmoHost.Forge.IntegrityTest do
     refute File.exists?(Path.join(Forge.promoted_root(), @name))
   end
 
+  # Rows promoted before hashes framed lengths hold `path <> 0 <> content` over
+  # the whole staged tree, and the oldest installed the module file alone.
+  test "a tool promoted under the unframed hash still loads", ctx do
+    notes = Path.join(Forge.staging_dir(@graph), "notes.md")
+    File.write!(notes, "staged beside the module")
+    {:ok, tree} = Verifier.read_tree(Forge.staging_dir(@graph))
+    bytes = for {rel, content} <- tree, do: [rel, 0, content]
+    sha = Base.encode16(:crypto.hash(:sha256, bytes), case: :lower)
+    dir = Path.join(Forge.promoted_root(), @name)
+    File.mkdir_p!(dir)
+    File.cp!(staged(), Path.join(dir, @file_name))
+    ledger(ctx.tmp_dir, sha, %{}, registry: "promoted")
+
+    assert {:ok, %{"marker" => "verified"}} = Registry.invoke(@name, %{})
+
+    File.cp!(notes, Path.join(dir, "notes.md"))
+    assert {:ok, %{"marker" => "verified"}} = Registry.invoke(@name, %{})
+
+    File.write!(Path.join(dir, @file_name), module_source("swapped"))
+    assert {:error, message} = Registry.invoke(@name, %{})
+    assert message =~ "content_sha256"
+  end
+
   test "an unreadable verify history does not reset the attempt cap", ctx do
     ledger(ctx.tmp_dir, ctx.verified, @writing_states, fail: "tool = 'learning.forge.verify'")
 
