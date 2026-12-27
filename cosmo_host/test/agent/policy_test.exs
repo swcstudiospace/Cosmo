@@ -74,6 +74,10 @@ defmodule CosmoHost.Agent.PolicyTest do
   end
 
   test "asking the operator does not verify a change" do
+    previous = Application.fetch_env!(:cosmo_host, :agent_verify)
+    Application.put_env(:cosmo_host, :agent_verify, true)
+    on_exit(fn -> Application.put_env(:cosmo_host, :agent_verify, previous) end)
+
     result = &%{"kind" => "tool_result", "status" => "ok", "name" => &1}
 
     context = %{

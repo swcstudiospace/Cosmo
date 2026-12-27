@@ -245,7 +245,7 @@ defmodule CosmoHost.Agent.Tools.SuperposeTest do
     assert {:error, message} =
              delegate.run.(%{"task" => "go"}, Map.put(context, :hooks, [Closed]))
 
-    assert message =~ "closed by the parent's guard"
+    assert message =~ "stopped_by_hook"
     assert requests() == []
   end
 

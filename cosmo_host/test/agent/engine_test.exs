@@ -215,6 +215,26 @@ defmodule CosmoHost.Agent.EngineTest do
              "not executed: denied — the operator rejected it: echo is loud"
   end
 
+  defmodule NoChildren do
+    def before_model(%{kind: "child"}), do: {:stop, "no children"}
+    def before_model(_context), do: :cont
+  end
+
+  test "a delegated child runs under the session's guards" do
+    put_env(:agent_provider, Scripted)
+    put_env(:agent_journal, Journal.Memory)
+    put_env(:agent_graph, Graph.Memory)
+
+    script = [use_tool("delegate", %{"task" => "look"}), reply("done")]
+    id = start(script, hooks: [NoChildren], tools: Tools.Delegate.tools())
+
+    assert %{"completed" => true} = turn_end(id)
+    assert [%{"content" => content}] = entries(id, "tool_result")
+    assert content =~ "stopped_by_hook"
+    # Only the parent reached the model.
+    assert length(Scripted.requests()) == 2
+  end
+
   test "a stop guard sends the turn on once" do
     id = start([reply("done"), reply("checked")], hooks: [AgainPlease])
 
