@@ -183,6 +183,20 @@ fn a_seed_that_cannot_be_read_in_full_is_an_error_not_a_shorter_tree() {
 }
 
 #[test]
+fn a_seed_name_that_is_not_utf8_is_skipped() {
+    use std::os::unix::ffi::OsStrExt;
+    let f = fixture();
+    let src = f.root.join("bytes-seed");
+    fs::create_dir_all(&src).unwrap();
+    // With U+FFFD for each byte this is 300 bytes, past the longest name the kernel looks up.
+    fs::write(src.join(std::ffi::OsStr::from_bytes(&[0xff; 100])), "x").unwrap();
+    fs::write(src.join("kept"), "y").unwrap();
+    let (files, skipped) = seed_files(src.to_str().unwrap()).unwrap();
+    assert_eq!(files.iter().map(|f| f.0.as_str()).collect::<Vec<_>>(), ["kept"]);
+    assert_eq!(skipped.len(), 1, "{skipped:?}");
+}
+
+#[test]
 fn a_seed_folder_that_lists_but_cannot_be_entered_is_an_error() {
     use std::os::unix::fs::PermissionsExt;
     let f = fixture();
