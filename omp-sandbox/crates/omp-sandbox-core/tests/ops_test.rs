@@ -290,6 +290,8 @@ fn export_commits_returns_a_size_verified_bundle_and_refuses_unseeded_cores() {
     assert_eq!(ex["dirty"], json!([]));
     let bundle = ex["bundle"].as_str().unwrap();
     assert!(bundle.starts_with(&format!("{}/", exports_dir.display())), "bundle lands under STATE/exports");
+    let folder = Path::new(bundle).parent().unwrap();
+    assert_eq!(fs::metadata(folder).unwrap().permissions().mode() & 0o777, 0o700, "the export folder is owner-only");
     let bytes = ex["bytes"].as_u64().unwrap();
     assert_eq!(fs::metadata(bundle).unwrap().len(), bytes);
     assert_eq!(fs::metadata(host_root.join("sandbox/home/export.bundle")).unwrap().len(), bytes);

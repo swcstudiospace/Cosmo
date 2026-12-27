@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -48,11 +48,16 @@ impl Drop for Artifact {
     }
 }
 
+/// Create `dir` if needed and make it owner-only.
+fn private_dir(dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+}
+
 /// STATE/seeds, owner-only: it holds repository bundles and reference files.
 fn seeds_dir() -> std::io::Result<PathBuf> {
     let dir = config::state().join("seeds");
-    std::fs::create_dir_all(&dir)?;
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+    private_dir(&dir)?;
     Ok(dir)
 }
 
@@ -888,12 +893,13 @@ impl Core {
         Ok(res)
     }
 
-    /// Download one sandbox file into a fresh STATE/<kind> folder, size-checked against the in-sandbox `wc -c`.
+    /// Download one sandbox file into a fresh owner-only STATE/<kind> folder, size-checked against the in-sandbox `wc -c`.
     fn fetch(&mut self, remote: &str, size: i64, kind: &str) -> Result<String, Box<dyn std::error::Error>> {
         let t = self.tier_arc().ok_or("not up")?;
         let tier_id = t.id().to_string();
         let dir = config::state().join(kind).join(format!("{tier_id}-{}", config::base36(config::now_ms())));
-        std::fs::create_dir_all(&dir)?;
+        // The bundle carries whole history, which may hold secrets the sandbox was given.
+        private_dir(&dir)?;
         let dl = t.download(remote, &dir.to_string_lossy());
         match dl {
             Some(Ok(dl)) if dl.code == Some(0) => {}

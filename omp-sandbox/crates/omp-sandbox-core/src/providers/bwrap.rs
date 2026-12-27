@@ -178,7 +178,7 @@ impl BwrapTier {
     /// the kernel resolves below the base directory (RESOLVE_BENEATH), never follows a final link, and the copy uses
     /// the descriptor it returns.
     fn open_beneath(&self, path: &str, flags: i32) -> Result<File, String> {
-        if path.contains("..") || !path.starts_with("/sbx/") {
+        if path.split('/').any(|c| c == "..") || !path.starts_with("/sbx/") {
             return Err(format!("path outside the sandbox root: {path}"));
         }
         let root_dir;

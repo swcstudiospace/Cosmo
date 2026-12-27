@@ -222,6 +222,34 @@ fn exec_capture_returns_when_the_command_does_even_if_a_descendant_holds_the_pip
 }
 
 #[test]
+fn exec_capture_closes_the_pipes_a_descendant_in_another_session_still_holds() {
+    let marker = tmpdir("escaped").join("epipe");
+    let script =
+        r#"setsid sh -c 'trap "" PIPE; sleep 4; echo late || : > "$0"' "$0" & sleep 0.3; echo hi"#;
+    let r = exec_capture(
+        "sh",
+        &[
+            "-c".to_string(),
+            script.to_string(),
+            marker.to_string_lossy().into_owned(),
+        ],
+        ExecOpts {
+            timeout_ms: Some(20_000),
+            ..Default::default()
+        },
+    );
+    assert_eq!((r.code, r.stdout.as_str()), (Some(0), "hi\n"));
+    let t0 = Instant::now();
+    while !marker.exists() {
+        assert!(
+            t0.elapsed() < Duration::from_secs(10),
+            "the reader kept the pipe open"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
 fn exec_capture_keeps_a_character_split_across_two_reads() {
     let r = exec_capture("sh", &["-c".to_string(), "printf '\\303'; sleep 0.2; printf '\\251'".to_string()], ExecOpts::default());
     assert_eq!(r.stdout, "é");
@@ -841,6 +869,9 @@ fn bwrap_and_agentos_local_transfer_files_inside_their_own_roots_and_refuse_path
     let dl = t.download("/sbx/home/f.bin", out.to_str().unwrap()).expect("download supported").unwrap();
     assert_eq!(dl.code, Some(0));
     assert_eq!(fs::read_to_string(out.join("f.bin")).unwrap(), "bytes");
+    // Only a ".." component is traversal; dots inside a file name are not.
+    let up = t.upload(src.to_str().unwrap(), "/sbx/home/a..b").expect("upload supported").unwrap();
+    assert_eq!(up.code, Some(0));
     let e = t.upload(src.to_str().unwrap(), "/etc/passwd").expect("upload supported").err().unwrap();
     assert!(e.to_string().contains("outside the sandbox root"), "{e}");
     let e = t.download("/sbx/../etc/passwd", out.to_str().unwrap()).expect("download supported").err().unwrap();
@@ -1308,5 +1339,10 @@ fn the_broker_relay_closes_a_connection_it_cannot_open() {
         std::thread::sleep(Duration::from_millis(10));
     }
     assert_eq!(fs::read_to_string(&out).unwrap().trim(), "C 7");
+    assert_eq!(
+        relay.stats.lock().unwrap().connections,
+        0,
+        "a refused connection is not counted"
+    );
     relay.stop();
 }

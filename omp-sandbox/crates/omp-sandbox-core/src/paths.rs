@@ -196,13 +196,18 @@ pub fn seed_files(src: &str) -> Result<(Vec<(String, String)>, Vec<String>), Pat
         }
         let full = if dir.is_empty() { src.to_string() } else { format!("{src}/{dir}") };
         let unreadable = |e: std::io::Error| PathRefused(format!("seed folder {full}: cannot be read: {e}"));
+        let rel_of = |name: &str| if dir.is_empty() { name.to_string() } else { format!("{dir}/{name}") };
         let mut names: Vec<String> = Vec::new();
         for e in std::fs::read_dir(&full).map_err(unreadable)? {
-            names.push(e.map_err(unreadable)?.file_name().to_string_lossy().into_owned());
+            match e.map_err(unreadable)?.file_name().into_string() {
+                Ok(name) => names.push(name),
+                // Not UTF-8: it cannot be seeded under its own name.
+                Err(raw) => skipped.push(rel_of(&raw.to_string_lossy())),
+            }
         }
         names.sort();
         for name in names {
-            let rel = if dir.is_empty() { name.clone() } else { format!("{dir}/{name}") };
+            let rel = rel_of(&name);
             if seed_skip().contains(name.as_str()) {
                 skipped.push(rel);
                 continue;
@@ -220,7 +225,14 @@ pub fn seed_files(src: &str) -> Result<(Vec<(String, String)>, Vec<String>), Pat
                         skipped.push(rel);
                     }
                 }
-                Err(_) => skipped.push(rel),
+                // Gone since the listing.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => skipped.push(rel),
+                // E.g. a folder that lists but cannot be entered.
+                Err(e) => {
+                    return Err(PathRefused(format!(
+                        "seed entry {rel}: cannot be read: {e}"
+                    )))
+                }
             }
         }
         Ok(())

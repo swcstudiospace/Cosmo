@@ -94,7 +94,6 @@ impl BrokerRelay {
                     }
                     "O" => {
                         let id = parts.get(1).copied().unwrap_or("").to_string();
-                        stats.lock().unwrap().connections += 1;
                         // The reader thread owns a CLONED handle and never takes the
                         // stream mutex: holding it across the blocking read() starved
                         // the 'D' writer and stop() shutdown on idle connections
@@ -107,6 +106,7 @@ impl BrokerRelay {
                             let _ = proc.write_line(&format!("C {id}"));
                             continue;
                         };
+                        stats.lock().unwrap().connections += 1;
                         let stream = Arc::new(Mutex::new(stream));
                         socks.lock().unwrap().insert(id.clone(), stream.clone());
                         let proc2 = proc.clone();

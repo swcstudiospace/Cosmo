@@ -1,5 +1,6 @@
 //! Shared process helpers. Port of src/core/providers/util.ts.
 use std::io::Read;
+use std::os::fd::AsRawFd;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -111,11 +112,24 @@ pub fn build_command(cmd: &str, args: &[String], opts: &ExecOpts) -> Command {
 /// How long output is still collected after the command and its process group are gone.
 const DRAIN_GRACE: Duration = Duration::from_secs(2);
 
-/// Read `pipe` to its end into `buf`, keeping only the last `keep` bytes once past `max`.
-fn capture(mut pipe: impl Read + Send + 'static, buf: Arc<Mutex<Vec<u8>>>, max: usize, keep: usize, done: std::sync::mpsc::Sender<()>) {
+/// Read `pipe` to its end (or until `stop`) into `buf`, keeping only the last `keep` bytes once past `max`.
+fn capture(mut pipe: impl Read + AsRawFd + Send + 'static, buf: Arc<Mutex<Vec<u8>>>, max: usize, keep: usize, stop: Arc<AtomicBool>, done: std::sync::mpsc::Sender<()>) {
     std::thread::spawn(move || {
         let mut chunk = [0u8; 8192];
         loop {
+            // Never block in read: a descendant that left the group can hold the pipe open long after the call.
+            let mut ready = libc::pollfd {
+                fd: pipe.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            let n = unsafe { libc::poll(&mut ready, 1, 100) };
+            if stop.load(Ordering::SeqCst) {
+                break;
+            }
+            if n <= 0 {
+                continue;
+            }
             match pipe.read(&mut chunk) {
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
@@ -176,13 +190,28 @@ pub fn exec_capture(cmd: &str, args: &[String], mut opts: ExecOpts) -> ExecResul
     let out_buf = Arc::new(Mutex::new(Vec::new()));
     let err_buf = Arc::new(Mutex::new(Vec::new()));
     let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let stop = Arc::new(AtomicBool::new(false));
     let mut readers = 0;
     if let Some(so) = child.stdout.take() {
-        capture(so, out_buf.clone(), 4_000_000, 2_000_000, done_tx.clone());
+        capture(
+            so,
+            out_buf.clone(),
+            4_000_000,
+            2_000_000,
+            stop.clone(),
+            done_tx.clone(),
+        );
         readers += 1;
     }
     if let Some(se) = child.stderr.take() {
-        capture(se, err_buf.clone(), 1_000_000, 500_000, done_tx);
+        capture(
+            se,
+            err_buf.clone(),
+            1_000_000,
+            500_000,
+            stop.clone(),
+            done_tx,
+        );
         readers += 1;
     }
     // checked_add: a caller-supplied timeout_ms near u64::MAX must not panic on Instant
@@ -218,6 +247,8 @@ pub fn exec_capture(cmd: &str, args: &[String], mut opts: ExecOpts) -> ExecResul
             break;
         }
     }
+    // A reader still waiting on such a holder ends now and closes its pipe.
+    stop.store(true, Ordering::SeqCst);
     let stdout = String::from_utf8_lossy(&out_buf.lock().unwrap()).into_owned();
     let mut stderr = String::from_utf8_lossy(&err_buf.lock().unwrap()).into_owned();
     stderr.push_str(&note);
