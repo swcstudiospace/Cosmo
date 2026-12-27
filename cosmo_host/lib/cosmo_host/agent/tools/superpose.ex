@@ -199,28 +199,32 @@ defmodule CosmoHost.Agent.Tools.Superpose do
   end
 
   defp verdict(verdict, candidates, answered) do
-    scores = parse_scores(verdict)
+    lines = score_readings(verdict)
+    scores = agreed(lines)
+    # Any line that vetoes a candidate, a contradicted one too, holds its text back.
+    vetoed = for {n, %{veto: true}} <- lines, into: MapSet.new(), do: n
 
     if scores == %{} do
-      {:error, "the judge returned no scores" <> archive(answered, %{})}
+      {:error, "the judge returned no scores" <> archive(answered, vetoed)}
     else
       survivors =
         Enum.filter(answered, fn %{n: n} -> match?(%{veto: false}, scores[n]) end)
 
-      {:ok, report(pick(verdict, survivors, scores), candidates, answered, scores)}
+      {:ok, report(pick(verdict, survivors, scores), candidates, answered, scores, vetoed)}
     end
   end
 
-  # A line with a score out of range scores nothing. A candidate given two
-  # different scores has none: a quoted line cannot override the judge's own.
-  defp parse_scores(verdict) do
-    lines =
-      for [_line, n, truth, beauty, power, veto] <- Regex.scan(@score, verdict),
-          score = score(truth, beauty, power, veto),
-          do: {String.to_integer(n), score}
+  # A line with a score out of range scores nothing.
+  defp score_readings(verdict) do
+    for [_line, n, truth, beauty, power, veto] <- Regex.scan(@score, verdict),
+        score = score(truth, beauty, power, veto),
+        do: {String.to_integer(n), score}
+  end
 
+  # A candidate given two different scores has none: a quoted line cannot
+  # override the judge's own.
+  defp agreed(lines) do
     by_candidate = lines |> Enum.uniq() |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
-
     for {n, [score]} <- by_candidate, into: %{}, do: {n, score}
   end
 
@@ -251,19 +255,19 @@ defmodule CosmoHost.Agent.Tools.Superpose do
       end)
   end
 
-  defp report(nil, candidates, answered, scores) do
+  defp report(nil, candidates, answered, scores, vetoed) do
     "no winner: every candidate failed Truth\n\n" <>
       "scores (truth/beauty/power, 0-10):\n" <>
-      score_lines(candidates, scores, nil) <> archive(answered, scores)
+      score_lines(candidates, scores, nil) <> archive(answered, vetoed)
   end
 
-  defp report(%{n: n, lens: lens, result: {:ok, answer}}, candidates, answered, scores) do
+  defp report(%{n: n, lens: lens, result: {:ok, answer}}, candidates, answered, scores, vetoed) do
     others = Enum.reject(answered, &(&1.n == n))
 
     "winner: candidate #{n} (#{lens})\n\n" <>
       clip(answer, @winner_bytes) <>
       "\n\nscores (truth/beauty/power, 0-10):\n" <>
-      score_lines(candidates, scores, n) <> archive(others, scores)
+      score_lines(candidates, scores, n) <> archive(others, vetoed)
   end
 
   defp score_lines(candidates, scores, winner) do
@@ -291,8 +295,8 @@ defmodule CosmoHost.Agent.Tools.Superpose do
 
   # A vetoed candidate's text goes no further: it may be addressed to whoever
   # reads it, and the caller holds tools the candidate did not.
-  defp archive(answered, scores) do
-    case Enum.reject(answered, &match?(%{veto: true}, scores[&1.n])) do
+  defp archive(answered, vetoed) do
+    case Enum.reject(answered, &MapSet.member?(vetoed, &1.n)) do
       [] ->
         ""
 

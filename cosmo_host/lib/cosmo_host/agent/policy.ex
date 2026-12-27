@@ -104,7 +104,9 @@ defmodule CosmoHost.Agent.Policy do
     # Every operand of these is written; `cp` and the like write only the last.
     before = ~S"(?:>\|?\s*|\bof=|\b(?:tee|shred|blkdiscard)[ \t]+(?:[^\s;&|]+[ \t]+)*)"
     copy = ~S"\b(?:cp|mv|install|rsync)[ \t]+(?:[^\s;&|]+[ \t]+)*"
-    last = ~S"[^\s;&|()<>`]*(?=(?:[ \t]+-\S+)*[ \t]*(?:$|[;&|)}\n`<>#]|\d+>))"
+    # Options and words that may expand to nothing can follow the destination.
+    trailing = ~S"(?:(?:-S|--suffix)[ \t]+\S+|-\S+|\$\w+|\$\{\w+\}|\$\([^)]*\))"
+    last = ~S"[^\s;&|()<>`]*(?=(?:[ \t]+" <> trailing <> ~S")*[ \t]*(?:$|[;&|)}\n`<>#]|\d+>))"
 
     Regex.match?(Regex.compile!(before <> @device), command) or
       Regex.match?(Regex.compile!(copy <> @device <> last), command)

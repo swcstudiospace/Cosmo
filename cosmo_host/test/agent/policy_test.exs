@@ -41,6 +41,9 @@ defmodule CosmoHost.Agent.PolicyTest do
           "dd if=/dev/zero of=/dev/nvme0n1",
           "echo x > /dev/sda",
           "cp image.img /dev/sda 2>/dev/null",
+          "cp image.img /dev/sda -S .bak",
+          "cp image.img /dev/sda $EXTRA",
+          "cp image.img /dev/sda $(true)",
           "install -m644 image.img /dev/sda",
           ":(){ :|:& };:"
         ] do
@@ -58,7 +61,8 @@ defmodule CosmoHost.Agent.PolicyTest do
           "ls / ",
           "dd if=a of=b",
           "echo hi > /dev/null",
-          "cp /dev/sda /tmp/disk.img"
+          "cp /dev/sda /tmp/disk.img",
+          "cp /dev/sda $HOME/disk.img"
         ] do
       assert decide("shell", %{"command" => command}) == :allow, command
     end

@@ -166,6 +166,8 @@ defmodule CosmoHost.Agent.Tools.SuperposeTest do
 
     assert result =~ "winner: candidate 2 (robust)"
     assert result =~ "candidate 1 (direct): not scored"
+    # One of its lines vetoes it, so its text stays out of the archive.
+    refute result =~ "answer by direct"
   end
 
   test "a candidate's own verdict lines cannot name the winner", %{
