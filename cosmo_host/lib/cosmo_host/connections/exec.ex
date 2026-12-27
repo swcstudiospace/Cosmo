@@ -8,19 +8,22 @@ defmodule CosmoHost.Connections.Exec do
   same: `cmd/4` runs an argv under `timeout`, `shell/2` runs a shell
   pipeline under `timeout`. Output is returned whole on exit 0; on any
   other exit the tail of the output rides the error — a transport
-  failure is data for the caller, never a raise.
+  failure is data for the caller, never a raise. The tail is 400 bytes
+  unless `cmd/4` is given `:tail_bytes`.
   """
 
   @tail_bytes 400
 
   @doc """
-  Run `cmd` with `args` under a `timeout_s` cap. Options are passed to
+  Run `cmd` with `args` under a `timeout_s` cap. `:tail_bytes` sets how
+  much output a failure keeps; other options are passed to
   `System.cmd/3` (e.g. `cd: repo_path`). Returns `{:ok, stdout}` or
   `{:error, %{exit: code, output: tail}}`.
   """
   def cmd(cmd, args, timeout_s, opts \\ []) do
+    {tail_bytes, opts} = Keyword.pop(opts, :tail_bytes, @tail_bytes)
     argv = [Integer.to_string(timeout_s), cmd | args]
-    run("timeout", argv, opts)
+    run("timeout", argv, opts, tail_bytes)
   end
 
   @doc """
@@ -49,26 +52,26 @@ defmodule CosmoHost.Connections.Exec do
 
     if is_list(args) and Enum.all?(args, &is_binary/1) do
       argv = [Integer.to_string(timeout_s), "sh", "-c", script, "sh" | args]
-      run("timeout", argv, opts)
+      run("timeout", argv, opts, @tail_bytes)
     else
       {:error, %{exit: -1, output: ":args must be a list of strings"}}
     end
   end
 
-  defp run(executable, argv, opts) do
+  defp run(executable, argv, opts, tail_bytes) do
     case System.cmd(executable, argv, opts) do
       {out, 0} -> {:ok, out}
-      {out, code} -> {:error, %{exit: code, output: tail(out)}}
+      {out, code} -> {:error, %{exit: code, output: tail(out, tail_bytes)}}
     end
   rescue
     e -> {:error, %{exit: -1, output: "exec failed: #{Exception.message(e)}"}}
   end
 
-  defp tail(out) when byte_size(out) <= @tail_bytes, do: String.trim(out)
+  defp tail(out, limit) when byte_size(out) <= limit, do: String.trim(out)
 
-  defp tail(out) do
+  defp tail(out, limit) do
     out
-    |> binary_part(byte_size(out) - @tail_bytes, @tail_bytes)
+    |> binary_part(byte_size(out) - limit, limit)
     |> String.trim()
   end
 end
