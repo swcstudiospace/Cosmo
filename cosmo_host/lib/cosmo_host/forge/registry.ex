@@ -98,9 +98,18 @@ defmodule CosmoHost.Forge.Registry do
     end
   end
 
-  # Tools promoted before hashes framed lengths keep their registered one.
+  # Tools promoted before hashes framed lengths keep their registered one. That
+  # form reads only one way when no file holds a NUL and each ends in a newline,
+  # so it is trusted for nothing else.
   defp registered?(entries, sha),
-    do: Verifier.content_ref(entries) == sha or Verifier.unframed_ref(entries) == sha
+    do:
+      Verifier.content_ref(entries) == sha or
+        (Enum.all?(entries, &one_reading?/1) and Verifier.unframed_ref(entries) == sha)
+
+  defp one_reading?({rel, content}),
+    do:
+      not String.contains?(rel, "\n") and String.ends_with?(content, "\n") and
+        not String.contains?(content, <<0>>)
 
   # Earlier promotions installed the module file alone, while the registered
   # hash covers the whole staged tree: that file must be the one in that tree.

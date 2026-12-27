@@ -359,7 +359,7 @@ defmodule CosmoHost.Forge.IntegrityTest do
   # the whole staged tree, and the oldest installed the module file alone.
   test "a tool promoted under the unframed hash still loads", ctx do
     notes = Path.join(Forge.staging_dir(@graph), "notes.md")
-    File.write!(notes, "staged beside the module")
+    File.write!(notes, "staged beside the module\n")
     {:ok, tree} = Verifier.read_tree(Forge.staging_dir(@graph))
     bytes = for {rel, content} <- tree, do: [rel, 0, content]
     sha = Base.encode16(:crypto.hash(:sha256, bytes), case: :lower)
@@ -374,6 +374,22 @@ defmodule CosmoHost.Forge.IntegrityTest do
     assert {:ok, %{"marker" => "verified"}} = Registry.invoke(@name, %{})
 
     File.write!(Path.join(dir, @file_name), module_source("swapped"))
+    assert {:error, message} = Registry.invoke(@name, %{})
+    assert message =~ "content_sha256"
+  end
+
+  test "an unframed hash does not admit another tree with the same bytes", ctx do
+    File.write!(Path.join(Forge.staging_dir(@graph), "notes.md"), "staged beside the module\n")
+    {:ok, tree} = Verifier.read_tree(Forge.staging_dir(@graph))
+    sha = Verifier.unframed_ref(tree)
+    dir = Path.join(Forge.promoted_root(), @name)
+    File.mkdir_p!(dir)
+    # The note folded into the module file: the old form cannot tell them apart.
+    merged = module_source("verified") <> "notes.md" <> <<0>> <> "staged beside the module\n"
+    assert Verifier.unframed_ref([{@file_name, merged}]) == sha
+    File.write!(Path.join(dir, @file_name), merged)
+    ledger(ctx.tmp_dir, sha, %{}, registry: "promoted")
+
     assert {:error, message} = Registry.invoke(@name, %{})
     assert message =~ "content_sha256"
   end
