@@ -37,7 +37,18 @@ It runs, over the host tree:
 | `cargo_test` | `cargo test` in `cosmo_host/native/cosmo_native/` | exit code + pass count |
 
 `ok: true` requires both legs green. Verdicts are reported exactly,
-including negative ones. The companion gate tools are
+including negative ones.
+
+Each leg also carries `failures`, a list of
+`{name, module, file, line}` read from the runner's own failure
+headers, and `failure_count`. The list holds at most 20 entries; the
+count is of every failure found. `file` and `line` are `null` when the
+runner reports none. No assertion text, values or environment are
+included: when failures are named, `summary` is only the closing lines
+of the output. When none can be named (a compile error, a timeout),
+`failures` is empty and `summary` is the last 400 bytes of output.
+
+The companion gate tools are
 `qua_secret_scan` (also opt-in on the connector) and `qua_supply_chain_check`.
 
 The same suites are what CI verifies (`.github/workflows/host-ci.yml`):

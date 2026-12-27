@@ -32,4 +32,14 @@ defmodule CosmoHost.Connections.ExecTest do
     assert {:error, %{exit: 7, output: "boom"}} =
              Exec.shell("echo boom; exit 7", 10)
   end
+
+  test "cmd/4 keeps a 400-byte tail unless :tail_bytes says otherwise" do
+    out = String.duplicate("a", 600) <> String.duplicate("b", 400)
+    args = ["-c", "printf %s #{out}; exit 3"]
+
+    assert {:error, %{exit: 3, output: short}} = Exec.cmd("sh", args, 10)
+    assert short == String.duplicate("b", 400)
+
+    assert {:error, %{exit: 3, output: ^out}} = Exec.cmd("sh", args, 10, tail_bytes: 2_000)
+  end
 end

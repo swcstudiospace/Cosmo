@@ -7,6 +7,7 @@
   - Agent `memory` and `lesson_mint` writes, `lead_brief` and `ult_ship_assess` now wait for approval; child sessions cannot write memory.
   - Open console pages close within seconds of an operator token rotation.
   - Health reads and connection probes report a ledger failure instead of crashing.
+- `qua_gates_run` receipts name each failing test (name, module, file, line, plus `failure_count`) for the mix and cargo legs, without assertion text.
 - v23 (2026-12-24): agent engine, proved kernel and hardening for the Cosmo host.
   - Every route but `/health` needs the operator token (`mix cosmo.operator_token`); the console uses HTTP Basic. Without a private token file those routes answer 404.
   - Agent engine: sessions driven by the turn kernel and journalled on the ledger, approvals for effectful tools, `/console/agents` and the `/agent/sessions` API. A review fork, two memory stores, session search, durable schedules, goals and heartbeats, subagents, compaction and a weekly curator that proposes retirements.

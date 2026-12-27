@@ -53,6 +53,7 @@ defmodule CosmoHost.KeptTools do
   alias CosmoHost.Connections
   alias CosmoHost.Connections.{Exec, Ultrathink}
   alias CosmoHost.Continuum.{Ledger, Reconciler}
+  alias CosmoHost.GateFailures
   alias CosmoHost.SafeText
   alias CosmoHost.Telemetry
 
@@ -1078,14 +1079,19 @@ defmodule CosmoHost.KeptTools do
   # Every Rust crate the host builds or ships.
   @crates ["cosmo_native", "cosmo_kernel", "trading_core"]
 
+  # A gate leg keeps enough output to name its failures: runners print
+  # them well before the closing counts.
+  @gate_output_bytes 8_000_000
+  @gate_failures_listed 20
+
   defp dispatch("qua_gates_run", _args) do
     root = app_root()
 
     mix =
-      case Exec.cmd("mix", ["test"], 420, cd: root, env: [{"MIX_ENV", "test"}]) do
-        {:ok, out} -> %{"exit" => 0, "summary" => last_lines(out, 3)}
-        {:error, e} -> %{"exit" => e.exit, "summary" => e.output}
-      end
+      gate_leg("mix", ["test"], 420, &GateFailures.mix/1,
+        cd: root,
+        env: [{"MIX_ENV", "test"}]
+      )
 
     [cargo, cargo_kernel, cargo_trading] = Enum.map(@crates, &cargo_test(root, &1))
     ok = Enum.all?([mix, cargo, cargo_kernel, cargo_trading], &(&1["exit"] == 0))
@@ -1635,10 +1641,32 @@ defmodule CosmoHost.KeptTools do
   defp cargo_test(root, crate) do
     opts = [cd: crate_dir(root, crate), env: cargo_env()]
 
-    case Exec.cmd("cargo", ["test", "--release"], 240, opts) do
-      {:ok, out} -> %{"exit" => 0, "summary" => last_lines(out, 3)}
-      {:error, e} -> %{"exit" => e.exit, "summary" => e.output}
+    gate_leg("cargo", ["test", "--release"], 240, &GateFailures.cargo/1, opts)
+  end
+
+  # When the failures can be named, the summary is the closing lines
+  # only, so assertion text stays out. Otherwise (a compile error, a
+  # timeout) it is the short output tail.
+  defp gate_leg(cmd, args, timeout_s, parse, opts) do
+    case Exec.cmd(cmd, args, timeout_s, [tail_bytes: @gate_output_bytes] ++ opts) do
+      {:ok, out} ->
+        gate_receipt(0, last_lines(out, 3), [])
+
+      {:error, e} ->
+        case parse.(e.output) do
+          [] -> gate_receipt(e.exit, binary_slice(e.output, -400, 400), [])
+          failures -> gate_receipt(e.exit, last_lines(e.output, 3), failures)
+        end
     end
+  end
+
+  defp gate_receipt(exit, summary, failures) do
+    %{
+      "exit" => exit,
+      "summary" => summary,
+      "failures" => Enum.take(failures, @gate_failures_listed),
+      "failure_count" => length(failures)
+    }
   end
 
   defp crate_unpinned(root, crate) do
