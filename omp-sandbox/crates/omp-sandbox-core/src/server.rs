@@ -41,9 +41,7 @@ fn handle(core: &Arc<Mutex<Core>>, req: &Value) -> Result<Value, Box<dyn std::er
     // Set by the Rust Anda layer after it verified the signed envelope (via/caller principal).
     if let Some(access) = req.get("access") {
         let mut g = core.lock().unwrap();
-        g.access = Some(
-            json!({"via": access.get("via").map(string_of), "caller": access.get("caller").map(string_of)}),
-        );
+        g.access = Some(json!({"via": access.get("via").map(string_of), "caller": access.get("caller").map(string_of)}));
     }
     let op = req.get("op").and_then(|x| x.as_str()).unwrap_or("");
     match op {
@@ -66,23 +64,15 @@ fn handle(core: &Arc<Mutex<Core>>, req: &Value) -> Result<Value, Box<dyn std::er
             Core::run_stage(core, &args)
         }
         "answer_question" => {
-            let input = AnswerInput::from_json(
-                &json!({"selected": a.get("selected"), "text": a.get("text"), "perQuestion": a.get("per_question")}),
-            );
+            let input = AnswerInput::from_json(&json!({"selected": a.get("selected"), "text": a.get("text"), "perQuestion": a.get("per_question")}));
             core.lock().unwrap().answer(
                 a.get("stage_id").and_then(|x| x.as_str()).unwrap_or(""),
                 a.get("request_id").and_then(|x| x.as_str()).unwrap_or(""),
                 &input,
             )
         }
-        "sandbox_status" => core
-            .lock()
-            .unwrap()
-            .status(a.get("stage_id").and_then(|x| x.as_str())),
-        "abort" => Core::abort_stage(
-            core,
-            a.get("stage_id").and_then(|x| x.as_str()).unwrap_or(""),
-        ),
+        "sandbox_status" => core.lock().unwrap().status(a.get("stage_id").and_then(|x| x.as_str())),
+        "abort" => Core::abort_stage(core, a.get("stage_id").and_then(|x| x.as_str()).unwrap_or("")),
         "run_check" => {
             let args = json!({"argv": a.get("argv"), "cwd": a.get("cwd"), "timeout_ms": a.get("timeout_ms"), "label": a.get("label")});
             Core::run_check(core, &args)
@@ -167,10 +157,7 @@ pub fn run_server() {
     let write_line = Arc::new(write_line);
     {
         let wl = write_line.clone();
-        core.lock()
-            .unwrap()
-            .events
-            .on(Arc::new(move |e: Value| wl(&e)));
+        core.lock().unwrap().events.on(Arc::new(move |e: Value| wl(&e)));
     }
     write_line(&json!({"event": "ready", "pid": std::process::id()}));
     // One thread per request: a long up, check or export must not delay answers, status, abort or down.
