@@ -65,10 +65,10 @@ permissions:
   checks: read
   pull-requests: read
 
-# A newer push to a pull request cancels its superseded run.
+# A running review is never cancelled: its own fix push queues the next run (H-A).
 concurrency:
   group: muse-review-${{ github.event.pull_request.number || inputs.pr_number }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   muse-review:
