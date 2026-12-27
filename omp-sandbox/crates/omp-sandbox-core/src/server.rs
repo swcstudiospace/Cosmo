@@ -170,7 +170,8 @@ pub fn run_server() {
         let write_line = write_line.clone();
         std::thread::spawn(move || {
             for (req, _reply) in queued {
-                serve(&core, &req, write_line.as_ref());
+                // Every later `up` queues here, so no panic may end this thread.
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| serve(&core, &req, write_line.as_ref())));
             }
         });
     }
