@@ -581,11 +581,25 @@ defmodule CosmoHost.Agent.Jobs do
   end
 
   # By pid: a revived session keeps its id, and the old process's DOWN may still
-  # be on its way.
+  # be on its way. A monitor left by an earlier incarnation is dropped together
+  # with any death notice still queued for it: that death belongs to the old
+  # process, and the session lives in the new one.
   defp monitor_pid(state, session_id, pid) do
-    if Enum.any?(state.sessions, &match?({_ref, {_id, ^pid}}, &1)),
-      do: state,
-      else: put_in(state.sessions[Process.monitor(pid)], {session_id, pid})
+    if Enum.any?(state.sessions, &match?({_ref, {_id, ^pid}}, &1)) do
+      state
+    else
+      state =
+        Enum.reduce(state.sessions, state, fn
+          {ref, {^session_id, _old_pid}}, acc ->
+            Process.demonitor(ref, [:flush])
+            %{acc | sessions: Map.delete(acc.sessions, ref)}
+
+          _other, acc ->
+            acc
+        end)
+
+      put_in(state.sessions[Process.monitor(pid)], {session_id, pid})
+    end
   end
 
   # ------------------------------------------------------------------
