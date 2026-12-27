@@ -65,11 +65,12 @@ permissions:
   checks: read
   pull-requests: read
 
-# A newer push cancels the superseded review, even mid-fix, because the new run reviews the newer head.
-# The exception is the fix loop's own push: cancelling then kills the run that pushed, so it posts no verdict.
+# One review per pull request at a time.
 concurrency:
   group: muse-review-${{ github.event.pull_request.number || inputs.pr_number }}
-  cancel-in-progress: ${{ github.event.sender.login != 'muse-code-review[bot]' }}
+  # A run that pushes a fix must finish and post its verdict; cancelling it stops the verdict
+  # (owner decision H-A, 2026-12-16; same as swcstudiospace/.github). Newer runs queue.
+  cancel-in-progress: false
 
 jobs:
   muse-review:
