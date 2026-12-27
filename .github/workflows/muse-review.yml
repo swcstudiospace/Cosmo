@@ -65,10 +65,14 @@ permissions:
   checks: read
   pull-requests: read
 
-# A newer push to a pull request cancels its superseded run.
+# One review per pull request at a time.
 concurrency:
   group: muse-review-${{ github.event.pull_request.number || inputs.pr_number }}
-  cancel-in-progress: true
+  # A run that pushes a fix must finish and post its verdict; cancelling it stops the verdict
+  # (owner decision H-A, 2026-12-16: swcstudiospace/.github .github/workflows/muse-review.yml).
+  # Runs of one PR share this group, so a newer push queues behind the running review and posts its
+  # verdict last; the driver also refuses to merge a head that moved.
+  cancel-in-progress: false
 
 jobs:
   muse-review:
