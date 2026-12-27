@@ -65,11 +65,11 @@ permissions:
   checks: read
   pull-requests: read
 
-# A newer push cancels the superseded review, except the fix loop's own (bot) push: cancelling then
-# would kill the run that pushed, so no round would ever post its verdict.
+# A newer push cancels the superseded review, even mid-fix, because the new run reviews the newer head.
+# The exception is the fix loop's own push: cancelling then kills the run that pushed, so it posts no verdict.
 concurrency:
   group: muse-review-${{ github.event.pull_request.number || inputs.pr_number }}
-  cancel-in-progress: ${{ github.event.sender.type != 'Bot' }}
+  cancel-in-progress: ${{ github.event.sender.login != 'muse-code-review[bot]' }}
 
 jobs:
   muse-review:
