@@ -266,4 +266,90 @@ defmodule CosmoHost.Trading.ReportsTest do
 
     assert [%{"confidence_bps" => 0}] = envelope["result"]["lessons"]
   end
+
+  # Paper-run phase P2: the three session surfaces sample and
+  # schema-check like the W5 surfaces, and paper_lessons renders
+  # ONLY paper_run-origin lessons (the paper_only gate's set).
+
+  test "session_status samples and schema-checks" do
+    snapshot = %{
+      session: %{
+        run_id: "paper-run-1",
+        run_hash: "abc123",
+        input_archive_sha256: "def456",
+        witness_root: "789abc",
+        key_source: "dev_default",
+        key_is_dev_default: true,
+        feeds: [
+          %{source: "dia", state: "present", events: 12},
+          %{source: "pyth_hermes", state: "unavailable", events: 0}
+        ],
+        metrics: %{
+          trades: 2,
+          governor_interventions: 1,
+          lessons_captured: 1,
+          max_drawdown_bps: 42
+        }
+      }
+    }
+
+    envelope = Reports.session_status(snapshot)
+    assert_envelope(envelope, "trading_session_status")
+    result = envelope["result"]
+    assert result["surface"] == "session_status"
+    assert result["run_id"] == "paper-run-1"
+    assert result["key_posture"]["is_dev_default"] == true
+    assert [%{"source" => "dia", "events" => 12}, %{"source" => "pyth_hermes"}] = result["feeds"]
+    assert result["metrics"]["trades"] == 2
+    assert result["metrics"]["max_drawdown_bps"] == 42
+  end
+
+  test "session_report drops sessions without lineage" do
+    snapshot = %{
+      sessions: [
+        %{
+          run_id: "paper-run-1",
+          run_hash: "abc",
+          input_archive_sha256: "def",
+          trades: 2,
+          governor_interventions: 1,
+          lessons_captured: 1,
+          trial_balance_zero: true
+        },
+        %{run_id: "ghost", run_hash: "", input_archive_sha256: "def"}
+      ]
+    }
+
+    envelope = Reports.session_report(snapshot)
+    assert_envelope(envelope, "trading_session_report")
+    assert [%{"run_id" => "paper-run-1", "trial_balance_zero" => true}] =
+             envelope["result"]["sessions"]
+  end
+
+  test "paper_lessons renders only paper_run lessons" do
+    snapshot = %{
+      lessons: [
+        %{
+          lesson_id: "l-paper",
+          instrument: "PLUME",
+          regime: "source_disagreement",
+          origin: "paper_run",
+          confidence_bps: 7500,
+          run_id: "paper-run-1"
+        },
+        %{
+          lesson_id: "l-backtest",
+          instrument: "PLUME",
+          regime: "source_disagreement",
+          origin: "backtest",
+          confidence_bps: 7500,
+          run_id: "backtest-1"
+        }
+      ]
+    }
+
+    envelope = Reports.paper_lessons(snapshot)
+    assert_envelope(envelope, "trading_paper_lessons")
+    assert [%{"lesson_id" => "l-paper", "origin" => "paper_run"}] = envelope["result"]["lessons"]
+  end
 end

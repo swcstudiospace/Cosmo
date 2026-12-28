@@ -28,6 +28,11 @@
 //! - [`witness`]: the Chain Witness Adapter (W6) - RFC 6962 Merkle roots over ledger/attestation leaves, the seam-compatible substrate:v1: memo anchor, and memo-only transaction building/signing for any SVM endpoint (Solana devnet first, the SOON chain second); pure, no network IO (the witness_anchor binary drives RPC via curl).
 //! - [`ledger`]: the double-entry-style paper PnL ledger (W2) that every
 //!   fill posts a balanced transaction to.
+//! - [`session`]: the paper-session runner (paper-run phase P2) — the
+//!   session lifecycle around the governed engine for a live paper run:
+//!   feed assembly with recorded per-feed status, `PaperRun`-origin
+//!   lesson capture in the production path, a witness root over the
+//!   session artefacts, and the close-out report (CHARTER §6 metrics).
 //! - `iceberg_archive`: the Iceberg archive-tier read path (feature
 //!   `iceberg-replay`) - load a dataset by Iceberg snapshot ID from
 //!   the archive.trading_events table and feed it to the same replay API.
@@ -67,6 +72,7 @@ pub mod learning;
 pub mod ledger;
 pub mod money;
 pub mod quality;
+pub mod session;
 pub mod source;
 pub mod witness;
 
