@@ -72,7 +72,10 @@ fn turn_frame<'a>(
             frames.iter().map(|frame| binary(env, frame)).collect(),
         ),
         Answer::Echo => (atoms::echo(), vec![payload]),
-        Answer::Fatal(frame) => (atoms::fatal(), vec![binary(env, &frame)]),
+        // An answer over the frame cap ends the turn like any other fatal one.
+        Answer::Fatal(frame) | Answer::TooLarge(frame) => {
+            (atoms::fatal(), vec![binary(env, &frame)])
+        }
     }
 }
 

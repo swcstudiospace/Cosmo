@@ -1,3 +1,5 @@
+//! Origin: wanda
+//!
 //! The turn loop as a pure state machine. [`Machine::step`] takes one event and gives the effects
 //! that follow. The same events always give the same effects. It holds no message text and no tool
 //! output: rows name them by id, and the host has the bytes.
@@ -6,11 +8,12 @@
 //! effects to the ones that `step` returns.
 
 pub mod edit;
+pub mod policy;
 mod types;
 
 pub use types::{
-    Args, Call, Class, Config, Decision, Effect, Event, Input, Lane, Point, Reason, Refusal, Row,
-    Source, Status, Tool, Unfinished, Why,
+    Args, Call, Class, Config, Decision, Effect, Event, Input, Lane, Mode, Point, Reason, Refusal,
+    Row, Source, Status, Tool, Unfinished, Why,
 };
 
 /// The most inputs that may wait for their turn boundary.
@@ -205,7 +208,8 @@ impl Machine {
                     unfinished,
                     queued,
                     resume,
-                } => self.open(config, unfinished, queued, resume),
+                    on_result,
+                } => self.open(config, unfinished, queued, resume, on_result),
                 _ => self.refuse(Refusal::NotOpen, Phase::New),
             },
             Phase::Ended => self.refuse(Refusal::TurnOver, Phase::Ended),
@@ -213,6 +217,14 @@ impl Machine {
                 Event::Open { .. } => self.refuse(Refusal::AlreadyOpen, phase),
                 Event::Input(input) => self.input(phase, input),
                 Event::Cancel => self.cancel(phase),
+                Event::Mode { mode } => {
+                    // What was refused in one mode may be asked for again in the other.
+                    if mode != self.config.mode {
+                        self.forget_batches();
+                    }
+                    self.config.mode = mode;
+                    phase
+                }
                 Event::JournalAck { n } => self.ack(phase, n),
                 Event::ModelDelta => match phase {
                     Phase::Model => {
@@ -233,7 +245,7 @@ impl Machine {
                     Phase::Model => self.end(Reason::ProviderFailed),
                     other => self.refuse(Refusal::Unexpected, other),
                 },
-                Event::HookResult { stop, args } => self.hook(phase, stop, args),
+                Event::HookResult { id, stop, args } => self.hook(phase, id.as_deref(), stop, args),
                 Event::Approval { id, approved } => self.approval(phase, &id, approved),
                 Event::ToolResult { id, ok } => self.result(phase, &id, ok),
             },
@@ -251,10 +263,14 @@ impl Machine {
         unfinished: Vec<Unfinished>,
         queued: Vec<Input>,
         resume: bool,
+        on_result: bool,
     ) -> Phase {
         self.config = config;
+        // An earlier process may have journalled the results and no more. If this turn ends before
+        // the model answers them, it still has to write the closing note.
+        self.on_result = on_result;
         // The queue is whole before anything is admitted, so that each input waits for its lane.
-        // Inputs past the limit stay with the host, which holds every one of them.
+        // The protocol takes at most MAX_QUEUE, each id once, so none is refused here.
         for input in queued {
             self.enqueue(input);
         }
@@ -335,6 +351,10 @@ impl Machine {
         for input in std::mem::take(&mut self.queue) {
             if belongs(input.lane, wave) {
                 let Input { id, lane, source } = input;
+                // The operator has spoken: a batch that they ask for again is not a loop.
+                if source == Source::Operator {
+                    self.forget_batches();
+                }
                 rows.push(Row::Input { id, lane, source });
             } else {
                 self.queue.push(input);
@@ -407,8 +427,7 @@ impl Machine {
             }
             self.nudges = 0;
             self.cuts = 0;
-            self.repeats = 0;
-            self.previous.clear();
+            self.forget_batches();
             self.on_result = false;
             return self.journal(vec![Row::Assistant { calls }], Then::AfterStep(false));
         }
@@ -416,8 +435,7 @@ impl Machine {
         if cut {
             // A reply cut for length runs none of its calls.
             self.cuts = self.cuts.saturating_add(1);
-            self.repeats = 0;
-            self.previous.clear();
+            self.forget_batches();
             let slots = self.plan(calls, true);
             let mut rows = vec![Row::Assistant {
                 calls: calls_of(&slots),
@@ -439,6 +457,11 @@ impl Machine {
         self.commit(slots)
     }
 
+    fn forget_batches(&mut self) {
+        self.previous.clear();
+        self.repeats = 0;
+    }
+
     /// Notes the batch as it would run, after any hook, and says whether it came too often in a
     /// row.
     fn repeated(&mut self, slots: &[Slot]) -> bool {
@@ -456,6 +479,11 @@ impl Machine {
             self.repeats = 0;
         }
         self.repeats >= MAX_REPEATS
+    }
+
+    /// What the policy says about a call of `tool` now.
+    fn verdict(&self, tool: &Tool) -> Decision {
+        policy::resolve(tool.class, tool.decision, self.config.mode)
     }
 
     fn tool(&self, name: &str) -> Option<&Tool> {
@@ -509,7 +537,7 @@ impl Machine {
                 None => Some(Why::UnknownTool),
                 Some(_) if repeated => Some(Why::Repeated),
                 Some(tool) if !fits(tool, &slot.call.args) => Some(Why::BadArguments),
-                Some(tool) if tool.decision == Decision::Deny => Some(Why::Denied),
+                Some(tool) if self.verdict(tool) == Decision::Deny => Some(Why::Denied),
                 Some(_) => None,
             };
             if let Some(why) = why {
@@ -564,12 +592,17 @@ impl Machine {
                 continue;
             };
             let read = tool.class == Class::Read;
-            let ask = tool.decision == Decision::Ask;
+            let verdict = self.verdict(tool);
             let ends = tool.ends_turn;
+            // The mode changed after the batch was judged.
+            if verdict == Decision::Deny {
+                slot.state = State::Done(Status::NotExecuted(Why::Denied));
+                continue;
+            }
             if started && !read {
                 break;
             }
-            if ask {
+            if verdict == Decision::Ask {
                 slot.state = State::Asking;
                 self.effects.push(Effect::ApprovalRequest {
                     call: slot.call.clone(),
@@ -658,7 +691,11 @@ impl Machine {
                 let Some(slot) = asked else {
                     return self.refuse(Refusal::UnknownCall, Phase::Tools(slots));
                 };
-                slot.state = if approved {
+                // An approval does not outlive the mode that it was asked in.
+                let still = self
+                    .tool(&slot.call.name)
+                    .is_some_and(|tool| self.verdict(tool) != Decision::Deny);
+                slot.state = if approved && still {
                     State::Ready
                 } else {
                     State::Done(Status::NotExecuted(Why::Denied))
@@ -703,12 +740,22 @@ impl Machine {
         }
     }
 
-    fn hook(&mut self, phase: Phase, stop: bool, args: Option<Args>) -> Phase {
+    /// `id` names the call that a `before_tool` answer is for, so that an answer sent twice or late
+    /// is not applied to the next call. The other hooks are about no call.
+    fn hook(&mut self, phase: Phase, id: Option<&str>, stop: bool, args: Option<Args>) -> Phase {
         match phase {
+            Phase::ModelHook | Phase::StopHook { .. } if id.is_some() => {
+                self.refuse(Refusal::UnknownCall, phase)
+            }
             Phase::ModelHook | Phase::StopHook { .. } if stop => self.end(Reason::StoppedByHook),
             Phase::ModelHook => self.request(),
             Phase::StopHook { calls } => self.continue_after(calls),
             Phase::Preparing { mut slots, at } => {
+                let asked =
+                    id.is_some_and(|id| slots.get(at).is_some_and(|slot| slot.call.id == id));
+                if !asked {
+                    return self.refuse(Refusal::UnknownCall, Phase::Preparing { slots, at });
+                }
                 let total = slots.iter().fold(0usize, |bytes, slot| {
                     bytes.saturating_add(slot.call.args.json.len())
                 });

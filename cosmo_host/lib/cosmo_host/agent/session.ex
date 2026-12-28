@@ -775,7 +775,9 @@ defmodule CosmoHost.Agent.Session do
       "max_model_calls" => max_model_calls(state),
       "unfinished" => unfinished,
       "queued" => Enum.map(queued, &Map.take(&1, ["id", "lane", "source"])),
-      "resume" => resume
+      "resume" => resume,
+      # A resumed turn whose last row is a result may not end without a closing note.
+      "on_result" => resume and last_on_result?(state.records)
     }
 
     kernel =
@@ -855,6 +857,10 @@ defmodule CosmoHost.Agent.Session do
 
   # Left over from a turn that has ended or been cancelled.
   defp act(_stale, state), do: state
+
+  # Records are newest first.
+  defp last_on_result?(records),
+    do: match?(%{"kind" => "tool_result"}, Enum.find(records, &(&1["kind"] in @history)))
 
   # ------------------------------------------------------------------
   # The kernel
@@ -1032,13 +1038,14 @@ defmodule CosmoHost.Agent.Session do
 
     case Hooks.before_tool(state.hooks, call, context(state)) do
       {:allow, new_args} ->
-        hook_result(state, verdict(args, new_args))
+        hook_result(state, verdict(id, args, new_args))
 
       {:deny, reason} ->
-        state |> denied(id, reason) |> hook_result(%{"stop" => true})
+        state |> denied(id, reason) |> hook_result(%{"id" => id, "stop" => true})
 
       {:ask, reason, new_args} ->
-        if tool && tool.decision == "allow" do
+        # The kernel never allows an external action outright: it asks for that one itself.
+        if tool && tool.decision == "allow" && tool.class != "external" do
           ask(state, %{
             "id" => id,
             "name" => name,
@@ -1051,7 +1058,7 @@ defmodule CosmoHost.Agent.Session do
           # The kernel asks, or refuses, on its own; the reason goes with its question.
           reasons = Map.put(state.turn.reasons, id, reason)
           state = %{state | turn: %{state.turn | reasons: reasons}}
-          hook_result(state, verdict(args, new_args))
+          hook_result(state, verdict(id, args, new_args))
         end
     end
   end
@@ -1190,8 +1197,9 @@ defmodule CosmoHost.Agent.Session do
     end
   end
 
-  defp verdict(args, args), do: %{"stop" => false}
-  defp verdict(_args, rewritten), do: %{"stop" => false, "args" => rewritten}
+  # The kernel matches a `before_tool` answer to its call by id.
+  defp verdict(id, args, args), do: %{"id" => id, "stop" => false}
+  defp verdict(id, _args, rewritten), do: %{"id" => id, "stop" => false, "args" => rewritten}
 
   defp denied(state, id, reason),
     do: %{state | turn: %{state.turn | denials: Map.put(state.turn.denials, id, reason)}}
@@ -1213,7 +1221,7 @@ defmodule CosmoHost.Agent.Session do
 
     case call do
       %{"hook" => true, "args" => args, "rewritten" => rewritten} ->
-        body = %{"stop" => not approved}
+        body = %{"id" => id, "stop" => not approved}
         body = if rewritten, do: Map.put(body, "args", args), else: body
         push(state, {:event, "hook.result", body})
 

@@ -80,7 +80,7 @@ fn steps(path: &PathBuf) -> Vec<Step> {
 fn frames(session: &mut Session, payload: &str) -> Vec<Vec<u8>> {
     match session.handle(payload.as_bytes()) {
         Answer::Reply(frames) => frames,
-        Answer::Fatal(frame) => vec![frame],
+        Answer::Fatal(frame) | Answer::TooLarge(frame) => vec![frame],
         Answer::Echo => vec![payload.as_bytes().to_vec()],
     }
 }
@@ -159,7 +159,7 @@ fn a_hook_cannot_rewrite_a_batch_past_its_limit() {
     let mut session = Session::new();
     let large = "a".repeat(400_000);
     let call = |id: &str| format!(r#"{{"id":"{id}","name":"write","args":{{}}}}"#);
-    let rewrite = format!(r#"{{"stop":false,"args":{{"path":"{large}"}}}}"#);
+    let rewrite = |id: &str| format!(r#"{{"id":"{id}","stop":false,"args":{{"path":"{large}"}}}}"#);
     let open = r#"{"tools":[{"name":"write","class":"write","decision":"allow"}],"max_model_calls":2,"hooks":["before_tool"]}"#;
     answer(&mut session, &frame("open", open));
     answer(
@@ -176,8 +176,8 @@ fn a_hook_cannot_rewrite_a_batch_past_its_limit() {
         call("b")
     );
     answer(&mut session, &frame("model.done", &done));
-    answer(&mut session, &frame("hook.result", &rewrite));
-    let journal = answer(&mut session, &frame("hook.result", &rewrite));
+    answer(&mut session, &frame("hook.result", &rewrite("a")));
+    let journal = answer(&mut session, &frame("hook.result", &rewrite("b")));
     assert_eq!(journal[0]["type"], "journal.append");
     assert_eq!(journal[0]["body"]["rows"][0]["calls"][1]["args"], json!({}));
     let executed = answer(&mut session, &frame("journal.ack", r#"{"n":1}"#));
