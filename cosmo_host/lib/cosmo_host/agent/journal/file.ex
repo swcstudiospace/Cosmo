@@ -333,7 +333,8 @@ defmodule CosmoHost.Agent.Journal.File do
       :ok
     else
       {:error, _} = error ->
-        _ = truncate(fd, size)
+        # Synced, so a frame that was never acknowledged cannot come back after a crash.
+        _ = with :ok <- truncate(fd, size), do: :file.datasync(fd)
         error
     end
   end

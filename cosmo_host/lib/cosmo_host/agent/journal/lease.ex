@@ -159,16 +159,17 @@ defmodule CosmoHost.Agent.Journal.Lease do
     claim = Jason.encode!(self)
 
     # The lease file is a link to the draft, so it has the draft's mode.
-    with :ok <- File.write(draft, claim, [:sync]),
-         :ok <- File.chmod(draft, 0o600) do
-      result = File.ln(draft, file(dir, epoch))
-      _ = File.rm(draft)
+    result =
+      with :ok <- File.write(draft, claim, [:sync]),
+           :ok <- File.chmod(draft, 0o600),
+           do: File.ln(draft, file(dir, epoch))
 
-      case result do
-        :ok -> taken(dir, %__MODULE__{dir: dir, epoch: epoch, claim: claim})
-        {:error, :eexist} -> {:error, :locked}
-        {:error, reason} -> {:error, reason}
-      end
+    _ = File.rm(draft)
+
+    case result do
+      :ok -> taken(dir, %__MODULE__{dir: dir, epoch: epoch, claim: claim})
+      {:error, :eexist} -> {:error, :locked}
+      {:error, reason} -> {:error, reason}
     end
   end
 
