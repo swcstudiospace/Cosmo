@@ -18,7 +18,7 @@ Locally, the same posture is `mix precommit` (compile with warnings as
 errors, unused-dependency check, format, test). CI runs the repository's
 workflows: the host suite, the Bazel build, kernel conformance, the
 session-provider suite, and Muse Code Review. Per
-[CONTRIBUTING.md](../CONTRIBUTING.md), the merge bar is a genuine 5/5
+CONTRIBUTING.md, the merge bar is a genuine 5/5
 confidence score with all-green CI, or a recorded owner ruling — and a
 branch push, a PR, a merge and a deployment are four different outcomes,
 each reported only when it has actually happened through its gate.
