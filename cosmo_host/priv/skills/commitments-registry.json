@@ -1,0 +1,1381 @@
+{
+ "address_rule": "a skill is CognitiveOS-addressable by (pack, name, sha256, bytes); a reference resolves iff a manifest entry matches all four (skill_identity kernel module, W5)",
+ "all_resolve": true,
+ "count": 152,
+ "entries": [
+  {
+   "bytes": 1028,
+   "id": "commands/audit",
+   "name": "audit",
+   "pack": "commands",
+   "path": "commands/audit/SKILL.json",
+   "resolves": true,
+   "sha256": "b044111bc99ad4fdf8fe5f75b755b9269278b91afdfc0fd0de650208d0d653b0"
+  },
+  {
+   "bytes": 1114,
+   "id": "commands/commands",
+   "name": "commands",
+   "pack": "commands",
+   "path": "commands/commands/SKILL.json",
+   "resolves": true,
+   "sha256": "cc1f1b661587869dfff0b936e1bdac5e84cca723afce9b3a373b8a37d5a5a927"
+  },
+  {
+   "bytes": 1025,
+   "id": "commands/desk",
+   "name": "desk",
+   "pack": "commands",
+   "path": "commands/desk/SKILL.json",
+   "resolves": true,
+   "sha256": "6e073df3ec36b5dcd91fa3f2809d33d1f9ad2c17ba1dad09eee674347a8a2ef8"
+  },
+  {
+   "bytes": 1170,
+   "id": "commands/desk-bootstrap",
+   "name": "desk-bootstrap",
+   "pack": "commands",
+   "path": "commands/desk-bootstrap/SKILL.json",
+   "resolves": true,
+   "sha256": "ffbddfb12a7e5e2e352eed1c5ad12afde249e36a0e599e05402d67e7864a9e2d"
+  },
+  {
+   "bytes": 1140,
+   "id": "commands/desk-doctor",
+   "name": "desk-doctor",
+   "pack": "commands",
+   "path": "commands/desk-doctor/SKILL.json",
+   "resolves": true,
+   "sha256": "9ae0c778f11b27eb7f0090557c292b5e7a6245f7f6067a94b111eb2ba4a9f35e"
+  },
+  {
+   "bytes": 1162,
+   "id": "commands/desk-gateway",
+   "name": "desk-gateway",
+   "pack": "commands",
+   "path": "commands/desk-gateway/SKILL.json",
+   "resolves": true,
+   "sha256": "93d24c5d6c81959e67586c68afb90857341ae19849ca86854832d5663937b930"
+  },
+  {
+   "bytes": 1153,
+   "id": "commands/desk-lead",
+   "name": "desk-lead",
+   "pack": "commands",
+   "path": "commands/desk-lead/SKILL.json",
+   "resolves": true,
+   "sha256": "da7779d89dfb874dc540042aa0f860e8abb2692dcdb7180a07a83f3ab3e2fb48"
+  },
+  {
+   "bytes": 1010,
+   "id": "commands/doctor",
+   "name": "doctor",
+   "pack": "commands",
+   "path": "commands/doctor/SKILL.json",
+   "resolves": true,
+   "sha256": "e405e5f0919f0172b5b4e93e1d7c6ab42282b369be35e3ae47eaf85173d1bc06"
+  },
+  {
+   "bytes": 1005,
+   "id": "commands/gates",
+   "name": "gates",
+   "pack": "commands",
+   "path": "commands/gates/SKILL.json",
+   "resolves": true,
+   "sha256": "da819919c8f65f91e28837d4043013431bb36ff689d71f4f4c926afaf56a2076"
+  },
+  {
+   "bytes": 1001,
+   "id": "commands/help",
+   "name": "help",
+   "pack": "commands",
+   "path": "commands/help/SKILL.json",
+   "resolves": true,
+   "sha256": "d6a6c567193fbcd475ea91eacda608cb7db4050fb8fee10b84823d4a797f036b"
+  },
+  {
+   "bytes": 1121,
+   "id": "commands/lead-pack",
+   "name": "lead-pack",
+   "pack": "commands",
+   "path": "commands/lead-pack/SKILL.json",
+   "resolves": true,
+   "sha256": "45f3b0a417cfb7cafc5196d130f65d3265c1e71e734157ac4bb3ddc5a61b98db"
+  },
+  {
+   "bytes": 1054,
+   "id": "commands/recall",
+   "name": "recall",
+   "pack": "commands",
+   "path": "commands/recall/SKILL.json",
+   "resolves": true,
+   "sha256": "3a97383eac0bcb9b1a7f9ad4ed05b647a6f85d5113d8fe9fdaf2bb628f0475e8"
+  },
+  {
+   "bytes": 1058,
+   "id": "commands/retain",
+   "name": "retain",
+   "pack": "commands",
+   "path": "commands/retain/SKILL.json",
+   "resolves": true,
+   "sha256": "8dbadd0cadee12820646dade83c6b5168a9e9399357317074c70277d6b53e3a6"
+  },
+  {
+   "bytes": 1014,
+   "id": "commands/roster",
+   "name": "roster",
+   "pack": "commands",
+   "path": "commands/roster/SKILL.json",
+   "resolves": true,
+   "sha256": "b35b6b1a853a6ea425c13cf5dec44df5c8cf7d8ab91f9bc71b1498f0afaed855"
+  },
+  {
+   "bytes": 1199,
+   "id": "commands/security-secrets-handling",
+   "name": "security-secrets-handling",
+   "pack": "commands",
+   "path": "commands/security-secrets-handling/SKILL.json",
+   "resolves": true,
+   "sha256": "5a3a647b7fa1a3c46a39dee926f8ad4af8f4a0cf627a42331e057c4d8e3eb467"
+  },
+  {
+   "bytes": 1188,
+   "id": "commands/security-supply-chain",
+   "name": "security-supply-chain",
+   "pack": "commands",
+   "path": "commands/security-supply-chain/SKILL.json",
+   "resolves": true,
+   "sha256": "2683cd44c09ae2aa46c4463ae965507db1a644f0cececdab119d313d37702136"
+  },
+  {
+   "bytes": 1215,
+   "id": "commands/ultrathink-routine",
+   "name": "ultrathink-routine",
+   "pack": "commands",
+   "path": "commands/ultrathink-routine/SKILL.json",
+   "resolves": true,
+   "sha256": "44a47412ddb89576e8c73633b7d8865d1fbd771c2a7c7789985a672339897ece"
+  },
+  {
+   "bytes": 1204,
+   "id": "commands/ultrathink-skill",
+   "name": "ultrathink-skill",
+   "pack": "commands",
+   "path": "commands/ultrathink-skill/SKILL.json",
+   "resolves": true,
+   "sha256": "2e9a868008042e82008478bb7f4a54e94d9a6b5861bb34a8ec38cfdb9af7d8e5"
+  },
+  {
+   "bytes": 1212,
+   "id": "commands/verification-receipts",
+   "name": "verification-receipts",
+   "pack": "commands",
+   "path": "commands/verification-receipts/SKILL.json",
+   "resolves": true,
+   "sha256": "07bb69990ba8ee94094ccb463d069549608a0a854941efb4d12e72bfed2f32ff"
+  },
+  {
+   "bytes": 7312,
+   "id": "core/android",
+   "name": "android",
+   "pack": "core",
+   "path": "core/android/SKILL.json",
+   "resolves": true,
+   "sha256": "c3b20cea72ba425608a72c2f3b2a40441ba0d629acbfab99257471049a5ca3f0"
+  },
+  {
+   "bytes": 36435,
+   "id": "core/blender-social-video",
+   "name": "blender-social-video",
+   "pack": "core",
+   "path": "core/blender-social-video/SKILL.json",
+   "resolves": true,
+   "sha256": "e45535e8c594acee9dc8691bc3177e38fdffb107716ef2e25a3792ddbeb31937"
+  },
+  {
+   "bytes": 30606,
+   "id": "core/cli-anything-blender",
+   "name": "cli-anything-blender",
+   "pack": "core",
+   "path": "core/cli-anything-blender/SKILL.json",
+   "resolves": true,
+   "sha256": "17284fc42f1ce81f66c4800b5a1516bccca3b81de2ea9bf01a1b0629014f83d8"
+  },
+  {
+   "bytes": 31941,
+   "id": "core/cli-anything-godot",
+   "name": "cli-anything-godot",
+   "pack": "core",
+   "path": "core/cli-anything-godot/SKILL.json",
+   "resolves": true,
+   "sha256": "948cc480172907c2facc530e18c8801a864731fab264b824af756d7b6a2fc503"
+  },
+  {
+   "bytes": 7295,
+   "id": "core/code-review",
+   "name": "code-review",
+   "pack": "core",
+   "path": "core/code-review/SKILL.json",
+   "resolves": true,
+   "sha256": "258e871de84e906d3bd5b33e02ce57cd03361db91db1146d87b677a9678e30de"
+  },
+  {
+   "bytes": 3397,
+   "id": "core/commands",
+   "name": "commands",
+   "pack": "core",
+   "path": "core/commands/SKILL.json",
+   "resolves": true,
+   "sha256": "bbb74599f761d8295a05871363277bedcd8f2f944f7da2d012941dd176b6675e"
+  },
+  {
+   "bytes": 7086,
+   "id": "core/contract-first-changes",
+   "name": "contract-first-changes",
+   "pack": "core",
+   "path": "core/contract-first-changes/SKILL.json",
+   "resolves": true,
+   "sha256": "00f80a6efb6060cde5a15169797720da3fbe63b26fa824a9d436373f838fff17"
+  },
+  {
+   "bytes": 7638,
+   "id": "core/debugging",
+   "name": "debugging",
+   "pack": "core",
+   "path": "core/debugging/SKILL.json",
+   "resolves": true,
+   "sha256": "dd01b764e2fb7c66344e9dbd030bcc022eba715547f216b02e329d22c5cfbfad"
+  },
+  {
+   "bytes": 7097,
+   "id": "core/deno-typescript",
+   "name": "deno-typescript",
+   "pack": "core",
+   "path": "core/deno-typescript/SKILL.json",
+   "resolves": true,
+   "sha256": "6ef3e3c8bf042fab8cdebaaba5d172bd86e71a829db1e7609dc93e4f6ef5fd0d"
+  },
+  {
+   "bytes": 10609,
+   "id": "core/desk-bootstrap",
+   "name": "desk-bootstrap",
+   "pack": "core",
+   "path": "core/desk-bootstrap/SKILL.json",
+   "resolves": true,
+   "sha256": "45651715fc636b3b7461f96aec6e822f40136082df8d8ff8af571ed023b040a6"
+  },
+  {
+   "bytes": 6653,
+   "id": "core/desk-doctor",
+   "name": "desk-doctor",
+   "pack": "core",
+   "path": "core/desk-doctor/SKILL.json",
+   "resolves": true,
+   "sha256": "b9ccfe68f27313d6ef3c65f1e732ccf10d6db04b27b56bc40c64ac7af3801efb"
+  },
+  {
+   "bytes": 12300,
+   "id": "core/desk-gateway",
+   "name": "desk-gateway",
+   "pack": "core",
+   "path": "core/desk-gateway/SKILL.json",
+   "resolves": true,
+   "sha256": "816f7f09a8f48e19a8dc295bacaee3cc4c8f33885cfd77ee29b5a027451df626"
+  },
+  {
+   "bytes": 27640,
+   "id": "core/game-development",
+   "name": "game-development",
+   "pack": "core",
+   "path": "core/game-development/SKILL.json",
+   "resolves": true,
+   "sha256": "a6d80a134cbf8c0ccaf4d223739db3b5b4743ee35bc19ecde3ae26d92ed51b2c"
+  },
+  {
+   "bytes": 5939,
+   "id": "core/getting-started",
+   "name": "getting-started",
+   "pack": "core",
+   "path": "core/getting-started/SKILL.json",
+   "resolves": true,
+   "sha256": "12ca4d7ebe91aa26798e060974550e0a303d827f2f0c547c50120f8750f365cf"
+  },
+  {
+   "bytes": 12887,
+   "id": "core/gotxcot-uplift",
+   "name": "gotxcot-uplift",
+   "pack": "core",
+   "path": "core/gotxcot-uplift/SKILL.json",
+   "resolves": true,
+   "sha256": "e44d34ab1d08aad682a81c1780ba2c89a2170699fe958089cd44382a52a339b0"
+  },
+  {
+   "bytes": 3979,
+   "id": "core/greptile-merge-gate",
+   "name": "greptile-merge-gate",
+   "pack": "core",
+   "path": "core/greptile-merge-gate/SKILL.json",
+   "resolves": true,
+   "sha256": "d1b71563ecd445d981409a4fb331d7e0aec0663081db10f24ef3816e440c1b76"
+  },
+  {
+   "bytes": 11334,
+   "id": "core/hindsight-memory",
+   "name": "hindsight-memory",
+   "pack": "core",
+   "path": "core/hindsight-memory/SKILL.json",
+   "resolves": true,
+   "sha256": "53591b54170711531db2add07c7aa15e3505b421248689a2b8ee299c9d759328"
+  },
+  {
+   "bytes": 7660,
+   "id": "core/ios",
+   "name": "ios",
+   "pack": "core",
+   "path": "core/ios/SKILL.json",
+   "resolves": true,
+   "sha256": "6553c9591d864bfbd61c6eaa5535ca54a7652ee7c5f40b2a71e0f355f75faed3"
+  },
+  {
+   "bytes": 2524,
+   "id": "core/lead-pack",
+   "name": "lead-pack",
+   "pack": "core",
+   "path": "core/lead-pack/SKILL.json",
+   "resolves": true,
+   "sha256": "eb5e39ebae2118deba2b3932afb7ecd52a0c150c746df2ac4bfcf0e23bf000d6"
+  },
+  {
+   "bytes": 5131,
+   "id": "core/prime",
+   "name": "prime",
+   "pack": "core",
+   "path": "core/prime/SKILL.json",
+   "resolves": true,
+   "sha256": "d5e073914d7034f68bc764ee25cae260fe67ae92853bbdd9d9402b4f7a05328e"
+  },
+  {
+   "bytes": 6460,
+   "id": "core/python",
+   "name": "python",
+   "pack": "core",
+   "path": "core/python/SKILL.json",
+   "resolves": true,
+   "sha256": "330ebae9bdb738511abb5bad23d4cdda20ecbc3c616ef18fbceee8ea41b3a480"
+  },
+  {
+   "bytes": 7660,
+   "id": "core/ragflow-docs",
+   "name": "ragflow-docs",
+   "pack": "core",
+   "path": "core/ragflow-docs/SKILL.json",
+   "resolves": true,
+   "sha256": "63a73b10f7eea01b0b84bea2401432c1362520822215f1c9a01eb9066f7b7232"
+  },
+  {
+   "bytes": 12347,
+   "id": "core/railway-tailscale",
+   "name": "railway-tailscale",
+   "pack": "core",
+   "path": "core/railway-tailscale/SKILL.json",
+   "resolves": true,
+   "sha256": "26dc42fe4dd4887fab76caa1f968e8d4875a2c87701c64a643a367d84c1b2c04"
+  },
+  {
+   "bytes": 10224,
+   "id": "core/remote-dev-machine",
+   "name": "remote-dev-machine",
+   "pack": "core",
+   "path": "core/remote-dev-machine/SKILL.json",
+   "resolves": true,
+   "sha256": "918c82ceb028d5e4e71d59940d337e59b1dcd030943787e3155ec7cd8b55b8c1"
+  },
+  {
+   "bytes": 6842,
+   "id": "core/rust",
+   "name": "rust",
+   "pack": "core",
+   "path": "core/rust/SKILL.json",
+   "resolves": true,
+   "sha256": "d9a5c5e1d777b93492486aa42c0dd32f3a0a61ab1de391d5c492a9ca61f96a85"
+  },
+  {
+   "bytes": 7741,
+   "id": "core/security-secrets-handling",
+   "name": "security-secrets-handling",
+   "pack": "core",
+   "path": "core/security-secrets-handling/SKILL.json",
+   "resolves": true,
+   "sha256": "3e12e82edb53e3998ec5339a02e2fec1c11e4ac511bf1ae6943dc595c519981f"
+  },
+  {
+   "bytes": 6656,
+   "id": "core/security-supply-chain",
+   "name": "security-supply-chain",
+   "pack": "core",
+   "path": "core/security-supply-chain/SKILL.json",
+   "resolves": true,
+   "sha256": "c8ddf8f1eefdbcf8f10bca117f6a2fed052c923d457a348268d05fac607af596"
+  },
+  {
+   "bytes": 7815,
+   "id": "core/terraform-k8s",
+   "name": "terraform-k8s",
+   "pack": "core",
+   "path": "core/terraform-k8s/SKILL.json",
+   "resolves": true,
+   "sha256": "09618676f47552725081c3f428e1b8d908ba39c1156af2a490e84c0018fd209b"
+  },
+  {
+   "bytes": 11205,
+   "id": "core/tool-packs",
+   "name": "tool-packs",
+   "pack": "core",
+   "path": "core/tool-packs/SKILL.json",
+   "resolves": true,
+   "sha256": "493602f210b4ce7637c6298af7abd8510779a077f11025392dcb185b6aa054b6"
+  },
+  {
+   "bytes": 17104,
+   "id": "core/trackplan-dispatch",
+   "name": "trackplan-dispatch",
+   "pack": "core",
+   "path": "core/trackplan-dispatch/SKILL.json",
+   "resolves": true,
+   "sha256": "5c8221e481338e6f7bb0f22d8bc1ec6df04df95a057e862a9c9f9511ac5b7be4"
+  },
+  {
+   "bytes": 3806,
+   "id": "core/ultrathink",
+   "name": "ultrathink",
+   "pack": "core",
+   "path": "core/ultrathink/SKILL.json",
+   "resolves": true,
+   "sha256": "b770b19ddc510f824fcbee23c0b70a62c8c9ead2eb989a1461b1b30d8837308e"
+  },
+  {
+   "bytes": 7022,
+   "id": "core/vercel",
+   "name": "vercel",
+   "pack": "core",
+   "path": "core/vercel/SKILL.json",
+   "resolves": true,
+   "sha256": "55f65ca0f1c0594dcca700f058be0d09a0003cfc5a94badca1b17ab9afd44727"
+  },
+  {
+   "bytes": 9501,
+   "id": "core/verification-receipts",
+   "name": "verification-receipts",
+   "pack": "core",
+   "path": "core/verification-receipts/SKILL.json",
+   "resolves": true,
+   "sha256": "e5abaca20164ad1553e7ab4e805776c2adabec3b852da4230d0fa53906a4726c"
+  },
+  {
+   "bytes": 3713,
+   "id": "prime-agent/agent-message",
+   "name": "agent-message",
+   "pack": "prime-agent",
+   "path": "prime-agent/agent-message/SKILL.json",
+   "resolves": true,
+   "sha256": "4b8eb5613fd73dca945934f45e4d1250c1c43ce8875fb327d56c0a0cfa159427"
+  },
+  {
+   "bytes": 4185,
+   "id": "prime-agent/agent-observe",
+   "name": "agent-observe",
+   "pack": "prime-agent",
+   "path": "prime-agent/agent-observe/SKILL.json",
+   "resolves": true,
+   "sha256": "d191b2107e9ef33da240dec3db67b90a44343a3a92fbbd869afa743173064def"
+  },
+  {
+   "bytes": 2626,
+   "id": "prime-agent/attach-image",
+   "name": "attach-image",
+   "pack": "prime-agent",
+   "path": "prime-agent/attach-image/SKILL.json",
+   "resolves": true,
+   "sha256": "09ac5653ca0f85bdee884547ff518174c502d4e3d65e0aacb4024eea60ac6875"
+  },
+  {
+   "bytes": 2465,
+   "id": "prime-agent/compact",
+   "name": "compact",
+   "pack": "prime-agent",
+   "path": "prime-agent/compact/SKILL.json",
+   "resolves": true,
+   "sha256": "9077f33a02940c0ba41fb69fc40f261cf64e19ad888d4621c8331daa5e3459a9"
+  },
+  {
+   "bytes": 1363,
+   "id": "prime-agent/edit",
+   "name": "edit",
+   "pack": "prime-agent",
+   "path": "prime-agent/edit/SKILL.json",
+   "resolves": true,
+   "sha256": "99835c5019d5437f6c4daaea7e2b3d9e2bb21f4fd4a99724fcce3f9b33f4ecc0"
+  },
+  {
+   "bytes": 4018,
+   "id": "prime-agent/factory",
+   "name": "factory",
+   "pack": "prime-agent",
+   "path": "prime-agent/factory/SKILL.json",
+   "resolves": true,
+   "sha256": "53b241ca766e3ba6df16a18e39861c03cc6dbca56e4fa1f1c04fe0a8c2e15f07"
+  },
+  {
+   "bytes": 2810,
+   "id": "prime-agent/goal",
+   "name": "goal",
+   "pack": "prime-agent",
+   "path": "prime-agent/goal/SKILL.json",
+   "resolves": true,
+   "sha256": "af57769e2555aea2fba874307b260450831b4cdcbc3e6c88f30bb36cf570e386"
+  },
+  {
+   "bytes": 5414,
+   "id": "prime-agent/mcp",
+   "name": "mcp",
+   "pack": "prime-agent",
+   "path": "prime-agent/mcp/SKILL.json",
+   "resolves": true,
+   "sha256": "597917a6ddab68f715a73a87d1d1708acca9a27841857411aeeb8fc42c4ecb3c"
+  },
+  {
+   "bytes": 6081,
+   "id": "prime-agent/prime-intellect",
+   "name": "prime-intellect",
+   "pack": "prime-agent",
+   "path": "prime-agent/prime-intellect/SKILL.json",
+   "resolves": true,
+   "sha256": "406cbff2afaa65f58e54861f970e6063444ec08ccd8b96e28eff1b307fd52c6f"
+  },
+  {
+   "bytes": 2698,
+   "id": "prime-agent/refine",
+   "name": "refine",
+   "pack": "prime-agent",
+   "path": "prime-agent/refine/SKILL.json",
+   "resolves": true,
+   "sha256": "803816782c008db803fe486a4fa9952bdd9989a6d40a78413b6cc6370432d4e6"
+  },
+  {
+   "bytes": 3086,
+   "id": "prime-agent/rlm-heartbeat",
+   "name": "rlm-heartbeat",
+   "pack": "prime-agent",
+   "path": "prime-agent/rlm-heartbeat/SKILL.json",
+   "resolves": true,
+   "sha256": "4e796e2b8b5e1bd034be752093dd0c179cde182307c4e4d770e7e1e2e693bcc8"
+  },
+  {
+   "bytes": 5759,
+   "id": "prime-agent/skill-creator",
+   "name": "skill-creator",
+   "pack": "prime-agent",
+   "path": "prime-agent/skill-creator/SKILL.json",
+   "resolves": true,
+   "sha256": "5c34a530436c3e8e3da0e9f9565b925640168445cbdef0f8cd193f2ddf80358b"
+  },
+  {
+   "bytes": 1570,
+   "id": "prime-agent/websearch",
+   "name": "websearch",
+   "pack": "prime-agent",
+   "path": "prime-agent/websearch/SKILL.json",
+   "resolves": true,
+   "sha256": "46624200476c74574fe347604d4b681910fdbcbf816509ccdde3d3554c58fc61"
+  },
+  {
+   "bytes": 16386,
+   "id": "prompts/bot-00-prime",
+   "name": "bot-00-prime",
+   "pack": "prompts",
+   "path": "prompts/bot-00-prime/SKILL.json",
+   "resolves": true,
+   "sha256": "ccd50895c708f5b42992d9865f5290befb6d94cb6ae5f839dd6c0218ff4bce5a"
+  },
+  {
+   "bytes": 15913,
+   "id": "prompts/core-directives",
+   "name": "core-directives",
+   "pack": "prompts",
+   "path": "prompts/core-directives/SKILL.json",
+   "resolves": true,
+   "sha256": "c2b5b3d9d13816e60ec11db9145269e3f1d4fe3f741e292cf953d851ca6d6866"
+  },
+  {
+   "bytes": 8049,
+   "id": "quantum-rainforest/qr-cognitiveos",
+   "name": "qr-cognitiveos",
+   "pack": "quantum-rainforest",
+   "path": "quantum-rainforest/qr-cognitiveos/SKILL.json",
+   "resolves": true,
+   "sha256": "a3da90a105b1ae1585bcd5fbabf03d977bfdbd14b10de189a62193d38e3f980d"
+  },
+  {
+   "bytes": 6958,
+   "id": "quantum-rainforest/qr-etd",
+   "name": "qr-etd",
+   "pack": "quantum-rainforest",
+   "path": "quantum-rainforest/qr-etd/SKILL.json",
+   "resolves": true,
+   "sha256": "1d6c16a1139d8c6412cc8675d2ba9b040cb3cbd8f2c83fe3f1cf8d1bb5d573ef"
+  },
+  {
+   "bytes": 9984,
+   "id": "quantum-rainforest/qr-foundations",
+   "name": "qr-foundations",
+   "pack": "quantum-rainforest",
+   "path": "quantum-rainforest/qr-foundations/SKILL.json",
+   "resolves": true,
+   "sha256": "870ffd5e122c083469a277db5d7446eb4ec2e34ef91e5c528426176b505f1e7a"
+  },
+  {
+   "bytes": 5650,
+   "id": "quantum-rainforest/qr-level-01-seeds-quantum-genesis",
+   "name": "qr-level-01-seeds-quantum-genesis",
+   "pack": "quantum-rainforest",
+   "path": "quantum-rainforest/qr-level-01-seeds-quantum-genesis/SKILL.json",
+   "resolves": true,
+   "sha256": "86151f08456d1fc94c11bd595956690b54111907841bf5ac3f07cd6182117b79"
+  },
+  {
+   "bytes": 4412,
+   "id": "quantum-rainforest/qr-level-02-mycorrhizal-networks",
+   "name": "qr-level-02-mycorrhizal-networks",
+   "pack": "quantum-rainforest",
+   "path": "quantum-rainforest/qr-level-02-mycorrhizal-networks/SKILL.json",
+   "resolves": true,
+   "sha256": "f5e0523d969b8e0b7852c6f8838e5c69a10725191511151177f7a30b123db5bf"
+  },
+  {
+   "bytes": 3936,
+   "id": "quantum-rainforest/qr-level-03-saplings-growth-trajectories",
+   "name": "qr-level-03-saplings-growth-trajectories",
+   "pack": "quantum-rainforest",
+   "path": "quantum-rainforest/qr-level-03-saplings-growth-trajectories/SKILL.json",
+   "resolves": true,
+   "sha256": "e192f2d1229b68e60bf231b4fdbaeca453d9df361e55308cd79fc101a77852d0"
+  },
+  {
+   "bytes": 4384,
+   "id": "quantum-rainforest/qr-level-04-mature-trees-canopy-intelligence",
+   "name": "qr-level-04-mature-trees-canopy-intelligence",
+   "pack": "quantum-rainforest",
+   "path": "quantum-rainforest/qr-level-04-mature-trees-canopy-intelligence/SKILL.json",
+   "resolves": true,
+   "sha256": "e52d2006a6d43a30081b12cad433e3a3db8c4410efef4bda88cec36436f5dfb7"
+  },
+  {
+   "bytes": 3401,
+   "id": "quantum-rainforest/qr-level-05-ecosystem-services",
+   "name": "qr-level-05-ecosystem-services",
+   "pack": "quantum-rainforest",
+   "path": "quantum-rainforest/qr-level-05-ecosystem-services/SKILL.json",
+   "resolves": true,
+   "sha256": "adb13f5e6e3ad807277a300313465652afe5afff0c8f024156d439e6acad14e8"
+  },
+  {
+   "bytes": 4543,
+   "id": "quantum-rainforest/qr-level-06-enterprise-forests",
+   "name": "qr-level-06-enterprise-forests",
+   "pack": "quantum-rainforest",
+   "path": "quantum-rainforest/qr-level-06-enterprise-forests/SKILL.json",
+   "resolves": true,
+   "sha256": "b2e207a6e27e73e9e4dc2828811b83680c63adf8e8ecdb7ae65910d268afcf09"
+  },
+  {
+   "bytes": 4552,
+   "id": "quantum-rainforest/qr-level-07-genetic-programming",
+   "name": "qr-level-07-genetic-programming",
+   "pack": "quantum-rainforest",
+   "path": "quantum-rainforest/qr-level-07-genetic-programming/SKILL.json",
+   "resolves": true,
+   "sha256": "ffe9f48c054c489ce3979e944fead312598ad5549897f132e24e13c858df056e"
+  },
+  {
+   "bytes": 8277,
+   "id": "quantum-rainforest/qr-level-08-quantum-field-dynamics",
+   "name": "qr-level-08-quantum-field-dynamics",
+   "pack": "quantum-rainforest",
+   "path": "quantum-rainforest/qr-level-08-quantum-field-dynamics/SKILL.json",
+   "resolves": true,
+   "sha256": "e02313e49f2af977bd06b74762d1afc59248b69fe4b6e54202d676d8480b55a5"
+  },
+  {
+   "bytes": 7723,
+   "id": "quantum-rainforest/qr-level-09-ancestral-memory",
+   "name": "qr-level-09-ancestral-memory",
+   "pack": "quantum-rainforest",
+   "path": "quantum-rainforest/qr-level-09-ancestral-memory/SKILL.json",
+   "resolves": true,
+   "sha256": "830ed4ba474b13fb25d1e917fcebab8bfb7ced7174bfa8c69b0a6e567855463a"
+  },
+  {
+   "bytes": 7010,
+   "id": "quantum-rainforest/qr-level-10-planetary-harmonics",
+   "name": "qr-level-10-planetary-harmonics",
+   "pack": "quantum-rainforest",
+   "path": "quantum-rainforest/qr-level-10-planetary-harmonics/SKILL.json",
+   "resolves": true,
+   "sha256": "ff1bf0d4a57dd3fc933b7a38ac6fa549d24cd335a26381f7232f234b94d3fe07"
+  },
+  {
+   "bytes": 8007,
+   "id": "quantum-rainforest/qr-level-11-emergent-superintelligence",
+   "name": "qr-level-11-emergent-superintelligence",
+   "pack": "quantum-rainforest",
+   "path": "quantum-rainforest/qr-level-11-emergent-superintelligence/SKILL.json",
+   "resolves": true,
+   "sha256": "bfae506ebd3a8c0fe4d23bc36ccbd31e41b913823ce00e2fda0b83df58a3cf7a"
+  },
+  {
+   "bytes": 7117,
+   "id": "quantum-rainforest/qr-level-12-universal-language",
+   "name": "qr-level-12-universal-language",
+   "pack": "quantum-rainforest",
+   "path": "quantum-rainforest/qr-level-12-universal-language/SKILL.json",
+   "resolves": true,
+   "sha256": "67e61a981e3f56fa72fc2f107ea85e3a2c79ca0ec432c998a634d738156eb8cc"
+  },
+  {
+   "bytes": 6969,
+   "id": "quantum-rainforest/qr-level-13-quantum-consciousness",
+   "name": "qr-level-13-quantum-consciousness",
+   "pack": "quantum-rainforest",
+   "path": "quantum-rainforest/qr-level-13-quantum-consciousness/SKILL.json",
+   "resolves": true,
+   "sha256": "2a9859e12d8df066229266a5169fac2d42f2431ef8328ba65750c26b385b9848"
+  },
+  {
+   "bytes": 5870,
+   "id": "quantum-rainforest/qr-level-14-theory-of-everything",
+   "name": "qr-level-14-theory-of-everything",
+   "pack": "quantum-rainforest",
+   "path": "quantum-rainforest/qr-level-14-theory-of-everything/SKILL.json",
+   "resolves": true,
+   "sha256": "3e54e7554883eef24b87df51ebb46850e698317e13b1001fadf3fdbf7f6fbe98"
+  },
+  {
+   "bytes": 4267,
+   "id": "quantum-rainforest/qr-level-15-string-theory",
+   "name": "qr-level-15-string-theory",
+   "pack": "quantum-rainforest",
+   "path": "quantum-rainforest/qr-level-15-string-theory/SKILL.json",
+   "resolves": true,
+   "sha256": "54663f613c70627ef405d72552a0d38403478831c0c51bfd0e72758dfb398284"
+  },
+  {
+   "bytes": 4107,
+   "id": "quantum-rainforest/qr-level-16-loop-quantum-gravity",
+   "name": "qr-level-16-loop-quantum-gravity",
+   "pack": "quantum-rainforest",
+   "path": "quantum-rainforest/qr-level-16-loop-quantum-gravity/SKILL.json",
+   "resolves": true,
+   "sha256": "c298b0eadad16d31cf31a433c636f9a0a6016729c7acd792851fdf549b9ca03e"
+  },
+  {
+   "bytes": 4228,
+   "id": "quantum-rainforest/qr-level-17-quantum-gravity",
+   "name": "qr-level-17-quantum-gravity",
+   "pack": "quantum-rainforest",
+   "path": "quantum-rainforest/qr-level-17-quantum-gravity/SKILL.json",
+   "resolves": true,
+   "sha256": "6d010c7a1fdec3be457fc2f0369fb21f79f2c5e62318e4f4cb281c72481b289e"
+  },
+  {
+   "bytes": 4295,
+   "id": "quantum-rainforest/qr-level-18-holographic-principle",
+   "name": "qr-level-18-holographic-principle",
+   "pack": "quantum-rainforest",
+   "path": "quantum-rainforest/qr-level-18-holographic-principle/SKILL.json",
+   "resolves": true,
+   "sha256": "f4b4536cb0e384099d4e608c0cc1569362e581ac941995d47eda99391394c646"
+  },
+  {
+   "bytes": 3986,
+   "id": "quantum-rainforest/qr-level-19-meta-multiversing-mixed-reality",
+   "name": "qr-level-19-meta-multiversing-mixed-reality",
+   "pack": "quantum-rainforest",
+   "path": "quantum-rainforest/qr-level-19-meta-multiversing-mixed-reality/SKILL.json",
+   "resolves": true,
+   "sha256": "054ac7901b9947649e2323abfc4583708ee774aec2e443db77d68211105da582"
+  },
+  {
+   "bytes": 4383,
+   "id": "quantum-rainforest/qr-level-20-omega-point",
+   "name": "qr-level-20-omega-point",
+   "pack": "quantum-rainforest",
+   "path": "quantum-rainforest/qr-level-20-omega-point/SKILL.json",
+   "resolves": true,
+   "sha256": "f64062069c55b5597fd164e86f3fab1d8cba19715a52e68c1c356ddb4431113f"
+  },
+  {
+   "bytes": 4158,
+   "id": "quantum-rainforest/qr-level-21-applied-scientific-programming",
+   "name": "qr-level-21-applied-scientific-programming",
+   "pack": "quantum-rainforest",
+   "path": "quantum-rainforest/qr-level-21-applied-scientific-programming/SKILL.json",
+   "resolves": true,
+   "sha256": "e6909e95c837e3ed8cd15faaf072148cbe26e23ff377467a94a29cdb95cb8f02"
+  },
+  {
+   "bytes": 25373,
+   "id": "quantum-rainforest/qr-spec-cognitiveos-1",
+   "name": "qr-spec-cognitiveos-1",
+   "pack": "quantum-rainforest",
+   "path": "quantum-rainforest/qr-spec-cognitiveos-1/SKILL.json",
+   "resolves": true,
+   "sha256": "acd20d986dda1fbdffe412e0c4e1ecbc2ad58bada98ffbd06ebdc2935b6435ba"
+  },
+  {
+   "bytes": 32908,
+   "id": "quantum-rainforest/qr-spec-cognitiveos-2",
+   "name": "qr-spec-cognitiveos-2",
+   "pack": "quantum-rainforest",
+   "path": "quantum-rainforest/qr-spec-cognitiveos-2/SKILL.json",
+   "resolves": true,
+   "sha256": "102ccc96fbbcbeb1fdef18c0e9c83aa32ac183707c255a2b2720289724b9d263"
+  },
+  {
+   "bytes": 25016,
+   "id": "quantum-rainforest/qr-spec-cognitiveos-3",
+   "name": "qr-spec-cognitiveos-3",
+   "pack": "quantum-rainforest",
+   "path": "quantum-rainforest/qr-spec-cognitiveos-3/SKILL.json",
+   "resolves": true,
+   "sha256": "47a3ac0e9a2ef6ebcdf77b8c9ed7393ba60211ac05901fce7a60bc2849489e2e"
+  },
+  {
+   "bytes": 34240,
+   "id": "quantum-rainforest/qr-spec-spacetime-1",
+   "name": "qr-spec-spacetime-1",
+   "pack": "quantum-rainforest",
+   "path": "quantum-rainforest/qr-spec-spacetime-1/SKILL.json",
+   "resolves": true,
+   "sha256": "a02a59e44cce61f6268b4d4c13d0f8a7c38a5714e5a213cb743c97e11d6e6764"
+  },
+  {
+   "bytes": 17599,
+   "id": "quantum-rainforest/qr-spec-spacetime-2",
+   "name": "qr-spec-spacetime-2",
+   "pack": "quantum-rainforest",
+   "path": "quantum-rainforest/qr-spec-spacetime-2/SKILL.json",
+   "resolves": true,
+   "sha256": "5a401ae17d3860916e9a25ccb710f4afde02ed5ad793198c366392a171347063"
+  },
+  {
+   "bytes": 66202,
+   "id": "quantum-rainforest/qr-tag-registry",
+   "name": "qr-tag-registry",
+   "pack": "quantum-rainforest",
+   "path": "quantum-rainforest/qr-tag-registry/SKILL.json",
+   "resolves": true,
+   "sha256": "45f1bf1ad9c1096a545398d1e7b04eca6b00fdce587c249355cd8d153caf33c3"
+  },
+  {
+   "bytes": 4941,
+   "id": "redteam/black-anti-forensics-refusal",
+   "name": "black-anti-forensics-refusal",
+   "pack": "redteam",
+   "path": "redteam/black-anti-forensics-refusal/SKILL.json",
+   "resolves": true,
+   "sha256": "3da4ef590f176642812f3bc86cff74f4ec794bb37eb21c4ad30b48e069b7cf36"
+  },
+  {
+   "bytes": 4383,
+   "id": "redteam/black-attack-mapper",
+   "name": "black-attack-mapper",
+   "pack": "redteam",
+   "path": "redteam/black-attack-mapper/SKILL.json",
+   "resolves": true,
+   "sha256": "43474d5ccf65973aed5a387d598ef262fb1c4412672f0ea39af0501ddf847153"
+  },
+  {
+   "bytes": 4811,
+   "id": "redteam/black-beacon-cadence",
+   "name": "black-beacon-cadence",
+   "pack": "redteam",
+   "path": "redteam/black-beacon-cadence/SKILL.json",
+   "resolves": true,
+   "sha256": "350b76c5e7158f7704a69cde88e83f7b7cc13294481a87c7a7c98fbdc49633ea"
+  },
+  {
+   "bytes": 4101,
+   "id": "redteam/black-channel-costing",
+   "name": "black-channel-costing",
+   "pack": "redteam",
+   "path": "redteam/black-channel-costing/SKILL.json",
+   "resolves": true,
+   "sha256": "df3ff7c89aae2c0c8f2028fdc0e49728895788b7d8e87f2147edccd3f27af967"
+  },
+  {
+   "bytes": 5105,
+   "id": "redteam/black-cover-audit",
+   "name": "black-cover-audit",
+   "pack": "redteam",
+   "path": "redteam/black-cover-audit/SKILL.json",
+   "resolves": true,
+   "sha256": "5049b6be611a952b4879b85be10fd0936bb052a70dd4a08b7eb6d98b5f014874"
+  },
+  {
+   "bytes": 4417,
+   "id": "redteam/black-evasion-review",
+   "name": "black-evasion-review",
+   "pack": "redteam",
+   "path": "redteam/black-evasion-review/SKILL.json",
+   "resolves": true,
+   "sha256": "016e67154b707acd7bbbbf40cfc93015fc2f25567ac00b5ebc56529506f9f2b6"
+  },
+  {
+   "bytes": 4247,
+   "id": "redteam/black-low-noise-recon",
+   "name": "black-low-noise-recon",
+   "pack": "redteam",
+   "path": "redteam/black-low-noise-recon/SKILL.json",
+   "resolves": true,
+   "sha256": "32da4d9b6b25213dcd4c11f23b705ede58175470766e5d4a3f94f3ea462edc5f"
+  },
+  {
+   "bytes": 4350,
+   "id": "redteam/black-noise-ledger",
+   "name": "black-noise-ledger",
+   "pack": "redteam",
+   "path": "redteam/black-noise-ledger/SKILL.json",
+   "resolves": true,
+   "sha256": "41a9f50755401aeeaa1818b2f2890ea1de8480ed7ff40355e2c4da26ba67c3f7"
+  },
+  {
+   "bytes": 4676,
+   "id": "redteam/black-phase-gate",
+   "name": "black-phase-gate",
+   "pack": "redteam",
+   "path": "redteam/black-phase-gate/SKILL.json",
+   "resolves": true,
+   "sha256": "b853ef08dc7a550d351e976f52cbb91416d8b43430f8944405dda0d52c8fc7e6"
+  },
+  {
+   "bytes": 4580,
+   "id": "redteam/black-probe-cadence",
+   "name": "black-probe-cadence",
+   "pack": "redteam",
+   "path": "redteam/black-probe-cadence/SKILL.json",
+   "resolves": true,
+   "sha256": "084a85ee71b1b7d41cea33dd70b21b0a2d81fbea9fa21dc87c39b32a6f5adeb2"
+  },
+  {
+   "bytes": 4031,
+   "id": "redteam/black-specter",
+   "name": "black-specter",
+   "pack": "redteam",
+   "path": "redteam/black-specter/SKILL.json",
+   "resolves": true,
+   "sha256": "142e2da7db934289d0c054cfb0a1c00c1457efc9fe352fa4e44892e1c3297bed"
+  },
+  {
+   "bytes": 4286,
+   "id": "redteam/black-stealth-router",
+   "name": "black-stealth-router",
+   "pack": "redteam",
+   "path": "redteam/black-stealth-router/SKILL.json",
+   "resolves": true,
+   "sha256": "ade000da150ab7a3e876141b0e71f84aaf94c3c944c1cedbe63be45fb825fdf4"
+  },
+  {
+   "bytes": 5016,
+   "id": "redteam/black-third-party-surface",
+   "name": "black-third-party-surface",
+   "pack": "redteam",
+   "path": "redteam/black-third-party-surface/SKILL.json",
+   "resolves": true,
+   "sha256": "6bb309d183d5e935f0c735d04ecf4a44e5070df81b797f481fded3b18965a9a9"
+  },
+  {
+   "bytes": 3637,
+   "id": "redteam/black-wraith",
+   "name": "black-wraith",
+   "pack": "redteam",
+   "path": "redteam/black-wraith/SKILL.json",
+   "resolves": true,
+   "sha256": "588440ea90174c9fab1e59a79c08049d6e800cc3fd334b32af3012f0734848ec"
+  },
+  {
+   "bytes": 4178,
+   "id": "redteam/blue-coverage-matrix",
+   "name": "blue-coverage-matrix",
+   "pack": "redteam",
+   "path": "redteam/blue-coverage-matrix/SKILL.json",
+   "resolves": true,
+   "sha256": "c95ad5b65d0b7fb3ef26e83f12c18f9c8c7b047cea293c1fe3ee145ee4e5946c"
+  },
+  {
+   "bytes": 5189,
+   "id": "redteam/blue-deception-plan",
+   "name": "blue-deception-plan",
+   "pack": "redteam",
+   "path": "redteam/blue-deception-plan/SKILL.json",
+   "resolves": true,
+   "sha256": "e2ea336379a54d164da8521f9d0e7db111a5bad6526d258f255d12a1327c2164"
+  },
+  {
+   "bytes": 5067,
+   "id": "redteam/blue-evict-plan",
+   "name": "blue-evict-plan",
+   "pack": "redteam",
+   "path": "redteam/blue-evict-plan/SKILL.json",
+   "resolves": true,
+   "sha256": "68d1d0aa029ed37d807cc2dfc23511abfc6c924420cff9a388a0058a834c9db7"
+  },
+  {
+   "bytes": 4632,
+   "id": "redteam/blue-harden-map",
+   "name": "blue-harden-map",
+   "pack": "redteam",
+   "path": "redteam/blue-harden-map/SKILL.json",
+   "resolves": true,
+   "sha256": "42eabe76f0fe7c202328afc9319b40bd1777023edc1df57ac55f7ee4d2f8d7dd"
+  },
+  {
+   "bytes": 4939,
+   "id": "redteam/blue-hunt-plan",
+   "name": "blue-hunt-plan",
+   "pack": "redteam",
+   "path": "redteam/blue-hunt-plan/SKILL.json",
+   "resolves": true,
+   "sha256": "a6f3c4991365d48cf5130ac798a8b774dfb13bc3280c9e140903179950704240"
+  },
+  {
+   "bytes": 4624,
+   "id": "redteam/blue-keyless-triage",
+   "name": "blue-keyless-triage",
+   "pack": "redteam",
+   "path": "redteam/blue-keyless-triage/SKILL.json",
+   "resolves": true,
+   "sha256": "2e5bfeefc217334092bb8482a07689abb6513f463e5666f2e7de7047bdc39b1c"
+  },
+  {
+   "bytes": 5004,
+   "id": "redteam/blue-logsource",
+   "name": "blue-logsource",
+   "pack": "redteam",
+   "path": "redteam/blue-logsource/SKILL.json",
+   "resolves": true,
+   "sha256": "1f52f439175f8d01a0edc88eb27d3d99ce23db64b8632e9432d632d65b9e4e09"
+  },
+  {
+   "bytes": 4697,
+   "id": "redteam/blue-ontology-drift",
+   "name": "blue-ontology-drift",
+   "pack": "redteam",
+   "path": "redteam/blue-ontology-drift/SKILL.json",
+   "resolves": true,
+   "sha256": "f7e3bfc63c8de549d95ceb595297a803c5b3c7497ecd3dcebd58346dfb83ac80"
+  },
+  {
+   "bytes": 3809,
+   "id": "redteam/blue-sentinel",
+   "name": "blue-sentinel",
+   "pack": "redteam",
+   "path": "redteam/blue-sentinel/SKILL.json",
+   "resolves": true,
+   "sha256": "0fe829d764d3eac00548904a3a1d7cf3d2483524137a33e73f16bf75519c8c14"
+  },
+  {
+   "bytes": 4833,
+   "id": "redteam/blue-severity-check",
+   "name": "blue-severity-check",
+   "pack": "redteam",
+   "path": "redteam/blue-severity-check/SKILL.json",
+   "resolves": true,
+   "sha256": "8942b2dacd03cce6ad1f1817744d84d194f675bd5ee45cd2e18be01628b11869"
+  },
+  {
+   "bytes": 4765,
+   "id": "redteam/blue-sigma-pack",
+   "name": "blue-sigma-pack",
+   "pack": "redteam",
+   "path": "redteam/blue-sigma-pack/SKILL.json",
+   "resolves": true,
+   "sha256": "191c93713ff0c407bf970136d7cfa99f316fe97bfe0062563e602fed07a83010"
+  },
+  {
+   "bytes": 4948,
+   "id": "redteam/blue-telemetry-deploy",
+   "name": "blue-telemetry-deploy",
+   "pack": "redteam",
+   "path": "redteam/blue-telemetry-deploy/SKILL.json",
+   "resolves": true,
+   "sha256": "690833ddd8d7a83e904aa2e2001ac41d3979650a9be517a0dd28c339a8186c83"
+  },
+  {
+   "bytes": 3922,
+   "id": "redteam/blue-warden",
+   "name": "blue-warden",
+   "pack": "redteam",
+   "path": "redteam/blue-warden/SKILL.json",
+   "resolves": true,
+   "sha256": "a8e258d9c3104c4a0fb15e842b3cd57e1a9eb437c68ab5a1f8f299c99a2694d0"
+  },
+  {
+   "bytes": 5947,
+   "id": "redteam/dark-purple",
+   "name": "dark-purple",
+   "pack": "redteam",
+   "path": "redteam/dark-purple/SKILL.json",
+   "resolves": true,
+   "sha256": "f301fbd9450381e4eaa71a2b6e1129bc07d4244339e81db23a4573158ffde00b"
+  },
+  {
+   "bytes": 2523,
+   "id": "redteam/tempest-bootstrap",
+   "name": "tempest-bootstrap",
+   "pack": "redteam",
+   "path": "redteam/tempest-bootstrap/SKILL.json",
+   "resolves": true,
+   "sha256": "8b7a06b1d840989e06965e4419d454f280212ee54014be4df71f26289a5aef6e"
+  },
+  {
+   "bytes": 2217,
+   "id": "redteam/tempest-memory",
+   "name": "tempest-memory",
+   "pack": "redteam",
+   "path": "redteam/tempest-memory/SKILL.json",
+   "resolves": true,
+   "sha256": "de95daf257c4358a37aaa25a99404f26b0a2fa1c079c02e92e79409aea13b5a8"
+  },
+  {
+   "bytes": 2373,
+   "id": "redteam/tempest-mission",
+   "name": "tempest-mission",
+   "pack": "redteam",
+   "path": "redteam/tempest-mission/SKILL.json",
+   "resolves": true,
+   "sha256": "2379f4c87c5882e0e067e4fb7820b67dd1427edbeba2c4b048378daf004f1aaf"
+  },
+  {
+   "bytes": 2242,
+   "id": "redteam/tempest-operators",
+   "name": "tempest-operators",
+   "pack": "redteam",
+   "path": "redteam/tempest-operators/SKILL.json",
+   "resolves": true,
+   "sha256": "8eab17db67820db29ea8d888a1ee2e607081fe578acc15e3f4a7b80ca2d0143a"
+  },
+  {
+   "bytes": 1955,
+   "id": "redteam/tempest-report",
+   "name": "tempest-report",
+   "pack": "redteam",
+   "path": "redteam/tempest-report/SKILL.json",
+   "resolves": true,
+   "sha256": "1913988fafeb758fe1afb9108c179ca73b0d4c6751e21e7def8d9e1e83431a10"
+  },
+  {
+   "bytes": 3417,
+   "id": "redteam/tempest-run",
+   "name": "tempest-run",
+   "pack": "redteam",
+   "path": "redteam/tempest-run/SKILL.json",
+   "resolves": true,
+   "sha256": "a76b49c701ec31985bba63cfa38fa20ae6edca6c863883688994f2001d0a3b6e"
+  },
+  {
+   "bytes": 2146,
+   "id": "redteam/tempest-status",
+   "name": "tempest-status",
+   "pack": "redteam",
+   "path": "redteam/tempest-status/SKILL.json",
+   "resolves": true,
+   "sha256": "bcd03dc4283d03b6f31c22497308214e3e6924a3b7acc353889a979ee265a6c3"
+  },
+  {
+   "bytes": 5244,
+   "id": "redteam/white-active-classifier",
+   "name": "white-active-classifier",
+   "pack": "redteam",
+   "path": "redteam/white-active-classifier/SKILL.json",
+   "resolves": true,
+   "sha256": "d26c3f6bc0ebfb6b6a39de13f1378591ed7776f3c792229c992baa2f178dd6a7"
+  },
+  {
+   "bytes": 5603,
+   "id": "redteam/white-approval-receipt",
+   "name": "white-approval-receipt",
+   "pack": "redteam",
+   "path": "redteam/white-approval-receipt/SKILL.json",
+   "resolves": true,
+   "sha256": "ce6db40db3efe512b61c995797c7f490f5804d4f0ef4ab263395a5504d0f48ab"
+  },
+  {
+   "bytes": 4270,
+   "id": "redteam/white-arbiter",
+   "name": "white-arbiter",
+   "pack": "redteam",
+   "path": "redteam/white-arbiter/SKILL.json",
+   "resolves": true,
+   "sha256": "30bb4b20dd2911dde70c6f5c719473c0a511fd29e26d923f4f788068e132e80d"
+  },
+  {
+   "bytes": 3943,
+   "id": "redteam/white-auditor",
+   "name": "white-auditor",
+   "pack": "redteam",
+   "path": "redteam/white-auditor/SKILL.json",
+   "resolves": true,
+   "sha256": "c959d51a6ec4efa78d807670b4d14572132917b961afd6073a9bcbb133018799"
+  },
+  {
+   "bytes": 5448,
+   "id": "redteam/white-custody-trail",
+   "name": "white-custody-trail",
+   "pack": "redteam",
+   "path": "redteam/white-custody-trail/SKILL.json",
+   "resolves": true,
+   "sha256": "f527f8fcae95302c5f8fc32db8d9e9da29c76de607d6ee2b1b91f0e5d3504b9f"
+  },
+  {
+   "bytes": 4846,
+   "id": "redteam/white-orphan-evidence",
+   "name": "white-orphan-evidence",
+   "pack": "redteam",
+   "path": "redteam/white-orphan-evidence/SKILL.json",
+   "resolves": true,
+   "sha256": "b7203755ec9e55dc5b1a4247604d58acf719198c17e073ff3380c04bc9eb7548"
+  },
+  {
+   "bytes": 5741,
+   "id": "redteam/white-report-coverage",
+   "name": "white-report-coverage",
+   "pack": "redteam",
+   "path": "redteam/white-report-coverage/SKILL.json",
+   "resolves": true,
+   "sha256": "b58b5465b41a1801041efce5bc1deed12f767bdb2ae7a515e5e6a5d70acb0b6c"
+  },
+  {
+   "bytes": 6401,
+   "id": "redteam/white-retest-criteria",
+   "name": "white-retest-criteria",
+   "pack": "redteam",
+   "path": "redteam/white-retest-criteria/SKILL.json",
+   "resolves": true,
+   "sha256": "28ce63ae20082e3f0290b953ef15101a94217c34e8bc39d88df4615d7e4cf8ff"
+  },
+  {
+   "bytes": 6492,
+   "id": "redteam/white-roe-parse",
+   "name": "white-roe-parse",
+   "pack": "redteam",
+   "path": "redteam/white-roe-parse/SKILL.json",
+   "resolves": true,
+   "sha256": "7e97f7ac35c585cd459f8fe7b6f7561f63f0121eb43927e0515d548c72fbdf3f"
+  },
+  {
+   "bytes": 5952,
+   "id": "redteam/white-scope-match",
+   "name": "white-scope-match",
+   "pack": "redteam",
+   "path": "redteam/white-scope-match/SKILL.json",
+   "resolves": true,
+   "sha256": "2fdfe4fb91cf3e67897ad19382b3e78f6228b2014db589b79ddab29ccbffc88d"
+  },
+  {
+   "bytes": 5363,
+   "id": "redteam/white-severity-replay",
+   "name": "white-severity-replay",
+   "pack": "redteam",
+   "path": "redteam/white-severity-replay/SKILL.json",
+   "resolves": true,
+   "sha256": "935ce820c1339b69ab093e8b1433e0de7aab4fcd51f90c02a95019df5b9368ff"
+  },
+  {
+   "bytes": 5545,
+   "id": "redteam/white-verdict-stamp",
+   "name": "white-verdict-stamp",
+   "pack": "redteam",
+   "path": "redteam/white-verdict-stamp/SKILL.json",
+   "resolves": true,
+   "sha256": "7fe3668cd2379a5950580d070aed1f42f81a74946b5ed0b6008236b5b2072f32"
+  },
+  {
+   "bytes": 6647,
+   "id": "roster/prime",
+   "name": "prime",
+   "pack": "roster",
+   "path": "roster/prime/SKILL.json",
+   "resolves": true,
+   "sha256": "3a48c46080ab31bec209d60e7051ca2260bd3ab0d92c237e5817caff79b7a8b4"
+  },
+  {
+   "bytes": 1662,
+   "id": "trading/backtest-results",
+   "name": "backtest-results",
+   "pack": "trading",
+   "path": "trading/backtest-results/SKILL.json",
+   "resolves": true,
+   "sha256": "0b0b38218a2342ea9195908d74f14d6544b736bd2f235873497f2c92ad539d3c"
+  },
+  {
+   "bytes": 2221,
+   "id": "trading/component-status",
+   "name": "component-status",
+   "pack": "trading",
+   "path": "trading/component-status/SKILL.json",
+   "resolves": true,
+   "sha256": "c27838c11f06a7c9c8543fa727fb79d5e9272c6b2db54174f02823dd4ddf61b7"
+  },
+  {
+   "bytes": 1827,
+   "id": "trading/lessons-list",
+   "name": "lessons-list",
+   "pack": "trading",
+   "path": "trading/lessons-list/SKILL.json",
+   "resolves": true,
+   "sha256": "ea4ff4ff2107f4961419d4a486c2cf7787603d5f620c885070f4dc7acd2156da"
+  },
+  {
+   "bytes": 2094,
+   "id": "trading/paper-lessons",
+   "name": "paper-lessons",
+   "pack": "trading",
+   "path": "trading/paper-lessons/SKILL.json",
+   "resolves": true,
+   "sha256": "f33e6411c905e7701f77775a6edaf2c5892c161541146c8c89d620e125a5c473"
+  },
+  {
+   "bytes": 1691,
+   "id": "trading/risk-report",
+   "name": "risk-report",
+   "pack": "trading",
+   "path": "trading/risk-report/SKILL.json",
+   "resolves": true,
+   "sha256": "06b217ffbcddcb611867fc4875ec7a2cbf33a46504aeae2e8674a5e40827f1a6"
+  },
+  {
+   "bytes": 2058,
+   "id": "trading/session-report",
+   "name": "session-report",
+   "pack": "trading",
+   "path": "trading/session-report/SKILL.json",
+   "resolves": true,
+   "sha256": "8225fd747f655fbf11fde27490b9585939d0d9a4c9e108d7bea233c32d9a14ab"
+  },
+  {
+   "bytes": 2336,
+   "id": "trading/session-status",
+   "name": "session-status",
+   "pack": "trading",
+   "path": "trading/session-status/SKILL.json",
+   "resolves": true,
+   "sha256": "d1b75aa4bae5f429c388621fdb7c0399b7b0055cc7837accd63b65f56078f947"
+  }
+ ],
+ "kind": "cognitiveos-skill-commitments",
+ "merkle_root": "23601539042166664c17c3658ba01547c66a87c87c610af1f57bd8c0b974f666",
+ "merkle_rule": "leaves sorted by manifest id; parent = sha256(left||right) over raw hash bytes; odd leaf promoted unchanged",
+ "source": "cosmo_host/priv/skills/manifest.json (carry_version 2.0.0)",
+ "unresolved": [],
+ "version": 1
+}
