@@ -1,15 +1,18 @@
 defmodule CosmoHost.Board do
   @moduledoc """
-  The host's read-only mirror of the console board (console migration
-  T1): tasks, waves and thread entries imported from an
-  `exportSpaceData` payload. The console Space stays canonical; the
-  only write here is the import.
+  The host's copy of the console board: tasks, waves and thread entries.
+
+  One side is canonical (`canonical/0`). With `:space`, the default, the
+  console Space owns the rows: they arrive by importing an
+  `exportSpaceData` payload and host writes are refused. With `:host`
+  the host writes them and imports are refused.
 
   The mirror is exact: after an import, rows absent from the payload
-  are gone, and re-importing the same payload writes nothing.
+  are gone, and re-importing the same payload changes no board row.
+  An export older than the stored stamp is refused (`mirror_stamp/0`).
   """
 
-  alias CosmoHost.Board.{Ledger, Logic}
+  alias CosmoHost.Board.{Chain, Ledger, Logic}
 
   @statuses ~w(waiting running blocked done)
   @wave_statuses ~w(pending running done blocked)
@@ -78,51 +81,246 @@ defmodule CosmoHost.Board do
   @doc "Create the board tables (a no-op when the ledger is disabled)."
   defdelegate ensure_tables(), to: Ledger
 
+  @doc "The side that owns the rows: `:space` (default) or `:host`."
+  @spec canonical() :: :space | :host
+  def canonical do
+    :cosmo_host |> Application.get_env(__MODULE__, []) |> Keyword.get(:canonical, :space)
+  end
+
+  @doc """
+  When the mirrored export was taken and imported, or nil before the
+  first import. `incomplete` is true while an import has started and not
+  finished.
+  """
+  @spec mirror_stamp() ::
+          {:ok,
+           %{exported_at: String.t() | nil, mirrored_at: String.t() | nil, incomplete: boolean()}
+           | nil}
+          | {:error, term()}
+  def mirror_stamp do
+    case Ledger.all(:mirror) do
+      {:ok, []} ->
+        {:ok, nil}
+
+      {:ok, [row | _]} ->
+        {:ok,
+         %{
+           exported_at: row.exported_at,
+           mirrored_at: row.mirrored_at,
+           incomplete: row.pending_exported_at != nil
+         }}
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
   # ------------------------------------------------------------------
   # Reads
+  #
+  # `now:` pins the instant liveness is measured at.
 
-  @doc "Every task with its derived status, newest id first."
-  @spec list_tasks() :: {:ok, [map()]} | {:error, term()}
-  def list_tasks do
+  @doc """
+  Every task as a list summary, newest activity first. Entry bodies are
+  not loaded; only the running tool calls are.
+  """
+  @spec list_tasks(keyword()) :: {:ok, [map()]} | {:error, term()}
+  def list_tasks(opts \\ []) do
+    now = now(opts)
+
     with {:ok, tasks} <- Ledger.all(:tasks),
-         {:ok, waves} <- Ledger.all(:waves) do
-      by_task = Enum.group_by(waves, & &1.task_id)
+         {:ok, waves} <- Ledger.all(:waves),
+         {:ok, activity} <- Ledger.entry_activity(),
+         {:ok, running} <- Ledger.running_calls() do
+      waves = Enum.group_by(waves, & &1.task_id)
+      running = Enum.group_by(running, & &1.task_id)
 
       {:ok,
        tasks
-       |> Enum.reverse()
-       |> Enum.map(&with_status(&1, Map.get(by_task, &1.id, [])))}
+       |> Enum.map(fn task ->
+         summary(
+           task,
+           Map.get(waves, task.id, []),
+           Map.get(activity, task.id),
+           Logic.current_activity(Map.get(running, task.id, [])),
+           now
+         )
+       end)
+       |> Enum.sort_by(&{unix_ms(&1.last_activity_at), &1.id}, :desc)}
+    end
+  end
+
+  defp summary(task, waves, activity, current, now) do
+    activity = activity || Map.put(Logic.empty_entry_aggregate(task.id), :count, 0)
+    last = Logic.last_activity_from_aggregate(task.updated_at, activity)
+    status = with_status(task, waves).status
+
+    %{
+      id: task.id,
+      title: task.title,
+      prompt_preview: preview(task.prompt),
+      status: status,
+      entry_count: activity.count,
+      reply_count: Map.get(activity, :replies, 0),
+      last_activity_at: last,
+      current_activity: current,
+      liveness: Logic.liveness(task, status.status, last, current, now)
+    }
+  end
+
+  @doc """
+  One task with its derived status, activity and liveness, its waves
+  (position order), its thread (id order), the chain verdict and the call
+  tree (`Logic.call_groups/2`).
+  """
+  @spec get_task(integer(), keyword()) :: {:ok, map()} | {:error, :not_found | term()}
+  def get_task(id, opts \\ []) do
+    with {:ok, task, entries} <- fetch_thread(id),
+         {:ok, waves} <- Ledger.where(:waves, :task_id, id),
+         {:ok, chain} <- Chain.verify(task, entries) do
+      waves = Enum.sort_by(waves, &{&1.position, &1.id})
+      task = with_status(task, waves)
+      current = Logic.current_activity(entries)
+
+      last =
+        Enum.reduce(entries, task.updated_at, fn entry, latest ->
+          Logic.last_activity_from_aggregate(latest, %{
+            last_created_at: entry.created_at,
+            last_completed_at: entry.completed_at,
+            last_heartbeat_at: entry.heartbeat_at
+          })
+        end)
+
+      {:ok,
+       %{
+         task:
+           Map.merge(task, %{
+             last_activity_at: last,
+             current_activity: current,
+             liveness: Logic.liveness(task, task.status.status, last, current, now(opts))
+           }),
+         waves: waves,
+         entries: entries,
+         chain: chain,
+         call_groups: Logic.call_groups(entries, waves)
+       }}
     end
   end
 
   @doc """
-  One task with its derived status, its waves (position order), its
-  thread (id order) and the chain verdict.
+  Case-insensitive substring search over entry body, call summary and tool
+  name, newest first. `query` is 1..300 characters once trimmed; `:limit`
+  is 1..200 (default 50); `:task_id`, `:kind` and `:tool_status` narrow the
+  search. `total` counts every match, `results` holds at most `:limit`.
+  Anything else is `{:error, :invalid_input}`.
   """
-  @spec get_task(integer()) :: {:ok, map()} | {:error, :not_found | term()}
-  def get_task(id) do
-    with {:ok, task, entries} <- fetch_thread(id),
-         {:ok, waves} <- Ledger.where(:waves, :task_id, id),
-         {:ok, chain} <- verify(task, entries) do
-      waves = Enum.sort_by(waves, &{&1.position, &1.id})
+  @spec search_entries(String.t(), keyword()) ::
+          {:ok, %{results: [map()], total: non_neg_integer()}}
+          | {:error, :invalid_input | term()}
+  def search_entries(query, opts \\ []) do
+    opts = Keyword.validate!(opts, task_id: nil, kind: nil, tool_status: nil, limit: 50)
 
-      {:ok,
-       %{
-         task: with_status(task, waves),
-         waves: waves,
-         entries: entries,
-         chain: chain
-       }}
+    with {:ok, query} <- search_query(query),
+         :ok <- search_filters(Map.new(opts)),
+         {:ok, %{rows: rows, total: total}} <- Ledger.search(query, opts),
+         {:ok, titles} <- titles(rows) do
+      lower = String.downcase(query)
+
+      {:ok, %{results: Enum.map(rows, &result(&1, titles, lower)), total: total}}
     end
+  end
+
+  defp search_query(query) when is_binary(query) do
+    with true <- String.valid?(query),
+         query = String.trim(query),
+         true <- query != "" and String.length(query) <= 300,
+         false <- String.contains?(query, <<0>>) do
+      {:ok, query}
+    else
+      _ -> {:error, :invalid_input}
+    end
+  end
+
+  defp search_query(_query), do: {:error, :invalid_input}
+
+  defp search_filters(%{task_id: task_id, kind: kind, tool_status: status, limit: limit}) do
+    if (is_nil(task_id) or (is_integer(task_id) and task_id > 0)) and
+         (is_nil(kind) or kind in @kinds) and
+         (is_nil(status) or status in @tool_statuses) and
+         is_integer(limit) and limit in 1..200,
+       do: :ok,
+       else: {:error, :invalid_input}
+  end
+
+  defp titles([]), do: {:ok, %{}}
+
+  defp titles(_rows) do
+    with {:ok, tasks} <- Ledger.all(:tasks), do: {:ok, Map.new(tasks, &{&1.id, &1.title})}
+  end
+
+  defp result(row, titles, query) do
+    {field, excerpt} =
+      Enum.find_value([:body, :call_summary, :tool_name], {:body, ""}, fn field ->
+        if excerpt = excerpt(Map.fetch!(row, field), query), do: {field, excerpt}
+      end)
+
+    %{
+      task_id: row.task_id,
+      task_title: Map.get(titles, row.task_id, "Task"),
+      entry_id: row.id,
+      kind: row.kind,
+      tool_name: row.tool_name,
+      tool_status: row.tool_status,
+      created_at: row.created_at,
+      excerpt: excerpt,
+      matched_field: field
+    }
+  end
+
+  # The console's makeExcerpt: 50 characters before the match, 90 after.
+  defp excerpt(nil, _query), do: nil
+
+  defp excerpt(text, query) do
+    lower = String.downcase(text)
+
+    case :binary.match(lower, query) do
+      :nomatch ->
+        nil
+
+      {at, _} ->
+        index = String.length(binary_part(lower, 0, at))
+        length = String.length(text)
+        from = max(0, index - 50)
+        to = min(length, index + String.length(query) + 90)
+
+        excerpt =
+          text
+          |> String.slice(from, to - from)
+          |> String.replace(~r/\s+/u, " ")
+          |> String.trim()
+
+        if(from > 0, do: "…", else: "") <> excerpt <> if(to < length, do: "…", else: "")
+    end
+  end
+
+  defp preview(prompt) do
+    case String.split_at(prompt, 140) do
+      {_, ""} -> prompt
+      {head, _} -> head <> "…"
+    end
+  end
+
+  defp now(opts), do: Keyword.get_lazy(opts, :now, &DateTime.utc_now/0)
+
+  defp unix_ms(iso) do
+    {:ok, at, _offset} = DateTime.from_iso8601(iso)
+    DateTime.to_unix(at, :millisecond)
   end
 
   @doc "Recompute a task's audit chain from the stored rows. Never repairs."
   @spec verify_chain(integer()) :: {:ok, map()} | {:error, :not_found | term()}
   def verify_chain(task_id) do
-    with {:ok, task, entries} <- fetch_thread(task_id),
-         {:ok, verdict} <- verify(task, entries) do
-      {:ok, verdict}
-    end
+    with {:ok, task, entries} <- fetch_thread(task_id), do: Chain.verify(task, entries)
   end
 
   defp fetch_thread(id) do
@@ -149,183 +347,80 @@ defmodule CosmoHost.Board do
   end
 
   # ------------------------------------------------------------------
-  # Chain verification: the console's construction (actions.ts).
-  # Fields are joined by US, checkpoint records by RS; createdAt is
-  # epoch milliseconds; null fields encode as "".
-
-  # `entries` are one task's rows in id order.
-  defp verify(task, entries) do
-    genesis_id = task.chain_genesis_entry_id
-
-    genesis =
-      case genesis_id do
-        nil -> Enum.find(entries, &(&1.kind == "chain_genesis"))
-        id -> Enum.find(entries, &(&1.id == id))
-      end
-
-    cond do
-      # The task declares a genesis entry that is not in the stored
-      # thread (truncated/tampered import): a failure, not "no-chain".
-      genesis_id != nil and is_nil(genesis) ->
-        {:ok, verdict("head-mismatch", 0, genesis_id, genesis_id, task.chain_head_hash)}
-
-      is_nil(genesis) and chain_declared?(task) ->
-        {:ok, verdict("head-mismatch", 0, nil, nil, task.chain_head_hash)}
-
-      is_nil(genesis) ->
-        {:ok, verdict("no-chain", 0, nil, nil, task.chain_head_hash)}
-
-      not (is_binary(genesis.entry_hash) and is_binary(genesis.prev_hash)) ->
-        {:ok, verdict("head-mismatch", 0, genesis.id, genesis.id, task.chain_head_hash)}
-
-      true ->
-        verify_from(task, entries, genesis)
-    end
-  end
-
-  defp chain_declared?(task) do
-    task.chain_head_hash != nil or task.chain_head_entry_id != nil or
-      task.chain_checkpoint != nil
-  end
-
-  defp verify_from(task, entries, genesis) do
-    {pre, chained} = Enum.split_with(entries, &(&1.id < genesis.id))
-    fail = fn reason, at -> {:ok, verdict(reason, 0, genesis.id, at, task.chain_head_hash)} end
-
-    cond do
-      task.chain_genesis_entry_id != genesis.id or task.chain_checkpoint != genesis.prev_hash ->
-        fail.("head-mismatch", genesis.id)
-
-      bad = Enum.find(pre, &(&1.entry_hash != nil or &1.prev_hash != nil)) ->
-        fail.("pre-chain-entry-hashed", bad.id)
-
-      true ->
-        case checkpoint(pre) do
-          {:ok, hashed} when hashed != genesis.prev_hash ->
-            fail.("checkpoint-mismatch", genesis.id)
-
-          {:ok, _} ->
-            walk(chained, genesis.prev_hash, 0, task, genesis.id, nil)
-
-          {:error, _} = error ->
-            error
-        end
-    end
-  end
-
-  defp walk([], head, checked, task, genesis_id, last_id) do
-    if task.chain_head_hash == head and task.chain_head_entry_id == last_id do
-      {:ok, verdict(nil, checked, genesis_id, nil, head)}
-    else
-      {:ok, verdict("head-mismatch", checked, genesis_id, last_id, head)}
-    end
-  end
-
-  defp walk([entry | rest], expected_prev, checked, task, genesis_id, _last_id) do
-    case entry_hash(entry) do
-      {:error, _} = error ->
-        error
-
-      {:ok, hashed} ->
-        reason =
-          cond do
-            entry.prev_hash == nil or entry.entry_hash == nil -> "unchained-entry"
-            entry.prev_hash != expected_prev -> "prev-hash-mismatch"
-            hashed != entry.entry_hash -> "entry-hash-mismatch"
-            true -> nil
-          end
-
-        if reason do
-          {:ok, verdict(reason, checked, genesis_id, entry.id, task.chain_head_hash)}
-        else
-          walk(rest, entry.entry_hash, checked + 1, task, genesis_id, entry.id)
-        end
-    end
-  end
-
-  defp verdict(reason, checked, genesis_id, mismatch_id, head) do
-    %{
-      ok: reason == nil,
-      reason: reason,
-      entries_checked: checked,
-      genesis_entry_id: genesis_id,
-      first_mismatch_entry_id: mismatch_id,
-      head_hash: head
-    }
-  end
-
-  defp checkpoint(pre_entries) do
-    pre_entries
-    |> Enum.reduce_while({:ok, []}, fn e, {:ok, acc} ->
-      case epoch_ms(e.created_at) do
-        {:ok, ms} ->
-          {:cont, {:ok, [join([e.id, e.kind, e.author, ms, e.body]) | acc]}}
-
-        {:error, _} = error ->
-          {:halt, error}
-      end
-    end)
-    |> case do
-      {:ok, reversed} -> {:ok, reversed |> Enum.reverse() |> Enum.intersperse("\x1E") |> sha256()}
-      {:error, _} = error -> error
-    end
-  end
-
-  defp entry_hash(e) do
-    case epoch_ms(e.created_at) do
-      {:ok, ms} ->
-        {:ok,
-         sha256(
-           join([e.prev_hash, e.id, e.kind, e.author, ms, e.body, e.tool_name, e.tool_status])
-         )}
-
-      {:error, _} = error ->
-        error
-    end
-  end
-
-  defp join(fields), do: Enum.map_intersperse(fields, "\x1F", &to_string/1)
-
-  defp sha256(iodata), do: :sha256 |> :crypto.hash(iodata) |> Base.encode16(case: :lower)
-
-  # DateTime.to_unix/2 accounts for the parsed offset, giving the same
-  # absolute epoch-ms JS Date.parse produces. Unparseable stored values
-  # (rows written outside import validation) are an error, not a crash.
-  defp epoch_ms(iso) when is_binary(iso) do
-    case DateTime.from_iso8601(iso) do
-      {:ok, at, _offset} -> {:ok, DateTime.to_unix(at, :millisecond)}
-      {:error, _} -> {:error, {:invalid_timestamp, iso}}
-    end
-  end
-
-  defp epoch_ms(iso), do: {:error, {:invalid_timestamp, iso}}
-
-  # ------------------------------------------------------------------
   # Import
 
   @doc """
   Mirror a decoded `exportSpaceData` payload (bare, or wrapped as the
   action's `{"export": ...}` response). The whole payload is validated
   before anything is written; `{:error, {:invalid, messages}}` names
-  every malformed row. Returns per-table
-  `%{inserted:, updated:, unchanged:, deleted:}` counts.
+  every malformed row. An export older than the stored stamp, or with no
+  `exportedAt` once one is stored, is `{:error, :stale_export}`. Returns
+  per-table `%{inserted:, updated:, unchanged:, deleted:}` counts.
   """
   @spec import_payload(term()) :: {:ok, map()} | {:error, {:invalid, [String.t()]} | term()}
   def import_payload(payload) do
+    case canonical() do
+      :space -> import_mirror(payload)
+      :host -> {:error, :host_is_canonical}
+    end
+  end
+
+  defp import_mirror(payload) do
     with {:ok, data} <- parse(payload) do
       # F-4: the plane surface has no transaction, so serialise whole
       # imports (mkdir is atomic across processes on one host, e.g. two
       # `mix board.import` runs) and never interleave two mirrors.
       with_import_lock(fn ->
         with :ok <- ensure_tables(),
+             {:ok, stamp} <- stored_stamp(),
+             :ok <- refuse_stale(data.exported_at, stamp),
              :ok <- refuse_wipe(data.tasks),
+             # Set until the last write lands, so a partial mirror stays marked.
+             :ok <- Ledger.put(:mirror, [%{stamp | pending_exported_at: data.exported_at}]),
              {:ok, tasks} <- mirror(:tasks, data.tasks),
              {:ok, waves} <- mirror(:waves, data.waves),
-             {:ok, entries} <- mirror(:entries, data.entries) do
+             {:ok, entries} <- mirror(:entries, data.entries),
+             :ok <- Ledger.put(:mirror, [finished_stamp(data.exported_at)]) do
           {:ok, %{tasks: tasks, waves: waves, entries: entries}}
         end
       end)
     end
+  end
+
+  defp stored_stamp do
+    case Ledger.all(:mirror) do
+      {:ok, [row | _]} ->
+        {:ok, row}
+
+      {:ok, []} ->
+        {:ok, %{id: 1, exported_at: nil, mirrored_at: nil, pending_exported_at: nil}}
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  defp finished_stamp(exported_at) do
+    now = DateTime.utc_now() |> DateTime.truncate(:millisecond) |> DateTime.to_iso8601()
+    %{id: 1, exported_at: exported_at, mirrored_at: now, pending_exported_at: nil}
+  end
+
+  # Equal is accepted, so a repeated or retried POST converges.
+  defp refuse_stale(incoming, stamp) do
+    stored = Enum.reject([stamp.exported_at, stamp.pending_exported_at], &is_nil/1)
+
+    cond do
+      stored == [] -> :ok
+      incoming == nil or Enum.any?(stored, &older?(incoming, &1)) -> {:error, :stale_export}
+      true -> :ok
+    end
+  end
+
+  # Both were validated as ISO-8601 before they were stored.
+  defp older?(a, b) do
+    {:ok, a, _} = DateTime.from_iso8601(a)
+    {:ok, b, _} = DateTime.from_iso8601(b)
+    DateTime.before?(a, b)
   end
 
   defp with_import_lock(fun) do
@@ -420,8 +515,15 @@ defmodule CosmoHost.Board do
     {waves, wave_errors} = parse_rows(payload, "waves", @wave_spec)
     {entries, entry_errors} = parse_rows(payload, "entries", @entry_spec)
 
+    {exported_at, stamp_errors} =
+      case parse_field(Map.fetch(payload, "exportedAt"), :time, :optional) do
+        {:ok, at} -> {at, []}
+        {:error, why} -> {nil, ["exportedAt " <> why]}
+      end
+
     errors =
-      task_errors ++
+      stamp_errors ++
+        task_errors ++
         wave_errors ++
         entry_errors ++
         row_limit_errors([{"tasks", tasks}, {"waves", waves}, {"entries", entries}])
@@ -445,7 +547,7 @@ defmodule CosmoHost.Board do
             wave
         end)
 
-      {:ok, %{tasks: tasks, waves: waves, entries: entries}}
+      {:ok, %{exported_at: exported_at, tasks: tasks, waves: waves, entries: entries}}
     else
       {:error, {:invalid, errors}}
     end

@@ -1,51 +1,125 @@
 defmodule CosmoHostWeb.BoardLive do
   @moduledoc """
-  The read-only board (console migration T1): the mirrored task list at
-  `/console/board`, and one task's waves, thread and chain verdict at
-  `/console/board/:id`. It handles no events and writes nothing. All
+  The read-only board at `/console/board`: the task list, the status-column
+  view (`?view=board`) and the entry search (`?q=`, `?kind=`, `?tool=`).
+  It writes nothing; its only event turns the search form into a patch, and
+  a board notice reloads the page. A task opens on its own LiveView. All
   imported text is rendered through HEEx interpolation, which escapes it.
   """
 
   use CosmoHostWeb, :live_view
 
+  import CosmoHostWeb.BoardComponents
   import CosmoHostWeb.ConsoleComponents, only: [error_panel: 1]
 
   alias CosmoHost.Board
+  alias CosmoHost.Board.Flow
+
+  # Display cap (F-7): the page never renders an unbounded task list.
+  @task_limit 500
+  @search_limit 100
+
+  @columns [
+    {"waiting", "Waiting"},
+    {"running", "Running"},
+    {"blocked", "Blocked"},
+    {"done", "Done"}
+  ]
+  @kinds ~w(prompt uplift tool_call update reply note status chain_genesis lane_action edit)
+  @tool_statuses ~w(ok error running)
 
   @impl true
   def mount(_params, _session, socket) do
+    if connected?(socket), do: Flow.subscribe()
+
     {:ok,
      socket
      |> assign(:active, :board)
-     |> assign(:page_title, "Board · Cosmo Console")}
+     |> assign(:page_title, "Board · Cosmo Console")
+     |> assign(:columns, @columns)
+     |> assign(:kinds, @kinds)
+     |> assign(:tool_statuses, @tool_statuses)}
   end
 
   @impl true
   def handle_params(params, _uri, socket) do
     {:noreply,
      socket
-     |> assign(:tasks, [])
-     |> assign(:detail, nil)
-     |> assign(:error, nil)
-     |> load(params["id"])}
+     |> assign(:view, if(params["view"] == "board", do: "board", else: "list"))
+     |> assign(:q, params |> text("q") |> String.trim())
+     |> assign(:kind, text(params, "kind"))
+     |> assign(:tool, text(params, "tool"))
+     |> load()}
   end
 
-  defp load(socket, nil) do
+  @impl true
+  def handle_event("search", params, socket) do
+    path =
+      board_path(
+        socket.assigns.view,
+        params |> text("q") |> String.trim(),
+        text(params, "kind"),
+        text(params, "tool")
+      )
+
+    {:noreply, push_patch(socket, to: path)}
+  end
+
+  @impl true
+  def handle_info({:board, _entity, _verb, _task_id}, socket), do: {:noreply, load(socket)}
+
+  # A hand-written URL can make a parameter a list or a map.
+  defp text(params, key) do
+    case params[key] do
+      value when is_binary(value) -> value
+      _ -> ""
+    end
+  end
+
+  defp board_path(view, q, kind, tool) do
+    query =
+      [view: view == "board" && "board", q: q, kind: kind, tool: tool]
+      |> Enum.reject(fn {_key, value} -> value in [false, ""] end)
+
+    ~p"/console/board?#{query}"
+  end
+
+  defp load(socket) do
+    socket
+    |> assign(tasks: [], task_count: 0, search: nil, stamp: nil, error: nil, invalid: false)
+    |> read(socket.assigns.q)
+  end
+
+  defp read(socket, "") do
     case Board.list_tasks() do
-      {:ok, tasks} -> assign(socket, :tasks, tasks)
+      {:ok, tasks} ->
+        assign(socket,
+          tasks: Enum.take(tasks, @task_limit),
+          task_count: length(tasks),
+          stamp: read_stamp()
+        )
+
+      {:error, reason} ->
+        assign(socket, :error, explain(reason))
+    end
+  end
+
+  defp read(socket, q) do
+    opts = [
+      kind: presence(socket.assigns.kind),
+      tool_status: presence(socket.assigns.tool),
+      limit: @search_limit
+    ]
+
+    case Board.search_entries(q, opts) do
+      {:ok, search} -> assign(socket, search: search, stamp: read_stamp())
+      {:error, :invalid_input} -> assign(socket, invalid: true, stamp: read_stamp())
       {:error, reason} -> assign(socket, :error, explain(reason))
     end
   end
 
-  defp load(socket, param) do
-    with {id, ""} <- Integer.parse(param),
-         {:ok, detail} <- Board.get_task(id) do
-      assign(socket, :detail, detail)
-    else
-      {:error, reason} when reason != :not_found -> assign(socket, :error, explain(reason))
-      _ -> assign(socket, :error, "no such task")
-    end
-  end
+  defp presence(""), do: nil
+  defp presence(value), do: value
 
   # Before the first import the ledger has no board tables.
   defp explain(reason) when is_binary(reason) do
@@ -56,80 +130,121 @@ defmodule CosmoHostWeb.BoardLive do
 
   defp explain(reason), do: reason
 
-  # Display caps (F-7): import bounds rows/fields, and the page never
-  # renders an unbounded thread. Chain verification still covers all rows.
-  @display_limit 200
-  @task_limit 500
-
   @impl true
   def render(assigns) do
-    tasks = Enum.take(assigns.tasks || [], @task_limit)
-    waves = Enum.take((assigns.detail && assigns.detail.waves) || [], @display_limit)
-    entries = Enum.take((assigns.detail && assigns.detail.entries) || [], @display_limit)
-
-    assigns =
-      assigns
-      |> Map.put(:shown_tasks, tasks)
-      |> Map.put(:shown_waves, waves)
-      |> Map.put(:shown_entries, entries)
-
-    # In the template `@name` is an assign, never the module attribute.
-    assigns = Map.put(assigns, :display_limit, @display_limit)
-
     ~H"""
-    <h1>Board</h1>
-    <p>Read-only mirror. The Agent Tasks Space remains the record.</p>
-    <.error_panel :if={@error} title="Board unavailable" reason={@error} />
-    <p :if={@detail || @error}><.link patch="/console/board">← all tasks</.link></p>
+    <section class="cx-page">
+      <h1>Board</h1>
+      <p class="cx-sub">Read-only mirror. The Agent Tasks Space remains the record.</p>
+      <.error_panel :if={@error} title="Board unavailable" reason={@error} />
 
-    <section :if={!@detail && !@error}>
-      <p :if={@tasks == []}>No tasks imported.</p>
-      <div :for={task <- @shown_tasks} class="cx-node">
-        <div class="cx-node-head">
-          <.link patch={"/console/board/#{task.id}"}>#{task.id} {task.title}</.link>
-          <span class="cx-badge">{task.status.status}</span>
-        </div>
-        <div class="cx-node-detail">{task.status.status_line}</div>
-      </div>
-    </section>
+      <div :if={!@error}>
+        <.mirror_stamp stamp={@stamp} />
 
-    <section :if={@detail}>
-      <h2>#{@detail.task.id} {@detail.task.title}</h2>
-      <p>
-        <span class="cx-badge">{@detail.task.status.status}</span>
-        {@detail.task.status.status_line}
-      </p>
-      <p id="chain-verdict">{chain_line(@detail.chain)}</p>
+        <p>
+          <.link id="view-list" patch={board_path("list", "", "", "")}>List</.link>
+          · <.link id="view-board" patch={board_path("board", "", "", "")}>Board</.link>
+        </p>
 
-      <h3>Waves</h3>
-      <div :for={wave <- @shown_waves} class="cx-node">
-        <div class="cx-node-head">
-          <span>Wave {wave.position} — {wave.title}</span>
-          <span class="cx-badge">{wave.status}</span>
-        </div>
-        <div class="cx-node-detail">{wave.detail}</div>
-      </div>
+        <form id="board-search" phx-submit="search" class="cx-propose">
+          <input
+            type="text"
+            name="q"
+            value={@q}
+            maxlength="300"
+            aria-label="Search entries"
+            placeholder="Search bodies, call summaries and tool names…"
+          />
+          <select name="kind" aria-label="Filter by entry kind">
+            <option value="">Any kind</option>
+            <option :for={kind <- @kinds} value={kind} selected={kind == @kind}>{kind}</option>
+          </select>
+          <select name="tool" aria-label="Filter by tool status">
+            <option value="">Any tool status</option>
+            <option :for={status <- @tool_statuses} value={status} selected={status == @tool}>
+              {status}
+            </option>
+          </select>
+          <button type="submit" class="cx-btn">Search</button>
+        </form>
 
-      <h3>Thread</h3>
-      <p :if={length(@detail.entries) > @display_limit}>
-        Showing first {@display_limit} of {length(@detail.entries)} thread entries.
-      </p>
-      <div :for={entry <- @shown_entries} class="cx-node">
-        <div class="cx-node-head">
-          <span>#{entry.id} {entry.kind} · {entry.author}</span>
-          <span :if={entry.tool_name}>{entry.tool_name} {entry.tool_status}</span>
-        </div>
-        <div :if={entry.call_summary} class="cx-node-detail">{entry.call_summary}</div>
-        <pre style="white-space: pre-wrap; overflow-wrap: anywhere">{entry.body}</pre>
-        <div class="cx-node-meta">{entry.created_at}</div>
+        <%= cond do %>
+          <% @invalid -> %>
+            <p id="search-invalid">
+              Search needs 1 to 300 characters and a known kind and tool status.
+            </p>
+          <% @search -> %>
+            <.results search={@search} />
+          <% true -> %>
+            <p :if={@tasks == []}>No tasks imported.</p>
+            <p :if={@task_count > length(@tasks)}>
+              Showing first {length(@tasks)} of {@task_count} tasks.
+            </p>
+            <div :if={@view == "list"} id="task-list" class="cx-gates">
+              <.task_card :for={task <- @tasks} task={task} />
+            </div>
+            <div :if={@view == "board"} id="task-board" class="cx-cards">
+              <section :for={{status, label} <- @columns} id={"column-#{status}"}>
+                <h2>{label} · {Enum.count(@tasks, &(&1.status.status == status))}</h2>
+                <div class="cx-gates">
+                  <.task_card
+                    :for={task <- @tasks}
+                    :if={task.status.status == status}
+                    task={task}
+                  />
+                </div>
+              </section>
+            </div>
+        <% end %>
       </div>
     </section>
     """
   end
 
-  defp chain_line(%{ok: true, entries_checked: n}), do: "Chain verified (#{n} entries)"
-  defp chain_line(%{reason: "no-chain"}), do: "No audit chain on this task"
+  attr :task, :map, required: true
 
-  defp chain_line(%{reason: reason, first_mismatch_entry_id: id}),
-    do: "Chain FAILED: #{reason} at entry ##{id}"
+  defp task_card(assigns) do
+    ~H"""
+    <div id={"task-#{@task.id}"} class="cx-node">
+      <div class="cx-node-head">
+        <.link navigate={~p"/console/board/#{@task.id}"}>#{@task.id} {@task.title}</.link>
+        <span>
+          <.status_badge status={@task.status.status} />
+          <.liveness_badge liveness={@task.liveness} />
+        </span>
+      </div>
+      <div class="cx-node-detail">{@task.status.status_line}</div>
+      <div class="cx-node-detail">{@task.prompt_preview}</div>
+      <div :if={@task.current_activity} class="cx-node-detail">
+        Running {@task.current_activity.tool_name}: {@task.current_activity.summary}
+      </div>
+      <div class="cx-node-meta">
+        {@task.status.done}/{@task.status.total} waves · entries: {@task.entry_count} · replies: {@task.reply_count} · last activity {@task.last_activity_at}
+      </div>
+    </div>
+    """
+  end
+
+  attr :search, :map, required: true
+
+  defp results(assigns) do
+    ~H"""
+    <p id="search-total">
+      Showing {length(@search.results)} of {@search.total} matching entries.
+      <.link id="search-clear" patch={board_path("list", "", "", "")}>Clear search</.link>
+    </p>
+    <div class="cx-gates">
+      <div :for={hit <- @search.results} id={"hit-#{hit.entry_id}"} class="cx-node">
+        <div class="cx-node-head">
+          <.link navigate={~p"/console/board/#{hit.task_id}"}>
+            #{hit.task_id} {hit.task_title}
+          </.link>
+          <span>#{hit.entry_id} {hit.kind} {hit.tool_name} {hit.tool_status}</span>
+        </div>
+        <div class="cx-node-detail">{hit.excerpt}</div>
+        <div class="cx-node-meta">matched {hit.matched_field} · {hit.created_at}</div>
+      </div>
+    </div>
+    """
+  end
 end

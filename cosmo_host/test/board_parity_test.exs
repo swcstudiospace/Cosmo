@@ -2,140 +2,12 @@ defmodule CosmoHost.BoardParityTest do
   # The in-memory store (the ledger is disabled in test config) is shared.
   use ExUnit.Case, async: false
 
-  alias CosmoHost.Board
+  import CosmoHost.BoardFixture
 
-  @at "2026-12-01T10:00:00.250Z"
-  # @at in epoch milliseconds, the form the chain hashes cover.
-  @at_ms "1796119200250"
+  alias CosmoHost.Board
 
   setup do
     Board.Ledger.reset_memory()
-  end
-
-  # The console's construction (actions.ts), written out independently
-  # of the code under test.
-  defp sha(string), do: :sha256 |> :crypto.hash(string) |> Base.encode16(case: :lower)
-
-  defp entry(id, task_id, kind, body, extra \\ %{}) do
-    Map.merge(
-      %{
-        "id" => id,
-        "taskId" => task_id,
-        "kind" => kind,
-        "author" => "agent",
-        "body" => body,
-        "toolName" => nil,
-        "toolStatus" => nil,
-        "callSummary" => nil,
-        "seat" => nil,
-        "sessionId" => nil,
-        "model" => nil,
-        "startedAt" => nil,
-        "completedAt" => nil,
-        "durationMs" => nil,
-        "heartbeatAt" => nil,
-        "prevHash" => nil,
-        "entryHash" => nil,
-        "createdAt" => @at
-      },
-      extra
-    )
-  end
-
-  defp chain(entry, prev) do
-    hash =
-      [
-        prev,
-        entry["id"],
-        entry["kind"],
-        entry["author"],
-        @at_ms,
-        entry["body"],
-        entry["toolName"] || "",
-        entry["toolStatus"] || ""
-      ]
-      |> Enum.join("\u001F")
-      |> sha()
-
-    %{entry | "prevHash" => prev, "entryHash" => hash}
-  end
-
-  defp task(id, extra \\ %{}) do
-    Map.merge(
-      %{
-        "id" => id,
-        "title" => "Task #{id}",
-        "prompt" => "do it",
-        "upliftedPrompt" => nil,
-        "statusOverride" => nil,
-        "slaLimitMinutes" => nil,
-        "chainHeadHash" => nil,
-        "chainHeadEntryId" => nil,
-        "chainGenesisEntryId" => nil,
-        "chainCheckpoint" => nil,
-        "trackerSync" => nil,
-        "createdAt" => @at,
-        "updatedAt" => @at
-      },
-      extra
-    )
-  end
-
-  defp wave(id, task_id, position, status) do
-    %{
-      "id" => id,
-      "taskId" => task_id,
-      "position" => position,
-      "title" => "W#{position}",
-      "detail" => "",
-      "status" => status,
-      "createdAt" => @at,
-      "updatedAt" => @at,
-      "statusChangedAt" => @at
-    }
-  end
-
-  # Task 1: chained thread, blocked wave. Task 2: override. Task 3: empty.
-  defp payload do
-    pre = [entry(1, 1, "prompt", "do it 'now' \\ → ok"), entry(2, 1, "note", "n")]
-
-    checkpoint =
-      pre
-      |> Enum.map_join("\u001E", fn e ->
-        Enum.join([e["id"], e["kind"], e["author"], @at_ms, e["body"]], "\u001F")
-      end)
-      |> sha()
-
-    genesis = chain(entry(3, 1, "chain_genesis", "chain started"), checkpoint)
-
-    call =
-      entry(4, 1, "tool_call", "ran tests", %{"toolName" => "bash", "toolStatus" => "ok"})
-      |> chain(genesis["entryHash"])
-
-    %{
-      "exportedAt" => @at,
-      "tasks" => [
-        task(1, %{
-          "chainHeadHash" => call["entryHash"],
-          "chainHeadEntryId" => 4,
-          "chainGenesisEntryId" => 3,
-          "chainCheckpoint" => checkpoint,
-          "trackerSync" => %{"verdict" => "unknown"}
-        }),
-        task(2, %{"statusOverride" => "done"}),
-        task(3)
-      ],
-      "waves" => [
-        wave(1, 1, 1, "done"),
-        wave(2, 1, 2, "blocked"),
-        wave(3, 1, 3, "pending"),
-        wave(4, 2, 1, "running")
-      ],
-      "entries" => pre ++ [genesis, call],
-      "searchFilters" => [],
-      "trackerSyncs" => [],
-      "evidence" => []
-    }
   end
 
   defp snapshot do
@@ -325,5 +197,37 @@ defmodule CosmoHost.BoardParityTest do
     assert text =~ "entries[0] (id 1): body is missing"
     assert text =~ "entries (id 2): taskId 77 names no task"
     assert {:ok, []} = Board.list_tasks()
+  end
+
+  test "with the host canonical an import is refused and writes nothing" do
+    Application.put_env(:cosmo_host, Board, canonical: :host)
+    on_exit(fn -> Application.delete_env(:cosmo_host, Board) end)
+
+    assert {:error, :host_is_canonical} = Board.import_payload(payload())
+    assert {:ok, []} = Board.list_tasks()
+    assert {:ok, nil} = Board.mirror_stamp()
+  end
+
+  test "the stamp follows the export, and an older or unstamped one is refused" do
+    assert {:ok, nil} = Board.mirror_stamp()
+    assert {:ok, _} = Board.import_payload(payload())
+    exported_at = at()
+
+    assert {:ok, %{exported_at: ^exported_at, incomplete: false} = stamp} = Board.mirror_stamp()
+    before = snapshot()
+
+    renamed =
+      update_in(payload(), ["tasks"], fn [t | rest] -> [%{t | "title" => "old"} | rest] end)
+
+    for stale <- [
+          %{renamed | "exportedAt" => "2026-12-01T10:00:00.249Z"},
+          Map.delete(renamed, "exportedAt")
+        ] do
+      assert {:error, :stale_export} = Board.import_payload(stale)
+      assert snapshot() == before
+      assert {:ok, ^stamp} = Board.mirror_stamp()
+    end
+
+    assert {:ok, %{tasks: %{unchanged: 3}}} = Board.import_payload(payload())
   end
 end

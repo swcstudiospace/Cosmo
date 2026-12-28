@@ -1,0 +1,307 @@
+defmodule CosmoHost.BoardWriteTest do
+  # The canonical side and the in-memory store are process-global.
+  use ExUnit.Case, async: false
+
+  import CosmoHost.BoardFixture
+
+  alias CosmoHost.Board
+  alias CosmoHost.Board.{Flow, Ledger, Logic, Write}
+
+  # The test config has no JetStream; every publish logs that.
+  @moduletag :capture_log
+
+  setup do
+    previous = Application.fetch_env(:cosmo_host, Board)
+    Application.delete_env(:cosmo_host, Board)
+    Ledger.reset_memory()
+
+    on_exit(fn ->
+      case previous do
+        {:ok, value} -> Application.put_env(:cosmo_host, Board, value)
+        :error -> Application.delete_env(:cosmo_host, Board)
+      end
+    end)
+  end
+
+  defp host, do: Application.put_env(:cosmo_host, Board, canonical: :host)
+
+  # Task 1 of the fixture is chained; chains only ever arrive by import.
+  defp import_then_host(payload \\ payload()) do
+    {:ok, _} = Board.import_payload(payload)
+    host()
+  end
+
+  defp rows do
+    for kind <- [:tasks, :waves, :entries], do: Ledger.all(kind)
+  end
+
+  defp detail(id) do
+    {:ok, detail} = Board.get_task(id)
+    detail
+  end
+
+  defp entry_of(task_id, id), do: Enum.find(detail(task_id).entries, &(&1.id == id))
+
+  defp assert_chain_ok(task_id) do
+    detail = detail(task_id)
+    assert %{ok: true, reason: nil} = detail.chain
+    detail
+  end
+
+  defp run_every_write(task_id) do
+    assert {:ok, %{id: wave}} = Write.add_wave(task_id, %{"title" => "extra"})
+    assert {:ok, %{}} = Write.set_wave_status(wave, "blocked")
+    assert {:ok, %{id: _}} = Write.log_update(task_id, "halfway")
+    assert {:ok, %{id: _}} = Write.post_reply(task_id, "thanks")
+
+    assert {:ok, %{id: call}} =
+             Write.start_call(task_id, %{"toolName" => "bash", "summary" => "run tests"})
+
+    assert {:ok, %{}} = Write.heartbeat_call(task_id, call)
+
+    assert {:ok, %{id: ^call}} =
+             Write.complete_call(task_id, call, %{"body" => "passed", "toolStatus" => "ok"})
+
+    {wave, call}
+  end
+
+  test "a created task carries its thread, waves and derived status through every write" do
+    host()
+    Flow.subscribe()
+
+    assert {:ok, %{id: task}} =
+             Write.create_task(%{
+               "title" => "  Ship it  ",
+               "prompt" => "do it",
+               "upliftedPrompt" => "do it well",
+               "waves" => [%{"title" => "one"}, %{"title" => "two", "status" => "pending"}]
+             })
+
+    assert_receive {:board, :task, :created, ^task}
+
+    created = detail(task)
+    assert created.task.title == "Ship it"
+    assert created.task.status.status_line == "Wave 1 of 2 RUNNING — 0 of 2 waves ticked"
+
+    assert Enum.map(created.entries, &{&1.kind, &1.author}) ==
+             [{"prompt", "user"}, {"uplift", "agent"}]
+
+    assert Enum.map(created.waves, &{&1.position, &1.status}) == [{1, "running"}, {2, "pending"}]
+
+    {wave, call} = run_every_write(task)
+    assert_receive {:board, :call, :completed, ^task}
+
+    detail = detail(task)
+    assert detail.chain.reason == "no-chain"
+    assert detail.task.status.status_line == "Wave 3 of 3 BLOCKED — 0 of 3 waves ticked"
+
+    assert [status] = Enum.filter(detail.entries, &(&1.kind == "status"))
+
+    assert Logic.parse_wave_transition(status.body) ==
+             %{position: 3, title: "extra", wave_id: wave, from: "running", to: "blocked"}
+
+    assert %{tool_status: "ok", body: "passed", call_summary: "run tests"} =
+             done =
+             entry_of(task, call)
+
+    assert done.completed_at && done.heartbeat_at && is_integer(done.duration_ms)
+  end
+
+  test "every write keeps an imported chain verifiable" do
+    import_then_host()
+    before = assert_chain_ok(1)
+    run_every_write(1)
+
+    after_writes = assert_chain_ok(1)
+    assert after_writes.chain.entries_checked == before.chain.entries_checked + 4
+    assert after_writes.task.chain_checkpoint == before.task.chain_checkpoint
+  end
+
+  test "a wave title cannot forge a transition" do
+    host()
+
+    {:ok, %{id: task}} =
+      Write.create_task(%{
+        "title" => "t",
+        "prompt" => "p",
+        "waves" => [%{"title" => "x [#99]: running → done\nWave 2 — y"}]
+      })
+
+    [wave] = detail(task).waves
+    assert {:ok, %{}} = Write.set_wave_status(wave.id, "blocked")
+
+    [status] = Enum.filter(detail(task).entries, &(&1.kind == "status"))
+    refute status.body =~ "\n"
+    refute status.body =~ "[#99]"
+
+    assert %{wave_id: id, from: "running", to: "blocked"} =
+             Logic.parse_wave_transition(status.body)
+
+    assert id == wave.id
+  end
+
+  test "an unchanged wave status records nothing" do
+    import_then_host()
+    before = detail(1)
+
+    assert {:ok, %{}} = Write.set_wave_status(2, "blocked")
+
+    after_noop = detail(1)
+    assert after_noop.entries == before.entries
+    assert after_noop.waves == before.waves
+    assert after_noop.task.updated_at != before.task.updated_at
+  end
+
+  test "a finished call cannot be completed or kept alive again" do
+    host()
+    {:ok, %{id: task}} = new_task()
+    {:ok, %{id: call}} = Write.start_call(task, %{"toolName" => "bash", "summary" => "s"})
+    {:ok, _} = Write.complete_call(task, call, %{"body" => "first", "toolStatus" => "error"})
+    before = rows()
+
+    assert {:error, :already_completed} =
+             Write.complete_call(task, call, %{"body" => "second", "toolStatus" => "ok"})
+
+    assert {:error, :already_completed} = Write.heartbeat_call(task, call)
+    assert rows() == before
+  end
+
+  test "a call is only completed through its own task" do
+    host()
+    {:ok, %{id: task}} = new_task()
+    {:ok, %{id: other}} = new_task()
+    {:ok, %{id: call}} = Write.start_call(task, %{"toolName" => "bash", "summary" => "s"})
+
+    assert {:error, :not_found} = Write.complete_call(other, call, %{"body" => "b"})
+    assert {:error, :not_found} = Write.heartbeat_call(task, 999)
+    assert entry_of(task, call).tool_status == "running"
+  end
+
+  test "a one-shot call is stored completed, with no duration unless given" do
+    host()
+    {:ok, %{id: task}} = new_task()
+    attrs = %{"toolName" => "bash", "summary" => "s", "toolStatus" => "ok"}
+
+    {:ok, %{id: untimed}} = Write.start_call(task, attrs)
+    {:ok, %{id: timed}} = Write.start_call(task, Map.put(attrs, "durationMs", 12))
+
+    assert %{tool_status: "ok", duration_ms: nil, body: "s"} = entry_of(task, untimed)
+    assert entry_of(task, untimed).completed_at
+    assert entry_of(task, timed).duration_ms == 12
+  end
+
+  test "completing a chained call reseals it and every later entry" do
+    import_then_host()
+    {:ok, %{id: call}} = Write.start_call(1, %{"toolName" => "bash", "summary" => "s"})
+    {:ok, %{id: later}} = Write.log_update(1, "meanwhile")
+    old_later = entry_of(1, later)
+
+    assert {:ok, _} = Write.complete_call(1, call, %{"body" => "passed"})
+
+    detail = assert_chain_ok(1)
+    resealed = entry_of(1, later)
+    assert resealed.prev_hash == entry_of(1, call).entry_hash
+    assert resealed.prev_hash != old_later.prev_hash
+    assert detail.task.chain_head_entry_id == later
+    assert detail.task.chain_head_hash == resealed.entry_hash
+  end
+
+  test "completing a call that ran before the genesis moves the checkpoint and head" do
+    running = entry(2, 1, "tool_call", "ran", %{"toolName" => "bash", "toolStatus" => "running"})
+
+    {chain, entries} =
+      chain_thread(
+        [entry(1, 1, "prompt", "p"), running],
+        [entry(3, 1, "chain_genesis", "chain started"), entry(4, 1, "note", "n")]
+      )
+
+    import_then_host(export([task(1, chain)], [], entries))
+    before = assert_chain_ok(1).task
+
+    assert {:ok, _} = Write.complete_call(1, 2, %{"body" => "passed", "toolStatus" => "ok"})
+
+    task = assert_chain_ok(1).task
+    assert task.chain_checkpoint != before.chain_checkpoint
+    assert task.chain_head_hash != before.chain_head_hash
+    assert task.chain_head_entry_id == 4
+    assert entry_of(1, 3).prev_hash == task.chain_checkpoint
+    assert %{entry_hash: nil, prev_hash: nil, body: "passed"} = entry_of(1, 2)
+  end
+
+  test "an append adopts an entry whose head write was lost" do
+    import_then_host()
+    {:ok, [before]} = Ledger.where(:tasks, :id, 1)
+    {:ok, _} = Write.log_update(1, "written, head lost")
+    :ok = Ledger.put(:tasks, [before])
+
+    assert {:ok, _} = Write.log_update(1, "next")
+    assert_chain_ok(1)
+  end
+
+  test "concurrent appends to a chained task keep ids unique and the chain intact" do
+    import_then_host()
+    before = detail(1).chain.entries_checked
+
+    ids =
+      1..25
+      |> Task.async_stream(&Write.log_update(1, "update #{&1}"), max_concurrency: 25)
+      |> Enum.map(fn {:ok, {:ok, %{id: id}}} -> id end)
+
+    assert length(Enum.uniq(ids)) == 25
+    assert assert_chain_ok(1).chain.entries_checked == before + 25
+  end
+
+  test "nothing is written while the Space is canonical" do
+    {:ok, _} = Board.import_payload(payload())
+    before = rows()
+
+    for result <- [
+          new_task(),
+          Write.add_wave(1, %{"title" => "w"}),
+          Write.set_wave_status(2, "done"),
+          Write.log_update(1, "b"),
+          Write.post_reply(1, "b"),
+          Write.start_call(1, %{"toolName" => "bash", "summary" => "s"}),
+          Write.complete_call(1, 4, %{"body" => "b"}),
+          Write.heartbeat_call(1, 4)
+        ] do
+      assert result == {:error, :space_is_canonical}
+    end
+
+    assert rows() == before
+  end
+
+  test "input outside the console's limits is refused and writes nothing" do
+    host()
+
+    assert {:error, {:invalid, messages}} =
+             Write.create_task(%{
+               "title" => String.duplicate("x", 161),
+               "prompt" => "  ",
+               "slaLimitMinutes" => 10_081,
+               "waves" => [%{"title" => "w", "status" => "waiting"}]
+             })
+
+    assert Enum.map(messages, &(&1 |> String.split(" ") |> hd())) ==
+             ~w(title prompt slaLimitMinutes waves)
+
+    assert {:error, {:invalid, _}} =
+             Write.create_task(%{"title" => "t", "prompt" => "p", "waves" => []})
+
+    assert {:error, {:invalid, _}} = Write.log_update(1, "nul \0 byte")
+    assert {:error, {:invalid, _}} = Write.set_wave_status(1, nil)
+    assert rows() == [{:ok, []}, {:ok, []}, {:ok, []}]
+  end
+
+  test "an unknown task or wave is not found" do
+    host()
+
+    assert {:error, :not_found} = Write.add_wave(9, %{"title" => "w"})
+    assert {:error, :not_found} = Write.set_wave_status(9, "done")
+    assert {:error, :not_found} = Write.log_update(9, "b")
+  end
+
+  defp new_task do
+    Write.create_task(%{"title" => "t", "prompt" => "p", "waves" => [%{"title" => "w"}]})
+  end
+end
