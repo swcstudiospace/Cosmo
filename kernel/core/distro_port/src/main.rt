@@ -1,0 +1,277 @@
+//! The distro port (BW1 design record: cosmo-distro-build-2026-12-29/BW1-DESIGN.md). It reads a
+//! framed JSON request, judges it with the image verifier or the rollout gate and writes a
+//! framed JSON reply. It keeps nothing between requests.
+
+#![targets("x86_64-linux")]
+
+use cosmo_evidence::document::{self, Member, Value};
+use cosmo_evidence::hex;
+use forge_protocol::json::{self, Node};
+use std::io::{self, Errno};
+
+const INPUT: u32 = 0;
+const OUTPUT: u32 = 1;
+const INTERRUPTED: u16 = 4;
+const MAX_FRAME: usize = 4_194_304;
+
+const EXIT_DONE: u8 = 0;
+const EXIT_TRUNCATED: u8 = 2;
+const EXIT_TOO_LARGE: u8 = 3;
+const EXIT_OUTPUT: u8 = 5;
+
+const BAD_REQUEST: &[u8] = b"bad request";
+
+/// The request members that either machine reads.
+#[derive(Clone, Copy)]
+struct Request {
+    machine: Option<Value>,
+    event: Option<Value>,
+    definition: Option<Value>,
+    measured: Option<Value>,
+    policy: Option<Value>,
+    target: Option<Value>,
+    image: Option<Value>,
+    verdict: Option<Value>,
+    principal: Option<Value>,
+}
+
+fn is(left: &[u8], right: &[u8]) -> bool {
+    left == right
+}
+
+fn field(members: &[Member], name: &[u8]) -> Result<Option<Value>, &'static [u8]> {
+    match document::only(members, name) {
+        Ok(found) => Ok(found),
+        Err(_) => Err(BAD_REQUEST),
+    }
+}
+
+fn request(input: &[u8], nodes: &[Node]) -> Result<Request, &'static [u8]> {
+    let members = match document::members(input, nodes, 0) {
+        Some(members) => members,
+        None => return Err(b"expected an object"),
+    };
+    Ok(Request {
+        machine: field(&members, b"machine")?,
+        event: field(&members, b"event")?,
+        definition: field(&members, b"definition")?,
+        measured: field(&members, b"measured")?,
+        policy: field(&members, b"policy")?,
+        target: field(&members, b"target")?,
+        image: field(&members, b"image")?,
+        verdict: field(&members, b"verdict")?,
+        principal: field(&members, b"principal")?,
+    })
+}
+
+fn text(input: &[u8], value: Option<Value>) -> Option<Vec<u8>> {
+    document::string(input, value?.node)
+}
+
+fn required_text(input: &[u8], value: Option<Value>) -> Result<Vec<u8>, &'static [u8]> {
+    match text(input, value) {
+        Some(text) => Ok(text),
+        None => Err(BAD_REQUEST),
+    }
+}
+
+/// Where a member is. Reading it as an object refuses any other kind.
+fn place(value: Option<Value>) -> Result<usize, &'static [u8]> {
+    match value {
+        Some(value) => Ok(value.at),
+        None => Err(BAD_REQUEST),
+    }
+}
+
+fn image_reason_name(reason: cosmo_image::Reason) -> &'static [u8] {
+    match reason {
+        cosmo_image::Reason::Descriptor => b"descriptor",
+        cosmo_image::Reason::Missing => b"missing",
+        cosmo_image::Reason::Order => b"order",
+        cosmo_image::Reason::Extra => b"extra",
+        cosmo_image::Reason::Length => b"length",
+        cosmo_image::Reason::Digest => b"digest",
+        cosmo_image::Reason::Count => b"count",
+        cosmo_image::Reason::Chunk => b"chunk_digest",
+    }
+}
+
+fn deploy_reason_name(reason: cosmo_deploy::Reason) -> &'static [u8] {
+    match reason {
+        cosmo_deploy::Reason::Descriptor => b"descriptor",
+        cosmo_deploy::Reason::Target => b"target",
+        cosmo_deploy::Reason::Unverified => b"unverified",
+        cosmo_deploy::Reason::Image => b"image",
+        cosmo_deploy::Reason::Principal => b"principal",
+    }
+}
+
+/// The reply frame. `digest` is the reply's `sha256`, already the digest it names: a chunk
+/// digest, an image digest, or a deployment's image digest.
+fn reply(verdict: &[u8], reason: &[u8], digest: Option<&[u8]>) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(b"{\"accepted\":true,\"verdict\":\"");
+    out.extend_from_slice(verdict);
+    out.extend_from_slice(b"\",\"reason\":\"");
+    out.extend_from_slice(reason);
+    out.push(b'"');
+    if let Some(digest) = digest {
+        out.extend_from_slice(b",\"sha256\":\"");
+        out.extend_from_slice(digest);
+        out.push(b'"');
+    }
+    out.push(b'}');
+    out
+}
+
+/// The image machine's reply: `Ok` carries the digest the event seals.
+fn image_reply(verdict: Result<Vec<u8>, cosmo_image::Reason>) -> Vec<u8> {
+    match verdict {
+        Ok(digest) => {
+            let digest = hex(&digest);
+            reply(b"verified", b"ok", Some(&digest))
+        }
+        Err(reason) => reply(b"failed", image_reason_name(reason), None),
+    }
+}
+
+fn image_machine(input: &[u8], nodes: &[Node], event: &[u8], fields: Request) -> Result<Vec<u8>, &'static [u8]> {
+    if is(event, b"CHUNK") {
+        let definition = match cosmo_image::definition(input, nodes, place(fields.definition)?) {
+            Ok(definition) => definition,
+            Err(_) => return Err(BAD_REQUEST),
+        };
+        let measured = match cosmo_image::measured(input, nodes, place(fields.measured)?) {
+            Ok(measured) => measured,
+            Err(_) => return Err(BAD_REQUEST),
+        };
+        return Ok(image_reply(cosmo_image::chunk(definition.as_ref(), &measured)));
+    }
+    if is(event, b"SEAL") {
+        let definition = cosmo_image::chunk_list(input, nodes, place(fields.definition)?);
+        let measured = cosmo_image::chunk_list(input, nodes, place(fields.measured)?);
+        return Ok(image_reply(cosmo_image::seal(definition.as_deref(), measured.as_deref())));
+    }
+    Err(b"unknown event")
+}
+
+fn deploy_machine(input: &[u8], nodes: &[Node], event: &[u8], fields: Request) -> Result<Vec<u8>, &'static [u8]> {
+    if !is(event, b"GATE") {
+        return Err(b"unknown event");
+    }
+    let policy = match cosmo_deploy::policy(input, nodes, place(fields.policy)?) {
+        Ok(policy) => policy,
+        Err(_) => return Err(BAD_REQUEST),
+    };
+    let target = required_text(input, fields.target)?;
+    let image = required_text(input, fields.image)?;
+    let verdict = required_text(input, fields.verdict)?;
+    let principal = required_text(input, fields.principal)?;
+    match cosmo_deploy::gate(policy.as_ref(), &target, &image, &verdict, &principal) {
+        Ok(_) => Ok(reply(b"allowed", b"ok", Some(&image))),
+        Err(reason) => Ok(reply(b"failed", deploy_reason_name(reason), Some(&image))),
+    }
+}
+
+fn answer(input: &[u8]) -> Result<Vec<u8>, &'static [u8]> {
+    let nodes = match json::parse(input) {
+        Ok(nodes) => nodes,
+        Err(_) => return Err(b"invalid JSON"),
+    };
+    let fields = request(input, &nodes)?;
+    let machine = match text(input, fields.machine) {
+        Some(machine) => machine,
+        None => return Err(b"missing machine"),
+    };
+    let image = is(&machine, b"image");
+    if !image && !is(&machine, b"deploy") {
+        return Err(b"unknown machine");
+    }
+    let event = match text(input, fields.event) {
+        Some(event) => event,
+        None => return Err(b"missing event"),
+    };
+    if is(&event, b"RESET") {
+        let mut out = Vec::new();
+        out.extend_from_slice(b"{\"accepted\":true}");
+        return Ok(out);
+    }
+    if image {
+        image_machine(input, &nodes, &event, fields)
+    } else {
+        deploy_machine(input, &nodes, &event, fields)
+    }
+}
+
+/// Every message is a fixed string with nothing to escape.
+fn error(message: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(b"{\"error\":\"");
+    out.extend_from_slice(message);
+    out.extend_from_slice(b"\"}");
+    out
+}
+
+#[derive(Clone, Copy)]
+enum Filled {
+    Full,
+    Empty,
+    Short,
+}
+
+#[unconfined]
+fn fill(buffer: &mut [u8]) -> Filled {
+    let size = buffer.len();
+    let mut filled: usize = 0;
+    while filled < size {
+        match io::read(INPUT, buffer.split_at_mut(filled).1) {
+            Ok(0) => return if filled == 0 { Filled::Empty } else { Filled::Short },
+            Ok(count) => filled += count,
+            Err(Errno(errno)) => {
+                if errno != INTERRUPTED {
+                    return Filled::Short;
+                }
+            }
+        }
+    }
+    Filled::Full
+}
+
+#[unconfined]
+fn send(frame: &[u8]) -> bool {
+    let length = match u32::try_from(frame.len()) {
+        Ok(length) => length,
+        Err(_) => return false,
+    };
+    io::write_all(OUTPUT, &length.to_be_bytes()).is_ok() && io::write_all(OUTPUT, frame).is_ok()
+}
+
+#[unconfined]
+fn main() -> u8 {
+    loop {
+        let mut prefix = [0u8; 4];
+        match fill(&mut prefix) {
+            Filled::Full => {}
+            Filled::Empty => return EXIT_DONE,
+            Filled::Short => return EXIT_TRUNCATED,
+        }
+        let length = u32::from_be_bytes(prefix) as usize;
+        if length > MAX_FRAME {
+            // The rest of the stream cannot be trusted.
+            let _ = send(&error(b"frame too large"));
+            return EXIT_TOO_LARGE;
+        }
+        let mut payload = vec![0u8; length];
+        match fill(&mut payload) {
+            Filled::Full => {}
+            Filled::Empty | Filled::Short => return EXIT_TRUNCATED,
+        }
+        let reply = match answer(&payload) {
+            Ok(reply) => reply,
+            Err(message) => error(message),
+        };
+        if !send(&reply) {
+            return EXIT_OUTPUT;
+        }
+    }
+}

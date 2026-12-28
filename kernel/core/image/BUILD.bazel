@@ -1,0 +1,18 @@
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+# The image verifier. Building it proves that a measured image chunk is the definition chunk's
+# entries, each with the length and then the digest the definition names.
+rattle_library(
+    name = "cosmo_image",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//core/evidence:cosmo_evidence",
+        "//core/protocol:forge_protocol",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "cosmo_image_test",
+    crate = ":cosmo_image",
+)

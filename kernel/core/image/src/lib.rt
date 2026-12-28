@@ -1,0 +1,353 @@
+//! The image verifier (BW1 design record: cosmo-distro-build-2026-12-29/BW1-DESIGN.md). It knows
+//! no image by name: every check reads the definition manifest. A whole manifest does not fit one
+//! frame, so an image is judged chunk by chunk (`CHUNK`) and the chunk digests are judged as a
+//! list (`SEAL`). The library keeps nothing between calls. `Ok` carries a digest; `Err` is the
+//! first check that failed, in the design's fixed order.
+
+#![targets("x86_64-linux")]
+#![total]
+
+use cosmo_evidence::document::{self, Value};
+use cosmo_evidence::sha256::sha256;
+use cosmo_evidence::{Bad, equal, is_label, unhex};
+use forge_protocol::json::{Kind, Node};
+
+#[cfg(test)]
+mod tests;
+
+/// The most bytes of an image's name.
+const MAX_NAME: usize = 128;
+/// The most bytes of an entry's path.
+const MAX_PATH: usize = 512;
+/// The most entries in one chunk.
+const MAX_ENTRIES: usize = 512;
+/// The most chunks in one image.
+const MAX_CHUNKS: usize = 4096;
+
+/// Why a check failed. This library's own vocabulary: the landed `core/evidence` reasons belong
+/// to the verify stack and are not extended (BW1 design record, D-BW1-3).
+#[derive(Clone, Copy)]
+pub enum Reason {
+    Descriptor,
+    Missing,
+    Order,
+    Extra,
+    Length,
+    Digest,
+    Count,
+    Chunk,
+}
+
+/// One file of an image: its path, its size, and its digest as lowercase hex.
+#[derive(Drop)]
+pub struct Entry {
+    pub path: Vec<u8>,
+    /// The file's size.
+    pub bytes: u32,
+    pub sha256: Vec<u8>,
+}
+
+/// A valid chunk of a definition manifest: the image's name and its entries, in strictly
+/// increasing path order.
+#[derive(Drop)]
+pub struct Chunk {
+    name: Vec<u8>,
+    entries: Vec<Entry>,
+}
+
+/// The entry made of these values, if it is valid: a label-like path of at most 512 bytes, a
+/// size, and a digest of exactly 64 lowercase hex characters standing for 32 bytes.
+fn valid_entry(input: &[u8], path: Option<Value>, size: Option<Value>, digest: Option<Value>) -> Option<Entry> {
+    let path = document::string(input, path?.node)?;
+    if !is_label(&path, MAX_PATH) {
+        return None;
+    }
+    let sha256 = document::string(input, digest?.node)?;
+    let raw = unhex(&sha256)?;
+    if raw.len() != 32 {
+        return None;
+    }
+    let bytes = document::number(input, size?.node)?;
+    Some(Entry { path, bytes, sha256 })
+}
+
+/// One entry of a manifest, read at `at`. `Ok(None)` is an entry that is not valid; a value that
+/// is not an object, or that repeats a key, is a bad request.
+fn entry(input: &[u8], nodes: &[Node], at: usize) -> Result<Option<Entry>, Bad> {
+    let fields = match document::members(input, nodes, at) {
+        Some(fields) => fields,
+        None => return Err(Bad::Request),
+    };
+    let path = document::only(&fields, b"path")?;
+    let size = document::only(&fields, b"bytes")?;
+    let digest = document::only(&fields, b"sha256")?;
+    Ok(valid_entry(input, path, size, digest))
+}
+
+/// Whether `path` sorts strictly after `previous`, byte by byte.
+fn after(path: &[u8], previous: &[u8]) -> bool {
+    let mut at: usize = 0;
+    for &byte in path {
+        match previous.get(at) {
+            Some(&before) => {
+                if byte != before {
+                    return byte > before;
+                }
+            }
+            None => return true,
+        }
+        at = at.saturating_add(1);
+    }
+    path.len() > previous.len()
+}
+
+/// The request's definition chunk, which is the value at `at`. `Ok(None)` is a chunk that is not
+/// valid: a bad name, too many entries, an entry that is not valid, or paths that are not in
+/// strictly increasing order. A value that is not an object, or that repeats a key, is a bad
+/// request.
+pub fn definition(input: &[u8], nodes: &[Node], at: usize) -> Result<Option<Chunk>, Bad> {
+    let fields = match document::members(input, nodes, at) {
+        Some(fields) => fields,
+        None => return Err(Bad::Request),
+    };
+    let name = document::only(&fields, b"name")?;
+    let entries = document::only(&fields, b"entries")?;
+    let name = match name {
+        Some(value) => match document::string(input, value.node) {
+            Some(name) => {
+                if !is_label(&name, MAX_NAME) {
+                    return Ok(None);
+                }
+                name
+            }
+            None => return Ok(None),
+        },
+        None => return Ok(None),
+    };
+    let entries = match entries {
+        Some(value) => value,
+        None => return Ok(None),
+    };
+    if !matches!(entries.node.kind, Kind::Array) {
+        return Ok(None);
+    }
+    let places = document::children(nodes, entries.at);
+    if places.len() > MAX_ENTRIES {
+        return Ok(None);
+    }
+    let mut out = Vec::new();
+    let mut previous: Vec<u8> = Vec::new();
+    for &place in &places {
+        let entry = match entry(input, nodes, place)? {
+            Some(entry) => entry,
+            None => return Ok(None),
+        };
+        if !out.is_empty() && !after(&entry.path, &previous) {
+            return Ok(None);
+        }
+        previous = Vec::new();
+        previous.extend_from_slice(&entry.path);
+        out.push(entry);
+    }
+    Ok(Some(Chunk { name, entries: out }))
+}
+
+/// The request's measured chunk, which is the value at `at`: the entries it names, in the order
+/// it presents them. A measured chunk is only read, never judged valid on its own: a value that
+/// is not an object, an entry that is not an object, a repeated key, or a member of the wrong
+/// kind is a bad request. Everything else is for `chunk` to name.
+pub fn measured(input: &[u8], nodes: &[Node], at: usize) -> Result<Vec<Entry>, Bad> {
+    let fields = match document::members(input, nodes, at) {
+        Some(fields) => fields,
+        None => return Err(Bad::Request),
+    };
+    let entries = match document::only(&fields, b"entries")? {
+        Some(value) => value,
+        None => return Err(Bad::Request),
+    };
+    if !matches!(entries.node.kind, Kind::Array) {
+        return Err(Bad::Request);
+    }
+    let places = document::children(nodes, entries.at);
+    let mut out = Vec::new();
+    for &place in &places {
+        out.push(measured_entry(input, nodes, place)?);
+    }
+    Ok(out)
+}
+
+/// One measured entry, read at `at`. Its values are taken as presented: the path and the digest
+/// as strings, the size as a number. Anything else is a bad request.
+fn measured_entry(input: &[u8], nodes: &[Node], at: usize) -> Result<Entry, Bad> {
+    let fields = match document::members(input, nodes, at) {
+        Some(fields) => fields,
+        None => return Err(Bad::Request),
+    };
+    let path = document::only(&fields, b"path")?;
+    let size = document::only(&fields, b"bytes")?;
+    let digest = document::only(&fields, b"sha256")?;
+    let path = match path {
+        Some(value) => match document::string(input, value.node) {
+            Some(path) => path,
+            None => return Err(Bad::Request),
+        },
+        None => return Err(Bad::Request),
+    };
+    let bytes = match size {
+        Some(value) => match document::number(input, value.node) {
+            Some(bytes) => bytes,
+            None => return Err(Bad::Request),
+        },
+        None => return Err(Bad::Request),
+    };
+    let sha256 = match digest {
+        Some(value) => match document::string(input, value.node) {
+            Some(sha256) => sha256,
+            None => return Err(Bad::Request),
+        },
+        None => return Err(Bad::Request),
+    };
+    Ok(Entry { path, bytes, sha256 })
+}
+
+/// Whether the measured entry stands where the definition entry stands.
+fn placed(definition: &Entry, measured: &Entry) -> Option<Reason>
+    ensures named { result ≡ None → measured.now.path ≡ definition.now.path }
+{
+    if !equal(&measured.path, &definition.path) {
+        return Some(Reason::Order);
+    }
+    None
+}
+
+/// Why the measured entry is not the definition entry's file, if it isn't: the length first,
+/// then the digest.
+fn admit(definition: &Entry, measured: &Entry) -> Option<Reason>
+    ensures sized { result ≡ None → measured.now.bytes ≡ definition.now.bytes }
+    ensures hashed { result ≡ None → measured.now.sha256 ≡ definition.now.sha256 }
+{
+    if measured.bytes != definition.bytes {
+        return Some(Reason::Length);
+    }
+    if !equal(&measured.sha256, &definition.sha256) {
+        return Some(Reason::Digest);
+    }
+    None
+}
+
+/// A chunk's canonical form: per entry, in presented order, the path, one zero byte (a path is
+/// label-like, so it never holds a zero), the size in four big-endian bytes, and the digest's
+/// hex. Because the entries stand in strictly increasing path order, the presented order is the
+/// canonical order.
+fn canonical(entries: &[Entry]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for entry in entries {
+        out.extend_from_slice(&entry.path);
+        out.push(0);
+        out.extend_from_slice(&entry.bytes.to_be_bytes());
+        out.extend_from_slice(&entry.sha256);
+    }
+    out
+}
+
+/// `CHUNK`: whether the measured chunk is the definition chunk, entry for entry. The checks run
+/// in the design's fixed order: the descriptor, then at every position a missing or misplaced
+/// entry, an extra entry, and only then, per entry, the length and the digest. `Ok` is the chunk
+/// digest: SHA-256 over the definition chunk's canonical form.
+pub fn chunk(definition: Option<&Chunk>, measured: &[Entry]) -> Result<Vec<u8>, Reason> {
+    let definition = match definition {
+        Some(chunk) => chunk,
+        None => return Err(Reason::Descriptor),
+    };
+    let mut at: usize = 0;
+    for entry in &definition.entries {
+        let got = match measured.get(at) {
+            Some(got) => got,
+            None => return Err(Reason::Missing),
+        };
+        if let Some(reason) = placed(entry, got) {
+            return Err(reason);
+        }
+        at = at.saturating_add(1);
+    }
+    if measured.len() > definition.entries.len() {
+        return Err(Reason::Extra);
+    }
+    let mut at: usize = 0;
+    for entry in &definition.entries {
+        let got = match measured.get(at) {
+            Some(got) => got,
+            None => return Err(Reason::Missing),
+        };
+        if let Some(reason) = admit(entry, got) {
+            return Err(reason);
+        }
+        at = at.saturating_add(1);
+    }
+    Ok(sha256(&canonical(&definition.entries)))
+}
+
+/// A chunk-digest list, which is the value at `at`, packed as the raw digests it names, in
+/// order. `None` if it is not an array of at most 4096 digests of exactly 64 lowercase hex
+/// characters each.
+pub fn chunk_list(input: &[u8], nodes: &[Node], at: usize) -> Option<Vec<u8>> {
+    let node = match nodes.get(at) {
+        Some(node) => node,
+        None => return None,
+    };
+    if !matches!(node.kind, Kind::Array) {
+        return None;
+    }
+    let places = document::children(nodes, at);
+    if places.len() > MAX_CHUNKS {
+        return None;
+    }
+    let mut out = Vec::new();
+    for &place in &places {
+        let node = match nodes.get(place) {
+            Some(&node) => node,
+            None => return None,
+        };
+        let text = document::string(input, node)?;
+        let raw = unhex(&text)?;
+        if raw.len() != 32 {
+            return None;
+        }
+        out.extend_from_slice(&raw);
+    }
+    Some(out)
+}
+
+/// Whether two packed chunk-digest lists are the same list: the count first, then the digests.
+/// On `Ok`, `digest` holds SHA-256 over the definition list.
+fn same_lists(definition: &[u8], measured: &[u8], digest: &mut Vec<u8>) -> Result<(), Reason>
+    ensures equal_lists { result ≡ Ok tt → definition.now ≡ measured.now }
+{
+    if definition.len() != measured.len() {
+        return Err(Reason::Count);
+    }
+    if !equal(definition, measured) {
+        return Err(Reason::Chunk);
+    }
+    *digest = sha256(definition);
+    Ok(())
+}
+
+/// `SEAL`: whether the measured chunk-digest list is the definition list. `Ok` is the image
+/// digest: SHA-256 over the concatenated chunk digests. A list that could not be read is a
+/// descriptor failure.
+pub fn seal(definition: Option<&[u8]>, measured: Option<&[u8]>) -> Result<Vec<u8>, Reason> {
+    let definition = match definition {
+        Some(list) => list,
+        None => return Err(Reason::Descriptor),
+    };
+    let measured = match measured {
+        Some(list) => list,
+        None => return Err(Reason::Descriptor),
+    };
+    let mut digest = Vec::new();
+    match same_lists(definition, measured, &mut digest) {
+        Ok(()) => Ok(digest),
+        Err(reason) => Err(reason),
+    }
+}
