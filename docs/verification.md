@@ -151,6 +151,10 @@ A write is read back and compared with what was meant to be written.
 `{"machine":"tool","event":"EFFECT","expected":"<hex>","observed":"<hex>"}`. Fails with
 `effect_mismatch`. Subject: the `observed` bytes.
 
+`EFFECT` is detection, not prevention: the write has happened by the time it is read back. The
+host does not roll it back, because the bytes found may be another writer's. The call fails, says
+the file was left as found, and a later read shows what is there.
+
 ## Skill events
 
 A skill descriptor is its manifest entry:

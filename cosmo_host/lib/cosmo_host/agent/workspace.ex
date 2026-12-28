@@ -330,7 +330,8 @@ defmodule CosmoHost.Agent.Workspace do
   end
 
   # The bytes now in the file, read back under the lock of its path, against
-  # the bytes that were meant to be there.
+  # the bytes that were meant to be there. Detection only: nothing is rolled
+  # back, since the bytes found may be another writer's.
   defp verify_written(root, parts, rel, intended) do
     case Verifier.mode() do
       :off -> :ok
@@ -346,7 +347,9 @@ defmodule CosmoHost.Agent.Workspace do
   end
 
   defp judge(%{verdict: :failed, reason: reason}, :enforce, rel) do
-    {:error, "write verification failed (#{reason}): #{rel} does not hold the intended bytes"}
+    {:error,
+     "write verification failed (#{reason}): #{rel} does not hold the intended bytes and " <>
+       "was left as found; read it before relying on it"}
   end
 
   defp judge(%{verdict: :failed, reason: reason}, :record, rel) do
