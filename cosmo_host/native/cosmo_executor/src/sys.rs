@@ -4,7 +4,7 @@
 
 use std::ffi::CString;
 use std::io;
-use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::time::{Duration, Instant};
 
 fn checked(result: libc::c_int) -> io::Result<libc::c_int> {
@@ -144,22 +144,33 @@ pub(crate) fn open_walked(
     let mut entered: Vec<OwnedFd> = Vec::new();
     let mut links = 0;
     while let Some(name) = left.pop() {
-        if name == b".." && entered.pop().is_none() {
+        // An absolute target is marked by an empty component: it leaves the tree.
+        if name.is_empty() {
             return Err(outside());
         }
-        let current = entered
-            .last()
-            .map_or(dir, |fd| std::os::fd::AsFd::as_fd(fd));
         let last = left.is_empty();
-        if name == b"." || name == b".." {
+        if name == b".." {
+            // ".." goes back only through a directory that was come through.
+            if entered.pop().is_none() {
+                return Err(outside());
+            }
             if last {
+                let current = entered.last().map_or(dir, |fd| fd.as_fd());
                 return open_at(current, b".", flags, 0);
             }
             continue;
         }
+        if name == b"." {
+            if last {
+                let current = entered.last().map_or(dir, |fd| fd.as_fd());
+                return open_at(current, b".", flags, 0);
+            }
+            continue;
+        }
+        let current = entered.last().map_or(dir, |fd| fd.as_fd());
         let found = open_at(current, &name, libc::O_PATH | libc::O_NOFOLLOW, 0)?;
         let is = fstat(found.as_raw_fd())?.st_mode & libc::S_IFMT;
-        if is != libc::S_IFLNK || (last && nofollow) {
+        if !(is == libc::S_IFLNK && !(last && nofollow)) {
             if !last {
                 if is != libc::S_IFDIR {
                     return Err(io::Error::from_raw_os_error(libc::ENOTDIR));
@@ -169,31 +180,36 @@ pub(crate) fn open_walked(
                 continue;
             }
             stays(&found)?;
-            let opened = open_at(current, &name, flags | libc::O_NOFOLLOW, 0);
-            // A link may have been put there since, which is then followed like any other.
-            let relinked = !nofollow
-                && match &opened {
-                    Ok(fd) => fstat(fd.as_raw_fd())?.st_mode & libc::S_IFMT == libc::S_IFLNK,
-                    Err(error) => {
-                        matches!(error.raw_os_error(), Some(libc::ELOOP | libc::ENOTDIR))
-                            && lstat_at(current, &name)?.st_mode & libc::S_IFMT == libc::S_IFLNK
+            // Open the name itself without following a link that may have been put there
+            // since `found` was opened. Such a link is followed on the next pass.
+            match open_at(current, &name, flags | libc::O_NOFOLLOW, 0) {
+                Ok(opened) => {
+                    let now = fstat(opened.as_raw_fd())?.st_mode & libc::S_IFMT;
+                    if nofollow || now != libc::S_IFLNK {
+                        stays(&opened)?;
+                        return Ok(opened);
                     }
-                };
-            if !relinked {
-                let opened = opened?;
-                stays(&opened)?;
-                return Ok(opened);
+                }
+
+                Err(error) if !nofollow && error.raw_os_error() == Some(libc::ELOOP) => {
+                    if lstat_at(current, &name)?.st_mode & libc::S_IFMT != libc::S_IFLNK {
+                        return Err(error);
+                    }
+                }
+
+                Err(error) => return Err(error),
             }
-            left.push(name);
-        } else {
-            push_components(&mut left, &read_link(found.as_raw_fd())?);
         }
+        // A symlink that the walk holds, or one that replaced the final name: its target is
+        // walked from the directories already come through, never from a path on the host.
+        let target = read_link(current, &name)?;
+        if target.first() == Some(&b'/') {
+            return Err(outside());
+        }
+        push_components(&mut left, &target);
         links += 1;
         if links > MAX_LINKS {
             return Err(io::Error::from_raw_os_error(libc::ELOOP));
-        }
-        if left.last().is_some_and(|next| next.is_empty()) {
-            return Err(outside());
         }
     }
     Err(io::Error::from_raw_os_error(libc::ENOENT))
@@ -212,12 +228,20 @@ fn push_components(left: &mut Vec<Vec<u8>>, path: &[u8]) {
     }
 }
 
-/// The target of a link that is held by an `O_PATH` descriptor.
-fn read_link(fd: RawFd) -> io::Result<Vec<u8>> {
+/// The target of `name` in `dir`. A link is read by the name that resolved it, not by an empty
+/// path on an `O_PATH` descriptor, which a kernel need not support.
+fn read_link(dir: BorrowedFd, name: &[u8]) -> io::Result<Vec<u8>> {
+    let name = c(name)?;
     let mut target = vec![0u8; libc::PATH_MAX as usize];
-    // SAFETY: the pointer and length are the vector's, and the empty path ends in a null byte.
-    let length =
-        unsafe { libc::readlinkat(fd, c"".as_ptr(), target.as_mut_ptr().cast(), target.len()) };
+    // SAFETY: the pointer and length are the vector's, and the name ends in a null byte.
+    let length = unsafe {
+        libc::readlinkat(
+            dir.as_raw_fd(),
+            name.as_ptr(),
+            target.as_mut_ptr().cast(),
+            target.len(),
+        )
+    };
     match usize::try_from(length) {
         Err(_) => Err(io::Error::last_os_error()),
         Ok(0) => Err(io::Error::from_raw_os_error(libc::ENOENT)),
@@ -234,34 +258,25 @@ fn read_link(fd: RawFd) -> io::Result<Vec<u8>> {
 /// Which mount a descriptor is on. A bind mount of the same file system is another.
 fn mount_id(fd: RawFd) -> io::Result<u64> {
     const STATX_MNT_ID: u32 = 0x1000;
-    /// The part of `struct statx` that is read, and room for the rest of its 256 bytes.
-    #[repr(C)]
-    struct Statx {
-        mask: u32,
-        _before: [u32; 35],
-        mnt_id: u64,
-        _after: [u64; 13],
-    }
-    // SAFETY: the structure is as long as the one that the call fills, the empty path ends in a
-    // null byte, and all zeroes is a value of it.
+    // SAFETY: the empty path ends in a null byte, and all zeroes is a value of `libc::statx`.
     let stat = unsafe {
-        let mut stat: Statx = std::mem::zeroed();
+        let mut stat: libc::statx = std::mem::zeroed();
         let result = libc::syscall(
             libc::SYS_statx,
             fd,
             c"".as_ptr(),
             libc::AT_EMPTY_PATH,
             STATX_MNT_ID,
-            &mut stat as *mut Statx,
+            &mut stat as *mut libc::statx,
         );
         checked(result as libc::c_int)?;
         stat
     };
     // A mount that cannot be told apart is not taken to be the same one.
-    if stat.mask & STATX_MNT_ID == 0 {
+    if stat.stx_mask & STATX_MNT_ID == 0 {
         return Err(io::Error::from_raw_os_error(libc::ENOSYS));
     }
-    Ok(stat.mnt_id)
+    Ok(stat.stx_mnt_id)
 }
 
 pub(crate) fn open_at(

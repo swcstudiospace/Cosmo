@@ -90,16 +90,31 @@ defmodule CosmoHost.Agent.Guests.Nomad do
   @doc "What stands for each session that has a dispatched job which has not ended."
   @spec keys(t()) :: {:ok, [String.t()]} | {:error, String.t()}
   def keys(nomad) do
+    with {:ok, groups} <- live(nomad), do: {:ok, Enum.map(groups, &elem(&1, 0))}
+  end
+
+  @doc "Each session with a live dispatched job, and that session's jobs, newest first."
+  @spec live(t()) :: {:ok, [{String.t(), [String.t()]}]} | {:error, String.t()}
+  def live(nomad) do
     case call(nomad, :get, "/v1/jobs", prefix: "#{nomad.job}/dispatch-s") do
       {:ok, jobs} when is_list(jobs) ->
-        keys =
-          for %{"ID" => id, "Status" => status} <- jobs,
+        groups =
+          for %{"ID" => id, "Status" => status} = job <- jobs,
               status != "dead",
-              [_, key] <- [Regex.run(~r"/dispatch-(s[0-9a-f]{32})-", id)],
-              uniq: true,
-              do: key
+              [_, key] <- [Regex.run(~r"/dispatch-(s[0-9a-f]{32})-", id)] do
+            {key, job["SubmitTime"] || 0, id}
+          end
+          |> Enum.group_by(&elem(&1, 0))
+          |> Enum.map(fn {key, found} ->
+            ids =
+              found
+              |> Enum.sort_by(fn {_key, at, _id} -> at end, :desc)
+              |> Enum.map(&elem(&1, 2))
 
-        {:ok, keys}
+            {key, ids}
+          end)
+
+        {:ok, groups}
 
       other ->
         unread(other)

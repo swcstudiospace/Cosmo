@@ -21,17 +21,34 @@ defmodule CosmoHost.Agent.Guests.Keeper do
   @program "cosmo-executor"
 
   def start_link({name, config, key}),
-    do: GenServer.start_link(__MODULE__, {config, key}, name: name)
+    do: GenServer.start_link(__MODULE__, {config, key, nil}, name: name)
+
+  def start_link({name, config, key, jobs}),
+    do: GenServer.start_link(__MODULE__, {config, key, jobs}, name: name)
 
   @impl true
-  def init({config, key}) do
+  def init({config, key, jobs}) do
     Process.flag(:trap_exit, true)
 
-    state = %{config: config, key: key, guest: nil, job: nil, allocation: nil, failure: nil}
+    allocation = if is_list(jobs), do: {:found, jobs}, else: nil
+
+    state = %{
+      config: config,
+      key: key,
+      guest: nil,
+      job: nil,
+      allocation: allocation,
+      failure: nil
+    }
+
     state = Map.put(state, :used, now())
     check_later(config)
     {:ok, state, {:continue, nil}}
   end
+
+  # What the reaper's listing gave is already this session's jobs.
+  @impl true
+  def handle_continue(nil, %{allocation: {:found, _}} = state), do: {:noreply, state}
 
   # A keeper that is asked to discard what was never there makes no guest for it.
   @impl true
@@ -259,16 +276,24 @@ defmodule CosmoHost.Agent.Guests.Keeper do
   # `timeout` kills a command that hangs: giving up on it from here would leave the program running.
   defp inside(config, allocation, flags) do
     args = command(config, allocation, ["-i=false"], flags)
+    # Every host variable is dropped: only what reaches Nomad is in `timeout`'s environment.
     unset = for {name, _value} <- System.get_env(), do: {name, nil}
     env = unset ++ Nomad.environment(config.nomad)
     # Found here: the command has no PATH for `timeout` to search.
-    cli = System.find_executable(config.cli) || config.cli
-    bounded = ["--signal=KILL", @command_seconds, cli | args]
+    cli = System.find_executable(config.cli) || Path.expand(config.cli)
     timeout = System.find_executable("timeout")
 
-    case System.cmd(timeout, bounded, env: env, stderr_to_stdout: true) do
-      {_output, 0} -> :ok
-      _failed -> :error
+    if timeout == nil do
+      Logger.warning("guest #{allocation}: timeout(1) is missing; not run")
+      :error
+    else
+      # Arguments go to the programs directly, never through a shell.
+      bounded = ["--signal=KILL", @command_seconds, cli | args]
+
+      case System.cmd(timeout, bounded, env: env, stderr_to_stdout: true) do
+        {_output, 0} -> :ok
+        _failed -> :error
+      end
     end
   end
 

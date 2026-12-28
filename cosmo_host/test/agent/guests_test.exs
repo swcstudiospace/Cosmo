@@ -226,6 +226,14 @@ defmodule CosmoHost.Agent.GuestsTest do
     assert File.read!(Path.join(context.host, "a.txt")) == "host\n"
   end
 
+  test "a file larger than the workspace's limit is too large in a guest too", context do
+    run(context.session, "head -c 300000 /dev/zero | tr '\\0' a > big")
+    files = Tools.Workspace.tools()
+
+    assert {:error, message} = tool(files, "workspace_read", context.session, %{"path" => "big"})
+    assert message =~ "the limit is 262144"
+  end
+
   test "lines that were not shown cannot be changed in a guest either", context do
     run(context.session, "printf 'a\\nb\\n' > f")
     files = Tools.Workspace.tools()

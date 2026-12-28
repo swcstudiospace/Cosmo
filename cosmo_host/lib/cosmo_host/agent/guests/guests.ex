@@ -74,11 +74,11 @@ defmodule CosmoHost.Agent.Guests do
 
   @doc false
   # For the reaper: a guest found in Nomad gets a keeper, so that its idle time runs even when
-  # nothing has used it since this pool started.
-  def keep(key) do
+  # nothing has used it since this pool started. `jobs` is what the reaper's one listing said.
+  def keep(key, jobs \\ nil) do
     with {:ok, config} <- config() do
       name = {:via, Registry, {@registry, key}}
-      keeper({Keeper, {name, config, key}})
+      keeper({Keeper, {name, config, key, jobs}})
     end
   end
 

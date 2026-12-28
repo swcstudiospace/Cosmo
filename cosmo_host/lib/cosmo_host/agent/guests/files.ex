@@ -14,17 +14,30 @@ defmodule CosmoHost.Agent.Guests.Files do
 
   @doc "As `Native.fs_read/3`; the mode is the executor's to keep."
   def read(session_id, parts, max) do
-    fields = %{"path" => path(parts), "limit" => min(max, @max_read)}
+    limit = min(max, @max_read)
+    fields = %{"path" => path(parts), "limit" => limit}
 
     case request(session_id, "read", fields) do
-      {:ok, %{"size" => size}} when size > max ->
+      {:ok, %{"size" => size}} when is_integer(size) and size > limit ->
         {:error, {:too_large, size}}
 
-      {:ok, %{"data_b64" => data}} ->
-        {:ok, {Base.decode64!(data), 0o644}}
+      {:ok, %{"size" => size, "data_b64" => data}} when is_integer(size) and is_binary(data) ->
+        with {:ok, bytes} <- decode(data),
+             true <- byte_size(bytes) == size do
+          {:ok, {bytes, 0o644}}
+        else
+          _ -> {:error, {:io, "the guest gave an answer that cannot be read"}}
+        end
 
       other ->
         fault(other, :changed)
+    end
+  end
+
+  defp decode(data) do
+    case Base.decode64(data) do
+      {:ok, bytes} -> {:ok, bytes}
+      :error -> :error
     end
   end
 

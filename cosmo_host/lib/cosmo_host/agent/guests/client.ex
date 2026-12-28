@@ -350,10 +350,11 @@ defmodule CosmoHost.Agent.Guests.Client do
 
   # A job that nobody is left to end.
   defp end_job(state, job, owner) do
-    fields = %{"id" => "k#{state.next}", "op" => "job_kill", "job" => job}
+    id = "k#{state.next}"
+    fields = %{"id" => id, "op" => "job_kill", "job" => job}
     {:ok, frame} = frame(if owner, do: Map.put(fields, "owner", owner), else: fields)
     command(state, frame)
-    %{state | next: state.next + 1}
+    %{state | next: state.next + 1} |> watching(id)
   end
 
   # Nobody waits for the request any more: what it runs is stopped and its answer is dropped. The
@@ -384,7 +385,11 @@ defmodule CosmoHost.Agent.Guests.Client do
     {:ok, frame} = frame(%{"id" => id, "op" => "kill", "target" => target})
     command(state, frame)
     state = %{state | next: state.next + 1}
+    watching(state, id)
+  end
 
+  # The answer to a kill that nothing waits for shows that the executor still listens.
+  defp watching(state, id) do
     case state.probe do
       nil -> %{state | probe: probe(state, id)}
       {first, timer, _later} -> %{state | probe: {first, timer, id}}

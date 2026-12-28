@@ -477,8 +477,9 @@ defmodule CosmoHost.Agent.Jobs do
   def handle_info({:guest_done, id, outcome}, state),
     do: {:noreply, ended_in_guest(state, id, outcome)}
 
-  # A follower that says how its job ended has done so before it exits.
-  def handle_info({:EXIT, pid, reason}, state) when is_pid(pid) and reason != :normal do
+  # A follower that says how its job ended has done so before it exits. One that
+  # exits without saying so, normally or not, leaves nothing to follow.
+  def handle_info({:EXIT, pid, _reason}, state) when is_pid(pid) do
     case Enum.find(state.jobs, fn {_, job} -> job.follower == pid end) do
       {id, %{status: :running, remote: nil}} ->
         error = {:error, "the guest was lost; nothing is known of the command"}

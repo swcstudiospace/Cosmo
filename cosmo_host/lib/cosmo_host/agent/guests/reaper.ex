@@ -34,8 +34,10 @@ defmodule CosmoHost.Agent.Guests.Reaper do
   end
 
   def handle_info(:sweep, config) do
-    # A Nomad that cannot be asked is asked again at the next sweep.
-    with {:ok, keys} <- Nomad.keys(config.nomad), do: Enum.each(keys, &Guests.keep/1)
+    # One listing of Nomad's jobs gives each found session's jobs, so a sweep asks it once.
+    with {:ok, groups} <- Nomad.live(config.nomad),
+         do: Enum.each(groups, fn {key, jobs} -> Guests.keep(key, jobs) end)
+
     Process.send_after(self(), :sweep, max(div(config.idle_timeout, 2), 50))
     {:noreply, config}
   end
