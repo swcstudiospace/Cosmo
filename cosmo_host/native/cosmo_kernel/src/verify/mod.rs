@@ -1,7 +1,13 @@
 //! Verified tool and skill calls, as `docs/verification.md` sets them out. It mirrors the Rattle
 //! crates `evidence`, `tool_call`, `skill_call` and `verify_port` under `kernel/core`.
+//!
+//! The distro machines are the same shape a layer down: `image` and `deploy` mirror the Rattle
+//! crates `image`, `deploy` and `distro_port` under `kernel/core`, and are answered by
+//! [`distro_handle`].
 
+pub mod deploy;
 pub mod evidence;
+pub mod image;
 pub mod skill;
 pub mod tool;
 
@@ -91,6 +97,100 @@ fn answer(payload: &[u8]) -> Result<String, Reason> {
         tool::answer(&event, &fields)
     } else {
         skill::answer(&event, &fields)
+    }
+}
+
+/// The request members that either distro machine reads.
+struct DistroFields<'a> {
+    definition: Option<&'a RawValue>,
+    measured: Option<&'a RawValue>,
+    policy: Option<&'a RawValue>,
+    target: Option<&'a RawValue>,
+    image: Option<&'a RawValue>,
+    verdict: Option<&'a RawValue>,
+    principal: Option<&'a RawValue>,
+}
+
+/// Whether `text` is 1 to `most` bytes with nothing that JSON has to escape: the `is_label` of
+/// the Rattle `evidence` crate.
+pub(super) fn is_label(text: &str, most: usize) -> bool {
+    !text.is_empty()
+        && text.len() <= most
+        && !text
+            .bytes()
+            .any(|byte| byte < 0x20 || byte == b'"' || byte == b'\\')
+}
+
+/// Whether `text` is exactly 64 lowercase hex characters, standing for 32 bytes.
+pub(super) fn is_digest(text: &str) -> bool {
+    text.len() == 64
+        && text
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// The distro reply. `sha256` is the digest the event names, already in hex: a chunk digest,
+/// an image digest, or a deployment's image digest. Unlike the verify reply, nothing is
+/// hashed here: the digest is the answer, not a subject to digest again.
+pub(super) fn distro_reply(verdict: &str, reason: &str, sha256: Option<&str>) -> String {
+    let mut reply = format!(r#"{{"accepted":true,"verdict":"{verdict}","reason":"{reason}""#);
+    if let Some(sha256) = sha256 {
+        reply.push_str(r#","sha256":""#);
+        reply.push_str(sha256);
+        reply.push('"');
+    }
+    reply.push('}');
+    reply
+}
+
+/// Answers one distro request's payload. It keeps nothing between requests.
+pub fn distro_handle(payload: &[u8]) -> Vec<u8> {
+    match distro_answer(payload) {
+        Ok(reply) => reply,
+        Err(message) => format!(r#"{{"error":"{message}"}}"#),
+    }
+    .into_bytes()
+}
+
+fn distro_answer(payload: &[u8]) -> Result<String, Reason> {
+    let root = json::parse(payload).ok_or("invalid JSON")?;
+    let members = object(root).ok_or("expected an object")?;
+    let [machine, event, definition, measured, policy, target, image, verdict, principal] = pick(
+        &members,
+        [
+            "machine",
+            "event",
+            "definition",
+            "measured",
+            "policy",
+            "target",
+            "image",
+            "verdict",
+            "principal",
+        ],
+    )
+    .ok_or(BAD_REQUEST)?;
+    let fields = DistroFields {
+        definition,
+        measured,
+        policy,
+        target,
+        image,
+        verdict,
+        principal,
+    };
+    let machine = machine.and_then(string).ok_or("missing machine")?;
+    if !matches!(machine.as_ref(), "image" | "deploy") {
+        return Err("unknown machine");
+    }
+    let event = event.and_then(string).ok_or("missing event")?;
+    if event == "RESET" {
+        return Ok(r#"{"accepted":true}"#.to_owned());
+    }
+    if machine == "image" {
+        image::answer(&event, &fields)
+    } else {
+        deploy::answer(&event, &fields)
     }
 }
 
@@ -292,5 +392,159 @@ mod tests {
         assert_eq!(reason(&skill_call(&twice)), "wrong_skill");
         let changed = with(result, "/content", json!("{}"));
         assert_eq!(reason(&skill_call(&changed.to_string())), "content");
+    }
+
+    use super::distro_handle;
+
+    fn ask_distro(request: &Value) -> Value {
+        serde_json::from_slice(&distro_handle(request.to_string().as_bytes())).unwrap()
+    }
+
+    fn distro_reason(request: &Value) -> String {
+        ask_distro(request)["reason"].as_str().unwrap().to_owned()
+    }
+
+    /// The paired manifest of the first `kernel/conformance/distro.jsonl` vector.
+    fn manifests() -> (Value, Value) {
+        let entries = json!([
+            {"path": "etc/hostname", "bytes": 5,
+             "sha256": "e346432021b04179518d9614f3560ccd71354a4ee101ddcb893d6959a9d6301c"},
+            {"path": "usr/bin/cosmo", "bytes": 8,
+             "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},
+        ]);
+        (
+            json!({"name": "cosmo-guest", "entries": entries}),
+            json!({"entries": entries}),
+        )
+    }
+
+    fn policy() -> Value {
+        json!({"targets": [
+            {"name": "guests",
+             "images": ["e346432021b04179518d9614f3560ccd71354a4ee101ddcb893d6959a9d6301c"],
+             "principals": ["cosmo"]},
+            {"name": "appliance",
+             "images": ["ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"],
+             "principals": ["ove"]},
+        ]})
+    }
+
+    fn gate(image: &str, verdict: &str, target: &str, principal: &str) -> Value {
+        json!({"machine": "deploy", "event": "GATE", "policy": policy(), "target": target,
+               "image": image, "verdict": verdict, "principal": principal})
+    }
+
+    #[test]
+    fn distro_malformed_requests_are_named() {
+        let cases: [(&str, &str); 6] = [
+            ("{", "invalid JSON"),
+            ("[]", "expected an object"),
+            (r#"{"event":"CHUNK"}"#, "missing machine"),
+            (r#"{"machine":"tool","event":"CHUNK"}"#, "unknown machine"),
+            (r#"{"machine":"image"}"#, "missing event"),
+            (r#"{"machine":"image","event":"LOAD"}"#, "unknown event"),
+        ];
+        for (request, error) in cases {
+            let reply: Value = serde_json::from_slice(&distro_handle(request.as_bytes())).unwrap();
+            assert_eq!(reply, json!({ "error": error }), "{request}");
+        }
+        let reset = json!({"machine": "deploy", "event": "RESET"});
+        assert_eq!(ask_distro(&reset), json!({"accepted": true}));
+    }
+
+    #[test]
+    fn image_chunks_and_seals_fail_with_the_first_check() {
+        let (definition, measured) = manifests();
+        let chunk = json!({"machine": "image", "event": "CHUNK",
+                           "definition": definition, "measured": measured});
+        // The chunk digest of the conformance vector, not a digest of it.
+        assert_eq!(
+            ask_distro(&chunk),
+            json!({"accepted": true, "verdict": "verified", "reason": "ok",
+                   "sha256": "587a9434588a469562237f31d11277ef601251e447334b31bfa5396e2269587e"})
+        );
+        let mut reordered = chunk.clone();
+        reordered["measured"]["entries"]
+            .as_array_mut()
+            .unwrap()
+            .reverse();
+        assert_eq!(distro_reason(&reordered), "order");
+        let mut short = chunk.clone();
+        short["measured"]["entries"].as_array_mut().unwrap().pop();
+        assert_eq!(distro_reason(&short), "missing");
+        let mut extra = chunk.clone();
+        extra["measured"]["entries"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"path": "usr/bin/extra", "bytes": 1,
+                   "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"}));
+        assert_eq!(distro_reason(&extra), "extra");
+        let mut wrong_len = chunk.clone();
+        wrong_len["measured"]["entries"][0]["bytes"] = json!(4);
+        assert_eq!(distro_reason(&wrong_len), "length");
+        let mut wrong_digest = chunk.clone();
+        wrong_digest["measured"]["entries"][0]["sha256"] =
+            json!("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        assert_eq!(distro_reason(&wrong_digest), "digest");
+        let mut duplicate = chunk;
+        duplicate["definition"]["entries"][1]["path"] = json!("etc/hostname");
+        assert_eq!(distro_reason(&duplicate), "descriptor");
+
+        let digests = json!([
+            "587a9434588a469562237f31d11277ef601251e447334b31bfa5396e2269587e",
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        ]);
+        let seal = json!({"machine": "image", "event": "SEAL",
+                          "definition": digests, "measured": digests});
+        assert_eq!(
+            ask_distro(&seal),
+            json!({"accepted": true, "verdict": "verified", "reason": "ok",
+                   "sha256": "494a0d527b36654a3f7b3d8e7621990883d602e7b75a9b1c4e87452cc9ceba47"})
+        );
+        let mut flipped = seal.clone();
+        flipped["measured"][1] =
+            json!("e346432021b04179518d9614f3560ccd71354a4ee101ddcb893d6959a9d6301c");
+        assert_eq!(distro_reason(&flipped), "chunk_digest");
+        let mut shorter = seal.clone();
+        shorter["measured"].as_array_mut().unwrap().pop();
+        assert_eq!(distro_reason(&shorter), "count");
+        let mut not_hex = seal;
+        not_hex["measured"][1] = json!("zz");
+        assert_eq!(ask_distro(&not_hex), json!({"error": "bad request"}));
+    }
+
+    #[test]
+    fn the_gate_fails_with_the_first_check() {
+        let image = "e346432021b04179518d9614f3560ccd71354a4ee101ddcb893d6959a9d6301c";
+        assert_eq!(
+            ask_distro(&gate(image, "verified", "guests", "cosmo")),
+            json!({"accepted": true, "verdict": "allowed", "reason": "ok", "sha256": image})
+        );
+        assert_eq!(
+            distro_reason(&gate(image, "failed", "guests", "cosmo")),
+            "unverified"
+        );
+        assert_eq!(
+            distro_reason(&gate(image, "verified", "nowhere", "cosmo")),
+            "target"
+        );
+        assert_eq!(
+            distro_reason(&gate(
+                "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+                "verified",
+                "guests",
+                "cosmo"
+            )),
+            "image"
+        );
+        assert_eq!(
+            distro_reason(&gate(image, "verified", "guests", "mallory")),
+            "principal"
+        );
+        // An image field that is not a digest is a bad request, never echoed into a reply.
+        assert_eq!(
+            ask_distro(&gate("e346", "verified", "guests", "cosmo")),
+            json!({"error": "bad request"})
+        );
     }
 }
