@@ -71,7 +71,8 @@ defmodule CosmoHost.Agent.DistroTest do
     assert %{verdict: :failed, reason: "chunk_digest"} =
              Distro.seal([@chunk_digest, @abc], [@chunk_digest, @hostname])
 
-    assert %{verdict: :failed, reason: "count"} = Distro.seal([@chunk_digest, @abc], [@chunk_digest])
+    assert %{verdict: :failed, reason: "count"} =
+             Distro.seal([@chunk_digest, @abc], [@chunk_digest])
   end
 
   test "a chunk fails with the first check" do
