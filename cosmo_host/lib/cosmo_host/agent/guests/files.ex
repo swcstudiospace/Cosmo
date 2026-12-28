@@ -1,3 +1,4 @@
+# Origin: wanda
 defmodule CosmoHost.Agent.Guests.Files do
   @moduledoc """
   The file operations of `CosmoHost.Agent.Workspace` on a session's guest. Each gives what the

@@ -36,6 +36,22 @@ defmodule CosmoHost.Agent.Journal.LeaseTest do
     refute Lease.held?(first)
   end
 
+  test "the start time and the boot each tell a holder from another process", %{dir: dir} do
+    assert {:ok, %{epoch: 1}} = Lease.acquire(dir)
+
+    for {field, epoch} <- [{"started", 1}, {"boot", 2}] do
+      assert Lease.acquire(dir) == {:error, :locked}
+
+      # The claim of this process, with only one of its two marks changed.
+      file = Path.join(dir, "lease.#{epoch}")
+      claim = file |> File.read!() |> Jason.decode!()
+      File.write!(file, Jason.encode!(Map.update!(claim, field, &(&1 <> "0"))))
+
+      assert {:ok, %{epoch: next}} = Lease.acquire(dir)
+      assert next == epoch + 1
+    end
+  end
+
   test "a released lease is free, and its epoch is not used again", %{dir: dir} do
     {:ok, first} = Lease.acquire(dir)
     Lease.release(first)

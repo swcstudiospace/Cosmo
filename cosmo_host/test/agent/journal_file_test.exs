@@ -38,6 +38,25 @@ defmodule CosmoHost.Agent.Journal.FileTest do
     Enum.map(entries, & &1["seq"])
   end
 
+  test "an append is synced to disk before it returns", %{id: id} do
+    test = self()
+    tracer = spawn(fn -> forward(test) end)
+    session = :trace.session_create(:journal_append, tracer, [])
+    on_exit(fn -> Process.exit(tracer, :kill) end)
+
+    :trace.process(session, self(), true, [:call])
+    :trace.function(session, {:file, :datasync, 1}, true, [])
+    :ok = Journal.File.append(id, [entry(1)])
+    :trace.session_destroy(session)
+
+    assert_receive {:trace, ^test, :call, {:file, :datasync, [_fd]}}, 5_000
+  end
+
+  defp forward(test) do
+    receive do: (message -> send(test, message))
+    forward(test)
+  end
+
   # A journal of one frame per seq, whose writer has closed it.
   defp written(id, numbers) do
     for seq <- numbers, do: :ok = Journal.File.append(id, [entry(seq)])

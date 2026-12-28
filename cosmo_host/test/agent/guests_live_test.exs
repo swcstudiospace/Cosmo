@@ -135,6 +135,14 @@ defmodule CosmoHost.Agent.GuestsLiveTest do
           assert run(one, "echo t > /tmp/t && cat /tmp/t") == "t\n"
           refute run(one, "env; cat /proc/1/environ | tr '\\0' '\\n'") =~ token
 
+          # Every capability is dropped, and the empty bounding set means none can be gained.
+          status = run(one, "grep -E '^Cap(Eff|Prm|Bnd):' /proc/self/status")
+          IO.puts(status)
+
+          for set <- ["CapEff", "CapPrm", "CapBnd"] do
+            assert status =~ Regex.compile!("^#{set}:\\s+0+$", "m")
+          end
+
           # The file tools act on the same tree.
           assert {:ok, text} = tool(one, "workspace_read", %{"path" => "mine"})
           assert text =~ "1|one"
