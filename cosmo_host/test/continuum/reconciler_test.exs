@@ -146,4 +146,84 @@ defmodule CosmoHost.Continuum.ReconcilerTest do
 
     assert %{"all_ok" => true} = Reconciler.reconcile_now("", server)
   end
+
+  test "a retired divergent graph is reported retired, not held", context do
+    row = %{"from" => "proposed", "to" => "active", "event" => "ACTIVATE"}
+
+    io =
+      Map.merge(healthy_io(["g/a", "h/b"]), %{
+        transitions: fn _ -> {:ok, [row]} end,
+        retired: fn -> {:ok, ["g"]} end
+      })
+
+    report = Reconciler.reconcile_now("", start(context, io))
+
+    assert report["retired_graphs"] == ["g"]
+    assert report["held_graphs"] == ["h"]
+    refute report["all_ok"]
+  end
+
+  test "when every divergent graph is retired the run is all_ok, evidence intact", context do
+    row = %{"from" => "proposed", "to" => "active", "event" => "ACTIVATE"}
+
+    io =
+      Map.merge(healthy_io(["g/a"]), %{
+        transitions: fn _ -> {:ok, [row]} end,
+        retired: fn -> {:ok, ["g"]} end
+      })
+
+    report = Reconciler.reconcile_now("", start(context, io))
+
+    assert report["all_ok"]
+    assert report["held_graphs"] == []
+    assert report["retired_graphs"] == ["g"]
+    # The node's divergence is still on the record — retirement is a
+    # disposition, not an edit of the evidence.
+    assert [%{"ok" => false}] = report["nodes_detail"]
+  end
+
+  test "a failed retirement read fails closed: the graph stays held", context do
+    row = %{"from" => "proposed", "to" => "active", "event" => "ACTIVATE"}
+
+    io =
+      Map.merge(healthy_io(["g/a"]), %{
+        transitions: fn _ -> {:ok, [row]} end,
+        retired: fn -> {:error, :ledger_unavailable} end
+      })
+
+    report = Reconciler.reconcile_now("", start(context, io))
+
+    assert report["held_graphs"] == ["g"]
+    assert report["retired_graphs"] == []
+    refute report["all_ok"]
+  end
+
+  test "a retired graph with healthy nodes is reported retired, not held", context do
+    io =
+      Map.merge(healthy_io(["g/a"]), %{
+        retired: fn -> {:ok, ["g"]} end
+      })
+
+    report = Reconciler.reconcile_now("", start(context, io))
+
+    assert report["retired_graphs"] == ["g"]
+    assert report["held_graphs"] == []
+    assert report["all_ok"]
+  end
+
+  test "a retirement seam that raises fails closed: the graph stays held", context do
+    row = %{"from" => "proposed", "to" => "active", "event" => "ACTIVATE"}
+
+    io =
+      Map.merge(healthy_io(["g/a"]), %{
+        transitions: fn _ -> {:ok, [row]} end,
+        retired: fn -> raise "seam boom" end
+      })
+
+    report = Reconciler.reconcile_now("", start(context, io))
+
+    assert report["held_graphs"] == ["g"]
+    assert report["retired_graphs"] == []
+    refute report["all_ok"]
+  end
 end

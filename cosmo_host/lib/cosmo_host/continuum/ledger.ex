@@ -707,6 +707,140 @@ defmodule CosmoHost.Continuum.Ledger do
     end
   end
 
+  # ------------------------------------------------------------------
+  # Graph retirements (owner dispositions)
+
+  @retirement_ddl """
+  CREATE TABLE IF NOT EXISTS continuum_graph_retirements (
+      graph_id   VARCHAR NOT NULL,
+      retired_at VARCHAR,
+      authority  VARCHAR,
+      note       VARCHAR
+  )
+  """
+
+  @doc "The retirement journal's DDL (additive only — the kernel schema rule)."
+  def retirement_ddl, do: @retirement_ddl
+
+  @doc "Create the retirement journal if absent (idempotent)."
+  @spec ensure_retirement_table() :: :ok | {:error, term()}
+  def ensure_retirement_table, do: exec(@retirement_ddl)
+
+  @doc """
+  Record a graph's retirement: an append-only disposition row naming
+  the authority (the ruling that ordered it). History is never deleted
+  or rewritten — the graph's transitions and snapshots stay exactly as
+  they are; the row changes only the graph's disposition.
+
+  Idempotent: an already-retired graph returns `{:ok, existing}` and
+  writes nothing. The write itself uses the ledger's REPLACE idiom
+  (as `seed_receipt/5`), keyed on graph_id, so the journal holds
+  exactly one row per graph even if two writers race a first retire.
+
+  Trust boundary: the authority is an audit citation, not an
+  authentication factor. This write path is operator-plane only — it
+  runs where the ledger's own credentials live, the same trust domain
+  as every other ledger writer — and no tool surface exposes it.
+  """
+  @spec retire_graph(String.t(), String.t(), String.t()) ::
+          {:ok, map()} | {:error, term()}
+  def retire_graph(graph_id, authority, note \\ "") do
+    authority = if is_binary(authority), do: String.trim(authority), else: authority
+    note = if is_nil(note), do: "", else: note
+
+    cond do
+      not Continuum.valid_graph_id?(graph_id) ->
+        {:error, :invalid_input}
+
+      not (is_binary(authority) and authority != "") ->
+        {:error, :invalid_input}
+
+      not is_binary(note) ->
+        {:error, :invalid_input}
+
+      true ->
+        with :ok <- ensure_retirement_table(),
+             {:ok, existing} <- graph_retirements() do
+          case Enum.find(existing, &(&1["graph_id"] == graph_id)) do
+            %{} = row ->
+              {:ok, row}
+
+            nil ->
+              row = %{
+                "graph_id" => graph_id,
+                "retired_at" => Continuum.iso_now(),
+                "authority" => authority,
+                "note" => note
+              }
+
+              values = [row["graph_id"], row["retired_at"], row["authority"], row["note"]]
+
+              with {:ok, literals} <- lits(values) do
+                case exec(
+                       "REPLACE INTO continuum_graph_retirements (graph_id, retired_at, authority, note) " <>
+                         "ON (graph_id) VALUES (#{Enum.join(literals, ", ")})"
+                     ) do
+                  :ok -> {:ok, row}
+                  {:error, _} = error -> error
+                end
+              end
+          end
+        end
+    end
+  end
+
+  @doc """
+  Every recorded graph retirement — one row per graph, the earliest
+  journaled (`{:ok, []}` until the first).
+  """
+  @spec graph_retirements() :: {:ok, [map()]} | {:error, term()}
+  def graph_retirements do
+    if enabled?() do
+      case query(
+             "SELECT graph_id, retired_at, authority, note FROM continuum_graph_retirements " <>
+               "ORDER BY graph_id, retired_at"
+           ) do
+        {:ok, rows} ->
+          {:ok,
+           rows
+           |> Enum.map(fn [graph_id, retired_at, authority, note] ->
+             %{
+               "graph_id" => graph_id,
+               "retired_at" => retired_at,
+               "authority" => authority,
+               "note" => note
+             }
+           end)
+           |> Enum.uniq_by(& &1["graph_id"])}
+
+        {:error, reason} ->
+          if no_such_table?(reason), do: {:ok, []}, else: {:error, reason}
+      end
+    else
+      {:ok, []}
+    end
+  end
+
+  @doc "The ids of graphs with a recorded retirement."
+  @spec retired_graph_ids() :: {:ok, [String.t()]} | {:error, term()}
+  def retired_graph_ids do
+    case graph_retirements() do
+      {:ok, rows} -> {:ok, Enum.map(rows, & &1["graph_id"])}
+      {:error, _} = error -> error
+    end
+  end
+
+  # Before the first retirement is recorded the journal table does not
+  # exist; that is "no retirements", not an outage. The match names
+  # this table specifically, so a missing database or schema — whose
+  # error names that instead — still surfaces as an error.
+  defp no_such_table?(reason) when is_binary(reason),
+    do:
+      String.contains?(reason, "continuum_graph_retirements") and
+        String.contains?(reason, "does not exist")
+
+  defp no_such_table?(_reason), do: false
+
   @doc "Ledger table counts — the durable journal's shape."
   @spec counts() :: {:ok, map()} | {:error, term()}
   def counts do
