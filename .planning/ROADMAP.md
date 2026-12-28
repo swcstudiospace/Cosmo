@@ -39,11 +39,24 @@ Phase 102 (Schedulers, dead modules, env docs) is integrated in wiring order (PR
 - **runners-upgrade W3 — Legible gate receipts — LANDED (2026-12-28)** — the unnamed-failure sanitisation lived in the host gate leg (400-byte output tail cut the failing test's name); the fix of record is cosmo-upgrade W3 PR #289 (CosmoHost.GateFailures: failures [{name, module, file, line}] + failure_count per leg, 8 MB parse window, no assertion text). Serving release e019796b2f9f already contained it (repo↔release diff-identical, no redeploy). Acceptance proven live through the connector helper: a deliberately reddened scaffold test (CosmoHost.W3ProofRedTest, never committed, deleted after the run) was NAMED in the qua_gates_run receipt (ok:false, failure_count 1); production ends green (943 mix + 13 cargo, ok:true). Record: `.planning/phases/runners-upgrade/03-PLAN.md` + `03-SUMMARY.md`.
 - **runners-upgrade W2 — Cosmo host self-return — LANDED (2026-12-28)** — cosmo_host systemd supervision (installed by cosmo-upgrade W2, PR #288) verified against the wave brief: unit byte-identical repo↔/etc, enabled + WantedBy multi-user.target, env from /data/dev/env.sh with the 14-tool COSMO_CONNECTOR_ALLOW, health timer live. Kill-and-return acceptance passed live 2026-12-28 (SIGKILL 00:15:13Z → new MainPID serving HTTP 200 at 00:15:21Z). Leverage pass: qua_gates_run ok:true (943 mix + 13 cargo passed), durable_status + lead_roster_status answered post-restart. Boot persistence unit-verified, NOT reboot-tested. Record: `.planning/phases/runners-upgrade/`.
 
+- **v24 Wanda base** — Phases 212–219 (in progress 2026-12-28). Port Wanda's stronger base into Cosmo: verified policy core, durable crash-only sessions, edit safety, compaction, a Rust guest executor and per-session microVM guests. Requirements and owner decisions: `milestones/v24-REQUIREMENTS.md`.
+
 Archives: `milestones/v1-ROADMAP.md` through `milestones/v16-ROADMAP.md`
 with phase directories under `milestones/v1-phases/` through
 `milestones/v16-phases/`.
 
 ## Phases
+
+### v24 Wanda base (Phases 212–219) — in progress 2026-12-28
+
+- [ ] Phase 212: Verified core resync — plan mode and approvals (Rattle + Rust) — wave A
+- [ ] Phase 213: Durable journal — Rust WAL codec, file backend, writer lease — wave A
+- [ ] Phase 214: Guest executor protocol v1 in Rust — wave A
+- [ ] Phase 215: Host approvals in Phoenix/OTP — wave B, after 212
+- [ ] Phase 216: Crash recovery, warden and durable-by-default sessions — wave B, after 213
+- [ ] Phase 217: Edit safety from the journal and a port-isolated core — wave C, after 212 and 216
+- [ ] Phase 218: Context and compaction from Wanda phase 12 — wave C, after 216
+- [ ] Phase 219: A Nomad/Kata guest for each session — wave D, after 214
 
 <details>
 <summary>✅ v15 Integrated Readiness and Repository Delivery (Phases 75–78) — SHIPPED 2026-10-12</summary>

@@ -108,6 +108,31 @@ defmodule CosmoHost.Native do
   def fs_replace(_root, _parts, _content, _mode, _expected),
     do: :erlang.nif_error(:nif_not_loaded)
 
+  @doc """
+  The 12-byte header `<<size::32, size_crc::32, crc::32>>` that goes before
+  `payload` in a session journal: its length, the CRC-32 of those four bytes and
+  the CRC-32 of the payload. A payload is at most 16 MiB.
+  """
+  @spec journal_header(binary()) :: {:ok, binary()} | {:error, :too_large}
+  def journal_header(_payload), do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc """
+  The recovery scan of a journal: the payloads of its whole frames, the number
+  of bytes they take, and whether what lies behind is the remains of a cut write
+  (`:ok`) or damage (`{:corrupt, offset}`). Runs on a dirty CPU scheduler.
+  """
+  @spec journal_scan(binary()) ::
+          {[binary()], non_neg_integer(), :ok | {:corrupt, non_neg_integer()}}
+  def journal_scan(_bytes), do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc """
+  Whether an intact journal frame starts anywhere behind the offset `at`, which
+  tells damage from a frame that is still being written. Runs on a dirty CPU
+  scheduler.
+  """
+  @spec journal_followed(binary(), non_neg_integer()) :: boolean()
+  def journal_followed(_bytes, _at), do: :erlang.nif_error(:nif_not_loaded)
+
   @typedoc "One turn of the proved turn kernel, held and locked by the native side."
   @opaque turn :: reference()
 
