@@ -230,28 +230,6 @@ fn permit<'a>(tool: Option<&'a Tool>, name: &[u8], approved: bool) -> Result<&'a
     Ok(tool)
 }
 
-/// `GATE`: whether the call may run.
-pub fn gate(
-    tool: Option<&Tool>,
-    name: &[u8],
-    approved: bool,
-    decided: &[u8],
-    executed: &[u8],
-) -> Result<Option<usize>, Reason>
-    ensures same_args { result ≡ Ok None → decided.now ≡ executed.now }
-{
-    if let Err(reason) = permit(tool, name, approved) {
-        return Err(reason);
-    }
-    if !equal(decided, executed) {
-        return Err(Reason::ArgsChanged);
-    }
-    if document::object(executed).is_none() {
-        return Err(Reason::Args);
-    }
-    Ok(None)
-}
-
 /// Whether a value of valid JSON has this kind. `null` is accepted for every kind.
 fn accepts(expected: Expected, kind: Kind) -> bool {
     if matches!(kind, Kind::Null) {
@@ -268,7 +246,7 @@ fn accepts(expected: Expected, kind: Kind) -> bool {
     }
 }
 
-/// The checks of the arguments of a call that succeeded.
+/// The checks of the arguments: before a call runs, and again once it has succeeded.
 fn arguments(tool: &Tool, executed: &[u8], members: &[Member]) -> Result<(), Reason> {
     if !matches!(tool.class, Class::Read) {
         for member in members {
@@ -302,6 +280,33 @@ fn arguments(tool: &Tool, executed: &[u8], members: &[Member]) -> Result<(), Rea
         }
     }
     Ok(())
+}
+
+/// `GATE`: whether the call may run.
+pub fn gate(
+    tool: Option<&Tool>,
+    name: &[u8],
+    approved: bool,
+    decided: &[u8],
+    executed: &[u8],
+) -> Result<Option<usize>, Reason>
+    ensures same_args { result ≡ Ok None → decided.now ≡ executed.now }
+{
+    let tool = match permit(tool, name, approved) {
+        Ok(tool) => tool,
+        Err(reason) => return Err(reason),
+    };
+    if !equal(decided, executed) {
+        return Err(Reason::ArgsChanged);
+    }
+    let members = match document::object(executed) {
+        Some(members) => members,
+        None => return Err(Reason::Args),
+    };
+    if let Err(reason) = arguments(tool, executed, &members) {
+        return Err(reason);
+    }
+    Ok(None)
 }
 
 /// `CALL`: what became of a call that ran. `ok` says whether the tool succeeded.

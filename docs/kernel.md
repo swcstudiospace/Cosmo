@@ -29,7 +29,9 @@ one JSON object of at most 1 MiB (4 MiB for the verify port).
 
 The phase and cycle port answers `{"accepted", "state" or "stage", ...}`, or `{"error"}` for
 malformed input. The `RESET` event restarts the named machine. The verify port keeps no state and
-answers a verdict; see [`verification.md`](verification.md) for its contract.
+answers a verdict; see [`verification.md`](verification.md) for its contract. A skill check sends
+the carried file and the `skill_read` result in one frame, so `mix skills.build` refuses a
+`SKILL.json` over 262,144 bytes.
 
 ## Conformance
 

@@ -53,13 +53,29 @@ fn descriptors_are_checked()
 fn a_gate_fails_with_the_first_check()
     panics_only_if { ⊤ }
 {
-    assert!(matches!(gated(WRITE, b"w", false, b"{}", b"{}"), Ok(None)));
+    assert!(matches!(gated(WRITE, b"w", false, b"{\"path\":\"a\"}", b"{\"path\":\"a\"}"), Ok(None)));
     assert!(matches!(gated(WRITE, b"x", false, b"{}", b"[]"), Err(Reason::Name)));
     assert!(matches!(gated(DENIED, b"w", true, b"{}", b"{}"), Err(Reason::Approval)));
     assert!(matches!(gated(EXTERNAL, b"w", false, b"{}", b"{}"), Err(Reason::Approval)));
     assert!(matches!(gated(EXTERNAL, b"w", true, b"{}", b"{}"), Ok(None)));
     assert!(matches!(gated(WRITE, b"w", false, b"{}", b"[]"), Err(Reason::ArgsChanged)));
     assert!(matches!(gated(WRITE, b"w", false, b"[]", b"[]"), Err(Reason::Args)));
+}
+
+/// What `GATE` says of the unchanged arguments `args`.
+fn gated_args(text: &[u8], args: &[u8]) -> Result<Option<usize>, Reason> {
+    gated(text, b"w", false, args, args)
+}
+
+#[test]
+fn a_gate_checks_the_arguments()
+    panics_only_if { ⊤ }
+{
+    assert!(matches!(gated_args(WRITE, b"{\"path\":\"a\",\"_truncated\":true}"), Err(Reason::TruncatedArgs)));
+    assert!(matches!(gated_args(READ, b"{\"_truncated\":true}"), Ok(None)));
+    assert!(matches!(gated_args(WRITE, b"{}"), Err(Reason::MissingArgument)));
+    assert!(matches!(gated_args(WRITE, b"{\"path\":null}"), Err(Reason::MissingArgument)));
+    assert!(matches!(gated_args(WRITE, b"{\"path\":\"a\",\"limit\":\"1\"}"), Err(Reason::WrongType)));
 }
 
 #[test]

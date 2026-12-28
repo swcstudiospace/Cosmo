@@ -223,6 +223,25 @@ mod tests {
     }
 
     #[test]
+    fn a_gate_checks_the_arguments() {
+        let gate = |args: &str| with(tool_call(args), "/event", json!("GATE"));
+        for (args, expected) in [
+            (r#"{"path":"a","limit":1}"#, "ok"),
+            (r#"{"path":"a","_truncated":true}"#, "truncated_args"),
+            (r#"{"path":null}"#, "missing_argument"),
+            (r#"{"path":"a","limit":"1"}"#, "wrong_type"),
+        ] {
+            assert_eq!(reason(&gate(args)), expected, "{args}");
+        }
+        let read = with(
+            gate(r#"{"path":"a","_truncated":true}"#),
+            "/tool/class",
+            json!("read"),
+        );
+        assert_eq!(reason(&read), "ok");
+    }
+
+    #[test]
     fn effect_compares_the_bytes() {
         let request = json!({"machine": "tool", "event": "EFFECT", "expected": "61",
                              "observed": "62"});

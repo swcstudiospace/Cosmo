@@ -196,10 +196,11 @@ fn admit<'a, 'd, 'c>(
 ///
 /// The first check that failed.
 pub fn gate(descriptor: Option<&Descriptor<'_>>, call: Call<'_>) -> Result<(), Reason> {
-    admit(descriptor, call).map(drop)
+    let (tool, members) = admit(descriptor, call)?;
+    arguments(tool, &members)
 }
 
-/// The checks of the arguments of a call that succeeded.
+/// The checks of the arguments: before a call runs, and again once it has succeeded.
 fn arguments(tool: &Descriptor<'_>, members: &[Member<'_>]) -> Result<(), Reason> {
     if tool.class != Class::Read
         && members

@@ -120,7 +120,14 @@ Checked before the call runs.
 
 Checks in order: `descriptor`; `name` (`call.name` equals `tool.name`); `approval` (`decision`
 is `deny`, or `class` is `external` and `approved` is false); `args_changed` (`decided` differs
-from `executed`); `args` (`executed` is not a JSON object). Subject: the `executed` bytes.
+from `executed`); `args` (`executed` is not a JSON object); then the checks of the arguments:
+
+- `truncated_args`: `executed` has a top-level `"_truncated": true` and `class` is not `read`;
+- `missing_argument`: a `required` name is absent or `null` in `executed`;
+- `wrong_type`: a member of `executed` named in `types` has another JSON kind (`integer` and
+  `number` both accept any number; `any` accepts anything; `null` is accepted for every type).
+
+Subject: the `executed` bytes. A call that fails any check does not run.
 
 ### `CALL`
 
@@ -134,14 +141,8 @@ Checked after the call ran, before its result is journalled.
 ```
 
 Checks in order: `descriptor`, `name`, `approval`, `args_changed`, `args` (as `GATE`); then, only
-when `call.ok` is true:
-
-- `truncated_args`: `executed` has a top-level `"_truncated": true` and `class` is not `read`;
-- `missing_argument`: a `required` name is absent or `null` in `executed`;
-- `wrong_type`: a member of `executed` named in `types` has another JSON kind (`integer` and
-  `number` both accept any number; `any` accepts anything; `null` is accepted for every type);
-
-then the delivery relation. Subject: the `delivered` bytes.
+when `call.ok` is true, `truncated_args`, `missing_argument` and `wrong_type` (as `GATE`), so that
+a tool's own refusal is delivered as such; then the delivery relation. Subject: the `delivered` bytes.
 
 ### `EFFECT`
 

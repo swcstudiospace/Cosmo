@@ -257,6 +257,39 @@ defmodule CosmoHost.SkillsTest do
     end
   end
 
+  test "skills.build refuses a SKILL.json too large to verify in one frame" do
+    tmp =
+      Path.join(
+        System.tmp_dir!(),
+        "omega-host-skills-build-#{:erlang.unique_integer([:positive])}"
+      )
+
+    skill_dir = Path.join(tmp, "priv/skills/core/widget")
+    File.mkdir_p!(skill_dir)
+
+    doc = %{
+      "name" => "widget",
+      "id" => "core/widget",
+      "pack" => "core",
+      "body" => %{"content" => "<content>" <> String.duplicate("x", 262_144) <> "</content>"},
+      "referenced_files" => []
+    }
+
+    File.write!(Path.join(skill_dir, "SKILL.json"), Jason.encode!(doc))
+
+    try do
+      File.cd!(tmp, fn ->
+        assert_raise RuntimeError, ~r/at most 262144 bytes/, fn ->
+          Mix.Tasks.Skills.Build.run(["--force"])
+        end
+
+        refute File.exists?(Path.join(tmp, "priv/skills/manifest.json"))
+      end)
+    after
+      File.rm_rf!(tmp)
+    end
+  end
+
   test "skills.build refuses commands bodies without the exact call and symlink-escaping referenced_files" do
     tmp =
       Path.join(

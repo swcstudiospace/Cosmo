@@ -80,15 +80,7 @@ defmodule CosmoHost.Agent.SessionVerifyTest do
 
   test "a verifier that cannot answer runs nothing" do
     id = open([tool("echo", "read", "allow", "pong")], use_tool("echo"))
-    previous = Application.fetch_env(:cosmo_host, :agent_verify_binary)
-    Application.put_env(:cosmo_host, :agent_verify_binary, "/nonexistent/cosmo_verify_port")
-
-    on_exit(fn ->
-      case previous do
-        {:ok, path} -> Application.put_env(:cosmo_host, :agent_verify_binary, path)
-        :error -> Application.delete_env(:cosmo_host, :agent_verify_binary)
-      end
-    end)
+    put_env(:agent_verify_binary, "/nonexistent/cosmo_verify_port")
 
     {result, _outcome} = run(id)
 
@@ -99,6 +91,32 @@ defmodule CosmoHost.Agent.SessionVerifyTest do
            } = result
 
     refute_received {:ran, "echo"}
+  end
+
+  test "under :record a verifier that cannot answer keeps the result and journals it" do
+    put_env(:agent_verify_calls, :record)
+    id = open([tool("echo", "read", "allow", "pong")], use_tool("echo"))
+    put_env(:agent_verify_binary, "/nonexistent/cosmo_verify_port")
+
+    {result, outcome} = run(id)
+
+    assert %{"status" => "ok", "content" => "pong"} = result
+
+    assert %{"verdict" => "failed", "reason" => "verifier_unavailable"} = outcome["verify"]
+    assert_received {:ran, "echo"}
+  end
+
+  test "under :off a call is not verified" do
+    put_env(:agent_verify_calls, :off)
+    id = open([tool("echo", "read", "allow", "pong")], use_tool("echo"))
+    put_env(:agent_verify_binary, "/nonexistent/cosmo_verify_port")
+
+    {result, outcome} = run(id)
+
+    assert %{"status" => "ok", "content" => "pong"} = result
+    refute Map.has_key?(result, "verify")
+    refute Map.has_key?(outcome, "verify")
+    assert_received {:ran, "echo"}
   end
 
   test "an external tool runs only once approved, then verifies" do
@@ -121,5 +139,17 @@ defmodule CosmoHost.Agent.SessionVerifyTest do
     {result, _outcome} = run(id)
 
     assert %{"status" => "ok", "verify" => %{"verdict" => "verified"}} = result
+  end
+
+  defp put_env(key, value) do
+    previous = Application.fetch_env(:cosmo_host, key)
+    Application.put_env(:cosmo_host, key, value)
+
+    on_exit(fn ->
+      case previous do
+        {:ok, old} -> Application.put_env(:cosmo_host, key, old)
+        :error -> Application.delete_env(:cosmo_host, key)
+      end
+    end)
   end
 end

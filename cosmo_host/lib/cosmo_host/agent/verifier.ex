@@ -18,6 +18,9 @@ defmodule CosmoHost.Agent.Verifier do
 
   @max_frame 4_194_304
   @timeout_ms 30_000
+  # A caller waits past one exchange, so its own request can time out in the server first;
+  # waiting longer than that means the queue is stuck, and the call fails closed.
+  @call_timeout_ms @timeout_ms + 5_000
   @types ["string", "integer", "number", "boolean", "object", "array", "null", "any"]
   @verdicts %{"verified" => :verified, "truncated" => :truncated, "failed" => :failed}
 
@@ -147,8 +150,7 @@ defmodule CosmoHost.Agent.Verifier do
     if IO.iodata_length(payload) > @max_frame do
       unavailable()
     else
-      # Each request is bounded in the server; waiting behind others is not.
-      GenServer.call(__MODULE__, {:request, payload}, :infinity)
+      GenServer.call(__MODULE__, {:request, payload}, @call_timeout_ms)
     end
   catch
     :exit, _ -> unavailable()

@@ -1,6 +1,8 @@
 defmodule CosmoHost.SkillsVerifyTest do
   use ExUnit.Case, async: false
 
+  import ExUnit.CaptureLog
+
   alias CosmoHost.Agent.Shown
   alias CosmoHost.Agent.Verifier
   alias CosmoHost.Agent.Workspace
@@ -38,6 +40,24 @@ defmodule CosmoHost.SkillsVerifyTest do
     File.write!(copy, [bytes, "\n"])
 
     assert %{verdict: :failed, reason: "length"} = Verifier.skill_load(entry, File.read!(copy))
+  end
+
+  test "under :record a verifier that cannot answer logs and refuses nothing", %{base: base} do
+    put_env(:agent_verify_calls, :record)
+    put_env(:agent_verify_binary, "/nonexistent/cosmo_verify_port")
+    put_env(:agent_workspace, base)
+    session = "agt-verify-#{System.unique_integer([:positive])}"
+
+    log =
+      capture_log(fn ->
+        assert {:ok, %{"entry" => %{"id" => "core/rust"}}} = Skills.read("core/rust")
+
+        assert {:ok, "created a.txt" <> _} =
+                 Workspace.write(session, "a.txt", "absent", "one\n", %{})
+      end)
+
+    assert log =~ "core/rust failed verification (verifier_unavailable)"
+    assert File.read!(Path.join(base, "a.txt")) == "one\n"
   end
 
   test "workspace writes succeed when the bytes read back are verified", %{base: base} do
