@@ -6,6 +6,7 @@
 //! that are not the kernel twin are `fs`, the confined file access of the workspace tools, and
 //! `journal`, the frame codec of the session journal, which runs on dirty CPU schedulers.
 
+mod compute;
 mod fs;
 mod journal;
 
