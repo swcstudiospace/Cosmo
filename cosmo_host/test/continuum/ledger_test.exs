@@ -52,4 +52,68 @@ defmodule CosmoHost.Continuum.LedgerQueryTest do
 
     refute_received {:sql, _}
   end
+
+  test "retire_graph journals one append-only row", %{tmp_dir: tmp} do
+    test = self()
+
+    TestDatabend.start!(tmp, fn
+      "CREATE TABLE" <> _ ->
+        []
+
+      "SELECT graph_id, retired_at" <> _ ->
+        []
+
+      "INSERT INTO continuum_graph_retirements" <> sql ->
+        send(test, {:sql, sql})
+        []
+
+      sql ->
+        send(test, {:unexpected_sql, sql})
+        []
+    end)
+
+    assert {:ok, row} = Ledger.retire_graph("legacy-graph", "Owner ruling 2026-12-28", "a note")
+    assert row["graph_id"] == "legacy-graph"
+    assert row["authority"] == "Owner ruling 2026-12-28"
+    assert row["note"] == "a note"
+    assert_received {:sql, insert}
+    assert insert =~ "'legacy-graph'"
+    assert insert =~ "'Owner ruling 2026-12-28'"
+    refute_received {:unexpected_sql, _}
+  end
+
+  test "retire_graph on an already-retired graph writes nothing", %{tmp_dir: tmp} do
+    test = self()
+    existing = [["legacy-graph", "2026-12-28T00:00:00.000Z", "Owner ruling", ""]]
+
+    TestDatabend.start!(tmp, fn
+      "CREATE TABLE" <> _ ->
+        []
+
+      "SELECT graph_id, retired_at" <> _ ->
+        existing
+
+      sql ->
+        send(test, {:sql, sql})
+        []
+    end)
+
+    assert {:ok, row} = Ledger.retire_graph("legacy-graph", "Owner ruling")
+    assert row["retired_at"] == "2026-12-28T00:00:00.000Z"
+    refute_received {:sql, _}
+  end
+
+  test "retire_graph refuses an invalid graph id and an empty authority" do
+    assert {:error, :invalid_input} = Ledger.retire_graph("has/slash", "ruling")
+    assert {:error, :invalid_input} = Ledger.retire_graph("fine", "")
+  end
+
+  test "a missing retirement journal reads as no retirements", %{tmp_dir: tmp} do
+    TestDatabend.start!(tmp, fn _sql ->
+      {:error, "Table 'kanbanos_bridge.continuum_graph_retirements' does not exist"}
+    end)
+
+    assert {:ok, []} = Ledger.graph_retirements()
+    assert {:ok, []} = Ledger.retired_graph_ids()
+  end
 end

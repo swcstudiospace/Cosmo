@@ -20,7 +20,15 @@ defmodule CosmoHost.Continuum.Reconciler do
   `reconciliation`), logged, and kept as `last_report/0`. The
   reconciler never rewrites history to force agreement — a divergent
   graph waits in place, held, until its owning lane repairs the record
-  (taxonomy rule 2). Runs on a supervised schedule and on demand.
+  (taxonomy rule 2).
+
+  A graph may be **retired** by a recorded owner disposition
+  (Ledger.retire_graph/3, journaled in continuum_graph_retirements):
+  its divergence stays in the report's per-node evidence, but the graph
+  is reported under "retired_graphs", not "held_graphs", and no
+  longer holds the run's verdict. Retirement changes a graph's
+  disposition, never its history. Runs on a supervised schedule and
+  on demand.
 
   Infrastructure failure is not divergence. A node whose ledger reads
   fail is listed under `"unavailable"` (not held) and the run is not
@@ -49,6 +57,7 @@ defmodule CosmoHost.Continuum.Reconciler do
     snapshot: &Ledger.fetch_snapshot_row/1,
     flow_count: &Flow.subject_count/1,
     receipt: &Ledger.seed_receipt/5,
+    retired: &Ledger.retired_graph_ids/0,
     announce: &Flow.announce/3
   }
 
@@ -192,11 +201,29 @@ defmodule CosmoHost.Continuum.Reconciler do
 
     {unavailable, checked} = Enum.split_with(results, & &1["unavailable"])
 
-    held_graphs =
+    divergent_graphs =
       checked
       |> Enum.reject(& &1["ok"])
       |> Enum.map(&Continuum.graph_of(&1["node_id"]))
       |> Enum.uniq()
+
+    # A divergent graph with a recorded retirement (an append-only
+    # owner disposition in the ledger) is reported as retired, not
+    # held: its per-node evidence stands untouched, and the
+    # retirement — never a rewrite of history — is what changes the
+    # verdict. A failed retirement read fails closed: graphs stay held.
+    retired_ids =
+      case io.retired.() do
+        {:ok, ids} ->
+          ids
+
+        {:error, reason} ->
+          Logger.warning("reconciler: retirement read failed: #{inspect(reason)}")
+          []
+      end
+
+    retired_graphs = Enum.filter(divergent_graphs, &(&1 in retired_ids))
+    held_graphs = divergent_graphs -- retired_graphs
 
     report = %{
       "kernel" => "@continuum/kernel " <> Continuum.kernel_version(),
@@ -206,6 +233,7 @@ defmodule CosmoHost.Continuum.Reconciler do
       "totals" => totals,
       "nodes_detail" => results,
       "held_graphs" => held_graphs,
+      "retired_graphs" => retired_graphs,
       "unavailable" => Enum.map(unavailable, & &1["node_id"]),
       "all_ok" => held_graphs == [] and unavailable == [] and listing_error == nil
     }
@@ -370,9 +398,17 @@ defmodule CosmoHost.Continuum.Reconciler do
     for graph_id <- graphs do
       message =
         cond do
-          graph_id in report["held_graphs"] -> "HELD — divergence: "
-          graph_id in unavailable_graphs -> "unavailable — not reconciled: "
-          true -> "reconciled ok — "
+          graph_id in report["held_graphs"] ->
+            "HELD — divergence: "
+
+          graph_id in report["retired_graphs"] ->
+            "RETIRED — divergence on record, disposition by recorded ruling: "
+
+          graph_id in unavailable_graphs ->
+            "unavailable — not reconciled: "
+
+          true ->
+            "reconciled ok — "
         end
 
       best_effort("announcement", fn ->
