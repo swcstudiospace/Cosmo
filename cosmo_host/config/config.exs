@@ -42,6 +42,12 @@ config :cosmo_host, CosmoHost.Continuum.Ledger,
   role: "omega_plane",
   password_path: "~/.omega-bridge/databend-omega.pass"
 
+# The turn kernel runs as an OS process over a port; the NIF takes over only
+# when that process cannot be started (nil: no fallback).
+config :cosmo_host,
+  agent_core: CosmoHost.Agent.Core.Port,
+  agent_core_fallback: CosmoHost.Agent.Core.Nif
+
 config :cosmo_host, CosmoHost.Continuum.Flow,
   host: "127.0.0.1",
   port: 4422,

@@ -8,7 +8,10 @@ defmodule CosmoHost.Agent.Compaction do
 
   Records up to `through` are then sent as the summary. The latest user input is
   never lost: its turn stays verbatim, or, when that turn alone is too large,
-  the input itself is carried in the record.
+  the input itself is carried in the record. `through` never falls between a call
+  and its result, and the messages depend on the records alone, so what is sent
+  stays the same from one request to the next until a new summary is recorded.
+  Summarised records stay in the journal, where `history_search` reads them.
   """
 
   @default_bytes 40_000
@@ -40,7 +43,9 @@ defmodule CosmoHost.Agent.Compaction do
         head = [
           %{
             role: "user",
-            content: "Summary of the earlier conversation:\n" <> text,
+            content:
+              "Summary of the earlier conversation (history_search finds what it leaves out):\n" <>
+                text,
             summary: true
           }
         ]
@@ -98,6 +103,8 @@ defmodule CosmoHost.Agent.Compaction do
             else: {live, content}
       end
 
+    older = paired(older, Enum.drop(live, length(older)))
+
     if older != [] and older |> Enum.flat_map(&message/1) |> size() >= div(limit, 4) do
       %{
         prompt: prompt(previous, older),
@@ -106,6 +113,16 @@ defmodule CosmoHost.Agent.Compaction do
         bytes: bytes
       }
     end
+  end
+
+  # `older` up to the first call that is only answered in `rest`, the records
+  # that stay verbatim.
+  defp paired(older, rest) do
+    answered = for %{"kind" => "tool_result", "id" => id} <- rest, into: MapSet.new(), do: id
+
+    Enum.take_while(older, fn record ->
+      not Enum.any?(Map.get(record, "calls", []), &MapSet.member?(answered, &1["id"]))
+    end)
   end
 
   defp prompt(previous, older) do

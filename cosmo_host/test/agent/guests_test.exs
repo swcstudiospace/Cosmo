@@ -13,6 +13,7 @@ defmodule CosmoHost.Agent.GuestsTest do
   alias CosmoHost.Agent.Jobs
   alias CosmoHost.Agent.Journal
   alias CosmoHost.Agent.Provider.Scripted
+  alias CosmoHost.Agent.Shown
   alias CosmoHost.Agent.Tools
   alias CosmoHost.FakeGuestNomad
 
@@ -72,8 +73,25 @@ defmodule CosmoHost.Agent.GuestsTest do
     result
   end
 
+  # The reads of the test stand in for the journal a session would keep.
   defp tool(tools, name, session, args) do
-    Tools.lookup(tools, name).run.(args, %{session_id: session})
+    reads = Process.get({:reads, session}, [])
+    shown = Shown.versions([%{"kind" => "assistant"} | reads])
+    result = Tools.lookup(tools, name).run.(args, %{session_id: session, shown: shown})
+
+    with "workspace_read" <- name, {:ok, text} <- result do
+      row = %{
+        "kind" => "tool_result",
+        "name" => name,
+        "status" => "ok",
+        "seq" => 0,
+        "content" => text
+      }
+
+      Process.put({:reads, session}, [row | reads])
+    end
+
+    result
   end
 
   defp eventually(check, tries \\ 500) do

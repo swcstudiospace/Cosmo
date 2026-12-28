@@ -102,6 +102,149 @@ defmodule CosmoHost.Agent.CompactionTest do
     assert render.([summary | later], %{}) =~ "KEEP-ME"
   end
 
+  defp asks(seq, turn, ids) do
+    calls = Enum.map(ids, &%{"id" => &1, "name" => "read", "args" => %{}})
+    %{"kind" => "assistant", "seq" => seq, "turn" => turn, "text" => "", "calls" => calls}
+  end
+
+  defp answers(seq, turn, id) do
+    %{
+      "kind" => "tool_result",
+      "seq" => seq,
+      "turn" => turn,
+      "id" => id,
+      "name" => "read",
+      "status" => "ok",
+      "content" => String.duplicate("r", 200)
+    }
+  end
+
+  # Every result follows the message that made its call, and the other way round.
+  defp paired?(messages) do
+    called = for %{calls: calls} <- messages, call <- calls, do: call.id
+    answered = for %{role: "tool", call_id: id} <- messages, do: id
+    Enum.sort(called) == Enum.sort(answered)
+  end
+
+  test "a cut never splits a call from its result" do
+    # The next turn's input was journalled before the last result of `c2`.
+    records = [
+      %{"kind" => "input", "seq" => 1, "turn" => 1, "content" => String.duplicate("a", 500)},
+      asks(2, 1, ["c1"]),
+      answers(3, 1, "c1"),
+      asks(4, 1, ["c2", "c3"]),
+      answers(5, 1, "c2"),
+      %{"kind" => "input", "seq" => 6, "turn" => 2, "content" => "latest"},
+      answers(7, 2, "c3")
+    ]
+
+    assert %{through: 3} = plan = Compaction.plan(records, 900)
+    summary = plan |> Compaction.record("S") |> Map.put("seq", 8)
+    assert paired?(Compaction.messages(records ++ [summary]))
+  end
+
+  test "what was sent stays the start of what is sent next" do
+    records = [
+      %{"kind" => "input", "seq" => 1, "turn" => 1, "content" => "a"},
+      %{"kind" => "summary", "seq" => 2, "text" => "S", "through" => 1, "input" => "a"},
+      asks(3, 1, ["c1"]),
+      answers(4, 1, "c1"),
+      %{"kind" => "turn_end", "seq" => 5, "turn" => 1},
+      %{"kind" => "input", "seq" => 6, "turn" => 2, "content" => "b"}
+    ]
+
+    sent = for n <- 2..6, do: records |> Enum.take(n) |> Compaction.messages()
+
+    for [before, later] <- Enum.chunk_every(sent, 2, 1, :discard) do
+      assert List.starts_with?(later, before)
+    end
+  end
+
+  test "the prompt ceiling keeps a call with its results or omits both" do
+    render = fn messages ->
+      CosmoHost.Agent.Provider.Prompt.render(%{
+        session_id: "s",
+        turn: 1,
+        messages: messages,
+        tools: [],
+        nudge: false
+      })
+    end
+
+    round = fn n, size ->
+      ids = ["r#{n}a", "r#{n}b", "r#{n}c"]
+      calls = Enum.map(ids, &%{id: &1, name: "read", args: %{}})
+
+      [%{role: "assistant", content: "round-#{n}", calls: calls}] ++
+        for id <- ids do
+          %{
+            role: "tool",
+            content: "out-#{id} " <> String.duplicate("o", size),
+            call_id: id,
+            name: "read",
+            ok: true
+          }
+        end
+    end
+
+    ask = [%{role: "user", content: "go"}]
+
+    # The second-oldest round's last results alone would still fit.
+    prompt = render.(ask ++ Enum.flat_map(1..6, &round.(&1, 6_000)))
+    assert byte_size(prompt) <= CosmoHost.Agent.Provider.Prompt.max_bytes()
+    assert prompt =~ "omitted"
+
+    for n <- 1..6 do
+      shown = prompt =~ "round-#{n}"
+      for id <- ~w(a b c), do: assert(prompt =~ "out-r#{n}#{id} " == shown)
+    end
+
+    # The newest round is larger than the prompt: all of it is shown, cut down.
+    prompt = render.(ask ++ round.(1, 60_000))
+    assert byte_size(prompt) <= CosmoHost.Agent.Provider.Prompt.max_bytes()
+    assert prompt =~ "round-1"
+    for id <- ~w(a b c), do: assert(prompt =~ "out-r1#{id} ")
+  end
+
+  test "the prompt stays under its ceiling when the pinned entries or many results overfill it" do
+    render = fn messages ->
+      CosmoHost.Agent.Provider.Prompt.render(%{
+        session_id: "s",
+        turn: 1,
+        messages: messages,
+        tools: [],
+        nudge: false
+      })
+    end
+
+    round = fn count, size ->
+      ids = Enum.map(1..count, &"r#{&1}")
+      calls = Enum.map(ids, &%{id: &1, name: "read", args: %{}})
+
+      [%{role: "assistant", content: "round", calls: calls}] ++
+        for id <- ids do
+          content = "out-#{id} " <> String.duplicate("o", size)
+          %{role: "tool", content: content, call_id: id, name: "read", ok: true}
+        end
+    end
+
+    large = String.duplicate("u", 60_000)
+
+    head = [
+      %{role: "user", content: String.duplicate("s", 8_000), summary: true},
+      %{role: "user", content: large, summary: true, pinned: true}
+    ]
+
+    prompt = render.(head ++ round.(3, 60_000) ++ [%{role: "user", content: large}])
+    assert byte_size(prompt) <= CosmoHost.Agent.Provider.Prompt.max_bytes()
+    for n <- 1..3, do: assert(prompt =~ "out-r#{n} ")
+
+    # More results than the room holds truncation notes for.
+    prompt = render.([%{role: "user", content: "go"}] ++ round.(3_000, 100))
+    assert byte_size(prompt) <= CosmoHost.Agent.Provider.Prompt.max_bytes()
+    assert prompt =~ "omitted"
+  end
+
   test "a turn that still fits stays verbatim after the cut" do
     records = [
       %{"kind" => "input", "seq" => 1, "turn" => 1, "content" => String.duplicate("a", 500)},

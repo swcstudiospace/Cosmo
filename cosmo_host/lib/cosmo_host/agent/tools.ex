@@ -13,7 +13,8 @@ defmodule CosmoHost.Agent.Tools do
           principal: String.t(),
           kind: String.t(),
           depth: non_neg_integer(),
-          tools: [tool()]
+          tools: [tool()],
+          journal: module()
         }
 
   @type tool :: %{
@@ -43,6 +44,7 @@ defmodule CosmoHost.Agent.Tools do
         CosmoHost.Agent.Tools.Delegate.tools() ++
         CosmoHost.Agent.Tools.Superpose.tools() ++
         CosmoHost.Agent.Tools.SessionSearch.tools() ++
+        CosmoHost.Agent.Tools.History.tools() ++
         CosmoHost.Agent.Tools.Plan.tools() ++
         CosmoHost.Agent.Tools.Ask.tools() ++
         CosmoHost.Agent.Tools.Workspace.tools() ++
