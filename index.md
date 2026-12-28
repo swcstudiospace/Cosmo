@@ -1,6 +1,6 @@
 # Codebase wiki
 
-- [.github](pages/_github-bdcc6a2a85f645f6.md): This part of the codebase configures GitHub issue intake, dependency updates, workflow linting, and the CI, review, and wiki automation for Cosmo.
+- [.github](pages/_github-bdcc6a2a85f645f6.md): This directory configures GitHub issue intake, dependency automation, and CI, review, and wiki workflows for the repository.
 - [.planning](pages/_planning-ab46b6dc9792b7de.md): This part of the codebase provides a standalone script for starting a second substrate MCP server process with a token environment variable configured.
 - [bazel](pages/bazel-aa0e09c406dd0db1.md): This part of the codebase is a shell script in `bazel/smoke_test.sh` that reports success based on its execution environment.
 - [console](pages/console-93d8874c8c86f0fc.md): This module defines the console's persistent schemas and its standalone apply, vendoring, and verification scripts.
@@ -18,6 +18,7 @@
 - [console/server/src (6/6)](pages/console--server--src__6--6_-2c89be9b1507b0c8.md): This part of the codebase defines the server's SQLite data model and the secret-redaction applied to text before it is exposed in peer-readable views.
 - [cosmo_host](pages/cosmo_host-b5ffe37068051d5f.md): This part of the codebase deploys `cosmo-host` releases and restarts the service after repeated health-probe failures.
 - [cosmo_host/native](pages/cosmo_host--native-25b3fcdb39cb261e.md): This module provides the Rust NIF boundary for `Elixir.CosmoHost.Native`, confined workspace file access and session-journal framing in the same crate, plus ...
+- [cosmo_host/native/cosmo_executor](pages/cosmo_host--native--cosmo_executor-7068215cdf327a4e.md): This crate runs one session's tool calls inside one work tree over framed JSON on its standard streams.
 - [cosmo_host/native/cosmo_kernel](pages/cosmo_host--native--cosmo_kernel-8d434ae06a17bbbc.md): This module implements the Cosmo kernel's phase, cycle, and turn state machines plus the framed JSON port processes that expose them.
 - [cosmo_host/native/trading_core/src (1/5)](pages/cosmo_host--native--trading_core--src__1--5_-9d1103c2f9f03086.md): This part of the codebase provides canonical market-event archives with verification, a deterministic moving-average backtest replay, and a paper broker that...
 - [cosmo_host/native/trading_core/src (2/5)](pages/cosmo_host--native--trading_core--src__2--5_-d9267d26d3b0de17.md): This part of the codebase defines the normalised market-event schema and enforces paper-trading risk limits before orders reach the broker.
