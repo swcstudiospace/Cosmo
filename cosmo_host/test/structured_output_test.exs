@@ -3,7 +3,7 @@ defmodule CosmoHost.StructuredOutputTest do
   Superlean-deepening W4 — the structured-output hook conformance
   proof (design D4, Option A).
 
-  Every one of the 17 served tools is exercised through
+  Every one of the 35 served tools is exercised through
   `KeptTools.run/2`, the single choke point, and every outcome —
   success or served error — must arrive in the envelope:
   structured JSON (`Jason.encode!/1` must not raise) carrying its
@@ -57,7 +57,34 @@ defmodule CosmoHost.StructuredOutputTest do
       "seat" => "ember",
       "task" => "envelope conformance probe",
       "idempotency_key" => "w4-conformance-probe"
-    }
+    },
+    # Wave 1 desk core: approval-required tools are exercised
+    # unapproved here — the refusal is itself an enveloped outcome.
+    "lead_docs_search" => %{"query" => "envelope"},
+    "lead_ownership_resolve" => %{"paths" => ["lib/cosmo_host/kept_tools.ex"]},
+    "lead_event_emit" => %{"kind" => "conformance.probe"},
+    "lead_render_prompt" => %{},
+    "lead_intake_next" => %{},
+    "lead_intake_ack" => %{"intake_id" => "in-none", "status" => "accepted"},
+    "lead_graph_register" => %{"graph_id" => "w4-probe", "repo" => "Cosmo"},
+    "lead_graph_state" => %{"graph_id" => "w4-probe", "node_id" => "n1", "action" => "claim"},
+    "lead_bus_start" => %{"runtime" => "desk", "goal" => "envelope conformance probe"},
+    "lead_bus_wait" => %{"job_id" => "bus-none", "timeout_sec" => 1},
+    "sys_index_query" => %{"sql" => "SELECT 1"},
+    "sys_events_query" => %{},
+    "sys_cache" => %{"action" => "get", "key" => "conformance"},
+    "sys_contract_propose" => %{
+      "surface" => "contracts/probe.ex",
+      "body" => "probe",
+      "version" => "1",
+      "summary" => "probe",
+      "breaking" => false,
+      "consumers_required" => ["probe"]
+    },
+    "sys_design_artifact_get" => %{"path" => "no-such-artifact.md", "ref" => "HEAD"},
+    "qua_receipt_approve" => %{"receipt_path" => "no-such-receipt.json"},
+    "qua_contract_ack" => %{"change_id" => "ct-probe", "ack" => true, "note" => "probe"},
+    "qua_contract_ack_status" => %{"change_id" => "ct-probe"}
   }
 
   setup do
