@@ -5,8 +5,6 @@ defmodule CosmoHost.Agent.Journal do
   with a `"seq"` already stored replaces it, so a retried append is safe.
   """
 
-  alias CosmoHost.Continuum.Ledger
-
   @type entry :: %{String.t() => term()}
 
   @typedoc ~s(A matching entry: `"session_id"`, `"turn"`, `"kind"`, `"text"`, `"at"` and `"seq"`.)
@@ -24,12 +22,9 @@ defmodule CosmoHost.Agent.Journal do
   @callback search(query :: String.t(), limit :: pos_integer()) ::
               {:ok, [hit()]} | {:error, term()}
 
-  @doc "The configured journal, else the ledger when it is enabled, else memory."
+  @doc "The configured journal, else the disk journal copied to the ledger."
   @spec default() :: module()
-  def default do
-    Application.get_env(:cosmo_host, :agent_journal) ||
-      if(Ledger.enabled?(), do: __MODULE__.Ledger, else: __MODULE__.Memory)
-  end
+  def default, do: Application.get_env(:cosmo_host, :agent_journal) || __MODULE__.Tee
 
   @doc "The entry kinds `search` looks in."
   @spec searched_kinds() :: [String.t()]

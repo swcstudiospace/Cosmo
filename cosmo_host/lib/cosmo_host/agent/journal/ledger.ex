@@ -19,10 +19,8 @@ defmodule CosmoHost.Agent.Journal.Ledger do
   def append(session_id, entries) do
     Enum.reduce_while(entries, :ok, fn entry, :ok ->
       if is_integer(entry["seq"]) do
-        seq = entry["seq"] |> Integer.to_string() |> String.pad_leading(10, "0")
-
         case Ledger.seed_receipt(
-               @id_prefix <> session_id <> "-" <> seq,
+               receipt_id(session_id, entry["seq"]),
                @tool,
                "OK",
                Jason.encode!(entry),
@@ -40,15 +38,25 @@ defmodule CosmoHost.Agent.Journal.Ledger do
   end
 
   @impl true
-  def load(session_id) do
-    correlation = @correlation_prefix <> session_id
+  def load(session_id), do: read_after(session_id, "")
 
-    with {:ok, receipts} <-
-           pages(&Ledger.receipts_after(correlation, &1, @page), & &1["receipt_id"]) do
-      with {:ok, entries} <- decode_all(receipts) do
-        {:ok, Enum.sort_by(entries, & &1["seq"])}
-      end
+  @doc "The entries of the session with a seq above `seq`, oldest first."
+  @spec load_after(String.t(), non_neg_integer()) :: {:ok, [map()]} | {:error, term()}
+  def load_after(session_id, seq), do: read_after(session_id, receipt_id(session_id, seq))
+
+  defp read_after(session_id, after_id) do
+    correlation = @correlation_prefix <> session_id
+    read = &Ledger.receipts_after(correlation, &1, @page)
+
+    with {:ok, receipts} <- pages(read, & &1["receipt_id"], after_id),
+         {:ok, entries} <- decode_all(receipts) do
+      {:ok, Enum.sort_by(entries, & &1["seq"])}
     end
+  end
+
+  defp receipt_id(session_id, seq) do
+    seq = seq |> Integer.to_string() |> String.pad_leading(10, "0")
+    @id_prefix <> session_id <> "-" <> seq
   end
 
   @impl true
@@ -116,7 +124,7 @@ defmodule CosmoHost.Agent.Journal.Ledger do
   @impl true
   def sessions do
     with {:ok, correlations} <-
-           pages(&Ledger.correlations_after(@id_prefix <> "agt-", &1, @page), & &1) do
+           pages(&Ledger.correlations_after(@id_prefix <> "agt-", &1, @page), & &1, "") do
       {:ok, for(@correlation_prefix <> session_id <- correlations, do: session_id)}
     end
   end
@@ -138,7 +146,7 @@ defmodule CosmoHost.Agent.Journal.Ledger do
 
   # Keyset pages until an empty one: a short page does not prove the end, and
   # dropped history would have its seqs assigned again.
-  defp pages(read, key, last \\ "", acc \\ []) do
+  defp pages(read, key, last, acc \\ []) do
     case read.(last) do
       {:ok, []} -> {:ok, Enum.concat(Enum.reverse(acc))}
       {:ok, rows} -> pages(read, key, key.(List.last(rows)), [rows | acc])

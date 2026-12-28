@@ -12,6 +12,11 @@ defmodule CosmoHost.Agent.Session do
   `approval`, `approval_answer`, `outcome`, `mode`, `plan`, `question`,
   `answer` and `usage`, and the `summary` records of compaction.
 
+  The core decides Allow, Ask or Deny from the declarations, which carry the
+  operator's rules (`CosmoHost.Agent.Policy.Rules`), and from the mode. A call
+  still waiting for approval when the process stops is asked about again, under
+  the same id, by the process that takes the turn up.
+
   The kernel's hook points are answered by the guards of
   `CosmoHost.Agent.Hooks`. Operator input with magic words is held while
   `CosmoHost.Agent.Preparation` plans it, beside the turns.
@@ -20,6 +25,7 @@ defmodule CosmoHost.Agent.Session do
   use GenServer, restart: :temporary
 
   alias CosmoHost.Agent.{Compaction, Effort, Frame, Hooks, Preparation, Provider, Tools, Words}
+  alias CosmoHost.Agent.{Policy, Warden}
   alias CosmoHost.Native
 
   require Logger
@@ -65,10 +71,19 @@ defmodule CosmoHost.Agent.Session do
     CosmoHost.Agent.Jobs.watch(id)
     Process.send_after(self(), :idle_check, idle_stop_ms())
 
-    case safe_journal_load(Keyword.fetch!(opts, :journal), id) do
+    # A new session has no journal yet, and asking the default one may fail.
+    loaded =
+      if opts[:new],
+        do: {:ok, []},
+        else: safe_journal_load(Keyword.fetch!(opts, :journal), id)
+
+    case loaded do
       {:ok, records} ->
-        case register(new_state(id, opts, records), records, opts[:new]) do
-          {:ok, state} -> {:ok, state, {:continue, :recover}}
+        with false <- Warden.gave_up?(records),
+             {:ok, state} <- register(new_state(id, opts, records), records, opts[:new]) do
+          {:ok, state, {:continue, :recover}}
+        else
+          true -> {:stop, :gave_up}
           {:error, reason} -> {:stop, reason}
         end
 
@@ -114,8 +129,12 @@ defmodule CosmoHost.Agent.Session do
     end
   end
 
-  def handle_call({:set_mode, mode}, _from, state),
-    do: reply_recorded(state, %{"kind" => "mode", "mode" => mode})
+  def handle_call({:set_mode, mode}, _from, state) do
+    case reply_recorded(state, %{"kind" => "mode", "mode" => mode}) do
+      {:reply, :ok, state} -> {:reply, :ok, send_mode(state), {:continue, :drain}}
+      refused -> refused
+    end
+  end
 
   def handle_call({:write_plan, items}, _from, state),
     do: reply_recorded(state, %{"kind" => "plan", "items" => items})
@@ -331,6 +350,22 @@ defmodule CosmoHost.Agent.Session do
 
     facts = %{mode: "execute", plan: [], questions: [], usage: @no_tokens, effort: nil}
     facts = Enum.reduce(records, facts, &apply_meta(&2, &1))
+    gave_up? = Warden.gave_up?(records)
+
+    # A child is not taken up again after a restart, so nothing of it waits.
+    pending =
+      if gave_up? or session["kind_of"] == "child" or ended?(records, turn) or
+           cancelled?(records, turn),
+         do: [],
+         else: records |> Enum.filter(&(&1["turn"] == turn)) |> pending_approvals()
+
+    name =
+      cond do
+        gave_up? -> "gave_up"
+        pending != [] -> "awaiting_approval"
+        CosmoHost.Agent.Reviver.unfinished?(records) -> "held"
+        true -> "idle"
+      end
 
     %{
       "id" => id,
@@ -339,9 +374,9 @@ defmodule CosmoHost.Agent.Session do
       "kind" => session["kind_of"] || "primary",
       "depth" => session["depth"] || 0,
       "parent" => session["parent"],
-      "state" => if(CosmoHost.Agent.Reviver.unfinished?(records), do: "held", else: "idle"),
+      "state" => name,
       "turn" => turn,
-      "pending_approvals" => [],
+      "pending_approvals" => Enum.map(pending, &Map.take(&1, ["id", "name", "args", "reason"])),
       "last_reason" => ended && ended["reason"],
       "node_id" => started && started["node_id"],
       "mode" => facts.mode,
@@ -353,6 +388,12 @@ defmodule CosmoHost.Agent.Session do
       "planning" => false
     }
   end
+
+  defp ended?(records, turn),
+    do: Enum.any?(records, &(&1["kind"] == "turn_end" and &1["turn"] == turn))
+
+  defp cancelled?(records, turn),
+    do: Enum.any?(records, &(&1["kind"] == "cancel" and &1["turn"] == turn))
 
   # ------------------------------------------------------------------
   # Start and restart
@@ -548,54 +589,89 @@ defmodule CosmoHost.Agent.Session do
     _ = state.graph.resume(state.turn.node_id)
     history = Enum.filter(records, &(&1["kind"] in @history))
     cancelled? = Enum.any?(records, &(&1["kind"] == "cancel"))
-    waiting = unsettled_approvals(records)
 
-    # The questions died with the old process; their calls are reported as not run.
-    if waiting != [], do: state.graph.answer_gate(state.turn.node_id, "reject")
+    # The gate of the old process is closed; asking again opens a new one.
+    settled = ids(records, ["started", "tool_result"])
 
-    notes = if cancelled?, do: [], else: approval_notes(state, records, waiting)
-    state = resume_history(state, records, history, cancelled?)
+    if Enum.any?(records, &(&1["kind"] == "approval" and not MapSet.member?(settled, &1["id"]))),
+      do: on_node(state, :answer_gate, ["reject"])
 
-    case notes do
-      [] -> state
-      notes -> push_front(state, [{:persist, notes}])
-    end
+    if not cancelled? and pending_approvals(records) != [],
+      do: replay(state, records),
+      else: resume_history(state, records, history, cancelled?)
   end
 
-  # Approval records whose call was neither started nor given a result.
-  defp unsettled_approvals(records) do
-    settled =
-      for %{"kind" => kind, "id" => id} <- records,
-          kind in ["started", "tool_result"],
-          into: MapSet.new(),
-          do: id
+  # The calls still waiting for the operator: asked about, neither started nor
+  # given a result, and not answered since they were last asked about.
+  defp pending_approvals(records) do
+    settled = ids(records, ["started", "tool_result"])
+    last = last_approvals(records)
 
     for(
-      %{"kind" => "approval", "id" => id} = asked <- records,
+      %{"kind" => "approval", "id" => id} <- records,
       not MapSet.member?(settled, id),
+      %{"kind" => "approval"} = asked <- [last[id]],
       do: asked
     )
     |> Enum.uniq_by(& &1["id"])
   end
 
-  # One input per call the operator never answered, so that the model can ask again.
-  defp approval_notes(state, records, waiting) do
-    answered =
-      for %{"kind" => "approval_answer", "id" => id} <- records, into: MapSet.new(), do: id
+  defp last_approvals(records) do
+    for %{"kind" => kind, "id" => id} = record <- records,
+        kind in ["approval", "approval_answer"],
+        into: %{},
+        do: {id, record}
+  end
 
-    noted = for %{"kind" => "queued", "id" => id} <- state.records, into: MapSet.new(), do: id
+  defp ids(records, kinds) do
+    for %{"kind" => kind, "id" => id} <- records, kind in kinds, into: MapSet.new(), do: id
+  end
 
-    for %{"id" => id, "name" => name, "args" => args} <- waiting,
-        not MapSet.member?(answered, id),
-        note_id = Frame.name("in-approval-" <> id, "in-approval"),
-        not MapSet.member?(noted, note_id) do
-      content =
-        "The call `#{name} #{Jason.encode!(args)}` was awaiting approval when the host " <>
-          "restarted. It was not run; call it again if it is still needed " <>
-          "(the new call asks the operator again)."
+  # The kernel never runs what an earlier process left unfinished. So the calls
+  # that never started are put to the new kernel as a reply of the model, under
+  # their ids, and go through the hooks and the policy again. Those the kernel
+  # asked about are in the journalled reply already; those a hook asked about
+  # were not yet, and are known from their approval records.
+  defp replay(state, records) do
+    {state, unfinished} = unfinished(state, records)
+    {started, waiting} = Enum.split_with(unfinished, & &1["started"])
+    waiting = MapSet.new(waiting, & &1["id"])
+    {since, rest} = records |> Enum.reverse() |> Enum.split_while(&(&1["kind"] != "assistant"))
 
-      queued(note_id, "continuation", "runtime", content)
-    end
+    recorded =
+      case rest do
+        [%{"calls" => calls} | _] -> Enum.filter(calls, &MapSet.member?(waiting, &1["id"]))
+        [] -> []
+      end
+
+    calls =
+      if recorded != [] do
+        recorded
+      else
+        settled = ids(since, ["started", "tool_result"])
+
+        for(
+          %{"kind" => "approval", "id" => id} = asked <- Enum.reverse(since),
+          not MapSet.member?(settled, id),
+          do: asked
+        )
+        |> Enum.uniq_by(& &1["id"])
+      end
+
+    refused =
+      for {id, %{"kind" => "approval_answer", "approved" => false}} <- last_approvals(records),
+          into: MapSet.new(),
+          do: id
+
+    turn = %{
+      state.turn
+      | replay: Enum.map(calls, &Map.take(&1, ["id", "name", "args"])),
+        recorded: recorded != [],
+        asked: ids(records, ["approval"]),
+        refused: refused
+    }
+
+    push(%{state | turn: turn}, {:open_kernel, started, true})
   end
 
   defp resume_history(state, records, history, cancelled?) do
@@ -766,13 +842,26 @@ defmodule CosmoHost.Agent.Session do
   end
 
   defp act({:open_kernel, unfinished, resume}, %{turn: %{}} = state) do
-    queued = Enum.take(ready(state.queue), @max_queued)
-    fields = [:name, :class, :decision, :interruptible, :ends_turn, :required]
+    # Inputs wait for the replayed reply, so that it follows its results.
+    {queued, hooks, limit} =
+      case state.turn.replay do
+        nil ->
+          {Enum.take(ready(state.queue), @max_queued), Hooks.points(state.hooks),
+           max_model_calls(state)}
+
+        _calls ->
+          {[], Enum.uniq(["before_tool" | Hooks.points(state.hooks)]), max_model_calls(state) + 1}
+      end
+
+    # The operator's rules are read as each turn opens.
+    tools = Policy.Rules.apply_to(state.tools)
+    state = %{state | turn: %{state.turn | tools: tools}}
 
     body = %{
-      "tools" => Enum.map(state.tools, &Map.take(&1, fields)),
-      "hooks" => Hooks.points(state.hooks),
-      "max_model_calls" => max_model_calls(state),
+      "tools" => Enum.map(tools, &Policy.declaration/1),
+      "mode" => kernel_mode(state.mode),
+      "hooks" => hooks,
+      "max_model_calls" => limit,
       "unfinished" => unfinished,
       "queued" => Enum.map(queued, &Map.take(&1, ["id", "lane", "source"])),
       "resume" => resume,
@@ -857,6 +946,15 @@ defmodule CosmoHost.Agent.Session do
 
   # Left over from a turn that has ended or been cancelled.
   defp act(_stale, state), do: state
+
+  defp kernel_mode("plan"), do: "plan"
+  defp kernel_mode(_execute), do: "work"
+
+  # A running turn holds its new mode from the next verdict on.
+  defp send_mode(%{turn: %{kernel: kernel}} = state) when kernel != nil,
+    do: push(state, {:event, "mode", %{"mode" => kernel_mode(state.mode)}})
+
+  defp send_mode(state), do: state
 
   # Records are newest first.
   defp last_on_result?(records),
@@ -946,10 +1044,35 @@ defmodule CosmoHost.Agent.Session do
   # Effects
 
   defp effect("journal.append", %{"n" => n, "rows" => rows}, state) do
-    push_front(state, [
-      {:persist, Enum.map(rows, &row(&1, state))},
-      {:event, "journal.ack", %{"n" => n}}
-    ])
+    # A replayed reply that was journalled before the restart is not written twice.
+    {rows, state} =
+      if state.turn.recorded and Enum.any?(rows, &(&1["row"] == "assistant")) do
+        {Enum.reject(rows, &(&1["row"] == "assistant")),
+         %{state | turn: %{state.turn | recorded: false}}}
+      else
+        {rows, state}
+      end
+
+    persist =
+      case rows do
+        [] -> []
+        rows -> [{:persist, Enum.map(rows, &row(&1, state))}]
+      end
+
+    push_front(state, persist ++ [{:event, "journal.ack", %{"n" => n}}])
+  end
+
+  # The reply of a replay is the host's: the calls that waited, then what queued.
+  defp effect("model.request", %{"call" => call}, %{turn: %{replay: calls}} = state)
+       when calls != nil do
+    state = %{state | turn: %{state.turn | calls: call, replay: nil}}
+
+    if state.turn.cancelled do
+      state
+    else
+      state = push(state, {:event, "model.done", %{"stop" => "tool_use", "calls" => calls}})
+      Enum.reduce(ready(state.queue), state, &push(&2, {:input, &1["id"]}))
+    end
   end
 
   defp effect("model.request", %{"call" => call, "nudge" => nudge}, state) do
@@ -996,6 +1119,11 @@ defmodule CosmoHost.Agent.Session do
   # The kernel hears the cancel next and ends the turn from the hook it waits on.
   defp effect("hook.invoke", _body, %{turn: %{cancelled: true}} = state), do: state
 
+  # No model is asked for a replayed reply, so no guard is asked about it.
+  defp effect("hook.invoke", %{"point" => "before_model"}, %{turn: %{replay: calls}} = state)
+       when calls != nil,
+       do: hook_result(state, %{"stop" => false})
+
   defp effect("hook.invoke", %{"point" => "before_model"}, state) do
     case Hooks.before_model(state.hooks, context(state)) do
       :cont ->
@@ -1033,10 +1161,26 @@ defmodule CosmoHost.Agent.Session do
 
   defp effect("hook.invoke", %{"point" => "before_tool"} = body, state) do
     %{"id" => id, "name" => name, "args" => args} = body
-    tool = Tools.lookup(state.tools, name)
+    tool = Tools.lookup(state.turn.tools, name)
     call = %{id: id, name: name, args: args, class: tool && tool.class}
 
-    case Hooks.before_tool(state.hooks, call, context(state)) do
+    verdict =
+      if MapSet.member?(state.turn.refused, id) do
+        {:deny, "the operator rejected it"}
+      else
+        case Hooks.before_tool(state.hooks, call, context(state)) do
+          # What the operator was asked about before a restart is asked about again.
+          {:allow, new_args} ->
+            if MapSet.member?(state.turn.asked, id),
+              do: {:ask, "asked before the host restarted", new_args},
+              else: {:allow, new_args}
+
+          other ->
+            other
+        end
+      end
+
+    case verdict do
       {:allow, new_args} ->
         hook_result(state, verdict(id, args, new_args))
 
@@ -1045,7 +1189,9 @@ defmodule CosmoHost.Agent.Session do
 
       {:ask, reason, new_args} ->
         # The kernel never allows an external action outright: it asks for that one itself.
-        if tool && tool.decision == "allow" && tool.class != "external" do
+        # Nor does it ask about what plan mode or the operator's rules refuse.
+        if tool && tool.decision == "allow" && tool.class != "external" &&
+             (state.mode != "plan" or Policy.runs_in_plan?(tool.class, name)) do
           ask(state, %{
             "id" => id,
             "name" => name,
@@ -1206,7 +1352,8 @@ defmodule CosmoHost.Agent.Session do
 
   # Durable before the operator sees it, so that a restart can say what was waiting.
   defp ask(state, call) do
-    asked = Map.merge(%{"kind" => "approval"}, Map.take(call, ["id", "name", "args", "hook"]))
+    fields = ["id", "name", "args", "reason", "hook"]
+    asked = Map.merge(%{"kind" => "approval"}, Map.take(call, fields))
     push_front(state, [{:persist, [asked]}, {:ask, call}])
   end
 
@@ -1764,7 +1911,14 @@ defmodule CosmoHost.Agent.Session do
       outage_since: nil,
       held_reason: nil,
       denials: %{},
-      reasons: %{}
+      reasons: %{},
+      # The tools as the operator's rules have them this turn.
+      tools: [],
+      # Set while a restart puts waiting calls to the kernel again.
+      replay: nil,
+      recorded: false,
+      asked: MapSet.new(),
+      refused: MapSet.new()
     }
   end
 

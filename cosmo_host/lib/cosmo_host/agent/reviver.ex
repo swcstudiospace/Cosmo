@@ -1,10 +1,11 @@
 defmodule CosmoHost.Agent.Reviver do
   @moduledoc """
   Sessions are temporary, so one that crashes takes nothing with it. This
-  process brings it back from its journal after a backoff, and at boot resumes
-  the sessions that still have work: a turn without an end, or an input no turn
-  has admitted. After five crashes in a row a session is left stopped; any call
-  on it revives it again.
+  process brings it back from its journal after a delay that doubles from 250 ms
+  to 30 s. After five failures in a row the session is given up, which is
+  recorded in its journal (`CosmoHost.Agent.Warden`). A session that ran for 30 s,
+  or ended cleanly, starts the count again. Taking up sessions at boot is
+  `CosmoHost.Agent.Recovery`'s work.
   """
 
   use GenServer
@@ -12,10 +13,10 @@ defmodule CosmoHost.Agent.Reviver do
   require Logger
 
   alias CosmoHost.Agent
-  alias CosmoHost.Agent.Journal
+  alias CosmoHost.Agent.{Journal, Warden}
 
   @attempts 5
-  @stable_ms 60_000
+  @stable_ms 30_000
 
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
@@ -46,6 +47,21 @@ defmodule CosmoHost.Agent.Reviver do
     :exit, _ -> :ok
   end
 
+  @doc """
+  Forget the failures counted against a session, and any give-up still to be
+  written. A reviver that does not answer in `:agent_forget_ms` (5 s) may yet
+  write one: `{:error, :reviver_busy}`.
+  """
+  @spec forget(String.t()) :: :ok | {:error, :reviver_busy}
+  def forget(session_id) do
+    timeout = Application.get_env(:cosmo_host, :agent_forget_ms, 5_000)
+    GenServer.call(__MODULE__, {:forget, session_id}, timeout)
+  catch
+    :exit, {:timeout, _} -> {:error, :reviver_busy}
+    # A reviver that is not up holds nothing against the session.
+    :exit, _ -> :ok
+  end
+
   @doc "Whether a journal leaves work behind."
   @spec unfinished?([map()]) :: boolean()
   def unfinished?(records) do
@@ -62,16 +78,21 @@ defmodule CosmoHost.Agent.Reviver do
 
   @impl true
   def init(_opts) do
-    backoff = Application.get_env(:cosmo_host, :agent_revive_ms, {1_000, 60_000})
-    {:ok, %{watched: %{}, crashes: %{}, backoff: backoff}, {:continue, :boot}}
+    backoff = Application.get_env(:cosmo_host, :agent_revive_ms, {250, 30_000})
+    {:ok, %{watched: %{}, crashes: %{}, unrecorded: %{}, backoff: backoff}, {:continue, :live}}
   end
 
   @impl true
-  def handle_continue(:boot, state), do: {:noreply, state |> boot(0) |> live_sessions()}
+  def handle_continue(:live, state), do: {:noreply, live_sessions(state)}
 
   @impl true
   def handle_call({:watch, id, pid, opts}, _from, state) do
     {:reply, :ok, watch_session(state, id, pid, opts)}
+  end
+
+  def handle_call({:forget, id}, _from, state) do
+    state = drop_give_up(state, id)
+    {:reply, :ok, %{state | crashes: Map.delete(state.crashes, id)}}
   end
 
   @impl true
@@ -82,72 +103,34 @@ defmodule CosmoHost.Agent.Reviver do
     case session do
       {id, _pid, opts} ->
         if clean?(reason),
-          do: {:noreply, state},
-          else: {:noreply, schedule(state, id, opts, Map.get(state.crashes, id, 0))}
+          do: {:noreply, %{state | crashes: Map.delete(state.crashes, id)}},
+          else: {:noreply, failed(state, id, opts)}
 
       nil ->
         {:noreply, state}
     end
   end
 
-  def handle_info({:boot, failures}, state), do: {:noreply, boot(state, failures)}
-
-  def handle_info({:resume, id, failures}, state) do
-    loaded =
-      try do
-        Journal.default().load(id)
-      rescue
-        _ -> {:error, :corrupt_journal}
-      catch
-        _, _ -> {:error, :corrupt_journal}
-      end
-
-    case loaded do
-      {:ok, records} ->
-        # Spawned: Session.init synchronously watches, which would deadlock
-        # against this process if it waited for the start itself.
-        # A child is left stopped: after a restart no parent waits for it.
-        if unfinished?(records) and not child?(records), do: spawn(fn -> revive(id, []) end)
-
-      {:error, reason} ->
-        Logger.warning("agent #{id}: journal unavailable: #{inspect(reason)}")
-        retry(state, {:resume, id, failures + 1}, failures)
-    end
-
+  def handle_info({:revive, id, opts}, state) do
+    # Spawned: Session.init synchronously watches, which would deadlock against
+    # this process if it waited for the start itself.
+    spawn(fn -> revive(id, opts) end)
     {:noreply, state}
   end
 
-  def handle_info({:revive, id, opts}, state) do
-    spawn(fn -> revive(id, opts) end)
-    {:noreply, state}
+  def handle_info({:give_up, id, journal, failures}, state) do
+    # A call may have started it in the meantime: then it is not given up.
+    state = drop_give_up(state, id)
+
+    if Agent.whereis(id) == nil,
+      do: {:noreply, give_up(state, id, journal, failures)},
+      else: {:noreply, state}
   end
 
   def handle_info({:stable, id, pid}, state) do
     if Process.alive?(pid),
       do: {:noreply, %{state | crashes: Map.delete(state.crashes, id)}},
       else: {:noreply, state}
-  end
-
-  defp child?(records),
-    do: match?(%{"kind_of" => "child"}, Enum.find(records, &(&1["kind"] == "session")))
-
-  # The ledger may come up after the host: keep asking until it answers.
-  defp boot(state, failures) do
-    case Journal.default().sessions() do
-      {:ok, ids} ->
-        Enum.each(ids, &send(self(), {:resume, &1, 0}))
-
-      {:error, reason} ->
-        Logger.warning("agent reviver: journal unavailable: #{inspect(reason)}")
-        retry(state, {:boot, failures + 1}, failures)
-    end
-
-    state
-  end
-
-  defp retry(%{backoff: {first, longest}}, message, failures) do
-    delay = min(first * Integer.pow(2, min(failures, 16)), longest)
-    Process.send_after(self(), message, delay)
   end
 
   defp watch_session(state, id, pid, opts) do
@@ -162,7 +145,8 @@ defmodule CosmoHost.Agent.Reviver do
       end)
 
     ref = Process.monitor(pid)
-    Process.send_after(self(), {:stable, id, pid}, @stable_ms)
+    stable = Application.get_env(:cosmo_host, :agent_stable_ms, @stable_ms)
+    Process.send_after(self(), {:stable, id, pid}, stable)
     put_in(state.watched[ref], {id, pid, opts})
   end
 
@@ -178,16 +162,49 @@ defmodule CosmoHost.Agent.Reviver do
     end
   end
 
-  defp schedule(state, id, _opts, crashes) when crashes >= @attempts do
-    Logger.error("agent #{id}: crashed #{crashes + 1} times in a row, left stopped")
-    state
+  defp failed(state, id, opts) do
+    crashes = Map.get(state.crashes, id, 0) + 1
+    state = put_in(state.crashes[id], crashes)
+
+    if crashes < @attempts do
+      Process.send_after(self(), {:revive, id, opts}, delay(state, crashes - 1))
+      state
+    else
+      Logger.error("agent #{id}: failed #{crashes} times in a row, given up")
+      journal = Keyword.get_lazy(opts, :journal, &Journal.default/0)
+      give_up(drop_give_up(state, id), id, journal, 0)
+    end
   end
 
-  defp schedule(%{backoff: {first, longest}} = state, id, opts, crashes) do
-    delay = min(first * Integer.pow(2, crashes), longest)
-    Process.send_after(self(), {:revive, id, opts}, delay)
-    put_in(state.crashes[id], crashes + 1)
+  # A record still to be written is not written once the operator revived.
+  defp drop_give_up(state, id) do
+    {timer, unrecorded} = Map.pop(state.unrecorded, id)
+    if timer, do: Process.cancel_timer(timer)
+    %{state | unrecorded: unrecorded}
   end
+
+  # Written here, before a start that waits in `watch` reads the journal. A write
+  # that fails is tried until it holds: the session does not run meanwhile.
+  defp give_up(state, id, journal, failures) do
+    case Warden.record(journal, id, "gave_up") do
+      :ok ->
+        state
+
+      # Nothing that could be written to, and nothing that could run.
+      {:error, reason} when reason in [:corrupt_journal, :not_found] ->
+        Logger.error("agent #{id}: giving up is not recorded: #{inspect(reason)}")
+        state
+
+      {:error, reason} ->
+        Logger.warning("agent #{id}: giving up is not recorded yet: #{inspect(reason)}")
+        message = {:give_up, id, journal, failures + 1}
+        timer = Process.send_after(self(), message, delay(state, failures))
+        put_in(state.unrecorded[id], timer)
+    end
+  end
+
+  defp delay(%{backoff: {first, longest}}, failures),
+    do: min(first * Integer.pow(2, min(failures, 16)), longest)
 
   defp revive(id, opts) do
     case Agent.revive(id, opts) do
@@ -199,5 +216,7 @@ defmodule CosmoHost.Agent.Reviver do
   defp clean?(:normal), do: true
   defp clean?(:shutdown), do: true
   defp clean?({:shutdown, _}), do: true
+  # The start of a session that was given up is refused, which is no failure.
+  defp clean?(:gave_up), do: true
   defp clean?(_), do: false
 end

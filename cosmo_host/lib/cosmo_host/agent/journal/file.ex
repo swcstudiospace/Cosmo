@@ -84,6 +84,92 @@ defmodule CosmoHost.Agent.Journal.File do
     end
   end
 
+  # Entries are split over frames of about this size when a history is imported.
+  @import_chunk 8 * 1_048_576
+  @ack_file "ledger.ack"
+
+  @doc "Whether the session has a journal on this disk."
+  @spec stored?(String.t()) :: boolean()
+  def stored?(session_id), do: journal?(session_id)
+
+  @doc """
+  The frames from byte `offset` on, each as its entries and the offset behind
+  it. `:reset` when `offset` is not (or no longer) the start of a frame.
+  """
+  @spec frames_after(String.t(), non_neg_integer()) ::
+          {:ok, [{[map()], non_neg_integer()}]} | :reset | {:error, term()}
+  def frames_after(session_id, offset) do
+    with {:ok, dir} <- dir(session_id),
+         file = Path.join(dir, @file_name),
+         :ok <- confined(dir, file),
+         {:ok, bytes} <- tail(file, offset),
+         {frames, _size, status} <- native(:journal_scan, [bytes]) do
+      case status do
+        :ok -> decode_frames(frames, offset)
+        {:corrupt, _} when offset > 0 -> :reset
+        {:corrupt, at} -> {:error, {:corrupt, at}}
+      end
+    end
+  end
+
+  @doc """
+  Writes a history that was kept elsewhere as the session's journal, all of it
+  or none, and gives the journal's size. A journal that exists is left alone.
+  """
+  @spec import_history(String.t(), [map()]) :: {:ok, non_neg_integer()} | {:error, term()}
+  def import_history(session_id, entries) do
+    with {:ok, dir} <- dir(session_id),
+         {:ok, frames} <- history_frames(entries),
+         {:ok, lease} <- Lease.acquire(dir) do
+      file = Path.join(dir, @file_name)
+
+      result =
+        with :ok <- File.chmod(root(), 0o700),
+             :ok <- confined(dir, file),
+             do: create(dir, file, frames)
+
+      _ = Lease.release(lease)
+      result
+    end
+  end
+
+  @doc "How far the journal has been copied to the ledger."
+  @spec ack(String.t()) :: non_neg_integer()
+  def ack(session_id) do
+    with {:ok, dir} <- dir(session_id),
+         {:ok, text} <- File.read(Path.join(dir, @ack_file)),
+         {offset, ""} when offset >= 0 <- Integer.parse(text) do
+      offset
+    else
+      # Unknown: copy it all again, which the ledger takes as the same receipts.
+      _ -> 0
+    end
+  end
+
+  @spec put_ack(String.t(), non_neg_integer()) :: :ok | {:error, term()}
+  def put_ack(session_id, offset) do
+    with {:ok, dir} <- dir(session_id),
+         file = Path.join(dir, @ack_file),
+         # Its own draft: the audit and a catch-up may mark at the same time.
+         draft = "#{file}.new.#{System.pid()}.#{System.unique_integer([:positive])}",
+         :ok <- File.write(draft, Integer.to_string(offset), [:exclusive]) do
+      result = with :ok <- File.chmod(draft, 0o600), do: File.rename(draft, file)
+      if result != :ok, do: File.rm(draft)
+      result
+    end
+  end
+
+  @doc """
+  Takes the session's writer for the calling process before it appends, so that
+  what it reads next stays so until `close/1`.
+  """
+  @spec hold(String.t()) :: :ok | {:error, term()}
+  def hold(session_id) do
+    with {:ok, dir} <- dir(session_id),
+         {:ok, _writer} <- writer(dir),
+         do: :ok
+  end
+
   @doc "Gives up the calling process's writer of the session, if it has one."
   @spec close(String.t()) :: :ok | {:error, File.posix()}
   def close(session_id) do
@@ -92,6 +178,105 @@ defmodule CosmoHost.Agent.Journal.File do
       drop(dir, writer)
     else
       _none -> :ok
+    end
+  end
+
+  defp tail(file, offset) do
+    case File.open(file, [:read, :raw, :binary]) do
+      {:ok, fd} ->
+        result =
+          case :file.position(fd, :eof) do
+            {:ok, size} when size < offset -> :reset
+            {:ok, ^offset} -> {:ok, ""}
+            {:ok, size} -> read_from(fd, offset, size - offset)
+            {:error, _} = error -> error
+          end
+
+        _ = File.close(fd)
+        result
+
+      {:error, :enoent} when offset == 0 ->
+        {:ok, ""}
+
+      {:error, :enoent} ->
+        :reset
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  # The file may be cut between the look at its size and the read.
+  defp read_from(fd, offset, count) do
+    case :file.pread(fd, offset, count) do
+      :eof -> :reset
+      result -> result
+    end
+  end
+
+  defp decode_frames(frames, offset) do
+    frames
+    |> Enum.reduce_while({[], offset}, fn payload, {done, at} ->
+      next = at + 12 + byte_size(payload)
+
+      case Jason.decode(payload) do
+        {:ok, entries} when is_list(entries) -> {:cont, {[{entries, next} | done], next}}
+        _ -> {:halt, {:error, {:corrupt, at}}}
+      end
+    end)
+    |> case do
+      {:error, _} = error -> error
+      {done, _end} -> {:ok, Enum.reverse(done)}
+    end
+  end
+
+  defp history_frames(entries) do
+    entries
+    |> Enum.chunk_while(
+      {[], 0},
+      fn entry, {chunk, size} ->
+        more = :erlang.external_size(entry)
+
+        if chunk != [] and size + more > @import_chunk,
+          do: {:cont, Enum.reverse(chunk), {[entry], more}},
+          else: {:cont, {[entry | chunk], size + more}}
+      end,
+      fn
+        {[], _} -> {:cont, {[], 0}}
+        {chunk, _} -> {:cont, Enum.reverse(chunk), {[], 0}}
+      end
+    )
+    |> Enum.reduce_while({:ok, []}, fn chunk, {:ok, frames} ->
+      with {:ok, payload} <- encode(chunk),
+           {:ok, header} <- native(:journal_header, [payload]) do
+        {:cont, {:ok, [[header, payload] | frames]}}
+      else
+        {:error, :too_large} -> {:halt, {:error, :entry_too_large}}
+        {:error, _} = error -> {:halt, error}
+      end
+    end)
+    |> case do
+      {:ok, frames} -> {:ok, Enum.reverse(frames)}
+      error -> error
+    end
+  end
+
+  # Made beside the log and renamed over its absence: a crash leaves no part of it.
+  defp create(dir, file, frames) do
+    case File.stat(file) do
+      {:ok, %{size: size}} when size > 0 ->
+        {:ok, size}
+
+      _ ->
+        draft = file <> ".import"
+
+        with :ok <- plain(draft, :regular),
+             :ok <- File.write(draft, frames, [:sync]),
+             :ok <- File.chmod(draft, 0o600),
+             :ok <- File.rename(draft, file),
+             :ok <- Lease.sync_dir(dir),
+             :ok <- Lease.sync_dir(Path.dirname(dir)),
+             do: {:ok, IO.iodata_length(frames)}
     end
   end
 

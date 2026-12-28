@@ -1,8 +1,8 @@
 defmodule CosmoHostWeb.AgentController do
   @moduledoc """
   The operator JSON surface of the agent engine (`CosmoHost.Agent`):
-  open, list and read sessions, submit input, answer approvals and
-  questions, switch the mode and cancel. Mounted behind the operator bearer pipeline; the acting
+  open, list and read sessions, submit input, list and answer approvals,
+  answer questions, switch the mode, cancel and revive a given-up session. Mounted behind the operator bearer pipeline; the acting
   principal comes from `conn.assigns`, never from params.
 
   Refusals are JSON `{"ok": false, "error": ...}`: 400 for a bad
@@ -19,7 +19,8 @@ defmodule CosmoHostWeb.AgentController do
   @max_title 200
   @max_content 100_000
 
-  plug :require_session when action not in [:create, :index]
+  # `revive` is for a session that was given up, which has no status to give.
+  plug :require_session when action not in [:create, :index, :approvals, :revive]
 
   def create(conn, _params) do
     case Map.fetch(conn.body_params, "title") do
@@ -40,6 +41,22 @@ defmodule CosmoHostWeb.AgentController do
 
   def index(conn, _params) do
     json(conn, %{ok: true, sessions: Agent.list()})
+  end
+
+  def approvals(conn, _params) do
+    {approvals, _gave_up, _stopped} = CosmoHostWeb.Approvals.list()
+    json(conn, %{ok: true, approvals: approvals})
+  end
+
+  def revive(conn, %{"id" => id}) do
+    with true <- Regex.match?(@session_id, id),
+         {:ok, _pid} <- CosmoHost.Agent.Warden.revive(id) do
+      json(conn, %{ok: true})
+    else
+      false -> error(conn, 404, "no such session")
+      {:error, :not_found} -> error(conn, 404, "no such session")
+      {:error, reason} -> refuse(conn, reason)
+    end
   end
 
   def show(conn, _params) do
