@@ -1,7 +1,7 @@
-<!-- Raster derivative assets/social-card.png was generated from this file by omega_prime/scripts/render_raster.py (system CairoSVG 2.9.0). That generator was shelved with the Python build on 2026-12-23 (archive tag python-build-final-2026-12-23); the PNG is a static asset until a host-side generator replaces it. -->
-<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640" role="img" aria-label="Omega Prime social card" aria-labelledby="card-title card-desc">
-  <title id="card-title">Omega Prime social card</title>
-  <desc id="card-desc">Teal-to-violet hexagonal node mark beside the words OMEGA PRIME, the tagline One Grok programming bot., the line Repeatable local readiness, no live credentials., and the repository path github.com/swcstudiospace/Omega-Prime.</desc>
+<!-- Raster derivative assets/social-card.png was generated from this file by omega_prime/scripts/render_raster.py (system CairoSVG 2.9.0). That generator was shelved with the Python build on 2026-12-23 (archive tag python-build-final-2026-12-23); the PNG was regenerated from this file with Inkscape on 2026-12-29 (docs reset W3) after the branding was updated to Cosmo. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640" role="img" aria-label="Cosmo social card" aria-labelledby="card-title card-desc">
+  <title id="card-title">Cosmo social card</title>
+  <desc id="card-desc">Teal-to-violet hexagonal node mark beside the words COSMO, the tagline The Super Intelligence., the line Repeatable local readiness, no live credentials., and the repository path github.com/swcstudiospace/Cosmo.</desc>
   <defs>
     <linearGradient id="edge" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0" stop-color="#2dd4bf"/>
@@ -35,9 +35,9 @@
     </g>
     <circle cx="136" cy="136" r="26" fill="url(#edge)"/>
   </g>
-  <text x="496" y="282" font-family="Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="88" font-weight="800" letter-spacing="5" fill="#f0f3f6">OMEGA PRIME</text>
+  <text x="496" y="282" font-family="Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="88" font-weight="800" letter-spacing="5" fill="#f0f3f6">COSMO</text>
   <rect x="500" y="312" width="200" height="8" rx="4" fill="url(#edge)"/>
-  <text x="496" y="384" font-family="Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="40" font-weight="400" fill="#9aa4b2">One Grok programming bot.</text>
+  <text x="496" y="384" font-family="Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="40" font-weight="400" fill="#9aa4b2">The Super Intelligence.</text>
   <text x="496" y="440" font-family="Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="28" font-weight="400" fill="#9aa4b2">Repeatable local readiness, no live credentials.</text>
-  <text x="496" y="548" font-family="Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="26" font-weight="600" fill="#2dd4bf">github.com/swcstudiospace/Omega-Prime</text>
+  <text x="496" y="548" font-family="Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="26" font-weight="600" fill="#2dd4bf">github.com/swcstudiospace/Cosmo</text>
 </svg>
