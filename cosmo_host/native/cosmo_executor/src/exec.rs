@@ -36,7 +36,7 @@ const MAX_OUTPUT: i64 = 4 << 20;
 pub(crate) const CHUNK_SIZE: usize = 32 << 10;
 /// How long the output of a command that has exited is waited for, when something that it started
 /// still holds the pipe.
-const OUTPUT_GRACE: Duration = Duration::from_secs(2);
+pub(crate) const OUTPUT_GRACE: Duration = Duration::from_secs(2);
 /// How often the processes of a session are looked for again while they are killed.
 const KILL_ROUNDS: usize = 16;
 /// How long a killed command is waited for before it is killed again, and then given up.
@@ -400,6 +400,22 @@ fn copy(
         ];
         sys::poll(&mut fds, None)?;
         if fds[0].revents != 0 {
+            // What the pipes hold by now was written before the stop, and is still passed on: the
+            // stop only ends the wait for more. A copier that was held up loses nothing.
+            for (pipe, stream) in pipes.iter_mut().zip([Stream::Stdout, Stream::Stderr]) {
+                let Some(pipe) = pipe else {
+                    continue;
+                };
+                let mut left = sys::buffered(pipe.as_raw_fd())?;
+                while left > 0 {
+                    let most = left.min(buffer.len());
+                    let n = pipe.read(&mut buffer[..most])?;
+                    if n == 0 || !sink.write(stream, &buffer[..n]) {
+                        break;
+                    }
+                    left -= n;
+                }
+            }
             break;
         }
         for (at, stream) in [Stream::Stdout, Stream::Stderr].into_iter().enumerate() {

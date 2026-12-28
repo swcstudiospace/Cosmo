@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use super::*;
 use crate::cancel::Cancel;
-use crate::exec::{await_exit, Frames, Sink, Stream, CHUNK_SIZE};
+use crate::exec::{await_exit, start, Frames, Sink, Stream, CHUNK_SIZE, OUTPUT_GRACE};
 use crate::frame::FrameWriter;
 use crate::guest::{clear_guest, members, read_token, wipe, Signals, MAX_TOKEN};
 use crate::jobs::{Job, Jobs, Ring, JOB_BUFFER, MAX_ENDED_JOBS, MAX_RUNNING_JOBS};
@@ -596,4 +596,32 @@ fn a_walk_reads_links_and_stays_below() {
     ] {
         assert_eq!(walk(path), Err(error), "{path}");
     }
+}
+
+/// Takes its first write only once the wait for a command's output is over.
+struct HeldUp(Vec<u8>);
+
+impl Sink for HeldUp {
+    fn write(&mut self, _: Stream, data: &[u8]) -> bool {
+        if self.0.is_empty() {
+            std::thread::sleep(OUTPUT_GRACE + Duration::from_secs(1));
+        }
+        self.0.extend_from_slice(data);
+        true
+    }
+}
+
+#[test]
+fn output_already_written_survives_a_copier_that_is_held_up() {
+    let dir = TempDir::new();
+    let server = Server::new(dir.path(), TOKEN).unwrap();
+    // The second line is in its pipe long before the stop, and behind the first write.
+    let script = "echo one; sleep 0.5; echo two >&2";
+    let argv = ["/bin/sh", "-c", script].map(String::from);
+    let prepared = server.prepare(&argv, "", &Default::default()).ok().unwrap();
+    let running = start(prepared, HeldUp(Vec::new())).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    let (result, sink) = running.wait(&Cancel::new(), deadline);
+    assert_eq!(result.ok().unwrap().exit_code, 0);
+    assert_eq!(sink.unwrap().0, b"one\ntwo\n");
 }

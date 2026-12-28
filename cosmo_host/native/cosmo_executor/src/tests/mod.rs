@@ -20,7 +20,8 @@ use sha2::{Digest, Sha256};
 use crate::{sys, ServeError, Server, VERSION};
 
 pub(crate) const TOKEN: &str = "a-token";
-const PATIENCE: Duration = Duration::from_secs(20);
+/// Only tells a hang from a slow host: no assertion rests on it.
+const PATIENCE: Duration = Duration::from_secs(120);
 
 /// A directory that is removed with it.
 pub(crate) struct TempDir(PathBuf);

@@ -50,3 +50,14 @@ Gate records, stated exactly:
   is not gated.
 - The review pipeline: a provider balance ran out mid-programme, and its fix
   loop pushes without a build check.
+
+## Phase 228 dispositions
+
+| Open entry | Disposition |
+|---|---|
+| Dispatch window, `kept_tools` stubs, `cosmo_kernel` coverage | Closed: #249 (`2beb9254`, originations run one at a time under a `:global` lock); #252 (`435d97ee`, stubs replaced, all crates covered). |
+| Board parity | Open, owner-gated (DP3 consent). Default: board-core tables only. Phase 228.3. |
+| Muse chat export | Owner ruling pending. Default: drop it; the prompts it was to redo have since been built. |
+| Stale dispatches `dsp-6ee51103d0a8`, `dsp-360e384f830e` | Owner ruling pending. Default: cancel both through the bridge with the operator token. See `phases/228-audit-open-items/228-01-PLAN.md`. |
+| Dialyzer ignores; Credo advice not gated | On `main` one of the 11 pairs is left: `event_currents/checkpoint.ex` `:pattern_match` line 1. Kept: a compiler-generated boolean branch reported without a source line; anything new fails CI. Not re-run in phase 228. A `desk_core.ex` entry on the PR #332 branch belongs to that PR. Credo refactoring and readability advice stays advisory (default ruling; CI gates warnings). |
+| Review pipeline: provider balance, fix loop without a build check | Outside this repo. Default ruling: closed here; CI on the PR is the build check and merge needs it green (v24 override rule). |
