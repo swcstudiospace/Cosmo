@@ -1,0 +1,158 @@
+//! Every reason code of the image verifier.
+
+use crate::{Chunk, Entry, Reason, chunk, chunk_list, definition, measured, seal};
+use cosmo_evidence::sha256::sha256;
+use cosmo_evidence::{Bad, equal};
+use forge_protocol::json;
+
+const D1: &[u8] = b"e346432021b04179518d9614f3560ccd71354a4ee101ddcb893d6959a9d6301c";
+const D2: &[u8] = b"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+const DEF: &[u8] = b"{\"name\":\"cosmo-guest\",\"entries\":[{\"path\":\"etc/hostname\",\"bytes\":5,\"sha256\":\"e346432021b04179518d9614f3560ccd71354a4ee101ddcb893d6959a9d6301c\"},{\"path\":\"usr/bin/cosmo\",\"bytes\":8,\"sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\"}]}";
+
+const MEASURED: &[u8] = b"{\"entries\":[{\"path\":\"etc/hostname\",\"bytes\":5,\"sha256\":\"e346432021b04179518d9614f3560ccd71354a4ee101ddcb893d6959a9d6301c\"},{\"path\":\"usr/bin/cosmo\",\"bytes\":8,\"sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\"}]}";
+
+fn defined(text: &[u8]) -> Result<Option<Chunk>, Bad> {
+    let nodes = match json::parse(text) {
+        Ok(nodes) => nodes,
+        Err(_) => return Err(Bad::Request),
+    };
+    definition(text, &nodes, 0)
+}
+
+fn measured_of(text: &[u8]) -> Result<Vec<Entry>, Bad> {
+    let nodes = match json::parse(text) {
+        Ok(nodes) => nodes,
+        Err(_) => return Err(Bad::Request),
+    };
+    measured(text, &nodes, 0)
+}
+
+/// What `CHUNK` says of a measured chunk against a definition chunk. A measured chunk that
+/// cannot be read at all is reported here as a descriptor failure; the port refuses it as a bad
+/// request before judging.
+fn judged(definition_text: &[u8], measured_text: &[u8]) -> Result<Vec<u8>, Reason> {
+    let definition = match defined(definition_text) {
+        Ok(definition) => definition,
+        Err(_) => return Err(Reason::Descriptor),
+    };
+    let measured = match measured_of(measured_text) {
+        Ok(measured) => measured,
+        Err(_) => return Err(Reason::Descriptor),
+    };
+    chunk(definition.as_ref(), &measured)
+}
+
+fn packed(text: &[u8]) -> Option<Vec<u8>> {
+    let nodes = match json::parse(text) {
+        Ok(nodes) => nodes,
+        Err(_) => return None,
+    };
+    chunk_list(text, &nodes, 0)
+}
+
+#[test]
+fn definitions_are_checked()
+    panics_only_if { ⊤ }
+{
+    assert!(matches!(defined(DEF), Ok(Some(_))));
+    assert!(matches!(defined(b"[]"), Err(_)));
+    assert!(matches!(defined(b"{\"name\":\"a\",\"name\":\"a\"}"), Err(_)));
+    assert!(matches!(defined(b"{\"entries\":[]}"), Ok(None)));
+    assert!(matches!(defined(b"{\"name\":\"cosmo-guest\"}"), Ok(None)));
+    let unsorted = b"{\"name\":\"cosmo-guest\",\"entries\":[{\"path\":\"usr/bin/cosmo\",\"bytes\":8,\"sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\"},{\"path\":\"etc/hostname\",\"bytes\":5,\"sha256\":\"e346432021b04179518d9614f3560ccd71354a4ee101ddcb893d6959a9d6301c\"}]}";
+    assert!(matches!(defined(unsorted), Ok(None)));
+    let duplicate = b"{\"name\":\"cosmo-guest\",\"entries\":[{\"path\":\"etc/hostname\",\"bytes\":5,\"sha256\":\"e346432021b04179518d9614f3560ccd71354a4ee101ddcb893d6959a9d6301c\"},{\"path\":\"etc/hostname\",\"bytes\":5,\"sha256\":\"e346432021b04179518d9614f3560ccd71354a4ee101ddcb893d6959a9d6301c\"}]}";
+    assert!(matches!(defined(duplicate), Ok(None)));
+    let truncated = b"{\"name\":\"cosmo-guest\",\"entries\":[{\"path\":\"etc/hostname\",\"bytes\":5,\"sha256\":\"e346\"}]}";
+    assert!(matches!(defined(truncated), Ok(None)));
+    let upper = b"{\"name\":\"cosmo-guest\",\"entries\":[{\"path\":\"etc/hostname\",\"bytes\":5,\"sha256\":\"E346432021B04179518D9614F3560CCD71354A4EE101DDBB893D6959A9D6301C\"}]}";
+    assert!(matches!(defined(upper), Ok(None)));
+    let no_size = b"{\"name\":\"cosmo-guest\",\"entries\":[{\"path\":\"etc/hostname\",\"sha256\":\"e346432021b04179518d9614f3560ccd71354a4ee101ddcb893d6959a9d6301c\"}]}";
+    assert!(matches!(defined(no_size), Ok(None)));
+}
+
+#[test]
+fn measured_chunks_are_only_read()
+    panics_only_if { ⊤ }
+{
+    assert!(matches!(measured_of(MEASURED), Ok(_)));
+    assert!(matches!(measured_of(b"[]"), Err(_)));
+    assert!(matches!(measured_of(b"{}"), Err(_)));
+    assert!(matches!(measured_of(b"{\"entries\":{}}"), Err(_)));
+    assert!(matches!(measured_of(b"{\"entries\":[{\"path\":1,\"bytes\":5,\"sha256\":\"e346\"}]}"), Err(_)));
+    assert!(matches!(measured_of(b"{\"entries\":[{\"path\":\"a\",\"path\":\"a\",\"bytes\":5,\"sha256\":\"e346\"}]}"), Err(_)));
+    // A truncated digest is read, not refused: `CHUNK` names it.
+    let truncated = b"{\"entries\":[{\"path\":\"etc/hostname\",\"bytes\":5,\"sha256\":\"e346\"},{\"path\":\"usr/bin/cosmo\",\"bytes\":8,\"sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\"}]}";
+    assert!(matches!(measured_of(truncated), Ok(_)));
+    assert!(matches!(judged(DEF, truncated), Err(Reason::Digest)));
+}
+
+#[test]
+fn chunk_checks_run_in_order()
+    panics_only_if { ⊤ }
+{
+    assert!(matches!(judged(DEF, MEASURED), Ok(_)));
+    assert!(matches!(judged(b"{\"name\":\"cosmo-guest\"}", MEASURED), Err(Reason::Descriptor)));
+    let omitted = b"{\"entries\":[{\"path\":\"etc/hostname\",\"bytes\":5,\"sha256\":\"e346432021b04179518d9614f3560ccd71354a4ee101ddcb893d6959a9d6301c\"}]}";
+    assert!(matches!(judged(DEF, omitted), Err(Reason::Missing)));
+    let reordered = b"{\"entries\":[{\"path\":\"usr/bin/cosmo\",\"bytes\":8,\"sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\"},{\"path\":\"etc/hostname\",\"bytes\":5,\"sha256\":\"e346432021b04179518d9614f3560ccd71354a4ee101ddcb893d6959a9d6301c\"}]}";
+    assert!(matches!(judged(DEF, reordered), Err(Reason::Order)));
+    let extra = b"{\"entries\":[{\"path\":\"etc/hostname\",\"bytes\":5,\"sha256\":\"e346432021b04179518d9614f3560ccd71354a4ee101ddcb893d6959a9d6301c\"},{\"path\":\"usr/bin/cosmo\",\"bytes\":8,\"sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\"},{\"path\":\"usr/bin/extra\",\"bytes\":1,\"sha256\":\"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\"}]}";
+    assert!(matches!(judged(DEF, extra), Err(Reason::Extra)));
+    let short = b"{\"entries\":[{\"path\":\"etc/hostname\",\"bytes\":4,\"sha256\":\"e346432021b04179518d9614f3560ccd71354a4ee101ddcb893d6959a9d6301c\"},{\"path\":\"usr/bin/cosmo\",\"bytes\":8,\"sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\"}]}";
+    assert!(matches!(judged(DEF, short), Err(Reason::Length)));
+    let changed = b"{\"entries\":[{\"path\":\"etc/hostname\",\"bytes\":5,\"sha256\":\"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\"},{\"path\":\"usr/bin/cosmo\",\"bytes\":8,\"sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\"}]}";
+    assert!(matches!(judged(DEF, changed), Err(Reason::Digest)));
+    // The length is checked before the digest of the same entry.
+    let both = b"{\"entries\":[{\"path\":\"etc/hostname\",\"bytes\":4,\"sha256\":\"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\"},{\"path\":\"usr/bin/cosmo\",\"bytes\":8,\"sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\"}]}";
+    assert!(matches!(judged(DEF, both), Err(Reason::Length)));
+    // A misplaced entry is named before any length or digest is looked at.
+    let misplaced_and_short = b"{\"entries\":[{\"path\":\"usr/bin/cosmo\",\"bytes\":1,\"sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\"},{\"path\":\"etc/hostname\",\"bytes\":5,\"sha256\":\"e346432021b04179518d9614f3560ccd71354a4ee101ddcb893d6959a9d6301c\"}]}";
+    assert!(matches!(judged(DEF, misplaced_and_short), Err(Reason::Order)));
+}
+
+#[test]
+fn chunk_digest_is_the_canonical_digest()
+    panics_only_if { ⊤ }
+{
+    let mut canonical = Vec::new();
+    canonical.extend_from_slice(b"etc/hostname");
+    canonical.push(0);
+    canonical.extend_from_slice(&5u32.to_be_bytes());
+    canonical.extend_from_slice(D1);
+    canonical.extend_from_slice(b"usr/bin/cosmo");
+    canonical.push(0);
+    canonical.extend_from_slice(&8u32.to_be_bytes());
+    canonical.extend_from_slice(D2);
+    match judged(DEF, MEASURED) {
+        Ok(digest) => assert!(equal(&digest, &sha256(&canonical))),
+        Err(_) => assert!(false),
+    }
+}
+
+#[test]
+fn seal_checks_the_count_and_then_the_digests()
+    panics_only_if { ⊤ }
+{
+    let list = b"[\"e346432021b04179518d9614f3560ccd71354a4ee101ddcb893d6959a9d6301c\",\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\"]";
+    let flipped = b"[\"e346432021b04179518d9614f3560ccd71354a4ee101ddcb893d6959a9d6301c\",\"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\"]";
+    let short_list = b"[\"e346432021b04179518d9614f3560ccd71354a4ee101ddcb893d6959a9d6301c\"]";
+    let whole = packed(list);
+    let other = packed(flipped);
+    let fewer = packed(short_list);
+    match (&whole, &other, &fewer) {
+        (Some(whole), Some(other), Some(fewer)) => {
+            match seal(Some(whole), Some(whole)) {
+                Ok(digest) => assert!(equal(&digest, &sha256(whole))),
+                Err(_) => assert!(false),
+            }
+            assert!(matches!(seal(Some(whole), Some(other)), Err(Reason::Chunk)));
+            assert!(matches!(seal(Some(whole), Some(fewer)), Err(Reason::Count)));
+        }
+        _ => assert!(false),
+    }
+    assert!(matches!(seal(None, None), Err(Reason::Descriptor)));
+    assert!(packed(b"[\"e346\"]").is_none());
+    assert!(packed(b"[1]").is_none());
+    assert!(packed(b"{}").is_none());
+}

@@ -1,0 +1,15 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+# The distro port: 4-byte big-endian length frames of JSON on standard input and output, serving
+# the image and deploy machines.
+rattle_binary(
+    name = "cosmo_distro_port",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//core/deploy:cosmo_deploy",
+        "//core/evidence:cosmo_evidence",
+        "//core/image:cosmo_image",
+        "//core/protocol:forge_protocol",
+        "@rattle//library/std",
+    ],
+)
