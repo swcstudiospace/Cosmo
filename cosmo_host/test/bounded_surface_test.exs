@@ -3,6 +3,8 @@ defmodule CosmoHost.BoundedSurfaceTest do
   Cosmo Tool Manipulation W3 — the bounded action surface:
   exactly three tools join the served set (14 → 17), each behaves
   to its contract, and the archived surface stays refused.
+  (The Wave 1 desk core later grew the served set 17 → 35; the
+  count test below pins the current total.)
   """
   use ExUnit.Case, async: true
 
@@ -11,9 +13,9 @@ defmodule CosmoHost.BoundedSurfaceTest do
   # ------------------------------------------------------------------
   # Registry
 
-  test "the served set is exactly 17: the kept 14 plus skill_read, forge_run, dispatch" do
+  test "the served set is exactly 35: the kept 14 plus skill_read, forge_run, dispatch and the Wave 1 desk core" do
     tools = KeptTools.tools()
-    assert length(tools) == 17
+    assert length(tools) == 35
     assert "skill_read" in tools
     assert "forge_run" in tools
     assert "dispatch" in tools

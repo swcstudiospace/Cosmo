@@ -33,6 +33,22 @@ defmodule CosmoHost.KeptTools do
       idempotency-deduplicated, store-and-forward). Every other
       refused tool stays refused.
 
+    * **The desk core (Cosmo tool re-port Wave 1, 2026-12-29):**
+      the 18 ELIXIR desk tools restored from the shelved Python
+      build's catalogue contract — the `lead_*` desk surface
+      (docs search, ownership, events, prompt render, intake,
+      graphs, bus), the `sys_*` host-data-plane surface (index
+      SQL over the continuum ledger, event queries, cache,
+      contract proposals, design artifacts) and the `qua_*`
+      write half of the receipt/ack discipline (receipt approve,
+      contract ack + status). Their work lives in
+      `CosmoHost.DeskCore`. Approval-required tools in the Python
+      originals (intake claim/ack, graph register/state, bus
+      start, event emit, cache, contract propose, receipt
+      approve, contract ack) keep their approval semantics here:
+      they refuse without an explicit `"approved" => true` in the
+      args — a structured refusal, never a silent drop.
+
   Every invocation writes invocation telemetry (K13) before it
   returns — the census defect (no usage evidence) is not repeated.
 
@@ -71,7 +87,46 @@ defmodule CosmoHost.KeptTools do
   ]
   @ult_reads ["ult_status", "ult_ship_assess", "ult_sessions_list", "ult_session_get"]
   @bounded_actions ["skill_read", "forge_run", "dispatch"]
-  @tools @gate_trio ++ @desk_reads ++ @ult_reads ++ @bounded_actions
+  # The Wave 1 desk core (Cosmo tool re-port): restored ELIXIR
+  # desk tools, implemented in CosmoHost.DeskCore.
+  @desk_core [
+    "lead_docs_search",
+    "lead_ownership_resolve",
+    "lead_event_emit",
+    "lead_render_prompt",
+    "lead_intake_next",
+    "lead_intake_ack",
+    "lead_graph_register",
+    "lead_graph_state",
+    "lead_bus_start",
+    "lead_bus_wait",
+    "sys_index_query",
+    "sys_events_query",
+    "sys_cache",
+    "sys_contract_propose",
+    "sys_design_artifact_get",
+    "qua_receipt_approve",
+    "qua_contract_ack",
+    "qua_contract_ack_status"
+  ]
+  @tools @gate_trio ++ @desk_reads ++ @ult_reads ++ @bounded_actions ++ @desk_core
+
+  # Approval-required in the Python originals (catalogue, tag
+  # python-build-final-2026-12-23): these refuse without an
+  # explicit approval in the args (see the moduledoc).
+  @approval_required ~w(lead_event_emit lead_intake_next lead_intake_ack lead_graph_register
+                        lead_graph_state lead_bus_start sys_cache sys_contract_propose
+                        qua_receipt_approve qua_contract_ack)
+
+  @doc "The restored desk-core tools that require approval before they run."
+  def approval_required_tools, do: @approval_required
+
+  # Desk-core reads that disclose host state, docs or event
+  # history: served to primary sessions only, like the desk reads.
+  @desk_core_sensitive ~w(lead_docs_search sys_index_query sys_events_query)
+  @desk_core_reads ~w(lead_docs_search lead_ownership_resolve lead_render_prompt lead_bus_wait
+                      sys_index_query sys_events_query sys_design_artifact_get
+                      qua_contract_ack_status)
 
   @doc "The kept tool surface, enumerable live (parity P14's shape)."
   def tools, do: @tools
@@ -82,11 +137,13 @@ defmodule CosmoHost.KeptTools do
   # others on this list; `lead_receipt_check` returns any receipt's detail,
   # which includes memory notes and agent journals.
   @sensitive ~w(qua_secret_scan lead_doctor ult_session_get ult_sessions_list ult_status
-                lead_roster_status durable_status lead_brief ult_ship_assess lead_receipt_check)
+                lead_roster_status durable_status lead_brief ult_ship_assess lead_receipt_check) ++
+               @desk_core_sensitive
 
   # The gate trio's `qua_gates_run` runs tests, so it is not a read.
   @scans ["qua_secret_scan", "qua_supply_chain_check"]
-  @read_tools (@scans ++ @desk_reads ++ @ult_reads ++ ["skill_read"]) -- @sensitive
+  @read_tools (@scans ++ @desk_reads ++ @ult_reads ++ @desk_core_reads ++ ["skill_read"]) --
+                @sensitive
 
   @doc "The read tools that need more than a plain read grant."
   def sensitive_tools, do: @sensitive
@@ -1384,6 +1441,56 @@ defmodule CosmoHost.KeptTools do
       {:error, reason} -> {:error, "dispatch: " <> SafeText.reason(reason)}
     end
   end
+
+  # ------------------------------------------------------------------
+  # The desk core (Wave 1) — work in CosmoHost.DeskCore
+
+  defp dispatch(tool, args) when tool in @desk_core do
+    if tool in @approval_required do
+      dispatch_approved(tool, args)
+    else
+      dispatch_desk(tool, args)
+    end
+  end
+
+  # Approval gate (the Python registry's requires_approval, in
+  # this host's arg-carried form): without an explicit approval
+  # the tool refuses with a structured error and does nothing.
+  defp dispatch_approved(tool, args) do
+    if args["approved"] == true do
+      dispatch_desk(tool, args)
+    else
+      {:error,
+       "approval_required: #{tool} requires approval — re-run with \"approved\" => true once the operator has approved; nothing was done"}
+    end
+  end
+
+  defp dispatch_desk("lead_docs_search", args), do: CosmoHost.DeskCore.docs_search(args)
+
+  defp dispatch_desk("lead_ownership_resolve", args),
+    do: CosmoHost.DeskCore.ownership_resolve(args)
+
+  defp dispatch_desk("lead_event_emit", args), do: CosmoHost.DeskCore.event_emit(args)
+  defp dispatch_desk("lead_render_prompt", _args), do: CosmoHost.DeskCore.render_prompt(@tools)
+  defp dispatch_desk("lead_intake_next", args), do: CosmoHost.DeskCore.intake_next(args)
+  defp dispatch_desk("lead_intake_ack", args), do: CosmoHost.DeskCore.intake_ack(args)
+  defp dispatch_desk("lead_graph_register", args), do: CosmoHost.DeskCore.graph_register(args)
+  defp dispatch_desk("lead_graph_state", args), do: CosmoHost.DeskCore.graph_state(args)
+  defp dispatch_desk("lead_bus_start", args), do: CosmoHost.DeskCore.bus_start(args)
+  defp dispatch_desk("lead_bus_wait", args), do: CosmoHost.DeskCore.bus_wait(args)
+  defp dispatch_desk("sys_index_query", args), do: CosmoHost.DeskCore.index_query(args)
+  defp dispatch_desk("sys_events_query", args), do: CosmoHost.DeskCore.events_query(args)
+  defp dispatch_desk("sys_cache", args), do: CosmoHost.DeskCore.cache(args)
+  defp dispatch_desk("sys_contract_propose", args), do: CosmoHost.DeskCore.contract_propose(args)
+
+  defp dispatch_desk("sys_design_artifact_get", args),
+    do: CosmoHost.DeskCore.design_artifact_get(args)
+
+  defp dispatch_desk("qua_receipt_approve", args), do: CosmoHost.DeskCore.receipt_approve(args)
+  defp dispatch_desk("qua_contract_ack", args), do: CosmoHost.DeskCore.contract_ack(args)
+
+  defp dispatch_desk("qua_contract_ack_status", args),
+    do: CosmoHost.DeskCore.contract_ack_status(args)
 
   # A forge trial: propose the job, and — when candidate files are
   # supplied — write and verify the candidate. The artefact stays

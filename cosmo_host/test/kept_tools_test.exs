@@ -3,7 +3,7 @@ defmodule CosmoHost.KeptToolsTest do
 
   alias CosmoHost.KeptTools
 
-  test "the kept surface is exactly K6 + K7 + K8 — nothing archived returns" do
+  test "the kept surface is exactly K6 + K7 + K8 + the Wave 1 desk core — nothing archived returns" do
     assert KeptTools.tools() == [
              "qua_gates_run",
              "qua_secret_scan",
@@ -21,7 +21,25 @@ defmodule CosmoHost.KeptToolsTest do
              "ult_session_get",
              "skill_read",
              "forge_run",
-             "dispatch"
+             "dispatch",
+             "lead_docs_search",
+             "lead_ownership_resolve",
+             "lead_event_emit",
+             "lead_render_prompt",
+             "lead_intake_next",
+             "lead_intake_ack",
+             "lead_graph_register",
+             "lead_graph_state",
+             "lead_bus_start",
+             "lead_bus_wait",
+             "sys_index_query",
+             "sys_events_query",
+             "sys_cache",
+             "sys_contract_propose",
+             "sys_design_artifact_get",
+             "qua_receipt_approve",
+             "qua_contract_ack",
+             "qua_contract_ack_status"
            ]
 
     assert {:error, why} = KeptTools.run("mob_device_list")
