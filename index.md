@@ -1,6 +1,6 @@
 # Codebase wiki
 
-- [.github](pages/_github-bdcc6a2a85f645f6.md): This part of the codebase defines the repository's GitHub issue forms, automation configuration, CI workflows, and a CI helper script.
+- [.github](pages/_github-bdcc6a2a85f645f6.md): This module configures GitHub issue intake, automation settings, and the repository's CI, review, and wiki workflows.
 - [.planning](pages/_planning-ab46b6dc9792b7de.md): This part of the codebase provides a standalone script for starting a second substrate MCP server process with a token environment variable configured.
 - [bazel](pages/bazel-aa0e09c406dd0db1.md): This part of the codebase is a shell script in `bazel/smoke_test.sh` that reports success based on its execution environment.
 - [cosmo_host](pages/cosmo_host-b5ffe37068051d5f.md): This part of the codebase contains deployment scripts that install Cosmo's guest infrastructure, publish a release to the live host, and restart the host aft...
