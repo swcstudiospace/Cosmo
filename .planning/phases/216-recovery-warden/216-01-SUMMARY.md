@@ -31,9 +31,12 @@
 `:agent_journal_dir` (`~/.omega-host/journal`), `:agent_recover_within_ms` (86400000),
 `:agent_recover_every_ms` (200), `:agent_revive_ms` ({250, 30000}), `:agent_stable_ms` (30000), `:agent_catch_up_ms` (2000).
 
+## Live check
+- 216.4 passed on release `92359bccff2f` (2026-12-28): boot recovery resumed the turn after SIGKILL, the input
+  appeared once and no tool ran. Details: `.planning/milestones/v24-MILESTONE-AUDIT.md`.
+
 ## Remains
-- Live kill -9 check after release (216.4).
-- Reviving a given-up session is `CosmoHost.Agent.Warden.revive/1`; no web route calls it.
+- Given-up sessions are revived with `POST /agent/sessions/:id/revive` or from `/console/approvals`.
 - After a rollback, entries the old release wrote whose seq is not above the disk journal's last are not
   taken over (only seqs beyond it are appended).
 

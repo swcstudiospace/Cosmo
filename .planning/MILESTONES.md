@@ -1,5 +1,12 @@
 # Milestones
 
+## v24 — Wanda base (2026-12-28)
+
+Phases 212–219 merged (PRs #294–#296, #319–#321 and #323) and released as
+`92359bccff2f`; the live kill -9 check (216.4) passed. Open: the live host has
+no model bridge. Gate records and open items:
+`milestones/v24-MILESTONE-AUDIT.md`.
+
 ## v23 — Cosmo host: agent engine, kernel and hardening (2026-12-24)
 
 Phases 204–210 merged (PRs #232–#240 and #242). Gate records and open items:

@@ -27,11 +27,6 @@ git -C "$dir" checkout --quiet --detach "$sha"
 	install -D -m 755 native/cosmo_kernel/target/release/cosmo_turn_port priv/native/cosmo_turn_port
 )
 
-previous=
-[[ -e $root/current ]] && previous=$(readlink -f "$root/current")
-ln -sfn "$dir" "$root/current"
-sudo systemctl restart cosmo-host
-
 healthy() {
 	local body
 	for _ in $(seq 1 90); do
@@ -44,15 +39,27 @@ healthy() {
 	return 1
 }
 
+previous=
+[[ -e $root/current ]] && previous=$(readlink -f "$root/current")
+
+rollback() {
+	[[ -n $previous && $previous != "$dir" ]] || return 0
+	echo "rolling back to $previous" >&2
+	ln -sfn "$previous" "$root/current"
+	sudo systemctl restart cosmo-host && healthy && echo "rolled back" >&2
+}
+
+ln -sfn "$dir" "$root/current"
+# A failed restart can leave the old process serving, so its health answer must not count as success.
+if ! sudo systemctl restart cosmo-host; then
+	echo "cosmo-host ${sha:0:12}: restart failed" >&2
+	rollback || echo "current points at the previous release; restart cosmo-host by hand" >&2
+	exit 1
+fi
 if healthy; then
 	echo "cosmo-host now runs ${sha:0:12}"
 	exit 0
 fi
 echo "cosmo-host ${sha:0:12} did not answer $health" >&2
-if [[ -n $previous && $previous != "$dir" ]]; then
-	echo "rolling back to $previous" >&2
-	ln -sfn "$previous" "$root/current"
-	sudo systemctl restart cosmo-host
-	healthy && echo "rolled back" >&2
-fi
+rollback || true
 exit 1
