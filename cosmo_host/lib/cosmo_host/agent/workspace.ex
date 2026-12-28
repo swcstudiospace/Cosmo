@@ -15,12 +15,16 @@ defmodule CosmoHost.Agent.Workspace do
   Which lines a session was shown is read from its journal
   (`CosmoHost.Agent.Shown`) and passed to `edit/5` and `write/5`.
 
+  Secrets are masked (`CosmoHost.Agent.Redact`) in what is read and searched,
+  and what was masked cannot be replaced. Hashes are those of the real bytes.
+
   With `CosmoHost.Agent.Guests` configured, the files are those of the session's
   guest (`CosmoHost.Agent.Guests.Files`) instead of the configured directory;
   paths, hashes and shown lines work the same.
   """
 
   alias CosmoHost.Agent.Guests
+  alias CosmoHost.Agent.Redact
   alias CosmoHost.Agent.Shown
   alias CosmoHost.Agent.Verifier
   alias CosmoHost.Native
@@ -71,7 +75,7 @@ defmodule CosmoHost.Agent.Workspace do
     with {:ok, root} <- require_root(session_id),
          {:ok, parts, rel} <- resolve(path),
          {:ok, data, _mode} <- load(root, parts) do
-      lines = lines(data)
+      lines = lines(Redact.scrub(data))
       total = length(lines)
 
       if offset > max(total, 1) do
@@ -194,6 +198,7 @@ defmodule CosmoHost.Agent.Workspace do
              lines = lines(data),
              :ok <- check_edit(shown, rel, hash, length(lines), edits),
              new = splice(data, lines, edits),
+             :ok <- nothing_hidden(data, lines, edits, new),
              :ok <- storable(new),
              :ok <- replace(root, parts, new, mode, data),
              :ok <- verify_written(root, parts, rel, new) do
@@ -240,6 +245,7 @@ defmodule CosmoHost.Agent.Workspace do
          :ok <- unchanged(data, hash),
          total = length(lines(data)),
          :ok <- check_edit(shown, rel, hash, total, [{0, total, content}]),
+         :ok <- nothing_hidden(data),
          :ok <- replace(root, parts, content, mode, data),
          :ok <- verify_written(root, parts, rel, content) do
       {:ok, "wrote #{rel}\nsha256: #{hash(content)}"}
@@ -465,6 +471,41 @@ defmodule CosmoHost.Agent.Workspace do
     end
   end
 
+  # A masked byte was never shown to the model, so it is not the model's to
+  # replace. Masking keeps the line breaks, so lines pair up one to one.
+  defp nothing_hidden(data) do
+    if Redact.scrub(data) == data, do: :ok, else: hidden()
+  end
+
+  # What masks a secret may be the lines around it (the markers of a key), so
+  # the result must also mask every byte that is hidden now.
+  defp nothing_hidden(data, lines, edits, new) do
+    case Redact.scrub(data) do
+      ^data ->
+        :ok
+
+      masked ->
+        masked_lines = lines(masked)
+        differs = Enum.zip_with(lines, masked_lines, &(&1 != &2))
+
+        replaced? =
+          Enum.any?(edits, fn {first, last, _text} ->
+            differs |> Enum.slice(first, last - first) |> Enum.any?()
+          end)
+
+        if replaced? or
+             Redact.scrub(new) != Redact.scrub(splice(masked, masked_lines, edits)),
+           do: hidden(),
+           else: :ok
+    end
+  end
+
+  defp hidden do
+    {:error,
+     "refused: this would replace or unmask a secret that was masked when the file " <>
+       "was shown; edit only lines away from it"}
+  end
+
   # The kernel takes at most 4096 runs; a part is in one run or in none, so only
   # the runs holding each part's first line (or the line before an insertion) count.
   defp relevant(runs, spans) do
@@ -637,7 +678,7 @@ defmodule CosmoHost.Agent.Workspace do
     case fs_read(acc.root, parts, @max_search_file) do
       {:ok, {data, _mode}} ->
         acc = %{acc | files: acc.files + 1, bytes: acc.bytes + byte_size(data)}
-        if text?(data), do: match_lines(data, rel, acc), else: acc
+        if text?(data), do: match_lines(Redact.scrub(data), rel, acc), else: acc
 
       {:error, {:too_large, _}} ->
         %{acc | skipped: acc.skipped + 1}
@@ -649,29 +690,35 @@ defmodule CosmoHost.Agent.Workspace do
 
   defp expired?(acc), do: System.monotonic_time(:millisecond) > acc.deadline
 
-  defp match_lines(data, rel, acc) do
-    data
-    |> lines()
-    |> Enum.with_index(1)
-    |> Enum.reduce_while(acc, fn {line, number}, acc ->
-      line = chomp(line)
+  # The parts of the split are already without their "\n", so they are not
+  # joined to it again as `lines/1` does.
+  defp match_lines(data, rel, acc),
+    do: match_lines(:binary.split(data, "\n", [:global]), 1, rel, acc)
 
-      cond do
-        expired?(acc) ->
-          {:halt, %{acc | capped: true}}
+  # What follows the last newline is a line only when it is not empty.
+  defp match_lines([""], _number, _rel, acc), do: acc
+  defp match_lines([], _number, _rel, acc), do: acc
 
-        matches?(acc.regex, line) ->
-          entry = "#{rel}:#{number}: #{String.slice(line, 0, @max_preview)}"
-          size = acc.size + byte_size(entry) + 1
+  defp match_lines([line | rest], number, rel, acc) do
+    line = String.trim_trailing(line, "\r")
 
-          if acc.count >= @max_matches or size > @max_search_output,
-            do: {:halt, %{acc | capped: true}},
-            else:
-              {:cont, %{acc | matches: [entry | acc.matches], count: acc.count + 1, size: size}}
+    cond do
+      expired?(acc) ->
+        %{acc | capped: true}
 
-        true ->
-          {:cont, acc}
-      end
-    end)
+      matches?(acc.regex, line) ->
+        entry = "#{rel}:#{number}: #{String.slice(line, 0, @max_preview)}"
+        size = acc.size + byte_size(entry) + 1
+
+        if acc.count >= @max_matches or size > @max_search_output do
+          %{acc | capped: true}
+        else
+          acc = %{acc | matches: [entry | acc.matches], count: acc.count + 1, size: size}
+          match_lines(rest, number + 1, rel, acc)
+        end
+
+      true ->
+        match_lines(rest, number + 1, rel, acc)
+    end
   end
 end

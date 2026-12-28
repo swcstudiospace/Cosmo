@@ -355,6 +355,15 @@ defmodule CosmoHost.Forge.IntegrityTest do
     refute File.exists?(Path.join(Forge.promoted_root(), @name))
   end
 
+  test "a retirement is proposed at the gate and leaves the artefact in place", ctx do
+    states = Map.put(@verified_states, "register", "landed")
+    ledger(ctx.tmp_dir, ctx.verified, states, registry: "promoted")
+
+    assert {:gated, %{"node_id" => node}} = Forge.retire(@graph, reason: "unused for 90 days")
+    assert node == Forge.stage_node(@graph, "retire")
+    assert {:ok, %{"state" => "gated"}} = CosmoHost.Harness.node(node)
+  end
+
   # Rows promoted before hashes framed lengths hold `path <> 0 <> content` over
   # the whole staged tree, and the oldest installed the module file alone.
   test "a tool promoted under the unframed hash still loads", ctx do

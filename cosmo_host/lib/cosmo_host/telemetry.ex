@@ -41,6 +41,16 @@ defmodule CosmoHost.Telemetry do
     end
   end
 
+  @doc "`record/4` from a task, for a process that must not wait for the ledger."
+  def record_later(tool, outcome, detail, correlation) do
+    {:ok, _pid} =
+      Task.Supervisor.start_child(CosmoHost.Agent.TaskSupervisor, fn ->
+        record(tool, outcome, detail, correlation)
+      end)
+
+    :ok
+  end
+
   @doc "The most recent telemetry records (newest first), read back from the ledger."
   def recent(limit \\ 50) do
     case Ledger.recent_receipts(max(limit * 4, 50)) do

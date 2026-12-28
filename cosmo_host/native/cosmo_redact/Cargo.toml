@@ -1,0 +1,13 @@
+[package]
+name = "cosmo_redact"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "cosmo_redact"
+path = "src/lib.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+rustler = "0.37"

@@ -14,6 +14,7 @@ defmodule CosmoHost.Agent.Reviver do
 
   alias CosmoHost.Agent
   alias CosmoHost.Agent.{Journal, Warden}
+  alias CosmoHost.Telemetry
 
   @attempts 5
   @stable_ms 30_000
@@ -193,6 +194,8 @@ defmodule CosmoHost.Agent.Reviver do
       # Nothing that could be written to, and nothing that could run.
       {:error, reason} when reason in [:corrupt_journal, :not_found] ->
         Logger.error("agent #{id}: giving up is not recorded: #{inspect(reason)}")
+        detail = "journal not written: #{inspect(reason)}"
+        Telemetry.record_later("agent.gave_up", "unrecorded", detail, "agent/" <> id)
         state
 
       {:error, reason} ->
