@@ -21,6 +21,10 @@ git -C "$dir" checkout --quiet --detach "$sha"
 	set -u
 	mix deps.get
 	mix compile
+	# The turn core runs as a process of its own (CosmoHost.Agent.Core.Port).
+	cargo build --release --manifest-path native/cosmo_kernel/Cargo.toml --bin cosmo_turn_port \
+		--target-dir native/cosmo_kernel/target
+	install -D -m 755 native/cosmo_kernel/target/release/cosmo_turn_port priv/native/cosmo_turn_port
 )
 
 previous=

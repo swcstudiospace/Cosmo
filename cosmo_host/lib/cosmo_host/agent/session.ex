@@ -25,8 +25,7 @@ defmodule CosmoHost.Agent.Session do
   use GenServer, restart: :temporary
 
   alias CosmoHost.Agent.{Compaction, Effort, Frame, Hooks, Preparation, Provider, Tools, Words}
-  alias CosmoHost.Agent.{Policy, Warden}
-  alias CosmoHost.Native
+  alias CosmoHost.Agent.{Core, Policy, Shown, Warden}
 
   require Logger
 
@@ -43,6 +42,10 @@ defmodule CosmoHost.Agent.Session do
   @outage_max_ms 30 * 60 * 1_000
   # What the preparation task gets past its own bound to hand back a partial plan.
   @prepare_margin_ms 5_000
+  # How often one turn takes up a new core for one that ended under it.
+  @max_core_losses 3
+  # The tools that are held to the lines the model was shown.
+  @edit_tools ["workspace_edit", "workspace_write"]
   @budget_keys [:max_turn_tokens, :max_session_tokens, :max_turn_ms]
   @efforts %{"low" => :low, "medium" => :medium, "high" => :high}
   @no_tokens %{"input" => 0, "output" => 0}
@@ -315,6 +318,12 @@ defmodule CosmoHost.Agent.Session do
     {:noreply, state |> ask_model(state.turn.nudge) |> drain()}
   end
 
+  def handle_info({:agent_core_down, handle}, %{turn: %{kernel: kernel}} = state) do
+    if Core.handle?(kernel, handle),
+      do: {:noreply, state |> core_lost() |> drain()},
+      else: {:noreply, state}
+  end
+
   def handle_info(:idle_check, state) do
     idle_ms = idle_stop_ms()
 
@@ -581,7 +590,8 @@ defmodule CosmoHost.Agent.Session do
 
   # A refused turn admits nothing and would be refused again at once: it
   # waits for the next submit.
-  defp starts_next?(state, reason), do: ready(state.queue) != [] and reason != "kernel_refused"
+  defp starts_next?(state, reason),
+    do: ready(state.queue) != [] and reason not in ["kernel_refused", "kernel_lost"]
 
   # The last turn has no end: a new kernel is told what was left without a result.
   defp resume_turn(state, records) do
@@ -589,6 +599,12 @@ defmodule CosmoHost.Agent.Session do
     _ = state.graph.resume(state.turn.node_id)
     history = Enum.filter(records, &(&1["kind"] in @history))
     cancelled? = Enum.any?(records, &(&1["kind"] == "cancel"))
+
+    # A new kernel counts from nothing: the replies the turn already had come off its limit.
+    spent =
+      Enum.count(records, &(&1["kind"] == "usage" and not Map.get(&1, "off_turn", false)))
+
+    state = %{state | turn: %{state.turn | spent: spent}}
 
     # The gate of the old process is closed; asking again opens a new one.
     settled = ids(records, ["started", "tool_result"])
@@ -847,10 +863,12 @@ defmodule CosmoHost.Agent.Session do
       case state.turn.replay do
         nil ->
           {Enum.take(ready(state.queue), @max_queued), Hooks.points(state.hooks),
-           max_model_calls(state)}
+           max(max_model_calls(state), 1)}
 
+        # The replayed reply is one of the kernel's calls, but asks no model.
         _calls ->
-          {[], Enum.uniq(["before_tool" | Hooks.points(state.hooks)]), max_model_calls(state) + 1}
+          {[], Enum.uniq(["before_tool" | Hooks.points(state.hooks)]),
+           max(max_model_calls(state), 0) + 1}
       end
 
     # The operator's rules are read as each turn opens.
@@ -869,30 +887,23 @@ defmodule CosmoHost.Agent.Session do
       "on_result" => resume and last_on_result?(state.records)
     }
 
-    kernel =
-      try do
-        Native.turn_new()
-      rescue
-        _ -> nil
-      catch
-        _, _ -> nil
-      end
+    case Core.open(state.turn.run_id) do
+      {:ok, kernel} ->
+        turn = %{
+          state.turn
+          | kernel: kernel,
+            sent: MapSet.new(queued, & &1["id"]),
+            seq: 0
+        }
 
-    if kernel do
-      turn = %{
-        state.turn
-        | kernel: kernel,
-          sent: MapSet.new(queued, & &1["id"]),
-          seq: 0
-      }
+        feed(%{state | turn: turn}, "open", body)
 
-      feed(%{state | turn: turn}, "open", body)
-    else
-      stall(
-        state,
-        {:open_kernel, unfinished, resume},
-        "the kernel refused to open: native_unavailable"
-      )
+      {:error, reason} ->
+        stall(
+          state,
+          {:open_kernel, unfinished, resume},
+          "the kernel refused to open: " <> describe(reason)
+        )
     end
   end
 
@@ -923,7 +934,24 @@ defmodule CosmoHost.Agent.Session do
     state
   end
 
+  # The journal is what a new core is told, as after a restart.
+  defp act(:resume_core, %{turn: %{node_id: node_id} = lost} = state) do
+    n = lost.n
+    records = state.records |> Enum.reverse() |> Enum.filter(&(&1["turn"] == n))
+
+    turn = %{
+      new_turn(state.id, n, node_id)
+      | effort: lost.effort,
+        span: lost.span,
+        cancelled: lost.cancelled,
+        core_losses: lost.core_losses
+    }
+
+    resume_turn(%{state | turn: turn, outcomes: %{}}, records)
+  end
+
   defp act({:close_turn, reason, completed}, %{turn: %{}} = state) do
+    Core.close(state.turn.kernel)
     state = state |> stop_tasks() |> stop_model_task() |> stop_capacity_hold() |> ungate()
     n = state.turn.n
 
@@ -968,7 +996,7 @@ defmodule CosmoHost.Agent.Session do
       {:ok, payload} ->
         state = %{state | turn: %{turn | seq: turn.seq + 1}}
 
-        case native_frame(turn.kernel, payload) do
+        case Core.frame(turn.kernel, payload) do
           {:fatal, frames} when is_list(frames) ->
             refused(state, type, {:fatal, frames})
 
@@ -985,7 +1013,10 @@ defmodule CosmoHost.Agent.Session do
                 refused(state, type, reason)
             end
 
-          _tag ->
+          {:error, :lost} ->
+            core_lost(state)
+
+          {:error, _reason} ->
             refused(state, type, "kernel_error")
         end
 
@@ -994,15 +1025,33 @@ defmodule CosmoHost.Agent.Session do
     end
   end
 
-  defp native_frame(kernel, payload) do
-    case Native.turn_frame(kernel, payload) do
-      {:fatal, frames} -> {:fatal, frames}
-      {_tag, frames} -> {:ok, frames}
+  # The core's process ended under the turn. What must reach the journal still
+  # does; what was meant for that core is dropped, and a new one takes the turn
+  # up from the journal.
+  defp core_lost(state) do
+    Logger.warning("agent #{state.id}: the turn core ended during turn #{state.turn_no}")
+    state = state |> stop_tasks() |> stop_model_task() |> stop_capacity_hold()
+    Core.close(state.turn.kernel)
+    losses = state.turn.core_losses + 1
+
+    kept =
+      state.actions
+      |> :queue.to_list()
+      |> Enum.filter(&(match?({:persist, _}, &1) or &1 in [:prepare, :release, :maybe_start]))
+
+    state = %{
+      state
+      | actions: :queue.from_list(kept),
+        turn: %{state.turn | kernel: nil, core_losses: losses}
+    }
+
+    if losses > @max_core_losses do
+      error = "the turn core ended #{losses} times"
+      state = %{state | turn: %{state.turn | error: error}}
+      end_turn(state, "kernel_lost", false)
+    else
+      push(state, :resume_core)
     end
-  rescue
-    _ -> {:error, :native_unavailable}
-  catch
-    _, _ -> {:error, :native_unavailable}
   end
 
   # A fatal frame ends the turn whatever frame it answered. An ended turn that
@@ -1426,10 +1475,13 @@ defmodule CosmoHost.Agent.Session do
   defp without_plan(content, note),
     do: content <> "\n\n[no plan: " <> Words.fence(note) <> "]"
 
-  defp max_model_calls(%{fixed_calls: false, turn: %{effort: effort}}) when effort != nil,
+  # What is left of the turn's limit to the kernel that runs it now.
+  defp max_model_calls(state), do: turn_limit(state) - state.turn.spent
+
+  defp turn_limit(%{fixed_calls: false, turn: %{effort: effort}}) when effort != nil,
     do: Effort.budget(Map.fetch!(@efforts, effort))
 
-  defp max_model_calls(state), do: state.max_model_calls
+  defp turn_limit(state), do: state.max_model_calls
 
   # The broadest of the operator's requests sets the turn's budget, else of
   # whatever the turn starts with.
@@ -1703,8 +1755,14 @@ defmodule CosmoHost.Agent.Session do
       depth: state.depth,
       tools: state.tools,
       budgets: state.budgets,
-      hooks: state.hooks
+      hooks: state.hooks,
+      journal: state.journal
     }
+
+    context =
+      if name in @edit_tools,
+        do: Map.put(context, :shown, Shown.versions(state.records)),
+        else: context
 
     span = span_start(:tool, Map.put(span_meta(state, state.turn.n), :name, name))
 
@@ -1889,9 +1947,12 @@ defmodule CosmoHost.Agent.Session do
       node_id: node_id,
       run_id: "#{session_id}/#{n}",
       kernel: nil,
+      core_losses: 0,
       seq: 0,
       sent: MapSet.new(),
       calls: 0,
+      # Model replies the turn had before this kernel.
+      spent: 0,
       model_ref: nil,
       model_pid: nil,
       capacity_held: false,

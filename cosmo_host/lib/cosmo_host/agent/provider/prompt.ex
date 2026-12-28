@@ -5,8 +5,9 @@ defmodule CosmoHost.Agent.Provider.Prompt do
   a provider response.
 
   The prompt never exceeds the bridge's 65_536-byte ceiling. When the
-  transcript does not fit, the oldest messages are dropped first, the
-  latest user input is always kept, and every omission is marked.
+  transcript does not fit, the oldest messages are dropped first, a call
+  is shown with its results or not at all, the latest user input is always
+  kept, and every omission is marked.
   The agent's saved notes (`CosmoHost.Agent.Memory`) follow the tool
   catalog, bounded and labelled as data.
 
@@ -24,6 +25,7 @@ defmodule CosmoHost.Agent.Provider.Prompt do
   @memory_max 8_000
   # Headers, omission markers and separators around the sized sections.
   @framing 512
+  @truncated "\n[... truncated ...]"
 
   @contract """
   Reply with exactly one JSON object and nothing else:
@@ -121,10 +123,8 @@ defmodule CosmoHost.Agent.Provider.Prompt do
 
   defp clip(text, limit) when byte_size(text) <= limit, do: text
 
-  defp clip(text, limit) do
-    note = "\n[... truncated ...]"
-    truncate(text, max(limit - byte_size(note), 0)) <> note
-  end
+  defp clip(text, limit),
+    do: truncate(text, max(limit - byte_size(@truncated), 0)) <> @truncated
 
   defp soul_section(soul) do
     soul = String.replace_invalid(soul)
@@ -162,7 +162,7 @@ defmodule CosmoHost.Agent.Provider.Prompt do
   end
 
   # The latest user input and a compaction summary are reserved first; then the
-  # newest messages are taken while they fit, so the oldest are the ones dropped.
+  # newest units are taken while they fit, so the oldest are the ones dropped.
   defp transcript([], _budget, _tag), do: "(empty)"
 
   defp transcript(messages, budget, tag) do
@@ -182,19 +182,34 @@ defmodule CosmoHost.Agent.Provider.Prompt do
           into: %{},
           do: {i, clip(entry(message, tag), each)}
 
-    used = pinned |> Map.values() |> Enum.reduce(0, &(byte_size(&1) + 2 + &2))
+    pinned = fit(pinned, budget)
+    at = List.to_tuple(messages)
 
-    {kept, _used} =
-      Enum.reduce_while(newest_first, {pinned, used}, fn {message, i}, {kept, used} ->
-        if Map.has_key?(kept, i) do
-          {:cont, {kept, used}}
-        else
-          text = clip(entry(message, tag), each)
-          size = used + byte_size(text) + 2
+    {kept, _used, _newest?} =
+      messages
+      |> units()
+      |> Enum.reduce_while({pinned, sized(pinned), true}, fn unit, {kept, used, newest?} ->
+        open = Enum.reject(unit, &Map.has_key?(kept, &1))
+        texts = Map.new(open, &{&1, clip(entry(elem(at, &1), tag), each)})
+        size = used + sized(texts)
+        # A cut entry is never shorter than the truncation note.
+        share = if open != [], do: div(budget - used, length(open)) - 2, else: 0
 
-          if size <= budget,
-            do: {:cont, {Map.put(kept, i, text), size}},
-            else: {:halt, {kept, used}}
+        cond do
+          open == [] ->
+            {:cont, {kept, used, newest?}}
+
+          size <= budget ->
+            {:cont, {Map.merge(kept, texts), size, false}}
+
+          # The newest calls and their results are what the model is working on:
+          # when together they are too large, each is cut down to an equal share.
+          newest? and length(open) > 1 and share >= byte_size(@truncated) ->
+            texts = Map.new(texts, fn {i, text} -> {i, clip(text, share)} end)
+            {:cont, {Map.merge(kept, texts), used + sized(texts), false}}
+
+          true ->
+            {:halt, {kept, used, newest?}}
         end
       end)
 
@@ -206,6 +221,43 @@ defmodule CosmoHost.Agent.Provider.Prompt do
       end)
 
     Enum.intersperse(parts ++ omission(length(messages) - next), "\n\n")
+  end
+
+  defp sized(texts), do: texts |> Map.values() |> Enum.reduce(0, &(byte_size(&1) + 2 + &2))
+
+  # The pinned entries, each half the budget at most, can together exceed it:
+  # they are then cut to equal shares, one share being left for the newest calls.
+  defp fit(pinned, budget) do
+    if sized(pinned) <= budget do
+      pinned
+    else
+      share = max(div(budget, map_size(pinned) + 1) - 2, 0)
+      Map.new(pinned, fn {i, text} -> {i, clip(text, share)} end)
+    end
+  end
+
+  # The message indices that are kept or dropped together, the unit with the
+  # newest message first: an assistant message and the results of its calls are
+  # one unit, every other message its own.
+  defp units(messages) do
+    {owned, _owners} =
+      messages
+      |> Enum.with_index()
+      |> Enum.map_reduce(%{}, fn
+        {%{role: "assistant", calls: calls}, i}, owners ->
+          {{i, i}, Enum.reduce(calls, owners, &Map.put(&2, &1.id, i))}
+
+        {%{role: "tool", call_id: id}, i}, owners ->
+          {{Map.get(owners, id, i), i}, owners}
+
+        {_message, i}, owners ->
+          {{i, i}, owners}
+      end)
+
+    owned
+    |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+    |> Map.values()
+    |> Enum.sort_by(&List.last/1, :desc)
   end
 
   defp omission(0), do: []

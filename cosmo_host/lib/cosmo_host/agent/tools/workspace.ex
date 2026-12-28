@@ -117,13 +117,13 @@ defmodule CosmoHost.Agent.Tools.Workspace do
   defp search(_args, _context), do: {:error, "pattern is required"}
 
   defp edit(%{"path" => path, "hash" => hash, "edits" => edits}, context) when is_binary(hash),
-    do: Workspace.edit(context.session_id, path, hash, edits)
+    do: Workspace.edit(context.session_id, path, hash, edits, Map.get(context, :shown, %{}))
 
   defp edit(_args, _context), do: {:error, "path, hash and edits are required"}
 
   defp write(%{"path" => path, "hash" => hash, "content" => content}, context)
        when is_binary(hash) and is_binary(content),
-       do: Workspace.write(context.session_id, path, hash, content)
+       do: Workspace.write(context.session_id, path, hash, content, Map.get(context, :shown, %{}))
 
   defp write(_args, _context), do: {:error, "path, hash and content are required"}
 end

@@ -1,6 +1,7 @@
 defmodule CosmoHost.Agent.WorkspaceTest do
   use ExUnit.Case, async: false
 
+  alias CosmoHost.Agent.Shown
   alias CosmoHost.Agent.Tools
   alias CosmoHost.Agent.Workspace
   alias CosmoHost.Native
@@ -43,7 +44,7 @@ defmodule CosmoHost.Agent.WorkspaceTest do
   end
 
   test "reads numbered lines with the file's hash", %{session: session} do
-    assert {:ok, text} = Workspace.read(session, "lib/a.txt", 2, 2)
+    assert {:ok, text} = read(session, "lib/a.txt", 2, 2)
     assert text =~ "2|two\n3|three\n"
     assert text =~ "lines 2-3 of 4"
     refute text =~ "1|one"
@@ -57,22 +58,22 @@ defmodule CosmoHost.Agent.WorkspaceTest do
     file = Path.join(root, "lib/a.txt")
     hash = sha(File.read!(file))
 
-    assert {:error, message} = Workspace.edit(session, "lib/a.txt", hash, [[1, 1, "x"]])
+    assert {:error, message} = edit(session, "lib/a.txt", hash, [[1, 1, "x"]])
     assert message =~ "workspace_read"
 
-    {:ok, _} = Workspace.read(session, "lib/a.txt", 2, 2)
+    {:ok, _} = read(session, "lib/a.txt", 2, 2)
 
-    assert {:error, message} = Workspace.edit(session, "lib/a.txt", hash, [[4, 4, "x"]])
+    assert {:error, message} = edit(session, "lib/a.txt", hash, [[4, 4, "x"]])
     assert message =~ "unseen_lines"
-    {:ok, _} = Workspace.read(session, "lib/a.txt", 1, 1)
+    {:ok, _} = read(session, "lib/a.txt", 1, 1)
 
     assert {:ok, _} =
-             Workspace.edit(session, "lib/a.txt", hash, [[2, 1, "new"], [3, 3, "THREE\n"]])
+             edit(session, "lib/a.txt", hash, [[2, 1, "new"], [3, 3, "THREE\n"]])
 
     assert File.read!(file) == "one\nnew\ntwo\nTHREE\nfour\n"
 
     # The old hash no longer matches, so nothing is written.
-    assert {:error, message} = Workspace.edit(session, "lib/a.txt", hash, [[2, 2, "y"]])
+    assert {:error, message} = edit(session, "lib/a.txt", hash, [[2, 2, "y"]])
     assert message =~ "changed"
     assert File.read!(file) == "one\nnew\ntwo\nTHREE\nfour\n"
   end
@@ -81,42 +82,42 @@ defmodule CosmoHost.Agent.WorkspaceTest do
     file = Path.join(root, "run.sh")
     File.write!(file, "a\nb")
     File.chmod!(file, 0o755)
-    {:ok, _} = Workspace.read(session, "run.sh", 1, nil)
+    {:ok, _} = read(session, "run.sh", 1, nil)
 
-    assert {:ok, _} = Workspace.edit(session, "run.sh", sha("a\nb"), [[3, 2, "c"]])
+    assert {:ok, _} = edit(session, "run.sh", sha("a\nb"), [[3, 2, "c"]])
     assert File.read!(file) == "a\nb\nc"
     assert Bitwise.band(File.stat!(file).mode, 0o777) == 0o755
   end
 
   test "creates once and overwrites only a file read whole", %{session: session, root: root} do
-    assert {:ok, _} = Workspace.write(session, "new/b.txt", "absent", "hi\n")
+    assert {:ok, _} = write(session, "new/b.txt", "absent", "hi\n")
     assert File.read!(Path.join(root, "new/b.txt")) == "hi\n"
-    assert {:error, message} = Workspace.write(session, "new/b.txt", "absent", "no\n")
+    assert {:error, message} = write(session, "new/b.txt", "absent", "no\n")
     assert message =~ "exists"
 
     hash = sha(File.read!(Path.join(root, "lib/a.txt")))
-    {:ok, _} = Workspace.read(session, "lib/a.txt", 1, 3)
-    assert {:error, _} = Workspace.write(session, "lib/a.txt", hash, "gone\n")
+    {:ok, _} = read(session, "lib/a.txt", 1, 3)
+    assert {:error, _} = write(session, "lib/a.txt", hash, "gone\n")
 
-    {:ok, _} = Workspace.read(session, "lib/a.txt", 4, 1)
-    assert {:ok, _} = Workspace.write(session, "lib/a.txt", hash, "gone\n")
+    {:ok, _} = read(session, "lib/a.txt", 4, 1)
+    assert {:ok, _} = write(session, "lib/a.txt", hash, "gone\n")
     assert File.read!(Path.join(root, "lib/a.txt")) == "gone\n"
   end
 
   test "stays inside the root and out of .git", %{session: session, root: root} do
     for path <- ["../secret.txt", "/etc/hostname", "out/secret.txt", "lib/../../secret.txt"] do
-      assert {:error, _} = Workspace.read(session, path, 1, nil), path
-      assert {:error, _} = Workspace.write(session, path, "absent", "x"), path
+      assert {:error, _} = read(session, path, 1, nil), path
+      assert {:error, _} = write(session, path, "absent", "x"), path
     end
 
-    assert {:error, message} = Workspace.write(session, ".git/config", "absent", "x")
+    assert {:error, message} = write(session, ".git/config", "absent", "x")
     assert message =~ ".git"
     refute File.exists?(Path.join(root, ".git/config"))
 
     File.write!(Path.join(root, ".git/config"), "url = https://token@host\n")
 
     for path <- [".git/config", "lib/../.git/config", ".GIT/config"] do
-      assert {:error, _} = Workspace.read(session, path, 1, nil), path
+      assert {:error, _} = read(session, path, 1, nil), path
     end
 
     assert {:error, _} = Workspace.list(".git")
@@ -142,19 +143,6 @@ defmodule CosmoHost.Agent.WorkspaceTest do
     end
   end
 
-  test "rereading a file at the file cap forgets nothing", %{session: session, root: root} do
-    # 256 is the most files one session keeps shown lines for.
-    for n <- 1..256 do
-      File.write!(Path.join(root, "f#{n}"), "x\ny\n")
-      {:ok, _} = Workspace.read(session, "f#{n}", 1, 1)
-    end
-
-    {:ok, _} = Workspace.read(session, "f1", 2, 1)
-
-    assert {:ok, _} = Workspace.edit(session, "f1", sha("x\ny\n"), [[1, 2, "z"]])
-    assert {:ok, _} = Workspace.edit(session, "f2", sha("x\ny\n"), [[1, 1, "z"]])
-  end
-
   test "reads no more than the limit and replaces only what it expected", %{root: root} do
     assert Native.fs_read(root, ["lib", "a.txt"], 4) == {:error, {:too_large, 19}}
 
@@ -166,25 +154,25 @@ defmodule CosmoHost.Agent.WorkspaceTest do
   test "refuses an edit that would outgrow the limit", %{session: session, root: root} do
     content = String.duplicate(String.duplicate("x", 99) <> "\n", 2_600)
     File.write!(Path.join(root, "big.txt"), content)
-    {:ok, _} = Workspace.read(session, "big.txt", 1, 1)
+    {:ok, _} = read(session, "big.txt", 1, 1)
 
     added = [[1, 0, String.duplicate("y", 3_000)]]
-    assert {:error, message} = Workspace.edit(session, "big.txt", sha(content), added)
+    assert {:error, message} = edit(session, "big.txt", sha(content), added)
     assert message =~ "limit"
     assert File.read!(Path.join(root, "big.txt")) == content
   end
 
   test "writes nothing it could not read back", %{session: session, root: root} do
-    assert {:error, message} = Workspace.write(session, "nul.txt", "absent", "a\0b")
+    assert {:error, message} = write(session, "nul.txt", "absent", "a\0b")
     assert message =~ "UTF-8"
     refute File.exists?(Path.join(root, "nul.txt"))
 
     content = File.read!(Path.join(root, "lib/a.txt"))
-    {:ok, _} = Workspace.read(session, "lib/a.txt", 1, nil)
+    {:ok, _} = read(session, "lib/a.txt", 1, nil)
 
     for bad <- ["a\0b", <<0xFF>>] do
-      assert {:error, _} = Workspace.edit(session, "lib/a.txt", sha(content), [[1, 1, bad]])
-      assert {:error, _} = Workspace.write(session, "lib/a.txt", sha(content), bad)
+      assert {:error, _} = edit(session, "lib/a.txt", sha(content), [[1, 1, bad]])
+      assert {:error, _} = write(session, "lib/a.txt", sha(content), bad)
     end
 
     assert File.read!(Path.join(root, "lib/a.txt")) == content
@@ -193,9 +181,9 @@ defmodule CosmoHost.Agent.WorkspaceTest do
   test "keeps CRLF endings when the last line has none", %{session: session, root: root} do
     file = Path.join(root, "win.txt")
     File.write!(file, "a\r\nb")
-    {:ok, _} = Workspace.read(session, "win.txt", 1, nil)
+    {:ok, _} = read(session, "win.txt", 1, nil)
 
-    assert {:ok, _} = Workspace.edit(session, "win.txt", sha("a\r\nb"), [[3, 2, "c"]])
+    assert {:ok, _} = edit(session, "win.txt", sha("a\r\nb"), [[3, 2, "c"]])
     assert File.read!(file) == "a\r\nb\r\nc"
   end
 
@@ -234,6 +222,29 @@ defmodule CosmoHost.Agent.WorkspaceTest do
     assert {:ok, listing} = Workspace.list(".")
     assert listing == ".git/\nlib/\nout@"
   end
+
+  # The reads of the test stand in for the journal a session would keep.
+  defp read(session, path, offset, limit) do
+    with {:ok, text} = result <- Workspace.read(session, path, offset, limit) do
+      row = %{
+        "kind" => "tool_result",
+        "name" => "workspace_read",
+        "status" => "ok",
+        "seq" => 0,
+        "content" => text
+      }
+
+      Process.put(:reads, [row | Process.get(:reads, [])])
+      result
+    end
+  end
+
+  defp shown, do: Shown.versions([%{"kind" => "assistant"} | Process.get(:reads, [])])
+
+  defp edit(session, path, hash, edits), do: Workspace.edit(session, path, hash, edits, shown())
+
+  defp write(session, path, hash, content),
+    do: Workspace.write(session, path, hash, content, shown())
 
   defp sha(data), do: :crypto.hash(:sha256, data) |> Base.encode16(case: :lower)
 end

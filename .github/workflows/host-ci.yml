@@ -98,6 +98,12 @@ jobs:
         run: |
           export PATH="$HOME/.cargo/bin:$PATH"
           mix sobelow --threshold medium --skip --exit medium
+      - name: build the turn core port binary
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          cargo build --release --manifest-path native/cosmo_kernel/Cargo.toml --bin cosmo_turn_port \
+            --target-dir native/cosmo_kernel/target
+          install -D -m 755 native/cosmo_kernel/target/release/cosmo_turn_port priv/native/cosmo_turn_port
       - name: mix test
         run: |
           export PATH="$HOME/.cargo/bin:$PATH"

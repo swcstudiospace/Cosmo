@@ -1,7 +1,6 @@
 defmodule CosmoHost.Agent.Workspace do
   @moduledoc """
-  The one directory the workspace tools work in (`:agent_workspace`), and the
-  lines of its files each session has been shown.
+  The one directory the workspace tools work in (`:agent_workspace`).
 
   Paths are relative to the root and may not climb out of it, pass through a
   symlink or name anything under `.git`. Files are reached only through the
@@ -13,18 +12,16 @@ defmodule CosmoHost.Agent.Workspace do
   exchange (renameat2) takes a plain rename, and there what a shell job writes
   between the last comparison and the rename is lost.
 
-  Shown lines live in this process and die with the session process: after a
-  restart the model reads again.
+  Which lines a session was shown is read from its journal
+  (`CosmoHost.Agent.Shown`) and passed to `edit/5` and `write/5`.
 
   With `CosmoHost.Agent.Guests` configured, the files are those of the session's
   guest (`CosmoHost.Agent.Guests.Files`) instead of the configured directory;
   paths, hashes and shown lines work the same.
   """
 
-  use GenServer
-
-  alias CosmoHost.Agent
   alias CosmoHost.Agent.Guests
+  alias CosmoHost.Agent.Shown
   alias CosmoHost.Native
 
   @max_file 262_144
@@ -46,12 +43,8 @@ defmodule CosmoHost.Agent.Workspace do
   @match_limit 100_000
   @search_ms 20_000
   @max_edits 256
-  @max_files_per_session 256
 
   @type result :: {:ok, String.t()} | {:error, String.t()}
-
-  @spec start_link(term()) :: GenServer.on_start()
-  def start_link(arg), do: GenServer.start_link(__MODULE__, arg, name: __MODULE__)
 
   @doc "The configured root, or nil when it is unset, missing or `/`."
   @spec root() :: String.t() | nil
@@ -75,7 +68,6 @@ defmodule CosmoHost.Agent.Workspace do
     with {:ok, root} <- require_root(session_id),
          {:ok, parts, rel} <- resolve(path),
          {:ok, data, _mode} <- load(root, parts) do
-      abs = absolute(root, rel)
       lines = lines(data)
       total = length(lines)
 
@@ -89,7 +81,6 @@ defmodule CosmoHost.Agent.Workspace do
           |> render(offset)
 
         hash = hash(data)
-        record(session_id, abs, hash, {offset - 1, offset - 1 + shown})
 
         range =
           cond do
@@ -187,8 +178,8 @@ defmodule CosmoHost.Agent.Workspace do
   Replace runs of shown lines. Each edit is `[start, end, text]` with 1-based,
   inclusive line numbers; `end = start - 1` inserts before line `start`.
   """
-  @spec edit(String.t(), String.t(), String.t(), list()) :: result()
-  def edit(session_id, path, hash, edits) do
+  @spec edit(String.t(), String.t(), String.t(), list(), Shown.t()) :: result()
+  def edit(session_id, path, hash, edits, shown) do
     with {:ok, root} <- require_root(session_id),
          {:ok, parts, rel} <- resolve(path),
          {:ok, edits} <- parse_edits(edits) do
@@ -198,7 +189,7 @@ defmodule CosmoHost.Agent.Workspace do
         with {:ok, data, mode} <- load(root, parts),
              :ok <- unchanged(data, hash),
              lines = lines(data),
-             :ok <- check_edit(session_id, abs, hash, length(lines), edits),
+             :ok <- check_edit(shown, rel, hash, length(lines), edits),
              new = splice(data, lines, edits),
              :ok <- storable(new),
              :ok <- replace(root, parts, new, mode, data) do
@@ -212,8 +203,8 @@ defmodule CosmoHost.Agent.Workspace do
   Create a file (`hash` is `"absent"`) or replace a whole one, which needs every
   line of it to have been shown.
   """
-  @spec write(String.t(), String.t(), String.t(), String.t()) :: result()
-  def write(session_id, path, hash, content) do
+  @spec write(String.t(), String.t(), String.t(), String.t(), Shown.t()) :: result()
+  def write(session_id, path, hash, content, shown) do
     with {:ok, root} <- require_root(session_id),
          {:ok, parts, rel} <- resolve(path),
          :ok <- not_root(rel) do
@@ -222,7 +213,7 @@ defmodule CosmoHost.Agent.Workspace do
       locked(abs, fn ->
         case hash do
           "absent" -> create(root, parts, rel, content)
-          _ -> overwrite(session_id, root, parts, rel, hash, content)
+          _ -> overwrite(shown, root, parts, rel, hash, content)
         end
       end)
     end
@@ -238,13 +229,12 @@ defmodule CosmoHost.Agent.Workspace do
     end
   end
 
-  defp overwrite(session_id, root, parts, rel, hash, content) do
+  defp overwrite(shown, root, parts, rel, hash, content) do
     with :ok <- storable(content),
          {:ok, data, mode} <- load(root, parts),
          :ok <- unchanged(data, hash),
          total = length(lines(data)),
-         abs = absolute(root, rel),
-         :ok <- check_edit(session_id, abs, hash, total, [{0, total, content}]),
+         :ok <- check_edit(shown, rel, hash, total, [{0, total, content}]),
          :ok <- replace(root, parts, content, mode, data) do
       {:ok, "wrote #{rel}\nsha256: #{hash(content)}"}
     end
@@ -293,7 +283,8 @@ defmodule CosmoHost.Agent.Workspace do
   # The names of a path under the root, and the root-relative path they spell.
   # Symlinks are refused where the file is opened, not here.
   defp resolve(path) when is_binary(path) do
-    with false <- String.contains?(path, <<0>>),
+    # A newline in a name could pose as the header of a read (`Shown`).
+    with false <- String.contains?(path, [<<0>>, "\n"]),
          :relative <- Path.type(path),
          parts = path |> Path.split() |> Enum.reject(&(&1 == ".")),
          false <- ".." in parts,
@@ -419,10 +410,10 @@ defmodule CosmoHost.Agent.Workspace do
        "line numbers (end = start - 1 inserts before start)"}
   end
 
-  defp check_edit(session_id, abs, hash, total, edits) do
+  defp check_edit(shown, rel, hash, total, edits) do
     spans = Enum.map(edits, fn {first, last, _text} -> {first, last} end)
 
-    case shown(session_id, abs, hash) do
+    case Map.fetch(shown, {rel, hash}) do
       {:ok, runs} ->
         case Native.edit_check(total, relevant(runs, spans), spans) do
           {:ok, :accepted} ->
@@ -647,74 +638,5 @@ defmodule CosmoHost.Agent.Workspace do
           {:cont, acc}
       end
     end)
-  end
-
-  # ------------------------------------------------------------------
-  # Shown lines
-
-  defp record(session_id, abs, hash, run) do
-    pid = Agent.whereis(session_id)
-    GenServer.call(__MODULE__, {:record, session_id, pid, abs, hash, run})
-  end
-
-  defp shown(session_id, abs, hash),
-    do: GenServer.call(__MODULE__, {:shown, session_id, abs, hash})
-
-  @impl true
-  def init(_arg), do: {:ok, %{sessions: %{}, monitors: %{}}}
-
-  @impl true
-  def handle_call({:record, session_id, pid, abs, hash, run}, _from, state) do
-    state = monitor(state, session_id, pid)
-    files = Map.get(state.sessions, session_id, %{})
-
-    # One entry per file: runs shown for an earlier hash of it are of no further use.
-    runs =
-      case files do
-        %{^abs => {^hash, runs}} -> runs
-        _ -> []
-      end
-
-    files =
-      if map_size(files) >= @max_files_per_session and not is_map_key(files, abs),
-        do: %{},
-        else: files
-
-    files = Map.put(files, abs, {hash, merge(runs, run)})
-    {:reply, :ok, put_in(state.sessions[session_id], files)}
-  end
-
-  def handle_call({:shown, session_id, abs, hash}, _from, state) do
-    case state.sessions do
-      %{^session_id => %{^abs => {^hash, runs}}} -> {:reply, {:ok, runs}, state}
-      _ -> {:reply, :error, state}
-    end
-  end
-
-  @impl true
-  def handle_info({:DOWN, ref, :process, _pid, _reason}, state) do
-    {session_id, monitors} = Map.pop(state.monitors, ref)
-    {:noreply, %{state | monitors: monitors, sessions: Map.delete(state.sessions, session_id)}}
-  end
-
-  defp monitor(state, _session_id, nil), do: state
-
-  defp monitor(state, session_id, pid) do
-    if session_id in Map.values(state.monitors),
-      do: state,
-      else: put_in(state.monitors[Process.monitor(pid)], session_id)
-  end
-
-  # Sorted runs that neither overlap nor touch, as the kernel expects.
-  defp merge(runs, {first, first}), do: runs
-
-  defp merge(runs, run) do
-    [run | runs]
-    |> Enum.sort()
-    |> Enum.reduce([], fn
-      {first, last}, [{from, to} | done] when first <= to -> [{from, max(to, last)} | done]
-      next, done -> [next | done]
-    end)
-    |> Enum.reverse()
   end
 end
