@@ -71,9 +71,10 @@ omega-prefixed skill ids are de-prefixed on load, so old references resolve
 to the same skills. Those strings are the legacy data itself, not current
 naming.
 
-The Quantum Rainforest pack is the 21 foundation levels of CognitiveOS,
-carried as JSON/XML data like every other skill — reference material the
-host serves, not code it executes.
+The quantum-rainforest packs 25 entries carry the 21 Quantum Rainforestnfoundation levels of CognitiveOS, together with the packs cognitiveos,
+ETD, foundations and tag-registry entries — carried as JSON/XML data like
+every other skill: reference material the host serves, not code it
+executes.
 
 ## A naming note: the two Forges
 
