@@ -5,7 +5,7 @@
 #![targets("x86_64-linux")]
 
 use cosmo_evidence::document::{self, Member, Value};
-use cosmo_evidence::hex;
+use cosmo_evidence::{hex, unhex};
 use forge_protocol::json::{self, Node};
 use std::io::{self, Errno};
 
@@ -148,9 +148,17 @@ fn image_machine(input: &[u8], nodes: &[Node], event: &[u8], fields: Request) ->
         return Ok(image_reply(cosmo_image::chunk(definition.as_ref(), &measured)));
     }
     if is(event, b"SEAL") {
-        let definition = cosmo_image::chunk_list(input, nodes, place(fields.definition)?);
-        let measured = cosmo_image::chunk_list(input, nodes, place(fields.measured)?);
-        return Ok(image_reply(cosmo_image::seal(definition.as_deref(), measured.as_deref())));
+        // A list that cannot be read is a bad request, as a measured chunk that cannot be read
+        // is: `seal` only ever judges lists that were read.
+        let definition = match cosmo_image::chunk_list(input, nodes, place(fields.definition)?) {
+            Some(list) => list,
+            None => return Err(BAD_REQUEST),
+        };
+        let measured = match cosmo_image::chunk_list(input, nodes, place(fields.measured)?) {
+            Some(list) => list,
+            None => return Err(BAD_REQUEST),
+        };
+        return Ok(image_reply(cosmo_image::seal(Some(&definition), Some(&measured))));
     }
     Err(b"unknown event")
 }
@@ -167,6 +175,15 @@ fn deploy_machine(input: &[u8], nodes: &[Node], event: &[u8], fields: Request) -
     let image = required_text(input, fields.image)?;
     let verdict = required_text(input, fields.verdict)?;
     let principal = required_text(input, fields.principal)?;
+    // The reply names the image digest, so the field must be one: exactly 64 lowercase hex
+    // characters. Anything else is a bad request, never echoed into a reply.
+    let raw = match unhex(&image) {
+        Some(raw) => raw,
+        None => return Err(BAD_REQUEST),
+    };
+    if raw.len() != 32 {
+        return Err(BAD_REQUEST);
+    }
     match cosmo_deploy::gate(policy.as_ref(), &target, &image, &verdict, &principal) {
         Ok(_) => Ok(reply(b"allowed", b"ok", Some(&image))),
         Err(reason) => Ok(reply(b"failed", deploy_reason_name(reason), Some(&image))),
