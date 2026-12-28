@@ -34,13 +34,16 @@ defmodule CosmoHost.WandaClient.Delegation do
   # wanda_tasks only lists the inbox).
   @delegated_front_read ~w(wanda_status wanda_tasks)
 
-  # Wanda surfaces above read access: the edit tier, the work tier,
-  # and the task-inbox tools that change task state. Known to the map,
-  # but the client's read-first posture refuses them until the
-  # connector's access is raised by an owner ruling (W5-DESIGN.md
-  # section 2).
-  @delegated_above_read ~w(edit write shell job_start job_poll job_wait job_kill
-                           wanda_task_take wanda_task_report)
+  # Wanda surfaces above read access, in the connector's own tiers
+  # (connector/README.md): the edit tier adds the file-changing tools
+  # and the task-inbox tools that change task state; the work tier
+  # adds command execution in the guest. Known to the map; the client
+  # calls them only when its configured access reaches the tier —
+  # the access is raised by an owner ruling, never by default
+  # (W5-DESIGN.md section 2).
+  @delegated_edit ~w(edit write wanda_task_take wanda_task_report)
+  @delegated_work ~w(shell job_start job_poll job_wait job_kill)
+  @delegated_above_read @delegated_edit ++ @delegated_work
 
   @doc "Cosmo's native served tools (never delegated)."
   @spec native_tools() :: [String.t()]
@@ -55,15 +58,17 @@ defmodule CosmoHost.WandaClient.Delegation do
   def delegated_above_read, do: @delegated_above_read
 
   @doc """
-  Route one tool name: `:native`, `{:delegated, :read}`,
-  `{:delegated, :above_read}`, or `:unruled`.
+  Route one tool name: `:native`, `{:delegated, tier}` with tier
+  `:read`, `:edit` or `:work` (the connector's access tiers), or
+  `:unruled`.
   """
-  @spec route(term()) :: :native | {:delegated, :read | :above_read} | :unruled
+  @spec route(term()) :: :native | {:delegated, :read | :edit | :work} | :unruled
   def route(name) when is_binary(name) do
     cond do
       name in native_tools() -> :native
       name in delegated_read() -> {:delegated, :read}
-      name in @delegated_above_read -> {:delegated, :above_read}
+      name in @delegated_edit -> {:delegated, :edit}
+      name in @delegated_work -> {:delegated, :work}
       true -> :unruled
     end
   end

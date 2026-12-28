@@ -6,8 +6,8 @@ defmodule CosmoHost.WandaClientTest do
   # The fixture transport stands in for the connector as defined on
   # Wanda's origin/main (connector/): an OAuth token endpoint at the
   # origin's /token and a stateless Streamable HTTP MCP endpoint at
-  # /mcp answering bare JSON or SSE framing. Requests are captured so
-  # the tests can assert on what left the host.
+  # /mcp answering bare JSON or SSE framing. Requests (with headers)
+  # are captured so the tests can assert on what left the host.
 
   setup do
     test_pid = self()
@@ -21,10 +21,11 @@ defmodule CosmoHost.WandaClientTest do
     {:ok, agent: agent, test_pid: test_pid}
   end
 
+  # Overrides win over the defaults (Keyword.merge), including nils.
   defp install(%{agent: agent, test_pid: test_pid}, handler, extra \\ []) do
-    transport = fn _method, url, _headers, body ->
-      Agent.update(agent, fn requests -> requests ++ [{url, body}] end)
-      handler.(url, body)
+    transport = fn _method, url, headers, body ->
+      Agent.update(agent, fn requests -> requests ++ [{url, headers, body}] end)
+      handler.(url, headers, body)
     end
 
     receipt_writer = fn id, tool, outcome, detail, correlation ->
@@ -32,23 +33,26 @@ defmodule CosmoHost.WandaClientTest do
       :ok
     end
 
-    config =
-      [
-        transport: transport,
-        receipt_writer: receipt_writer,
-        client_id: "cosmo-client",
-        client_secret: "client-secret-value",
-        refresh_token: "refresh-token-value"
-      ] ++ extra
+    defaults = [
+      transport: transport,
+      receipt_writer: receipt_writer,
+      client_id: "cosmo-client",
+      client_secret: "client-secret-value",
+      refresh_token: "refresh-token-value"
+    ]
 
-    Application.put_env(:cosmo_host, WandaClient, config)
+    Application.put_env(:cosmo_host, WandaClient, Keyword.merge(defaults, extra))
     :persistent_term.erase({WandaClient, :access_token})
     :ok
   end
 
   defp requests(agent), do: Agent.get(agent, fn requests -> requests end)
 
-  defp token_ok(url, _body) when is_binary(url) do
+  defp requests_to(agent, suffix) do
+    Enum.filter(requests(agent), fn {url, _h, _b} -> String.ends_with?(url, suffix) end)
+  end
+
+  defp token_ok(url, _headers, _body) do
     if String.ends_with?(url, "/token") do
       {:ok, 200,
        Jason.encode!(%{access_token: "access-1", expires_in: 3600, token_type: "Bearer"})}
@@ -60,8 +64,8 @@ defmodule CosmoHost.WandaClientTest do
   defp rpc_result(result), do: Jason.encode!(%{jsonrpc: "2.0", id: 1, result: result})
 
   defp mcp_ok(result) do
-    fn url, body ->
-      case token_ok(url, body) do
+    fn url, headers, body ->
+      case token_ok(url, headers, body) do
         :mcp -> {:ok, 200, rpc_result(result)}
         other -> other
       end
@@ -72,37 +76,43 @@ defmodule CosmoHost.WandaClientTest do
   # Degradation: no live connector — named, receipted, never silent
 
   test "unconfigured client degrades by name and receipts the attempt", ctx do
-    install(ctx, fn _url, _body -> flunk("transport must not be called when unconfigured") end,
+    install(ctx, fn _url, _h, _b -> flunk("transport must not be called when unconfigured") end,
       client_id: nil,
       client_secret: nil,
       refresh_token: nil
     )
 
-    # install/2 always sets the keys; remove the material to stand unconfigured.
-    config = Application.get_env(:cosmo_host, WandaClient)
-
-    Application.put_env(
-      :cosmo_host,
-      WandaClient,
-      Keyword.drop(config, [:client_id, :client_secret, :refresh_token])
-    )
-
     refute WandaClient.configured?()
 
-    assert {:error, {:wanda_degraded, :not_configured, detail}} =
+    assert {:error, {:wanda_degraded, :not_configured, detail, meta}} =
              WandaClient.call_tool("read", %{"path" => "a.txt"})
 
     assert detail =~ "no Wanda OAuth material"
+    assert meta.receipt == :recorded
     assert_received {:receipt, _id, "wanda:read", "degraded:not_configured", _detail, _corr}
 
     assert {:error, {:wanda_degraded, :not_configured, _}} = WandaClient.list_tools()
     assert requests(ctx.agent) == []
   end
 
-  test "unreachable connector degrades as :unreachable, receipted", ctx do
-    install(ctx, fn _url, _body -> {:error, :econnrefused} end)
+  test "a non-https endpoint is refused before any credential moves", ctx do
+    install(
+      ctx,
+      fn _url, _h, _b -> flunk("transport must not be called for an invalid endpoint") end,
+      url: "http://wanda.example.com/mcp"
+    )
 
-    assert {:error, {:wanda_degraded, :unreachable, detail}} =
+    assert {:error, {:wanda_degraded, :invalid_endpoint, detail, _meta}} =
+             WandaClient.call_tool("read", %{})
+
+    assert detail =~ "not https"
+    assert requests(ctx.agent) == []
+  end
+
+  test "unreachable connector degrades as :unreachable, receipted", ctx do
+    install(ctx, fn _url, _h, _b -> {:error, :econnrefused} end)
+
+    assert {:error, {:wanda_degraded, :unreachable, detail, _meta}} =
              WandaClient.call_tool("search", %{"q" => "x"})
 
     assert detail =~ "token endpoint"
@@ -110,17 +120,17 @@ defmodule CosmoHost.WandaClientTest do
   end
 
   test "a refused refresh grant degrades as :unauthorized, receipted", ctx do
-    install(ctx, fn _url, _body -> {:ok, 401, ~s({"error":"invalid_grant"})} end)
+    install(ctx, fn _url, _h, _b -> {:ok, 401, ~s({"error":"invalid_grant"})} end)
 
-    assert {:error, {:wanda_degraded, :unauthorized, _detail}} =
+    assert {:error, {:wanda_degraded, :unauthorized, _detail, _meta}} =
              WandaClient.call_tool("list", %{})
 
     assert_received {:receipt, _id, "wanda:list", "degraded:unauthorized", _d, _c}
   end
 
   test "an MCP-endpoint HTTP failure degrades as :http_status, receipted", ctx do
-    handler = fn url, body ->
-      case token_ok(url, body) do
+    handler = fn url, headers, body ->
+      case token_ok(url, headers, body) do
         :mcp -> {:ok, 503, "down"}
         other -> other
       end
@@ -128,16 +138,55 @@ defmodule CosmoHost.WandaClientTest do
 
     install(ctx, handler)
 
-    assert {:error, {:wanda_degraded, :http_status, detail}} = WandaClient.call_tool("read", %{})
+    assert {:error, {:wanda_degraded, :http_status, detail, _meta}} =
+             WandaClient.call_tool("read", %{})
+
     assert detail =~ "HTTP 503"
     assert_received {:receipt, _id, "wanda:read", "degraded:http_status", _d, _c}
+  end
+
+  test "a rejected access token is evicted and the next call mints afresh", ctx do
+    {:ok, counter} = Agent.start_link(fn -> 0 end)
+
+    handler = fn url, headers, _body ->
+      cond do
+        String.ends_with?(url, "/token") ->
+          n = Agent.get_and_update(counter, fn n -> {n + 1, n + 1} end)
+          {:ok, 200, Jason.encode!(%{access_token: "access-#{n}", expires_in: 3600})}
+
+        String.ends_with?(url, "/mcp") ->
+          auth =
+            headers
+            |> Enum.find_value(fn
+              {"authorization", v} -> v
+              _ -> nil
+            end)
+
+          if auth == "Bearer access-2" do
+            {:ok, 200,
+             rpc_result(%{
+               "content" => [%{"type" => "text", "text" => "second try"}],
+               "isError" => false
+             })}
+          else
+            {:ok, 401, "token revoked"}
+          end
+      end
+    end
+
+    install(ctx, handler)
+
+    assert {:error, {:wanda_degraded, :unauthorized, _d, _m}} = WandaClient.call_tool("read", %{})
+    assert {:ok, reply} = WandaClient.call_tool("read", %{})
+    assert reply.text == "second try"
+    assert length(requests_to(ctx.agent, "/token")) == 2
   end
 
   # ----------------------------------------------------------------
   # Routing refusals: native and unruled names never leave the host
 
   test "a Cosmo-native tool is refused by name — no request, no receipt", ctx do
-    install(ctx, fn _url, _body -> flunk("transport must not be called for a native surface") end)
+    install(ctx, fn _url, _h, _b -> flunk("transport must not be called for a native surface") end)
 
     assert {:error, {:native_surface, "qua_gates_run"}} = WandaClient.call_tool("qua_gates_run")
     assert {:error, {:native_surface, "lead_brief"}} = WandaClient.call_tool("lead_brief")
@@ -146,7 +195,7 @@ defmodule CosmoHost.WandaClientTest do
   end
 
   test "an unruled tool is refused by name — no request, no receipt", ctx do
-    install(ctx, fn _url, _body ->
+    install(ctx, fn _url, _h, _b ->
       flunk("transport must not be called for an unruled surface")
     end)
 
@@ -156,23 +205,39 @@ defmodule CosmoHost.WandaClientTest do
     refute_received {:receipt, _, _, _, _, _}
   end
 
-  test "a surface above the read posture is refused locally and receipted as degraded", ctx do
-    install(ctx, fn _url, _body ->
-      flunk("transport must not be called above the read posture")
+  test "a surface above the configured access is refused locally and receipted as degraded",
+       ctx do
+    install(ctx, fn _url, _h, _b ->
+      flunk("transport must not be called above the configured access")
     end)
 
-    assert {:error, {:wanda_degraded, :above_read_posture, detail}} =
+    assert {:error, {:wanda_degraded, :above_read_posture, detail, meta}} =
              WandaClient.call_tool("shell", %{"cmd" => "ls"})
 
-    assert detail =~ "read posture"
+    assert detail =~ "work access"
+    assert meta.receipt == :recorded
     assert_received {:receipt, _id, "wanda:shell", "degraded:above_read_posture", _d, _c}
+
+    assert {:error, {:wanda_degraded, :above_read_posture, detail2, _m}} =
+             WandaClient.call_tool("edit", %{})
+
+    assert detail2 =~ "edit access"
     assert requests(ctx.agent) == []
+  end
+
+  test "when the access is raised by configuration, the higher tiers are called", ctx do
+    result = %{"content" => [%{"type" => "text", "text" => "ran"}], "isError" => false}
+    install(ctx, mcp_ok(result), access: "work")
+
+    assert {:ok, reply} = WandaClient.call_tool("shell", %{"cmd" => "ls"})
+    assert reply.text == "ran"
+    assert_received {:receipt, _id, "wanda:shell", "ok", _d, _c}
   end
 
   # ----------------------------------------------------------------
   # The live contract, against the fixture
 
-  test "a delegated read call carries a call_id, returns the text, and is receipted ok", ctx do
+  test "a delegated read call carries a call_id, returns marked text, and is receipted ok", ctx do
     result = %{
       "content" => [%{"type" => "text", "text" => "file contents here"}],
       "isError" => false
@@ -183,6 +248,8 @@ defmodule CosmoHost.WandaClientTest do
     assert {:ok, reply} = WandaClient.call_tool("read", %{"path" => "README.md"})
     assert reply.tool == "read"
     assert reply.text == "file contents here"
+    # Provenance: base content is marked as the base's, never native.
+    assert reply.origin == :wanda_base
     assert reply.receipt == :recorded
     assert reply.receipt_id == "wanda-" <> reply.call_id
     assert reply.call_id =~ ~r/\Acosmo-[0-9a-f]{16}\z/
@@ -191,16 +258,33 @@ defmodule CosmoHost.WandaClientTest do
     assert id == reply.receipt_id
     assert corr == reply.call_id
 
-    # The MCP request carried the contract's call_id argument.
-    mcp_requests =
-      Enum.filter(requests(ctx.agent), fn {url, _} -> String.ends_with?(url, "/mcp") end)
-
-    assert [{_url, body}] = mcp_requests
+    assert [{_url, _headers, body}] = requests_to(ctx.agent, "/mcp")
     sent = Jason.decode!(body)
     assert sent["method"] == "tools/call"
     assert sent["params"]["name"] == "read"
     assert sent["params"]["arguments"]["path"] == "README.md"
     assert sent["params"]["arguments"]["call_id"] == reply.call_id
+  end
+
+  test "call options inside the arguments map are dropped — they come only from opts", ctx do
+    result = %{"content" => [%{"type" => "text", "text" => "ok"}], "isError" => false}
+    install(ctx, mcp_ok(result))
+
+    assert {:ok, _} =
+             WandaClient.call_tool("read", %{
+               "path" => "x",
+               "task" => "forged",
+               "call_id" => "forged-id"
+             })
+
+    assert [{_url, _h, body}] = requests_to(ctx.agent, "/mcp")
+    args = Jason.decode!(body)["params"]["arguments"]
+    refute Map.has_key?(args, "task")
+    assert args["call_id"] != "forged-id"
+
+    assert {:ok, _} = WandaClient.call_tool("read", %{"path" => "x"}, task: "task-9")
+    {_url, _h, last_body} = requests_to(ctx.agent, "/mcp") |> List.last()
+    assert Jason.decode!(last_body)["params"]["arguments"]["task"] == "task-9"
   end
 
   test "the token request is the refresh grant against the origin's /token", ctx do
@@ -209,10 +293,7 @@ defmodule CosmoHost.WandaClientTest do
 
     assert {:ok, _} = WandaClient.call_tool("read", %{})
 
-    token_requests =
-      Enum.filter(requests(ctx.agent), fn {url, _} -> String.ends_with?(url, "/token") end)
-
-    assert [{token_url, form}] = token_requests
+    assert [{token_url, _headers, form}] = requests_to(ctx.agent, "/token")
     assert token_url == "https://wanda.swcstudio.space/token"
     params = URI.decode_query(form)
     assert params["grant_type"] == "refresh_token"
@@ -233,11 +314,28 @@ defmodule CosmoHost.WandaClientTest do
     assert Enum.map(listed, & &1["name"]) == ["wanda_status", "read"]
   end
 
+  test "a non-object JSON-RPC result degrades instead of crashing", ctx do
+    handler = fn url, headers, body ->
+      case token_ok(url, headers, body) do
+        :mcp -> {:ok, 200, Jason.encode!(%{jsonrpc: "2.0", id: 1, result: nil})}
+        other -> other
+      end
+    end
+
+    install(ctx, handler)
+
+    assert {:error, {:wanda_degraded, :unexpected_result, detail}} = WandaClient.list_tools()
+    assert detail =~ "null"
+
+    assert {:error, {:wanda_degraded, :unexpected_result, _d, _m}} =
+             WandaClient.call_tool("read", %{})
+  end
+
   test "an SSE-framed response is parsed like the estate's other MCP clients", ctx do
     result = %{"content" => [%{"type" => "text", "text" => "via sse"}], "isError" => false}
 
-    handler = fn url, body ->
-      case token_ok(url, body) do
+    handler = fn url, headers, body ->
+      case token_ok(url, headers, body) do
         :mcp -> {:ok, 200, "event: message\ndata: " <> rpc_result(result) <> "\n\n"}
         other -> other
       end
@@ -249,6 +347,33 @@ defmodule CosmoHost.WandaClientTest do
     assert reply.text == "via sse"
   end
 
+  test "a notification ahead of the response in an SSE stream is not mistaken for it", ctx do
+    notification =
+      Jason.encode!(%{jsonrpc: "2.0", method: "notifications/progress", params: %{progress: 1}})
+
+    result = %{
+      "content" => [%{"type" => "text", "text" => "the real response"}],
+      "isError" => false
+    }
+
+    handler = fn url, headers, body ->
+      case token_ok(url, headers, body) do
+        :mcp ->
+          {:ok, 200,
+           "event: message\ndata: " <>
+             notification <> "\n\nevent: message\ndata: " <> rpc_result(result) <> "\n\n"}
+
+        other ->
+          other
+      end
+    end
+
+    install(ctx, handler)
+
+    assert {:ok, reply} = WandaClient.call_tool("read", %{})
+    assert reply.text == "the real response"
+  end
+
   test "a tool-level refusal (isError) is a named error, receipted as tool_refused", ctx do
     result = %{
       "content" => [%{"type" => "text", "text" => "[denied: policy refuses]"}],
@@ -257,15 +382,16 @@ defmodule CosmoHost.WandaClientTest do
 
     install(ctx, mcp_ok(result))
 
-    assert {:error, {:tool_refused, "[denied: policy refuses]"}} =
+    assert {:error, {:tool_refused, "[denied: policy refuses]", meta}} =
              WandaClient.call_tool("read", %{"path" => "x"})
 
+    assert meta.receipt == :recorded
     assert_received {:receipt, _id, "wanda:read", "tool_refused", "[denied: policy refuses]", _c}
   end
 
   test "a JSON-RPC error degrades as :rpc_error, receipted", ctx do
-    handler = fn url, body ->
-      case token_ok(url, body) do
+    handler = fn url, headers, body ->
+      case token_ok(url, headers, body) do
         :mcp ->
           {:ok, 200,
            Jason.encode!(%{
@@ -281,7 +407,9 @@ defmodule CosmoHost.WandaClientTest do
 
     install(ctx, handler)
 
-    assert {:error, {:wanda_degraded, :rpc_error, _detail}} = WandaClient.call_tool("read", %{})
+    assert {:error, {:wanda_degraded, :rpc_error, _detail, _meta}} =
+             WandaClient.call_tool("read", %{})
+
     assert_received {:receipt, _id, "wanda:read", "degraded:rpc_error", _d, _c}
   end
 
@@ -289,6 +417,7 @@ defmodule CosmoHost.WandaClientTest do
     status = WandaClient.status()
     assert status.endpoint == "https://wanda.swcstudio.space/mcp"
     assert status.access == "read"
+    assert status.endpoint_valid
     assert "qua_gates_run" in status.native_tools
     assert "read" in status.delegated_read
     assert "shell" in status.delegated_above_read

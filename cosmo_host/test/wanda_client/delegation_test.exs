@@ -30,12 +30,20 @@ defmodule CosmoHost.WandaClient.DelegationTest do
     end
   end
 
-  test "Wanda edit/work surfaces are mapped but above read access" do
-    for tool <- ~w(edit write shell job_start job_poll job_wait job_kill
-                   wanda_task_take wanda_task_report) do
-      assert Delegation.route(tool) == {:delegated, :above_read}
+  test "Wanda surfaces above read are mapped in the connector's own tiers" do
+    for tool <- ~w(edit write wanda_task_take wanda_task_report) do
+      assert Delegation.route(tool) == {:delegated, :edit}
       assert Delegation.delegated?(tool)
     end
+
+    for tool <- ~w(shell job_start job_poll job_wait job_kill) do
+      assert Delegation.route(tool) == {:delegated, :work}
+      assert Delegation.delegated?(tool)
+    end
+
+    assert Enum.sort(Delegation.delegated_above_read()) ==
+             Enum.sort(~w(edit write shell job_start job_poll job_wait job_kill
+                          wanda_task_take wanda_task_report))
   end
 
   test "unruled names are never delegated (they stay host-native by default)" do

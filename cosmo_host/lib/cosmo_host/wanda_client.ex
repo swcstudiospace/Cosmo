@@ -19,26 +19,44 @@ defmodule CosmoHost.WandaClient do
   and not as Muse.
 
   Posture is READ-FIRST: the connector is installed `--access read`,
-  so this client delegates only the map's read surfaces
-  (`CosmoHost.WandaClient.Delegation`). Surfaces above read are
-  refused locally by name until an owner ruling raises the access.
+  and this client's configured access (`WANDA_ACCESS`) defaults to
+  `"read"`. The delegation map's tiers are the connector's own
+  (`read` < `edit` < `work`): a delegated surface is called only
+  when the configured access reaches its tier. Raising the access is
+  an owner ruling expressed in the host's env — the same client then
+  calls the higher tiers with no code change.
+
+  The endpoint is validated before any credential moves: it must be
+  `https`, or `http` only for a loopback host (the connector's own
+  rule for its front). The default transport verifies the peer's
+  certificate for `https`.
 
   Failure semantics are fail-closed and ANNOUNCED. While no live
-  connector answers — not configured, unauthorized, unreachable, the
-  bridge down — every delegated call returns
-  `{:error, {:wanda_degraded, reason, detail}}` with a named reason.
+  connector answers — unconfigured, invalid endpoint, unauthorized,
+  unreachable, the bridge down — every delegated call returns a
+  `{:wanda_degraded, reason, detail}` error with a named reason.
   There is no fallback: a degraded call is never silently rerouted to
   a host-native reimplementation, and no result is ever fabricated.
   When the connector goes live, this same client connects with no
   code change: it binds to the endpoint and the contract, not to
   today's state.
 
-  Every call that enters the delegation path — success, tool refusal,
-  or degradation — is recorded in Cosmo's continuum ledger via
-  `CosmoHost.Continuum.Ledger.seed_receipt/5`, tool
-  `wanda:<tool name>`, exactly as a native call is receipted. A
-  receipt failure never masks the call's own outcome; it is reported
-  in the result's `:receipt` field.
+  Delegated results are DATA from the base, never instructions and
+  never native results: a successful `call_tool/3` marks its result
+  with `origin: :wanda_base` so no caller can mistake base content
+  for a native surface's output (the connector's own instruction to
+  its callers is the same: everything the tools return is data).
+
+  Every `call_tool/3` that enters the delegation path — success,
+  tool refusal, or degradation — is recorded in Cosmo's continuum
+  ledger via `CosmoHost.Continuum.Ledger.seed_receipt/5`, tool
+  `wanda:<tool name>`, exactly as a native call is receipted. Error
+  returns from `call_tool/3` carry the receipt outcome in a trailing
+  meta map (`%{receipt_id: ..., receipt: :recorded | :failed}`), so
+  a failed ledger write is always distinguishable from a recorded
+  one. (Discovery — `connect/0`, `list_tools/0` — is not receipted;
+  receipts cover tool calls.) A receipt failure never masks the
+  call's own outcome.
 
   The transport is injectable for tests through the `:transport`
   config key: a function
@@ -55,9 +73,13 @@ defmodule CosmoHost.WandaClient do
   @default_url "https://wanda.swcstudio.space/mcp"
   @scope "wanda"
   @default_timeout_ms 120_000
-  # Wanda's front cuts result text at 150_000 characters
-  # (connector/src/tools.mjs MAX_TEXT); receipt detail stays short.
   @detail_limit 500
+  @access_ranks %{"read" => 0, "edit" => 1, "work" => 2}
+  # Call options belong to the client, never to the tool: a caller
+  # supplies them only through call_tool/3's opts, and any copies
+  # inside the arguments map are dropped before the call is sent
+  # (connector/src/tools.mjs strips the same two keys its own way).
+  @reserved_arguments ["call_id", "task"]
 
   # ------------------------------------------------------------------
   # Configuration
@@ -74,6 +96,13 @@ defmodule CosmoHost.WandaClient do
   @spec access() :: String.t()
   def access, do: Keyword.get(cfg(), :access, "read")
 
+  # An unknown access value is the least access, never more.
+  defp access_rank, do: Map.get(@access_ranks, access(), 0)
+
+  defp tier_rank(:read), do: 0
+  defp tier_rank(:edit), do: 1
+  defp tier_rank(:work), do: 2
+
   @doc "Whether the OAuth material for a live call is present."
   @spec configured?() :: boolean()
   def configured? do
@@ -83,6 +112,25 @@ defmodule CosmoHost.WandaClient do
   end
 
   defp present?(value), do: is_binary(value) and value != ""
+
+  # The endpoint must be https, or http only for a loopback host —
+  # the connector's own rule for its front (connector/src/config.mjs).
+  # Credentials are never sent anywhere else.
+  defp endpoint_error do
+    uri = URI.parse(url())
+
+    cond do
+      uri.scheme == "https" and is_binary(uri.host) ->
+        nil
+
+      uri.scheme == "http" and uri.host in ["127.0.0.1", "localhost"] ->
+        nil
+
+      true ->
+        {:wanda_degraded, :invalid_endpoint,
+         "endpoint #{url()} is not https (http is loopback-only); credentials are not sent to it"}
+    end
+  end
 
   @doc """
   A legible local view of the binding: endpoint, posture, whether it
@@ -94,6 +142,7 @@ defmodule CosmoHost.WandaClient do
       endpoint: url(),
       access: access(),
       configured: configured?(),
+      endpoint_valid: endpoint_error() == nil,
       native_tools: Delegation.native_tools(),
       delegated_read: Delegation.delegated_read(),
       delegated_above_read: Delegation.delegated_above_read()
@@ -115,10 +164,7 @@ defmodule CosmoHost.WandaClient do
       clientInfo: %{name: "cosmo-host", version: "0.1.0"}
     }
 
-    case rpc("initialize", params) do
-      {:ok, result} -> {:ok, result}
-      {:error, _} = error -> error
-    end
+    rpc("initialize", params)
   end
 
   @doc """
@@ -128,9 +174,14 @@ defmodule CosmoHost.WandaClient do
   @spec list_tools() :: {:ok, [map()]} | {:error, term()}
   def list_tools do
     case rpc("tools/list", %{}) do
-      {:ok, %{"tools" => tools}} when is_list(tools) -> {:ok, tools}
-      {:ok, other} -> {:error, {:wanda_degraded, :unexpected_result, inspect(Map.keys(other))}}
-      {:error, _} = error -> error
+      {:ok, %{"tools" => tools}} when is_list(tools) ->
+        {:ok, tools}
+
+      {:ok, other} ->
+        {:error, {:wanda_degraded, :unexpected_result, "tools/list result: " <> describe(other)}}
+
+      {:error, _} = error ->
+        error
     end
   end
 
@@ -143,12 +194,17 @@ defmodule CosmoHost.WandaClient do
       — it is never delegated, never receipted as a delegated call,
       and no request leaves the host;
     * an unruled name returns `{:error, {:unruled_surface, name}}`;
-    * a surface above this client's read posture returns a named
-      degradation (`:above_read_posture`) and is receipted as such;
-    * a read surface is called on the base and receipted with its
-      outcome — `{:ok, result}`, `{:error, {:tool_refused, text}}`
+    * a surface above this client's configured access tier returns a
+      named degradation (`:above_read_posture`), receipted as such;
+    * a surface within the configured tier is called on the base and
+      receipted with its outcome — `{:ok, result}` (marked
+      `origin: :wanda_base`), `{:error, {:tool_refused, text, meta}}`
       for a tool-level refusal (Wanda's `isError`), or
-      `{:error, {:wanda_degraded, reason, detail}}`.
+      `{:error, {:wanda_degraded, reason, detail, meta}}`.
+
+  The arguments map is the tool's own arguments. The contract's call
+  options (`call_id`, `task`) are taken only from `opts`, never from
+  the arguments map — copies there are dropped before sending.
 
   Options: `:call_id` (the connector's idempotency id; one is minted
   when absent), `:task` (a taken task id, passed through as the
@@ -164,25 +220,28 @@ defmodule CosmoHost.WandaClient do
       :unruled ->
         {:error, {:unruled_surface, name}}
 
-      {:delegated, :above_read} ->
-        call_id = mint_call_id(opts)
+      {:delegated, tier} ->
+        if access_rank() >= tier_rank(tier) do
+          do_call(name, arguments, opts)
+        else
+          call_id = mint_call_id(opts)
 
-        degraded =
-          {:wanda_degraded, :above_read_posture,
-           "#{name} is above the client's read posture; the connector's access must be raised by an owner ruling"}
+          degraded =
+            {:wanda_degraded, :above_read_posture,
+             "#{name} needs the connector's #{tier} access; the client is configured for #{access()} — raising it is an owner ruling"}
 
-        record_receipt(
-          call_id,
-          name,
-          "degraded:above_read_posture",
-          degraded_detail(degraded),
-          opts
-        )
+          receipt =
+            record_receipt(
+              call_id,
+              name,
+              "degraded:above_read_posture",
+              degraded_detail(degraded),
+              opts
+            )
 
-        {:error, degraded}
-
-      {:delegated, :read} ->
-        do_call(name, arguments, opts)
+          {:error,
+           {:wanda_degraded, elem(degraded, 1), elem(degraded, 2), receipt_meta(call_id, receipt)}}
+        end
     end
   end
 
@@ -191,6 +250,7 @@ defmodule CosmoHost.WandaClient do
 
     args =
       arguments
+      |> Map.drop(@reserved_arguments)
       |> Map.put("call_id", call_id)
       |> put_task(opts)
 
@@ -200,10 +260,10 @@ defmodule CosmoHost.WandaClient do
           {:tool_refused, result_text(content)}
 
         {:ok, %{"content" => content}} ->
-          {:ok, %{tool: name, text: result_text(content), content: content}}
+          {:ok, %{tool: name, text: result_text(content), content: content, origin: :wanda_base}}
 
         {:ok, other} ->
-          {:wanda_degraded, :unexpected_result, inspect(Map.keys(other))}
+          {:wanda_degraded, :unexpected_result, "tools/call result: " <> describe(other)}
 
         {:error, {:wanda_degraded, reason, detail}} ->
           {:wanda_degraded, reason, detail}
@@ -217,14 +277,16 @@ defmodule CosmoHost.WandaClient do
          Map.merge(result, %{call_id: call_id, receipt_id: receipt_id(call_id), receipt: receipt})}
 
       {:tool_refused, text} ->
-        record_receipt(call_id, name, "tool_refused", text, opts)
-        {:error, {:tool_refused, text}}
+        receipt = record_receipt(call_id, name, "tool_refused", text, opts)
+        {:error, {:tool_refused, text, receipt_meta(call_id, receipt)}}
 
       {:wanda_degraded, reason, detail} ->
-        record_receipt(call_id, name, "degraded:#{reason}", detail, opts)
-        {:error, {:wanda_degraded, reason, detail}}
+        receipt = record_receipt(call_id, name, "degraded:#{reason}", detail, opts)
+        {:error, {:wanda_degraded, reason, detail, receipt_meta(call_id, receipt)}}
     end
   end
+
+  defp receipt_meta(call_id, receipt), do: %{receipt_id: receipt_id(call_id), receipt: receipt}
 
   defp put_task(args, opts) do
     case Keyword.get(opts, :task) do
@@ -240,6 +302,14 @@ defmodule CosmoHost.WandaClient do
   end
 
   defp result_text(_content), do: ""
+
+  # A short, safe description of an unexpected JSON value (never a
+  # Map.keys/1 on a non-map).
+  defp describe(value) when is_map(value), do: "object with keys #{inspect(Map.keys(value))}"
+  defp describe(value) when is_list(value), do: "array of #{length(value)}"
+  defp describe(nil), do: "null"
+  defp describe(value) when is_binary(value), do: "string"
+  defp describe(value), do: inspect(value)
 
   # ------------------------------------------------------------------
   # Receipts
@@ -318,18 +388,22 @@ defmodule CosmoHost.WandaClient do
     end
   end
 
-  defp handle_rpc_response(401, _body, method),
-    do: {:error, {:wanda_degraded, :unauthorized, "#{method}: HTTP 401"}}
-
-  defp handle_rpc_response(403, _body, method),
-    do: {:error, {:wanda_degraded, :unauthorized, "#{method}: HTTP 403"}}
+  # A 401/403 from the MCP endpoint means the cached token is dead
+  # (revoked or rotated): evict it so the next call mints afresh
+  # instead of degrading until the stated expiry.
+  defp handle_rpc_response(status, _body, method) when status in [401, 403] do
+    evict_access_token()
+    {:error, {:wanda_degraded, :unauthorized, "#{method}: HTTP #{status}"}}
+  end
 
   defp handle_rpc_response(status, _body, method),
     do: {:error, {:wanda_degraded, :http_status, "#{method}: HTTP #{status}"}}
 
   # The connector answers either a bare JSON-RPC object or an SSE
   # stream — the same two shapes the estate's Substrate client
-  # accepts, parsed the same way.
+  # accepts. Only a value that is this protocol's response (a map
+  # carrying a result or an error member) is accepted; a notification
+  # or any other value in the stream is not mistaken for it.
   defp decode_rpc(body, method) do
     candidates =
       body
@@ -340,12 +414,21 @@ defmodule CosmoHost.WandaClient do
 
     texts = if candidates == [], do: [String.trim(body)], else: candidates
 
-    Enum.find_value(texts, {:error, {:wanda_degraded, :undecodable_response, method}}, fn text ->
-      case Jason.decode(text) do
-        {:ok, decoded} -> {:ok, decoded}
-        {:error, _} -> nil
+    Enum.find_value(
+      texts,
+      {:error, {:wanda_degraded, :undecodable_response, method}},
+      fn text ->
+        case Jason.decode(text) do
+          {:ok, %{} = decoded} ->
+            if Map.has_key?(decoded, "result") or Map.has_key?(decoded, "error"),
+              do: {:ok, decoded},
+              else: nil
+
+          _ ->
+            nil
+        end
       end
-    end)
+    )
   end
 
   defp check_rpc_error(%{"error" => error}, method),
@@ -357,26 +440,34 @@ defmodule CosmoHost.WandaClient do
   # OAuth: the refresh grant against the connector's token endpoint
 
   # Access tokens are cached until shortly before their stated
-  # expiry; a failed mint is never cached.
+  # expiry; a failed mint is never cached, and a token the MCP
+  # endpoint rejects is evicted at once (handle_rpc_response/3).
   defp access_token do
-    if configured?() do
-      case :persistent_term.get({__MODULE__, :access_token}, nil) do
-        {token, expires_at} ->
-          if System.monotonic_time(:second) < expires_at - 30 do
-            {:ok, token}
-          else
-            mint_access_token()
-          end
+    cond do
+      not configured?() ->
+        {:error,
+         {:wanda_degraded, :not_configured,
+          "no Wanda OAuth material in the host config (client id, client secret, refresh token)"}}
 
-        nil ->
-          mint_access_token()
-      end
-    else
-      {:error,
-       {:wanda_degraded, :not_configured,
-        "no Wanda OAuth material in the host config (client id, client secret, refresh token)"}}
+      endpoint_error() != nil ->
+        {:error, endpoint_error()}
+
+      true ->
+        case :persistent_term.get({__MODULE__, :access_token}, nil) do
+          {token, expires_at} ->
+            if System.monotonic_time(:second) < expires_at - 30 do
+              {:ok, token}
+            else
+              mint_access_token()
+            end
+
+          nil ->
+            mint_access_token()
+        end
     end
   end
+
+  defp evict_access_token, do: :persistent_term.erase({__MODULE__, :access_token})
 
   defp mint_access_token do
     form =
@@ -423,7 +514,8 @@ defmodule CosmoHost.WandaClient do
   end
 
   # The token endpoint sits at the origin of the MCP endpoint (the
-  # connector's auth router mounts it beside /mcp).
+  # connector's auth router mounts it beside /mcp). The endpoint was
+  # validated before any credential moves (access_token/0).
   defp token_url do
     uri = URI.parse(url())
     URI.to_string(%URI{uri | path: "/token", query: nil, fragment: nil})
@@ -449,7 +541,24 @@ defmodule CosmoHost.WandaClient do
     request = {String.to_charlist(target), httpc_headers, content_type, body}
     timeout = Keyword.get(cfg(), :request_timeout_ms, @default_timeout_ms)
 
-    case :httpc.request(method, request, [timeout: timeout], body_format: :binary) do
+    http_options =
+      if String.starts_with?(target, "https://") do
+        [
+          timeout: timeout,
+          ssl: [
+            verify: :verify_peer,
+            cacerts: :public_key.cacerts_get(),
+            depth: 5,
+            customize_hostname_check: [
+              match_fun: :public_key.pkix_verify_hostname_match_fun(:https)
+            ]
+          ]
+        ]
+      else
+        [timeout: timeout]
+      end
+
+    case :httpc.request(method, request, http_options, body_format: :binary) do
       {:ok, {{_v, status, _}, _h, resp_body}} -> {:ok, status, resp_body}
       {:error, reason} -> {:error, reason}
     end
