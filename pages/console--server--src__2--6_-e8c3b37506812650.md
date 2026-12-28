@@ -1,50 +1,55 @@
-<!-- openwiki:v1 {"module":"console/server/src (2/6)","sourcesHash":"0cd8dbcea89cf85e153ad8de8319d766fd25c0bcb38399af42326fefdbbc5c27","sourceSha":"7f7c3f795917e844dbc76f3e1d84ba8786350cab","sources":["console/server/src/actions.ts"]} -->
+<!-- openwiki:v1 {"module":"console/server/src (2/6)","sourcesHash":"8cbd94765b50692d812c2371ee119078347fcb8bf14c208ad5012ebc5fe08165","sourceSha":"d07b16251246089e8074fd8cd4f1ab02886ee927","sources":["console/server/src/actions.ts"]} -->
 # console/server/src (2/6)
 
 > Written by a model from the files listed below. Whoever can change those files can influence this text: check a claim in the code before relying on it.
 
-This part of `console/server/src/actions.ts` implements read-time fleet analytics, export and backup payload shaping, historical replay, and derived reporting over tasks, waves, and thread entries.
+This part of `console/server/src/actions.ts` defines Zod schemas, types, and read-time computation helpers for fleet aggregation, export, attribution, SLOs, alerts, replay, diff, anomalies, dependencies, approvals, budgets, digest, verification, probes, subscriptions, and post-mortem support.
 
-### Interface (exported names and what calls them)
+## Interface
 
-No `export` declarations appear in the shown portion of `console/server/src/actions.ts`; the surface is file-internal functions, Zod schemas, and inferred types.
+No `export` keyword appears in this excerpt; declarations are module-local to `console/server/src/actions.ts`.
 
-- Aggregation and search helpers: `makeExcerpt`, the unnamed fleet-totals function whose tail is shown, `computeSeatStats`, `aggregateCalls`, `computeSloStatus`, `computeBlockPeriods`, `computeBlockAge`, and `computeConditionalAlerts`.
-- Export and backup shaping: `buildExportPayload`, `normalizeExportJson`, and `summarizeBackup`, with schemas `exportTask`, `exportWave`, `exportEvidence`, `exportEntry`, `exportPayload`, `backupSummary`, and `restoreReport`.
-- Replay and comparison: `computeWaveAtTime`, `computeTaskAtTime`, `computeFleetDiff`, `enteredStatusesInWindow`, and `computeFleetDigest`, plus `formatDigestBody`.
-- Detection and graph computation: `computeAnomalies`, `medianOf`, `computeDependencyGraph`, and `excerptAround`.
-- Approvals, budgets, and verification: `toApprovalOut`, `ownerDecisionCandidate`, `deriveApprovals`, `computeBudgetOut`, `collectDoneClaims`, and `verifyClaim`, plus `formatVerificationBody`.
-- Probes, decisions, subscriptions, and status pages: `toDecisionOut`, `computeProbeChecks`, `toProbeOut`, `formatProbeBody`, `toSubscriptionOut`, `classifyStatusEntry`, and the constant `BRIDGE_REGISTRY`.
+- Aggregation and text helpers: the fleet-totals function shown, `makeExcerpt`, `excerptOf`, `excerptAround`, `truncateText`, `medianOf`, `startOfLocalDay`, and `parseSincePhrase`.
+- Export schemas and helpers: `exportTask`, `exportWave`, `exportEvidence`, `exportEntry`, `exportPayload`, `buildExportPayload`, `backupSummary`, `normalizeExportJson`, `summarizeBackup`, and `restoreReport`.
+- Attribution and SLO helpers: `attributionFields`, `attributionOf`, `aggregateCalls`, `computeSeatStats`, `SLO_TARGETS`, `sloClassOf`, `computeBlockPeriods`, `computeSloStatus`, `computeBlockAge`, and `computeConditionalAlerts`.
+- Replay, diff, and digest helpers: `computeWaveAtTime`, `computeTaskAtTime`, `computeFleetDiff`, `enteredStatusesInWindow`, `computeFleetDigest`, and `formatDigestBody`; `computeFleetDigest` calls `computeFleetDiff`, `enteredStatusesInWindow`, `ownerDecisionCandidate`, and `deriveStatus`.
+- Anomaly and dependency helpers: `computeAnomalies` and `computeDependencyGraph`.
+- Approval, budget, verifier, and probe helpers: `toApprovalOut`, `ownerDecisionCandidate`, `deriveApprovals`, `computeBudgetOut`, `collectDoneClaims`, `verifyClaim`, `computeProbeChecks`, `toProbeOut`, and `formatProbeBody`.
+- Subscription and status helpers: `toSubscriptionOut`, `normalizeSubscriptionEvents`, `classifyStatusEntry`, and the `BRIDGE_REGISTRY` constant.
 
-Internal callers shown include `computeFleetDigest` calling `computeFleetDiff`, `enteredStatusesInWindow`, and `ownerDecisionCandidate`; `enteredStatusesInWindow` calling `computeTaskAtTime`; and `computeProbeChecks` calling `computeFleetTotals`, `computeFleetHealthRow`, and `computeVerification`. Callers outside this portion are not shown.
+## Contracts
 
-### Contracts (invariants and failure behaviour the code enforces)
+- Fleet `errorRate` is `null` when `ok + error` is zero; fleet duration maximum stays `null` if no aggregate supplies one.
+- `makeExcerpt` returns `matched: false` and an empty excerpt when the lowercased query is absent; matched excerpts use 50 characters before and 90 after the match, collapse whitespace, and add ellipses only when truncated.
+- `exportPayload.evidence` defaults to `[]` and `exportWave.statusChangedAt` defaults to `""`, so older payload shapes still parse through these schemas.
+- `normalizeExportJson` only transforms objects whose `entries` field is an array; each object entry gains `seat: null`, `sessionId: null`, and `model: null` defaults before its own fields override them.
+- `summarizeBackup` catches JSON/schema failures and reports zero counts for that backup.
+- `attributionOf` treats blank or whitespace-only `seat`, `sessionId`, and `model` as `null`; an entry is attributed when any of the three is non-null. Seat statistics always include an `unattributed` seat bucket, sorted last.
+- `aggregateCalls` and anomaly duration logic ignore `durationMs` values that are null, undefined, or not greater than zero.
+- SLO class is `large` at 8 or more waves, `standard` at 4–7 waves, and `small` otherwise; rates are `null` when their denominator is zero, and budget status is `budget exhausted` when either remaining budget value is negative.
+- `computeWaveAtTime` returns `statusAtTime: "unknown"` and `existed: false` for waves created after the target time, and `unknown` when the wave record changed after that time with no earlier status entry.
+- `computeFleetDiff` uses the window `from <​ time <​= to`; tool-call completion time is `completedAt ?? createdAt`.
+- Anomaly thresholds in code are: failing call type at at least 4 of the last 20 completed calls with error rate at least 0.25; velocity halving only for running tasks with both 24-hour windows non-empty; error-rate spike at at least 5 window calls and at least 0.15 above all-time rate; long-running calls only when age exceeds twice the median duration or 3,600,000 ms when no median exists.
+- `computeDependencyGraph` skips self-edges, requires dependency or blocked evidence within 220 characters of a cross-reference, checks at most 64 occurrences per needle per text, and scans only the last 2000 entries per task.
+- `computeBudgetOut` reports `state: "tripped"` only when a configured threshold is strictly exceeded; it computes usage and breach details and returns them without changing task status in the shown code.
+- `verifyClaim` marks a claim `supported` only from entries or evidence inside the claim window defined in that function, or from wave claims whose supporting entry names the claimed wave; otherwise it returns `unsupported` with a reason string.
 
-- Rates are nullable when their denominator is empty: fleet `errorRate`, seat and model `errorRate`, SLO `noBlockCompletionRate`, and budget `errorRate` return `null` rather than dividing by zero.
-- `makeExcerpt` returns `matched: false` with an empty excerpt when the lowercased query is absent; matched excerpts are windowed around the match, whitespace-collapsed, and marked with `…` only on truncated sides.
-- `exportWave.statusChangedAt` defaults to `""` and `exportPayload.evidence` defaults to `[]` during Zod parsing. `normalizeExportJson` adds `seat: null`, `sessionId: null`, and `model: null` under existing entry fields before parsing old payloads.
-- `summarizeBackup` catches JSON and schema failures and reports zero counts for that backup instead of propagating the error.
-- `computeWaveAtTime` returns `statusAtTime: "unknown"` with `existed: false` for waves created after the target time, and `unknown` with `existed: true` when no status entry applies and the wave record changed after that time. `computeTaskAtTime` sets `statusCertain` to `false` when any existing wave is `unknown`.
-- `computeFleetDiff` uses a `(from, to]` window for entries and tool calls; per-task `entryIds` are capped at 50 and status-change evidence entry ids at 10.
-- Anomaly thresholds are hard-coded in code: failing call types need at least 4 of the last 20 completed calls and at least 25% errors; error-rate spikes need at least 5 window calls and a rise of at least 0.15; long-running calls use twice the median positive duration, or 3600000 ms when no median exists.
-- Dependency edges are deduplicated, self-edges are dropped, title cross-references shorter than 3 characters are skipped, evidence must occur within 220 characters of a dependency phrase or blocked context, scanning stops after 64 occurrences per needle, and only the last 2000 entries per task are scanned.
-- Budget breaches use strict greater-than comparisons against `maxCalls`, `maxErrorRate`, and `maxDurationMinutes`; `computeBudgetOut` reports `state: "tripped"` only when at least one breach exists.
+## Connections
 
-### Connections (what it depends on)
+- Database access shown goes through `ctx.db<​typeof schema>()` and tables `schema.tasks`, `schema.waves`, `schema.threadEntries`, `schema.searchFilters`, `schema.evidence`, `schema.snapshots`, `schema.approvals`, `schema.budgets`, and `schema.subscriptions`.
+- Ordering uses `asc` on task, wave, entry, filter, and evidence ids in `buildExportPayload` and `computeProbeChecks`.
+- This excerpt calls helpers not defined here, including `deriveStatus`, `computeLastActivity`, `toEntryOut`, `normalizeTrackerSync`, `toolCallStatsFromAggregate`, `emptyEntryAggregate`, `computeFleetTotals`, `computeFleetHealthRow`, `computeVerification`, and `isHttpUrlString`.
+- It also calls logic helpers identified in code as coming from `./logic`: `parseWaveTransition`, `waveTransitionMatches`, `parseTaskStatusOverride`, `buildEnteredStatusSteps`, `findEnteredStatuses`, `claimWindowStart`, and `mentionsTitleExact`.
+- Validation and output shapes are defined with `z.object`, `z.enum`, `z.array`, `z.number`, `z.string`, `z.boolean`, `z.literal`, and `z.infer`.
 
-- Database access through `ctx.db<​typeof schema>()` in `buildExportPayload` and `computeProbeChecks`, reading `schema.tasks`, `schema.waves`, `schema.threadEntries`, `schema.searchFilters`, `schema.evidence`, and related row types for snapshots, approvals, budgets, decisions, probes, and subscriptions.
-- Same-file helpers referenced but not defined in this portion, including `deriveStatus`, `computeLastActivity`, `toEntryOut`, `normalizeTrackerSync`, `toolCallStatsFromAggregate`, `emptyEntryAggregate`, `computeFleetTotals`, `computeFleetHealthRow`, `computeVerification`, and `isHttpUrlString`.
-- Pure helpers imported from `./logic` as named in the code: `parseWaveTransition`, `waveTransitionMatches`, `parseTaskStatusOverride`, `buildEnteredStatusSteps`, `findEnteredStatuses`, `claimWindowStart`, and `mentionsTitleExact`.
-- Zod for all response and payload schemas, and `Intl.DateTimeFormat` with the `Australia/Sydney` time zone in `sydneyOffsetMs` and `startOfSydneyDay`.
+## Review notes
 
-### Review notes (what to check when it changes)
-
-- Check boundary changes in time windows, especially the `(from, to]` convention in `computeFleetDiff`, the entry-id bound in `computeTaskAtTime`, and Sydney day-start calculation across daylight-saving transitions.
-- Check any change to anomaly, SLO, or budget thresholds against the nullable-rate contracts; a new denominator of zero must not produce `NaN` in a non-nullable field.
-- Check legacy payload handling: new required fields on `exportPayload`, `exportEntry`, or nested task fields can break `summarizeBackup` and restore parsing for older snapshots unless defaulted or normalized.
-- Check dependency-graph changes for false positives from short titles, repeated mentions, and the 220-character evidence window, and for cost growth if the 64-occurrence or 2000-entry bounds are raised.
-- Check verification changes against the claim-window logic in `verifyClaim`; widening `supportsClaim` or the evidence-host rule changes which done claims are reported as supported.
-- Check that `computeTaskAtTime` still distinguishes derived status, override status from entries, and unknown wave states, since digest, diff, and entered-status calculations reuse it.
+- Check window boundaries when changing time logic: replay uses entry id or `createdAt <​= at`, fleet diff uses `> from` and `<​= to`, and anomaly windows use `> start` and `<​= now`.
+- Check any change to caps and slices: search-independent excerpts, diff entry ids capped at 50 per task, status-change evidence capped at 10, verifier supporting ids capped at 25, dependency excerpts, and the 2000-entry dependency scan bound.
+- Check `unknown` handling in replay and digest paths; `computeTaskAtTime` lowers `statusCertain` when any existed wave is unknown.
+- Check Sydney day calculations in `sydneyOffsetMs` and `startOfSydneyDay`, especially the second offset derivation after the first corrected guess.
+- Check normalization paths: `normalizeExportJson`, `normalizeProbeChecks`, and `normalizeSubscriptionEvents` silently drop or default malformed values, which affects restore, probe display, and subscription output.
+- Check sorting stability and tie-breakers in seat/model stats, anomalies, dependency edges, digest needs-you items, and done-claim sampling, because several outputs are presented in computed order.
 
 <!-- openwiki:generated -->
 

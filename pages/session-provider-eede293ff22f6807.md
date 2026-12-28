@@ -1,42 +1,43 @@
-<!-- openwiki:v1 {"module":"session-provider","sourcesHash":"3865f497691eb35d7cef53e019bbda73b283dfb4ebdf41e761968625b7025613","sourceSha":"7f7c3f795917e844dbc76f3e1d84ba8786350cab","sources":["session-provider/deploy/install-and-start.sh","session-provider/tools/bridge_client.py","session-provider/tools/generate_seat.py","session-provider/tools/host.py","session-provider/tools/host_exec.py","session-provider/tools/seat.py"]} -->
+<!-- openwiki:v1 {"module":"session-provider","sourcesHash":"c7bfba07b400b6eba35d29b894dd9c96794a2f24385aa44062e6cc353e3e0bb3","sourceSha":"d07b16251246089e8074fd8cd4f1ab02886ee927","sources":["session-provider/deploy/install-and-start.sh","session-provider/tools/bridge_client.py","session-provider/tools/generate_seat.py","session-provider/tools/host.py","session-provider/tools/host_exec.py","session-provider/tools/seat.py"]} -->
 # session-provider
 
 > Written by a model from the files listed below. Whoever can change those files can influence this text: check a claim in the code before relying on it.
 
-This module installs and operates the Muse side of the KanbanOS peer bridge, generating and running seat sessions against its dispatch queue.
+This module provides the operator, seat, and host-side tooling plus deployment script for the KanbanOS peer bridge's Muse session provider.
 
 ## Interface
 
-- `session-provider/deploy/install-and-start.sh` runs with no argument to install or restore the bridge, `--check` to run diagnostics without restarting, `--canary PORT` to test on an alternate port before promotion, and `--rollback` to restore the newest backup.
-- `session-provider/tools/bridge_client.py` exports `token_for`, `claim_token_path`, `save_claim_token`, `delete_claim_token`, `load_claim_token`, `provider_run_dirs`, `host_exec_secret_path`, `host_exec_secret`, and `call`. `generate_seat.py`, `host.py`, `host_exec.py`, and `seat.py` import from it.
-- `session-provider/tools/generate_seat.py` accepts `--dispatch <​dispatch_id>` or `--next`, writes `run/seats/<​dispatch_id>.seat.md`, and prints a JSON object containing the dispatch ID, seat ID, path, byte count, and SHA-256 values.
-- `session-provider/tools/host.py` provides `dispatch`, `status`, `events`, `steer`, `answer`, `cancel`, `conflict`, `sync`, and `provider` commands over the bridge HTTP API.
-- `session-provider/tools/seat.py` provides `claim-next`, `claim`, `intent`, `event`, `heartbeat`, `events`, `hitl`, `wait-answer`, `steer`, and `complete`.
-- `session-provider/tools/host_exec.py` accepts only `run --dispatch <​id> --seat <​seat_id> -- <​argv...>`, writes the wrapped command’s stdout and stderr to its own streams, and returns the command’s exit code or a refusal code.
+- `session-provider/deploy/install-and-start.sh` exposes no-argument install/restore, `--check` (`doctor`), `--canary PORT` (`canary`), and `--rollback` (`rollback`), with internal helpers `health_gate`, `secret_override_ok`, and `newest_backup`.
+- `session-provider/tools/bridge_client.py` exports `token_for`, `claim_token_path`, `save_claim_token`, `delete_claim_token`, `load_claim_token`, `provider_run_dirs`, `host_exec_secret_path`, `host_exec_secret`, and `call`; it is imported by `session-provider/tools/generate_seat.py`, `session-provider/tools/host.py`, `session-provider/tools/seat.py`, and `session-provider/tools/host_exec.py`.
+- `session-provider/tools/generate_seat.py` is invoked as `--dispatch <​dispatch_id>` or `--next`, and writes `run/seats/<​dispatch_id>.seat.md` while printing a JSON line with `dispatch_id`, `seat_id`, `path`, `sha256`, `bytes`, and `assembled_logic_sha256`.
+- `session-provider/tools/host.py` dispatches CLI commands `dispatch`, `status`, `events`, `steer`, `answer`, `cancel`, `conflict`, `sync`, and `provider` to bridge HTTP calls via `call`.
+- `session-provider/tools/seat.py` dispatches `claim-next`, `claim`, `intent`, `event`, `heartbeat`, `events`, `hitl`, `wait-answer`, `steer`, and `complete`.
+- `session-provider/tools/host_exec.py` accepts only `run --dispatch <​id> --seat <​seat_id> -- <​argv...>`.
 
 ## Contracts
 
-- `session-provider/deploy/install-and-start.sh` sets `umask 077`, creates missing token files under `run/`, forces mode `600` on them, regenerates `run/bridge.env` through a temporary file at mode `600`, and carries forward only recorded `KBRIDGE_...` keys other than the freshly detected `KBRIDGE_TAILNET_IP`.
-- A `KBRIDGE_HOST_EXEC_SECRET_FILE` value other than `$BASE/run/host-exec-token` makes the installer exit before token generation. The script also exits `1` when systemd is unusable or when the final health check fails.
-- Health promotion and rollback in `session-provider/deploy/install-and-start.sh` require the response from `[link removed]` to contain `"health": "READY"`; failed canary promotion invokes rollback.
-- `session-provider/tools/generate_seat.py` returns exit `4` when the dispatch is missing, is not `QUEUED`, lacks a `dispatch.intent` event, requests `kanbanos-session` fulfilment, has a stale external assembly, or fails the vendored SHA-256 check. It escapes every `<​` in the JSON dispatch block as `\u003c`.
-- `session-provider/tools/bridge_client.py` writes claim tokens through a PID-specific temporary file opened at mode `600`, then replaces the destination and attempts `chmod 0600`. `load_claim_token` returns an empty string on `OSError`.
-- `session-provider/tools/seat.py` strips `claim_token` from printed claim responses after saving it, refuses a manually posted `tool_call` event with exit `2`, returns `3` for an empty queue, missing intent, or `wait-answer` timeout, and returns `1` for HTTP statuses of `400` or above.
-- `session-provider/tools/host_exec.py` returns `70` before execution when the tool is outside its allowlist, an argument matches its denylist or points into a run directory, the binary cannot be resolved on its fixed path, a run-directory file has multiple hard links, `bwrap` is missing, the working directory would expose a home directory, the HMAC secret is empty, or the signed `started` event does not return a 2xx status. It returns `124` after a child timeout and `70` if the signed `finished` event fails.
+- `session-provider/deploy/install-and-start.sh` runs with `set -euo pipefail` and `umask 077`, generates missing token files with `secrets.token_urlsafe(32)`, and applies `chmod 600` to token files and the regenerated `bridge.env`.
+- `doctor` in the same file increments a gap counter for missing `bwrap`, failed `py_compile` of `src/muse_session_provider/provider.py`, missing schemas, missing `bridge.env` keys, missing or non-`600` token files, and unresponsive monitor/tunnel endpoints, returning `1` when the counter is positive.
+- `health_gate` polls `/health` and returns success only when the response contains `"health": "READY"`; the install path separately requires `"service": "kanbanos-bridge"` on port `18743`.
+- `canary` copies `src/muse_session_provider` to a timestamped `muse_session_provider.bak-*` directory before starting an alternate-port server; `rollback` removes `src/muse_session_provider`, copies the newest backup into place, restarts `harness-kanbanos-bridge.service`, and returns `1` if the health gate fails.
+- `session-provider/tools/generate_seat.py` returns exit code `4` with `{"ok": false, "reason": ...}` for a missing dispatch, a non-`QUEUED` dispatch, a missing `dispatch.intent` event, a `kanbanos-session`/`kanbanos` fulfilment, a stale external assembly, or a vendored-logic SHA-256 mismatch against `VENDORED_SHA256`; it replaces `<​` with `\u003c` in the serialized dispatch block.
+- `session-provider/tools/bridge_client.py` writes claim tokens via a PID-suffixed temporary file opened with mode `0o600` followed by `os.replace`, returns `""` from `load_claim_token` on `OSError`, and ignores `OSError` in `delete_claim_token`.
+- `session-provider/tools/host_exec.py` returns `70` before execution when the tool is outside `ALLOWLIST`, any argument matches `DENY_SUBSTRINGS` or execution-flag checks, the tool or `bwrap` is unresolvable, a file under a masked run directory has `st_nlink > 1`, the sandbox working directory would expose a home directory, the secret is empty, or the `started` event does not return a 2xx status; it returns `124` on subprocess timeout and returns `70` if the `finished` event fails after execution.
+- `session-provider/tools/seat.py` strips `claim_token` from printed claim output after saving it, refuses `event` with class `tool_call` with exit code `2`, and returns exit code `3` for queue-empty and `wait-answer` timeout outcomes.
 
 ## Connections
 
-- All tools in `session-provider/tools/bridge_client.py` call the bridge at `KBRIDGE_URL`, defaulting to `[link removed]`, and read role tokens and claim tokens below the bridge `run/` directory.
-- `session-provider/deploy/install-and-start.sh` depends on `systemctl`, `curl`, `python3`, `/opt/hatch/bin/tailscale`, `bwrap`, the NATS monitor at port `18222`, and the Databend tunnel leg at port `18000`.
-- `session-provider/tools/generate_seat.py` reads the vendored `contracts/assembled-logic/COSMO.xml` by default, or an external assembled prompt and assembly script when `KSEAT_OMEGA_ROOT` is set, and obtains dispatch state through `bridge_client.call`.
-- `session-provider/tools/host_exec.py` depends on `bwrap` at its fixed lookup path, HMAC-SHA256 from the Python standard library, and the host-exec token discovered through `provider_run_dirs`.
+- `session-provider/deploy/install-and-start.sh` depends on `curl`, `systemctl`, `python3`, `/opt/hatch/bin/tailscale`, `$BASE/run/bridge.env`, token files under `$BASE/run`, schemas under `$BASE/schemas`, and HTTP endpoints on ports `18222`, `18000`, and `18743`.
+- `session-provider/tools/bridge_client.py` reads token files under `$BASE/run`, claim tokens under `seat-claims/`, and `bridge.env` via `_env_file`, and derives run directories from the install location and the passwd home directory.
+- `session-provider/tools/host_exec.py` depends on `bwrap` resolved from `/usr/bin:/bin`, allowlisted tools resolved from `/usr/local/bin:/usr/bin:/bin`, and bridge event posting through `bridge_client.call`.
 
 ## Review notes
 
-- Check any change to token discovery in `session-provider/tools/bridge_client.py` against every caller, because `provider_run_dirs` combines the install location, the passwd home, and values parsed from `bridge.env`.
-- Check changes to `session-provider/tools/host_exec.py` for allowlist, argument-filter, sandbox-mount, and event-ordering regressions; the `started` event must remain a precondition for execution.
-- Check changes to `session-provider/deploy/install-and-start.sh` for backup selection, canary cleanup, environment carry-forward, and token-mode behaviour on re-runs.
-- Check changes to `session-provider/tools/generate_seat.py` for the pinned vendored hash, `QUEUED`-only generation, and dispatch-block escaping.
+- Check any change to token handling in `session-provider/deploy/install-and-start.sh` and `session-provider/tools/bridge_client.py` for file modes, temporary-file creation, and whether token values reach printed output.
+- Check changes to `ALLOWLIST`, `DENY_SUBSTRINGS`, `EXEC_FLAGS`, `SYSTEM_PATHS`, and `sandbox_argv` in `session-provider/tools/host_exec.py` together, since argument filtering, binary resolution, and mount masking are separate checks in the same file.
+- Check changes to health-gate grep strings and ports in `session-provider/deploy/install-and-start.sh` against both the canary gate (`"health": "READY"`) and the install gate (`"service": "kanbanos-bridge"`).
+- Check changes to `VENDORED_SHA256` and `ASSEMBLED` selection in `session-provider/tools/generate_seat.py` against the vendored and `KSEAT_OMEGA_ROOT` branches, which use different verification paths.
+- Check changes to `bridge.env` carry-forward logic in `session-provider/deploy/install-and-start.sh` for the `KBRIDGE_[A-Z0-9_]+` key filter, the `KBRIDGE_TAILNET_IP` exclusion, and the dropped-key warning.
 
 <!-- openwiki:generated -->
 
