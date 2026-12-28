@@ -114,7 +114,9 @@ defmodule CosmoHost.Agent.Journal.FileTest do
 
   test "a writer that was superseded, or finds bytes it did not write, stops", %{id: id, log: log} do
     :ok = Journal.File.append(id, [entry(1)])
-    File.write!(Path.join(Path.dirname(log), "lease.2"), "{}")
+    # A later holder, of another boot, so dead by now.
+    later = %{"os_pid" => "1", "started" => "0", "boot" => "other", "process" => "<0.1.0>"}
+    File.write!(Path.join(Path.dirname(log), "lease.2"), Jason.encode!(later))
     assert Journal.File.append(id, [entry(2)]) == {:error, :superseded}
 
     :ok = Journal.File.append(id, [entry(2)])
@@ -283,6 +285,36 @@ defmodule CosmoHost.Agent.Journal.FileTest do
     end
 
     assert Journal.File.append(id, [entry(2)]) == :ok
+  end
+
+  test "a writer appends nothing behind entries that do not read", %{id: id, log: log} do
+    written(id, [1])
+    {:ok, header} = CosmoHost.Native.journal_header("[1]")
+    File.write!(log, [header, "[1]"], [:append])
+    bytes = File.read!(log)
+
+    assert_raise RuntimeError, ~r/is corrupt at byte/, fn ->
+      Journal.File.append(id, [entry(2)])
+    end
+
+    assert File.read!(log) == bytes
+  end
+
+  test "a lease that cannot be released is kept for another try", %{id: id, log: log} do
+    :ok = Journal.File.append(id, [entry(1)])
+    marker = Path.join(Path.dirname(log), "lease.1.released")
+    File.ln_s!("/nonexistent/marker", marker)
+
+    assert Journal.File.close(id) == {:error, :eexist}
+    assert Journal.File.append(id, [entry(2)]) == :ok
+    assert Journal.File.close(id) == {:error, :eexist}
+
+    File.rm!(marker)
+    assert Journal.File.close(id) == :ok
+
+    second = Task.async(fn -> Journal.File.append(id, [entry(3)]) end)
+    assert Task.await(second) == :ok
+    assert seqs(id) == [1, 2, 3]
   end
 
   test "a whole frame that does not hold entries raises", %{id: id, log: log} do

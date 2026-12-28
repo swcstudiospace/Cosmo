@@ -9,7 +9,8 @@ defmodule CosmoHost.Agent.Journal.Lease do
   given twice. A holder is superseded as soon as a higher epoch exists. A dead holder is told from a live one by its OS process id
   together with that process's start time and the boot it ran in, and within
   this node by its Erlang process. A process that dies without releasing the
-  lease loses it for that reason alone.
+  lease loses it for that reason alone. A lease file that cannot be read, or does
+  not say who holds it, counts as held: only its release frees it.
 
   The directory is made private to its owner (0700) and the files in it too
   (0600), whatever the umask.
@@ -65,16 +66,31 @@ defmodule CosmoHost.Agent.Journal.Lease do
   end
 
   @doc """
-  Gives the lease up. The file stays, so that the epoch is never used again. An
+  Gives the lease up. The file stays, so that the epoch is never used again. A
+  marker that is no regular file is left alone (`{:error, :eexist}`). An
   error means the release is not durable and the lease may still be held.
   """
   @spec release(t()) :: :ok | {:error, File.posix()}
   def release(%__MODULE__{dir: dir, epoch: epoch}) do
     marker = released(dir, epoch)
 
-    with :ok <- File.write(marker, "", [:sync]),
-         :ok <- File.chmod(marker, 0o600),
+    with :ok <- create_marker(marker),
          do: sync_dir(dir)
+  end
+
+  # Made new or not at all, so that nothing already there is followed or
+  # truncated. A marker from an earlier attempt is as good.
+  defp create_marker(marker) do
+    case File.write(marker, "", [:exclusive, :sync]) do
+      :ok ->
+        File.chmod(marker, 0o600)
+
+      {:error, :eexist} = error ->
+        if match?({:ok, %{type: :regular}}, File.lstat(marker)), do: :ok, else: error
+
+      {:error, _reason} = error ->
+        error
+    end
   end
 
   @doc false
@@ -199,7 +215,7 @@ defmodule CosmoHost.Agent.Journal.Lease do
          {:ok, holder} <- Jason.decode(bytes) do
       holder
     else
-      _unreadable -> %{}
+      _unreadable -> :unreadable
     end
   end
 
@@ -217,7 +233,8 @@ defmodule CosmoHost.Agent.Journal.Lease do
     end
   end
 
-  defp alive?(_unreadable, _proc, _boot), do: false
+  # Who holds it cannot be told, so it is not taken.
+  defp alive?(_unreadable, _proc, _boot), do: true
 
   # A name that is no process of this node holds nothing.
   defp process_alive?(process) do

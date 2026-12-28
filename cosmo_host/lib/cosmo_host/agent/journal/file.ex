@@ -12,7 +12,8 @@ defmodule CosmoHost.Agent.Journal.File do
 
   The first append of a process takes the session's
   `CosmoHost.Agent.Journal.Lease` and keeps the file open until the process ends
-  or calls `close/1`; another live process is refused with `{:error, :locked}`.
+  or calls `close/1` (a lease that cannot be released stays with the process, so
+  that `close/1` can be tried again); another live process is refused with `{:error, :locked}`.
   Opening cuts off a last frame that a crash cut short, keeping its bytes in
   `journal.log.torn`, which is started over rather than grow past 32 MiB. A frame
   damaged in any other way raises, and nothing is changed. A session directory or
@@ -171,39 +172,44 @@ defmodule CosmoHost.Agent.Journal.File do
   end
 
   # The raw file can only be used by the process that opened it, which is also
-  # the holder of the lease, so both live in that process's dictionary.
+  # the holder of the lease, so both live in that process's dictionary. A writer
+  # with no file is a lease that could not be released.
   defp writer(dir) do
     case Process.get({__MODULE__, dir}) do
-      nil -> open(dir)
-      writer -> {:ok, writer}
+      nil ->
+        acquire(dir)
+
+      %{fd: nil, lease: lease} ->
+        if Lease.held?(lease), do: open(dir, lease), else: acquire(dir)
+
+      writer ->
+        {:ok, writer}
     end
   end
 
-  defp open(dir) do
-    with {:ok, lease} <- Lease.acquire(dir),
-         :ok <- private(root(), 0o700, lease) do
-      case recover(dir) do
-        {:ok, fd, size} ->
-          writer = %{fd: fd, lease: lease, size: size}
-          Process.put({__MODULE__, dir}, writer)
-          {:ok, writer}
+  defp acquire(dir) do
+    with {:ok, lease} <- Lease.acquire(dir), do: open(dir, lease)
+  end
 
-        {:error, reason} ->
-          _ = Lease.release(lease)
+  defp open(dir, lease) do
+    case prepare(dir) do
+      {:ok, fd, size} ->
+        writer = %{fd: fd, lease: lease, size: size}
+        Process.put({__MODULE__, dir}, writer)
+        {:ok, writer}
 
-          case reason do
-            {:corrupt, at} -> corrupt!(dir, at)
-            _ -> {:error, reason}
-          end
-      end
+      {:error, reason} ->
+        _ = drop(dir, %{fd: nil, lease: lease})
+
+        case reason do
+          {:corrupt, at} -> corrupt!(dir, at)
+          _ -> {:error, reason}
+        end
     end
   end
 
-  defp private(path, mode, lease) do
-    with {:error, _} = error <- File.chmod(path, mode) do
-      _ = Lease.release(lease)
-      error
-    end
+  defp prepare(dir) do
+    with :ok <- File.chmod(root(), 0o700), do: recover(dir)
   end
 
   # The session's directory and `file` in it are what they should be, or absent.
@@ -227,7 +233,9 @@ defmodule CosmoHost.Agent.Journal.File do
 
     with :ok <- confined(dir, file),
          {:ok, bytes} <- contents(file),
-         {_frames, size, :ok} <- native(:journal_scan, [bytes]),
+         {frames, size, :ok} <- native(:journal_scan, [bytes]),
+         # Nothing is appended behind entries that a reader would refuse.
+         {:ok, _entries} <- replay(frames),
          {:ok, fd} <- :file.open(file, [:read, :write, :raw, :binary]) do
       case ready(fd, dir, file, size, bytes) do
         :ok ->
@@ -331,9 +339,17 @@ defmodule CosmoHost.Agent.Journal.File do
   end
 
   defp drop(dir, %{fd: fd, lease: lease}) do
-    _ = :file.close(fd)
-    Process.delete({__MODULE__, dir})
-    Lease.release(lease)
+    if fd, do: :file.close(fd)
+
+    case Lease.release(lease) do
+      :ok ->
+        Process.delete({__MODULE__, dir})
+        :ok
+
+      {:error, _} = error ->
+        Process.put({__MODULE__, dir}, %{fd: nil, lease: lease})
+        error
+    end
   end
 
   defp contents(file) do

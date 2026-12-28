@@ -206,6 +206,38 @@ defmodule CosmoHost.Agent.Journal.LeaseTest do
     assert File.ls!(target) == []
   end
 
+  test "a lease file that does not say who holds it is held", %{dir: dir} do
+    file = Path.join(dir, "lease.1")
+    File.mkdir_p!(dir)
+
+    for bytes <- ["", "not json", "{}", ~s({"os_pid":1})] do
+      File.write!(file, bytes)
+      assert Lease.acquire(dir) == {:error, :locked}
+    end
+
+    File.rm!(file)
+    File.mkdir!(file)
+    assert Lease.acquire(dir) == {:error, :locked}
+
+    File.write!(file <> ".released", "")
+    assert {:ok, %{epoch: 2}} = Lease.acquire(dir)
+  end
+
+  test "a release never writes through what is already there", %{dir: dir} do
+    {:ok, lease} = Lease.acquire(dir)
+    target = Path.join(dir, "target")
+    File.write!(target, "kept")
+    marker = Path.join(dir, "lease.1.released")
+    File.ln_s!(target, marker)
+
+    assert Lease.release(lease) == {:error, :eexist}
+    assert File.read!(target) == "kept"
+
+    File.rm!(marker)
+    assert Lease.release(lease) == :ok
+    assert Lease.release(lease) == :ok
+  end
+
   test "a release that cannot be written says so", %{dir: dir} do
     {:ok, lease} = Lease.acquire(Path.join(dir, "gone"))
     File.rm_rf!(dir)

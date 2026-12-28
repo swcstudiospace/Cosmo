@@ -15,7 +15,7 @@
 ## Verification
 - `cargo test` (cosmo_native): 5 passed. `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check`: clean.
 - `mix compile --warnings-as-errors`: clean.
-- `mix test` of the journal file, lease and ledger tests: 35 passed.
+- `mix test` of the journal file, lease and ledger tests: 39 passed.
 - `mix sobelow --threshold medium --skip --exit medium`: exit 0.
 - Full `mix test` not run (orchestrator).
 
@@ -44,6 +44,10 @@
 ## PR #294 re-review fixes
 - F-8: `Lease.live?/2` is false for a directory that is gone. F-9: `held?/1` requires the highest epoch.
 - F-10: a symlinked session directory or `journal.log` is `{:error, :unsafe_path}` for load, append and acquire.
+
+## PR #294 round 3 fixes
+- F-13: writer recovery validates payloads as replay does. F-14: the `.released` marker is created exclusively.
+- F-16: a lease that cannot be released stays with its process. F-19: an unreadable lease file counts as held.
 
 ## For phase 216
 - The lease belongs to the calling process from its first append until it ends or calls
