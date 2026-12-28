@@ -1365,12 +1365,11 @@ defmodule CosmoHost.DeskCore do
   # A VCS ref the artifact reader will pass to git: a plain ref
   # shape only — no leading dash (option injection), no colon or
   # whitespace (rev:path splitting), no ".." (range/parent games).
-  defp valid_ref?(ref) when is_binary(ref) and ref != "" do
-    not String.starts_with?(ref, "-") and not String.contains?(ref, "..") and
+  defp valid_ref?(ref) do
+    is_binary(ref) and ref != "" and
+      not String.starts_with?(ref, "-") and not String.contains?(ref, "..") and
       Regex.match?(~r/\A[A-Za-z0-9][A-Za-z0-9._\/-]*\z/, ref)
   end
-
-  defp valid_ref?(_), do: false
 
   # ------------------------------------------------------------------
   # qua_receipt_approve — validate, stamp, and write one receipt
@@ -1638,13 +1637,11 @@ defmodule CosmoHost.DeskCore do
   # is a plain identifier; anything else (path segments, dots,
   # separators) resolves no file, so no caller-supplied change_id
   # can read outside that directory.
-  defp plain_id?(value) when is_binary(value) do
-    byte_size(value) >= 1 and byte_size(value) <= 128 and
+  defp plain_id?(value) do
+    is_binary(value) and byte_size(value) >= 1 and byte_size(value) <= 128 and
       not String.contains?(value, "..") and
       Regex.match?(~r/\A[A-Za-z0-9][A-Za-z0-9_-]*\z/, value)
   end
-
-  defp plain_id?(_), do: false
 
   defp required_consumers(change_id) do
     proposals = read_store("proposals.json", @proposals_default)["proposals"] || %{}
