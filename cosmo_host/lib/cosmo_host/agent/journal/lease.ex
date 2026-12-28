@@ -194,7 +194,9 @@ defmodule CosmoHost.Agent.Journal.Lease do
   defp lost({:error, reason}), do: {:error, reason}
 
   defp released(dir, epoch), do: file(dir, epoch) <> ".released"
-  defp released?(dir, epoch), do: File.exists?(released(dir, epoch))
+  # Only the marker release/1 writes counts; anything else at that path leaves the lease held.
+  defp released?(dir, epoch),
+    do: match?({:ok, %{type: :regular}}, File.lstat(released(dir, epoch)))
 
   defp file(dir, epoch), do: Path.join(dir, "lease.#{epoch}")
 
