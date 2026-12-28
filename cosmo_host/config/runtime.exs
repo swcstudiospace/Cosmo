@@ -63,6 +63,25 @@ if config_env() != :test do
   if env_file = System.get_env("COSMO_GUESTS_ENV") do
     config :cosmo_host, :agent_guests, env_file: env_file
   end
+
+  # The Wanda connector client (COSMO-35): endpoint, access posture and
+  # the OAuth material the runbook's install prints once, held in the
+  # Secure Vault and injected through the host's env file — never in
+  # code or config in git. Unset, the client stands unconfigured and
+  # every delegated call degrades by name (W5-DESIGN.md section 2).
+  wanda_client =
+    [
+      url: System.get_env("WANDA_MCP_URL"),
+      access: System.get_env("WANDA_ACCESS"),
+      client_id: System.get_env("WANDA_OAUTH_CLIENT_ID"),
+      client_secret: System.get_env("WANDA_OAUTH_CLIENT_SECRET"),
+      refresh_token: System.get_env("WANDA_OAUTH_REFRESH_TOKEN")
+    ]
+    |> Enum.reject(fn {_k, v} -> v in [nil, ""] end)
+
+  if wanda_client != [] do
+    config :cosmo_host, CosmoHost.WandaClient, wanda_client
+  end
 end
 
 if config_env() == :dev do
