@@ -22,6 +22,15 @@ defmodule CosmoHost.DeskCoreTest do
                         lead_graph_state lead_bus_start sys_cache sys_contract_propose
                         qua_receipt_approve qua_contract_ack)
 
+  # The full approval-required set across the restored waves
+  # (Wave 1's ten plus Wave 2's seven), pinned exactly (review
+  # F-4 on PR #337: a subset assertion would let an
+  # approval-required regression through).
+  @approval_required_all @approval_required ++
+                           ~w(cron_job_create cron_job_remove ult_track_complete
+                              ult_session_mark substrate_graph_claim substrate_graph_release
+                              substrate_graph_complete)
+
   setup do
     uniq = System.unique_integer([:positive])
     desk_root = Path.join(System.tmp_dir!(), "cosmo-desk-core-#{uniq}")
@@ -90,9 +99,8 @@ defmodule CosmoHost.DeskCoreTest do
 
     assert length(KeptTools.tools()) == 44
 
-    for tool <- @approval_required do
-      assert tool in KeptTools.approval_required_tools()
-    end
+    assert Enum.sort(KeptTools.approval_required_tools()) ==
+             Enum.sort(@approval_required_all)
   end
 
   # ------------------------------------------------------------------

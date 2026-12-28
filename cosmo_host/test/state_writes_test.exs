@@ -145,6 +145,30 @@ defmodule CosmoHost.StateWritesTest do
              StateWrites.cron_remove(%{"job_id" => created["created"]})
   end
 
+  test "cron_job_remove refuses an internal (non-cron) schedule", %{session: session} do
+    {:ok, internal} =
+      Scheduler.add(session, {:every, 3_600_000}, "internal probe", tag: "goals")
+
+    error = run_error("cron_job_remove", %{"approved" => true, "job_id" => internal["id"]})
+    assert error =~ "is not a cron job"
+
+    {:ok, schedules} = Scheduler.list(session)
+    assert Enum.any?(schedules, &(&1["id"] == internal["id"]))
+    assert :ok = Scheduler.remove(internal["id"])
+  end
+
+  test "cron_job_create refuses due_at combined with interval_seconds", %{session: session} do
+    assert {:error, error} =
+             StateWrites.cron_create(%{
+               "prompt" => "x",
+               "session" => session,
+               "due_at" => 1_900_000_000,
+               "interval_seconds" => 3600
+             })
+
+    assert error =~ "due_at cannot be combined with interval_seconds"
+  end
+
   test "cron_job_create validation is structured" do
     assert {:error, "unsupported cron kind" <> _} =
              StateWrites.cron_create(%{"kind" => "bogus", "prompt" => "x", "session" => "s"})
@@ -209,9 +233,18 @@ defmodule CosmoHost.StateWritesTest do
     """)
 
     File.chmod!(cli, 0o755)
+    # The CLI runs as the configured gateway user via sudo, so
+    # the fixture dir and log must be writable by that user.
+    File.write!(log, "")
+    File.chmod!(log, 0o666)
+    File.chmod!(dir, 0o777)
 
     previous = Application.get_env(:cosmo_host, CosmoHost.Connections)
-    Application.put_env(:cosmo_host, CosmoHost.Connections, ultrathink_cli: cli)
+
+    Application.put_env(:cosmo_host, CosmoHost.Connections,
+      ultrathink_cli: cli,
+      ultrathink_user: System.get_env("USER") || "administrator"
+    )
 
     on_exit(fn ->
       if previous,
@@ -252,6 +285,12 @@ defmodule CosmoHost.StateWritesTest do
 
     assert {:error, "mark must be kicked-off or synced"} =
              StateWrites.ult_session_mark(%{"state" => "s.json", "mark" => "bogus"})
+
+    assert {:error, "state must be a session state path" <> _} =
+             StateWrites.ult_session_mark(%{"state" => "-rf.json", "mark" => "synced"})
+
+    assert {:error, "state must be a session state path" <> _} =
+             StateWrites.ult_track_complete(%{"state" => "sessions/no-extension"})
   end
 
   # ------------------------------------------------------------------

@@ -140,15 +140,18 @@ defmodule CosmoHost.Connections.Ultrathink do
   # tracking controls are not part of the connector's 9 tools, and
   # the shelved Python build's ult writes exec'd exactly this CLI.
   # The gateway state dir is owned by the gateway's own user
-  # (mode 700), so the CLI runs under `sudo -n` — the estate's
-  # established on-host privilege seam (the request pipeline above
-  # uses it for the key file) — with HOME set to the gateway
+  # (mode 700), so the CLI runs under `sudo -n -u <gateway user>`
+  # -- the estate's established on-host privilege seam (the
+  # request pipeline above uses sudo for the key file) -- as
+  # the gateway user itself (never root: files the CLI writes
+  # stay gateway-owned, review F-1), with HOME set to the gateway
   # service's own home, so the CLI resolves the same config the
-  # service resolves. $1 is the home; the rest of "$@" is the CLI
-  # argv, positional only, never interpolated.
-  @cli_script "home=$1; shift; exec sudo -n env HOME=\"$home\" \"$@\" 2>&1\n"
+  # service resolves. $1 is the home, $2 the user; the rest of
+  # "$@" is the CLI argv, positional only, never interpolated.
+  @cli_script "home=$1; user=$2; shift 2; exec sudo -n -u \"$user\" env HOME=\"$home\" \"$@\" 2>&1\n"
   @default_cli "/opt/ultrathink/current/bin/ultrathink-mcp"
   @default_home "/var/lib/ultrathink/home"
+  @default_user "ultrathink"
 
   @doc """
   Run one gateway CLI verb (Wave 2 of the tool re-port — the
@@ -164,10 +167,11 @@ defmodule CosmoHost.Connections.Ultrathink do
   def cli(argv) when is_list(argv) do
     bin = Connections.cfg(:ultrathink_cli, @default_cli)
     home = Connections.cfg(:ultrathink_home, @default_home)
+    user = Connections.cfg(:ultrathink_user, @default_user)
 
-    if is_binary(bin) and bin != "" and is_binary(home) and
-         Enum.all?(argv, &is_binary/1) do
-      Exec.shell(@cli_script, 120, args: [home, bin | argv])
+    if is_binary(bin) and bin != "" and is_binary(home) and is_binary(user) and
+         user != "" and Enum.all?(argv, &is_binary/1) do
+      Exec.shell(@cli_script, 120, args: [home, user, bin | argv])
     else
       {:error, %{exit: -1, output: "ultrathink CLI is not configured"}}
     end

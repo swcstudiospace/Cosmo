@@ -78,6 +78,7 @@ defmodule CosmoHost.StateWrites do
          :ok <- no_secret("prompt", prompt),
          {:ok, due_at} <- take_due_at(args),
          {:ok, interval} <- take_interval(args, kind),
+         :ok <- check_due_with_interval(due_at, interval),
          {:ok, session} <- take_session(args, kind),
          :ok <- check_kind_args(args, kind) do
       spec =
@@ -111,27 +112,38 @@ defmodule CosmoHost.StateWrites do
   """
   def cron_remove(args) do
     case take_id(args, "job_id") do
-      {:ok, job_id} ->
-        kind =
-          case Scheduler.list() do
-            {:ok, schedules} ->
-              case Enum.find(schedules, &(&1["id"] == job_id)) do
-                %{"tag" => "cron:" <> kind} -> kind
-                _other -> "prompt"
-              end
+      {:ok, job_id} -> remove_cron(job_id)
+      {:error, _} = error -> error
+    end
+  end
 
-            {:error, _} ->
-              "prompt"
-          end
+  # Removal is scoped to this surface's own jobs (review F-2):
+  # the scheduler store is shared with the engine (goal reminders
+  # and other internal schedules live there too), and the Python
+  # store this tool administered held only cron jobs. A schedule
+  # without the `cron:` tag is not this tool's to remove \u2014 the
+  # operator schedule surface manages those.
+  defp remove_cron(job_id) do
+    case Scheduler.list() do
+      {:ok, schedules} ->
+        case Enum.find(schedules, &(&1["id"] == job_id)) do
+          nil ->
+            {:error, "no cron job: '#{job_id}'"}
 
-        case Scheduler.remove(job_id) do
-          :ok -> {:ok, %{"removed" => job_id, "kind" => kind}}
-          {:error, :not_found} -> {:error, "no cron job: '#{job_id}'"}
-          {:error, reason} -> {:error, "cron_job_remove: " <> describe(reason)}
+          %{"tag" => "cron:" <> kind} ->
+            case Scheduler.remove(job_id) do
+              :ok -> {:ok, %{"removed" => job_id, "kind" => kind}}
+              {:error, :not_found} -> {:error, "no cron job: '#{job_id}'"}
+              {:error, reason} -> {:error, "cron_job_remove: " <> describe(reason)}
+            end
+
+          _internal ->
+            {:error,
+             "cron_job_remove: schedule '#{job_id}' is not a cron job (it carries no cron: tag); the operator schedule surface manages internal schedules"}
         end
 
-      {:error, _} = error ->
-        error
+      {:error, reason} ->
+        {:error, "cron_job_remove: " <> describe(reason)}
     end
   end
 
@@ -179,6 +191,20 @@ defmodule CosmoHost.StateWrites do
         {:error, "due_at must be a number (unix seconds)"}
     end
   end
+
+  # This host's scheduler has no "first fire at due_at, then
+  # every interval" spec ({:every, ms} first fires one interval
+  # out), so the combination is refused rather than reported with
+  # a due_at that was never scheduled (review F-3). The Python
+  # store carried both because its tick honoured due_at as the
+  # first fire.
+  defp check_due_with_interval(nil, _interval), do: :ok
+  defp check_due_with_interval(_due_at, nil), do: :ok
+
+  defp check_due_with_interval(_due_at, _interval),
+    do:
+      {:error,
+       "cron_job_create: due_at cannot be combined with interval_seconds in this host's scheduler \u2014 a recurring job first fires one interval out; omit due_at"}
 
   defp take_interval(args, kind) do
     case args["interval_seconds"] do
@@ -295,12 +321,25 @@ defmodule CosmoHost.StateWrites do
     end
   end
 
+  # The state path reaches the gateway CLI's argv, so its shape
+  # is pinned (review F-7): a `.json` session-record path, never
+  # option-shaped (a leading dash) and free of control characters.
+  # Confinement to one directory is deliberately not imposed \u2014
+  # the Python tool and the CLI both address records by path.
   defp take_state(args) do
     case args["state"] do
       state when is_binary(state) ->
-        if String.trim(state) == "",
-          do: {:error, "state must be a session state path"},
-          else: {:ok, state}
+        cond do
+          String.trim(state) == "" ->
+            {:error, "state must be a session state path"}
+
+          String.starts_with?(state, "-") or not String.ends_with?(state, ".json") or
+              String.contains?(state, ["\n", "\r", <<0>>]) ->
+            {:error, "state must be a session state path (a .json record path)"}
+
+          true ->
+            {:ok, state}
+        end
 
       _other ->
         {:error, "state must be a session state path"}
