@@ -1,0 +1,11 @@
+# GitBook Git Sync configuration.
+#
+# The documentation lives in ./docs (rewritten from scratch in the
+# 2026-12-29 docs reset): README.md is the site's landing page and
+# SUMMARY.md its table of contents. Point a GitBook site's Git Sync at
+# this repository (branch: main) and the tree publishes as-is.
+root: ./docs
+
+structure:
+  readme: ./README.md
+  summary: ./SUMMARY.md

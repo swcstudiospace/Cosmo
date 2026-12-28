@@ -7,7 +7,7 @@ name: OpenWiki
 
 # Keeps the codebase wiki on the `openwiki` branch current with main. Each run
 # rewrites only the pages whose source files changed since they were written,
-# so a skipped or failed run is made up by the next one. Docs: docs/openwiki.md.
+# so a skipped or failed run is made up by the next one.
 #
 # Two jobs keep the write token away from the model: `build` runs repository code
 # with the Muse login and can only read; `publish` can write and runs neither.
