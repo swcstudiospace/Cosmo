@@ -55,6 +55,14 @@ if config_env() != :test do
   if app_root = System.get_env("COSMO_APP_ROOT") do
     config :cosmo_host, :app_root, app_root
   end
+
+  # The operator's rules for the agent's tools. Unset, there is no rules file.
+  config :cosmo_host, :agent_rules, System.get_env("COSMO_AGENT_RULES")
+
+  # One guest per session, opt-in: this file configures it (deploy/guests).
+  if env_file = System.get_env("COSMO_GUESTS_ENV") do
+    config :cosmo_host, :agent_guests, env_file: env_file
+  end
 end
 
 if config_env() == :dev do

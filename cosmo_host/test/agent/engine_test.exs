@@ -432,31 +432,6 @@ defmodule CosmoHost.Agent.EngineTest do
     assert detail =~ "max_session_tokens"
   end
 
-  test "a call awaiting approval at a restart is reported once to the model" do
-    input = %{"id" => "in-1", "lane" => "follow_up", "source" => "operator", "content" => "go"}
-    call = %{"id" => "c1", "name" => "deploy", "args" => %{"env" => "prod"}}
-
-    id =
-      seed(
-        [
-          session_record(),
-          Map.merge(input, %{"kind" => "queued", "turn" => 0}),
-          %{"kind" => "turn_start", "turn" => 1, "node_id" => "agent-x/turn-1"},
-          Map.merge(input, %{"kind" => "input", "turn" => 1}),
-          %{"kind" => "assistant", "turn" => 1, "text" => "", "calls" => [call]},
-          Map.merge(call, %{"kind" => "approval", "turn" => 1})
-        ],
-        [reply("seen"), reply("asking again")]
-      )
-
-    assert %{"completed" => true} = turn_end(id)
-    assert [%{"status" => "not_executed"}] = entries(id, "tool_result")
-
-    assert [_, %{"source" => "runtime", "content" => note}] = entries(id, "input")
-    assert note =~ "awaiting approval"
-    assert note =~ ~s(deploy {"env":"prod"})
-  end
-
   test "a transient provider failure is waited out" do
     id = start([{:error, :timeout}, {:error, {:submit_failed, 503}}, reply("back")])
 

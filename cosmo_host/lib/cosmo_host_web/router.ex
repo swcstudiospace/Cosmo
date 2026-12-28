@@ -104,9 +104,11 @@ defmodule CosmoHostWeb.Router do
     get "/agent/sessions", AgentController, :index
     get "/agent/sessions/:id", AgentController, :show
     get "/agent/sessions/:id/transcript", AgentController, :transcript
+    get "/agent/approvals", AgentController, :approvals
     post "/agent/sessions/:id/input", AgentController, :input
     post "/agent/sessions/:id/approvals/:call_id", AgentController, :approval
     post "/agent/sessions/:id/cancel", AgentController, :cancel
+    post "/agent/sessions/:id/revive", AgentController, :revive
     post "/agent/sessions/:id/mode", AgentController, :mode
     post "/agent/sessions/:id/questions/:qid", AgentController, :question
     get "/agent/sessions/:id/trace", TraceController, :show
@@ -146,6 +148,7 @@ defmodule CosmoHostWeb.Router do
       live "/console/connections", ConnectionsLive
       live "/console/harness", HarnessLive
       live "/console/agents", AgentLive
+      live "/console/approvals", ApprovalsLive
       live "/console/telemetry", TelemetryLive
       live "/console/board", BoardLive
       live "/console/board/:id", BoardLive

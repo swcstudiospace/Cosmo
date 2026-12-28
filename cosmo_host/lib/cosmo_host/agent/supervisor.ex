@@ -41,7 +41,12 @@ defmodule CosmoHost.Agent.Supervisor do
       CosmoHost.Agent.Goals,
       CosmoHost.Agent.Reviver,
       CosmoHost.Agent.Scheduler,
-      CosmoHost.Agent.Curator
+      CosmoHost.Agent.Curator,
+      # Nothing depends on the copying of journals to the ledger, so it is near
+      # the end: its own failure restarts no session. Recovery is last, so that
+      # a restart of anything above takes the pending sessions up again.
+      CosmoHost.Agent.Journal.Audit,
+      CosmoHost.Agent.Recovery
     ]
 
     Supervisor.init(children ++ learning ++ between_turns, strategy: :rest_for_one)

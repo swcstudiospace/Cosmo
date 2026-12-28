@@ -42,6 +42,13 @@ config :cosmo_host, CosmoHost.Connections, enabled: false
 
 # The agent engine's hold-and-retry backoff, {first, longest} in milliseconds.
 config :cosmo_host, agent_backoff_ms: {5, 20}, agent_revive_ms: {5, 20}, agent_learning: false
+# Sessions keep their journal in memory unless a test names the disk one, which
+# never gets the live root.
+config :cosmo_host,
+  agent_journal: CosmoHost.Agent.Journal.Memory,
+  agent_journal_dir: Path.join(System.tmp_dir!(), "cosmo-host-test-journal-#{System.pid()}"),
+  agent_recover_every_ms: 0
+
 # The verify-before-done nudge would add a model request to scripted turns.
 config :cosmo_host, agent_verify: false
 

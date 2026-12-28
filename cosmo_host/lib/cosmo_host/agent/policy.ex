@@ -13,12 +13,29 @@ defmodule CosmoHost.Agent.Policy do
   A malformed rule list denies every call that is not a read.
   """
 
+  # Plan mode runs only reads. Writing the plan is what the mode is for, and it
+  # touches only the session's own journal, so the core is told it is a read.
+  @plan_tool "plan_write"
+  @declared [:name, :class, :decision, :interruptible, :ends_turn, :required]
+
   @shell ["shell", "job_start"]
   @writes ["workspace_edit", "workspace_write"]
 
   @device ~S"/dev/(?:sd[a-z]|hd[a-z]|vd[a-z]|xvd[a-z]|nvme\d|mmcblk\d|md\d|dm-\d|mapper/|disk/)"
 
   @type verdict :: :allow | {:ask, String.t()} | {:deny, String.t()}
+
+  @doc "What the core is told about a tool."
+  @spec declaration(CosmoHost.Agent.Tools.tool()) :: map()
+  def declaration(%{name: @plan_tool, class: "write"} = tool),
+    do: %{Map.take(tool, @declared) | class: "read"}
+
+  def declaration(tool), do: Map.take(tool, @declared)
+
+  @doc "Whether a tool of this name and class runs in plan mode, as the core will decide it."
+  @spec runs_in_plan?(String.t() | nil, String.t()) :: boolean()
+  def runs_in_plan?(class, name),
+    do: class == "read" or (class == "write" and name == @plan_tool)
 
   @spec decide(CosmoHost.Agent.Hook.call(), String.t()) :: verdict()
   def decide(call, _mode), do: strongest([builtin(call) | configured(call)])
