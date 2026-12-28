@@ -1,5 +1,12 @@
 # Milestones
 
+## v25 — Verified calls (2026-12-28)
+
+Phases 220–223 merged (PR #328): every tool call and skill load is verified byte
+for byte by Rattle specifications with proofs and their Rust twin. Not yet
+deployed to the live host. Gate records and open items:
+`milestones/v25-MILESTONE-AUDIT.md`.
+
 ## v24 — Wanda base (2026-12-28)
 
 Phases 212–219 merged (PRs #294–#296, #319–#321 and #323) and released as

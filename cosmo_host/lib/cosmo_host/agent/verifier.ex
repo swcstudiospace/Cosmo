@@ -196,7 +196,8 @@ defmodule CosmoHost.Agent.Verifier do
     options = [:binary, :exit_status, :use_stdio, packet: 4, env: unset]
     %{state | port: Port.open({:spawn_executable, path}, options), path: path}
   rescue
-    ErlangError -> %{state | port: nil, path: path}
+    # A missing or unrunnable binary raises ErlangError, an empty path ArgumentError.
+    _ in [ErlangError, ArgumentError] -> %{state | port: nil, path: path}
   end
 
   defp close(%{port: nil} = state), do: state

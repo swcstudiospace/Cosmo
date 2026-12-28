@@ -82,6 +82,27 @@ defmodule CosmoHost.Agent.VerifierTest do
              Verifier.skill_call(entry, file, "{}", "{}")
   end
 
+  test "a binary that cannot be started fails closed and keeps the verifier up" do
+    previous = Application.fetch_env(:cosmo_host, :agent_verify_binary)
+
+    on_exit(fn ->
+      case previous do
+        {:ok, path} -> Application.put_env(:cosmo_host, :agent_verify_binary, path)
+        :error -> Application.delete_env(:cosmo_host, :agent_verify_binary)
+      end
+    end)
+
+    pid = Process.whereis(Verifier)
+
+    for path <- ["", "/nonexistent/cosmo_verify_port"] do
+      Application.put_env(:cosmo_host, :agent_verify_binary, path)
+
+      assert %{verdict: :failed, reason: "verifier_unavailable"} = Verifier.effect("a", "a")
+    end
+
+    assert Process.whereis(Verifier) == pid
+  end
+
   test "a request over the frame limit is not answered" do
     big = String.duplicate("a", 2_200_000)
 

@@ -1,25 +1,30 @@
 ---
 gsd_state_version: "1.0"
-milestone: v21
-milestone_name: Task Dashboard
-current_phase: 106
-current_phase_name: Command Center polish
-status: v21 Task Dashboard milestone COMPLETE (override closeout, operator-approved 2026-12-01; host-only evidence gaps (b)-(e) accepted as documented gaps, see milestones/v21-MILESTONE-AUDIT.md). Phases 104-106 implemented and merged (PR #58); broad dashboard collection closed in hosted CI (PR #122). STATE reconciled 2026-11-30: the Muse-layer program is complete, PR #121 merged the GitHub-hosted CI retarget (main bcc1da7), and the SOTA Hardening program is running.
-stopped_at: v21 Task Dashboard milestone complete. The SOTA Hardening program continues with the v21 Event Stream track (phases 106-108), stopping before the paid Railway cutover.
-last_updated: "2026-12-01T04:32:00Z"
-state_head: bcc1da7a2eb941e984650d02c8520c372d846606
+milestone: v25
+milestone_name: Verified calls
+current_phase: 223
+current_phase_name: Verified host
+status: v25 Verified calls shipped (PR #328); v26 open remainders planned
+stopped_at: v25 merged; live host not yet redeployed
+last_updated: "2026-12-28T20:00:00Z"
+state_head: 345961b1
 progress:
-  total_phases: 3
-  completed_phases: 3
-  total_plans: 22
-  completed_plans: 22
+  total_phases: 4
+  completed_phases: 4
+  total_plans: 4
+  completed_plans: 4
   percent: 100
-last_activity: 2026-11-30
-current_plan: 05
-last_activity_desc: Phase 106 plans 01–05 implemented; frontend install/full tests/build, focused dashboard tests and docs/public-repo tests passed. Broad dashboard collection is blocked by missing mcp/apscheduler; host GitHub/Herdr/browser/signed-sandbox evidence remains outer-driver work. Since then: the Omega-Prime Muse-layer program completed (connector routing + leverage-pass convention live), PR #121 retargeted all workflows to GitHub-hosted runners and merged (main bcc1da7), and the SOTA Hardening program started — Phase 1 fixes the purple-cycle RoE expiry-notice clock and reconciles this file. runners-upgrade W3 landed 2026-12-28: qua_gates_run receipts name failing tests (fix of record PR #289; acceptance proven live through the connector with a reddened scaffold, production green after). Record: .planning/phases/runners-upgrade/03-SUMMARY.md.
+last_activity: 2026-12-28
+last_activity_desc: v25 phases 220-223 merged; audit in milestones/v25-MILESTONE-AUDIT.md
 ---
 
 # Project State
+
+## Current Position — v25 (2026-12-28)
+
+v25 Verified calls is merged (PR #328); audit: `milestones/v25-MILESTONE-AUDIT.md`. The live host
+still runs the previous release. Next planned: v26 open remainders
+(`milestones/v26-REQUIREMENTS.md`). The sections below are history from earlier programmes.
 
 ## Project Reference
 

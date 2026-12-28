@@ -133,6 +133,29 @@ defmodule CosmoHost.Agent.SessionVerifyTest do
     assert_received {:ran, "post"}
   end
 
+  test "under :enforce a tool list is refused when the verifier cannot answer" do
+    put_env(:agent_verify_binary, "/nonexistent/cosmo_verify_port")
+
+    assert {:error, {:invalid_tool, %{name: "echo"}}} =
+             Tools.validate([tool("echo", "read", "allow", "pong")])
+  end
+
+  test "a result that fails its check is replaced after the call ran" do
+    bogus = Map.put(tool("echo", "read", "allow", "{}"), :verify, "skill")
+    id = open([bogus], use_tool("echo", %{"id" => "commands/audit"}))
+    {result, outcome} = run(id)
+
+    assert %{
+             "status" => "failed",
+             "content" =>
+               "verification failed (skill_wrong_skill): the call ran and may have had effects",
+             "verify" => %{"verdict" => "failed", "reason" => "skill_wrong_skill"}
+           } = result
+
+    assert outcome["verify"] == result["verify"]
+    assert_received {:ran, "echo"}
+  end
+
   test "a skill load is verified against the manifest" do
     tools = Enum.filter(Tools.default(), &(&1.name == "skill_read"))
     id = open(tools, use_tool("skill_read", %{"id" => "commands/audit"}))

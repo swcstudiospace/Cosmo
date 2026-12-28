@@ -13,7 +13,8 @@ defmodule Cosmo.Kernel.Conformance do
     * turn transcripts: `{"in": frame}` lines, each followed by the `{"out": frame}` lines that
       the core must answer with, exactly and in order. One process plays one transcript.
     * step vectors: `{"name", "machine", "steps": [{"event", ..., "expect"}]}`. Each case starts
-      with a `RESET`; every field of `expect` must equal the same field of the reply.
+      with a `RESET`; every field of `expect` must equal the same field of the reply. A step
+      `{"raw", "expect"}` sends the string `raw` as the whole payload, for malformed requests.
 
   A file of `{"event", "effects"}` lines is the fixture of an in-process harness and names no
   wire protocol, so it is reported as skipped.
@@ -145,6 +146,7 @@ defmodule Cosmo.Kernel.Conformance do
   end
 
   defp step?(%{"event" => _, "expect" => %{} = expect}), do: map_size(expect) > 0
+  defp step?(%{"raw" => raw, "expect" => %{} = expect}) when is_binary(raw), do: map_size(expect) > 0
   defp step?(_), do: false
 
   # Groups a transcript into exchanges: one "in" frame and the "out" frames that follow it.
@@ -291,17 +293,24 @@ defmodule Cosmo.Kernel.Conformance do
     |> Enum.reduce_while(:ok, fn {step, index}, :ok ->
       {expect, request} = Map.pop!(step, "expect")
 
-      with {:ok, reply} <- ask(port, Map.put(request, "machine", machine)),
+      with {:ok, reply} <- ask_step(port, machine, request),
            :ok <- match_fields(expect, reply) do
         {:cont, :ok}
       else
-        {:error, reason} -> {:halt, {:error, "step #{index} #{request["event"]}: #{reason}"}}
+        {:error, reason} ->
+          {:halt, {:error, "step #{index} #{request["event"] || "raw"}: #{reason}"}}
       end
     end)
   end
 
-  defp ask(port, request) do
-    with :ok <- send_frame(port, json(request)),
+  # A "raw" step sends its string as the payload, for requests that cannot be written as a step.
+  defp ask_step(port, _machine, %{"raw" => raw}), do: ask_frame(port, raw)
+  defp ask_step(port, machine, request), do: ask(port, Map.put(request, "machine", machine))
+
+  defp ask(port, request), do: ask_frame(port, json(request))
+
+  defp ask_frame(port, payload) do
+    with :ok <- send_frame(port, payload),
          {:ok, frame} <- receive_frame(port) do
       case decode(frame) do
         {:ok, %{} = reply} -> {:ok, reply}
