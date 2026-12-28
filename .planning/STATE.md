@@ -16,7 +16,7 @@ progress:
   percent: 100
 last_activity: 2026-11-30
 current_plan: 05
-last_activity_desc: Phase 106 plans 01–05 implemented; frontend install/full tests/build, focused dashboard tests and docs/public-repo tests passed. Broad dashboard collection is blocked by missing mcp/apscheduler; host GitHub/Herdr/browser/signed-sandbox evidence remains outer-driver work. Since then: the Omega-Prime Muse-layer program completed (connector routing + leverage-pass convention live), PR #121 retargeted all workflows to GitHub-hosted runners and merged (main bcc1da7), and the SOTA Hardening program started — Phase 1 fixes the purple-cycle RoE expiry-notice clock and reconciles this file.
+last_activity_desc: Phase 106 plans 01–05 implemented; frontend install/full tests/build, focused dashboard tests and docs/public-repo tests passed. Broad dashboard collection is blocked by missing mcp/apscheduler; host GitHub/Herdr/browser/signed-sandbox evidence remains outer-driver work. Since then: the Omega-Prime Muse-layer program completed (connector routing + leverage-pass convention live), PR #121 retargeted all workflows to GitHub-hosted runners and merged (main bcc1da7), and the SOTA Hardening program started — Phase 1 fixes the purple-cycle RoE expiry-notice clock and reconciles this file. runners-upgrade W3 landed 2026-12-28: qua_gates_run receipts name failing tests (fix of record PR #289; acceptance proven live through the connector with a reddened scaffold, production green after). Record: .planning/phases/runners-upgrade/03-SUMMARY.md.
 ---
 
 # Project State
