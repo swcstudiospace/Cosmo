@@ -149,7 +149,8 @@ defmodule CosmoHost.Board.Write do
   @doc """
   Finish a running tool call. Its body and status are hash inputs, so a
   chained task is resealed from the call, or, when the call ran before
-  the chain began, from a new genesis checkpoint.
+  the chain began, from a new genesis checkpoint. A chain that does not
+  verify first is not resealed: it keeps failing.
   """
   @spec complete_call(integer(), integer(), map()) :: created()
   def complete_call(task_id, call_id, attrs) do
@@ -343,19 +344,20 @@ defmodule CosmoHost.Board.Write do
 
   # The task and the entry rows to store for the completed call `done`
   # (`resealFromEntryLocked`, PR #135 F-24).
+  # Resealing a tampered chain would make it verify as intact, so the chain
+  # as stored (after crash repair) must verify first.
   defp reseal(task, done) when chained(task) do
-    genesis_id = task.chain_genesis_entry_id
-
-    with {:ok, entries} <- Ledger.where(:entries, :task_id, task.id) do
+    with {:ok, entries} <- Ledger.where(:entries, :task_id, task.id),
+         {:ok, task} <- adopt_tail(task, entries),
+         {:ok, %{ok: intact?}} <- Chain.verify(task, entries) do
       entries = Enum.map(entries, &if(&1.id == done.id, do: done, else: &1))
 
       cond do
-        done.id < genesis_id ->
-          reseal_checkpoint(task, done, entries, genesis_id)
-
-        # Unhashed after the genesis: already broken, and left to show it.
-        done.prev_hash == nil or done.entry_hash == nil ->
+        not intact? ->
           {:ok, task, [done]}
+
+        done.id < task.chain_genesis_entry_id ->
+          reseal_checkpoint(task, done, entries)
 
         true ->
           relink(task, Enum.drop_while(entries, &(&1.id < done.id)), done.prev_hash)
@@ -366,18 +368,12 @@ defmodule CosmoHost.Board.Write do
   defp reseal(task, done), do: {:ok, task, [done]}
 
   # The call ran before the chain began, so its body feeds the checkpoint.
-  defp reseal_checkpoint(task, done, entries, genesis_id) do
-    {pre, chain} = Enum.split_while(entries, &(&1.id < genesis_id))
+  defp reseal_checkpoint(task, done, entries) do
+    {pre, chain} = Enum.split_while(entries, &(&1.id < task.chain_genesis_entry_id))
 
-    case chain do
-      [%{id: ^genesis_id} | _] ->
-        with {:ok, checkpoint} <- Chain.checkpoint(pre),
-             {:ok, task, rows} <- relink(task, chain, checkpoint) do
-          {:ok, %{task | chain_checkpoint: checkpoint}, [done | rows]}
-        end
-
-      _no_genesis ->
-        {:ok, task, [done]}
+    with {:ok, checkpoint} <- Chain.checkpoint(pre),
+         {:ok, task, rows} <- relink(task, chain, checkpoint) do
+      {:ok, %{task | chain_checkpoint: checkpoint}, [done | rows]}
     end
   end
 

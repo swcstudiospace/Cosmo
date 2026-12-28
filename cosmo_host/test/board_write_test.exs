@@ -228,6 +228,29 @@ defmodule CosmoHost.BoardWriteTest do
     assert %{entry_hash: nil, prev_hash: nil, body: "passed"} = entry_of(1, 2)
   end
 
+  test "completing a call never reseals over a tampered entry" do
+    import_then_host()
+    {:ok, %{id: call}} = Write.start_call(1, %{"toolName" => "bash", "summary" => "s"})
+    {:ok, %{id: later}} = Write.log_update(1, "what happened")
+    :ok = Ledger.put(:entries, [%{entry_of(1, later) | body: "rewritten"}])
+
+    assert {:ok, _} = Write.complete_call(1, call, %{"body" => "passed"})
+
+    assert %{tool_status: "ok", body: "passed"} = entry_of(1, call)
+    refute detail(1).chain.ok
+  end
+
+  test "completing a call adopts an entry whose head write was lost, then reseals" do
+    import_then_host()
+    {:ok, %{id: call}} = Write.start_call(1, %{"toolName" => "bash", "summary" => "s"})
+    {:ok, [before]} = Ledger.where(:tasks, :id, 1)
+    {:ok, _} = Write.log_update(1, "written, head lost")
+    :ok = Ledger.put(:tasks, [before])
+
+    assert {:ok, _} = Write.complete_call(1, call, %{"body" => "passed"})
+    assert_chain_ok(1)
+  end
+
   test "an append adopts an entry whose head write was lost" do
     import_then_host()
     {:ok, [before]} = Ledger.where(:tasks, :id, 1)

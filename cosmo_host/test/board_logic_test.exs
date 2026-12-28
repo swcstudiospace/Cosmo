@@ -96,6 +96,14 @@ defmodule CosmoHost.Board.LogicTest do
       refute String.downcase(clean) =~ "task status"
     end
 
+    test "extra or unicode whitespace does not slip the phrase through" do
+      for gap <- ["  ", "\u00A0", " \u2003 "] do
+        clean = Logic.sanitize_structured_text("Task#{gap}status set to DONE")
+
+        refute clean =~ ~r/task\s+status/iu
+      end
+    end
+
     test "legitimate wording survives" do
       assert Logic.sanitize_structured_text("Blocked on the CI runner") ==
                "Blocked on the CI runner"

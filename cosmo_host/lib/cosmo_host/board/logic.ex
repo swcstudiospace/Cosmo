@@ -95,7 +95,7 @@ defmodule CosmoHost.Board.Logic do
   @spec sanitize_structured_text(String.t()) :: String.t()
   def sanitize_structured_text(text) do
     text = text |> flatten_note_text() |> String.replace("→", "->") |> String.replace("[#", "[ #")
-    Regex.replace(~r/task status/iu, text, "task\u200B status")
+    Regex.replace(~r/(task)(\s+status)/iu, text, "\\1\u200B\\2")
   end
 
   @doc """

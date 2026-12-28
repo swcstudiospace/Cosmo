@@ -230,4 +230,17 @@ defmodule CosmoHost.BoardParityTest do
 
     assert {:ok, %{tasks: %{unchanged: 3}}} = Board.import_payload(payload())
   end
+
+  test "an export stamped beyond the clock skew is refused and poisons nothing" do
+    stamped = fn seconds ->
+      at = DateTime.utc_now() |> DateTime.add(seconds) |> DateTime.to_iso8601()
+      %{payload() | "exportedAt" => at}
+    end
+
+    assert {:error, {:invalid, ["exportedAt is in the future"]}} =
+             Board.import_payload(stamped.(3600))
+
+    assert {:ok, nil} = Board.mirror_stamp()
+    assert {:ok, _} = Board.import_payload(stamped.(60))
+  end
 end

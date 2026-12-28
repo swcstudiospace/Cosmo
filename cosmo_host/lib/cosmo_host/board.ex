@@ -25,6 +25,7 @@ defmodule CosmoHost.Board do
   @max_rows 100_000
   @max_field_bytes 1_000_000
   @import_lock "cosmo-board-import.lock"
+  @max_clock_skew_seconds 300
 
   # {payload key, row field, type, :required | :nullable | :optional}
   # `:nullable` keys must be present; `:optional` ones may be absent.
@@ -353,8 +354,9 @@ defmodule CosmoHost.Board do
   Mirror a decoded `exportSpaceData` payload (bare, or wrapped as the
   action's `{"export": ...}` response). The whole payload is validated
   before anything is written; `{:error, {:invalid, messages}}` names
-  every malformed row. An export older than the stored stamp, or with no
-  `exportedAt` once one is stored, is `{:error, :stale_export}`. Returns
+  every malformed row, including an `exportedAt` more than five minutes
+  ahead of this host's clock. An export older than the stored stamp, or with
+  no `exportedAt` once one is stored, is `{:error, :stale_export}`. Returns
   per-table `%{inserted:, updated:, unchanged:, deleted:}` counts.
   """
   @spec import_payload(term()) :: {:ok, map()} | {:error, {:invalid, [String.t()]} | term()}
@@ -517,8 +519,12 @@ defmodule CosmoHost.Board do
 
     {exported_at, stamp_errors} =
       case parse_field(Map.fetch(payload, "exportedAt"), :time, :optional) do
-        {:ok, at} -> {at, []}
-        {:error, why} -> {nil, ["exportedAt " <> why]}
+        {:ok, at} ->
+          # A future stamp would refuse every later, genuine export.
+          if future?(at), do: {nil, ["exportedAt is in the future"]}, else: {at, []}
+
+        {:error, why} ->
+          {nil, ["exportedAt " <> why]}
       end
 
     errors =
@@ -554,6 +560,13 @@ defmodule CosmoHost.Board do
   end
 
   defp parse(_payload), do: {:error, {:invalid, ["payload must be a JSON object"]}}
+
+  defp future?(nil), do: false
+
+  defp future?(iso) do
+    {:ok, at, _offset} = DateTime.from_iso8601(iso)
+    DateTime.diff(at, DateTime.utc_now()) > @max_clock_skew_seconds
+  end
 
   defp orphans(name, rows, task_ids) do
     for row <- rows, not MapSet.member?(task_ids, row.task_id) do
