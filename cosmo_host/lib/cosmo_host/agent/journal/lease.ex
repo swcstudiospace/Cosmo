@@ -28,10 +28,15 @@ defmodule CosmoHost.Agent.Journal.Lease do
   # `claim` is what this holder wrote into its file, which no other holder writes.
   @type t :: %__MODULE__{dir: Path.t(), epoch: pos_integer(), claim: binary()}
 
-  @doc "Takes the lease for the calling process, unless a live process holds it."
-  @spec acquire(Path.t(), Path.t()) :: {:ok, t()} | {:error, :locked | :no_proc | term()}
+  @doc """
+  Takes the lease for the calling process, unless a live process holds it. A
+  directory that is a symlink is refused.
+  """
+  @spec acquire(Path.t(), Path.t()) ::
+          {:ok, t()} | {:error, :locked | :no_proc | :unsafe_path | term()}
   def acquire(dir, proc \\ "/proc") do
     with {:ok, self} <- identity(proc),
+         :ok <- not_a_link(dir),
          :ok <- mkdir_durable(dir),
          :ok <- File.chmod(dir, 0o700) do
       current = highest(dir)
@@ -51,11 +56,11 @@ defmodule CosmoHost.Agent.Journal.Lease do
 
   @doc "Whether the lease was not given up and no one has taken a later one."
   @spec held?(t()) :: boolean()
-  # Asked before every append, so the directory is not listed: the next holder
-  # takes the next epoch.
+  # A later epoch need not be the next one: a refused claimant takes its file
+  # away again. So the directory is listed.
   def held?(%__MODULE__{dir: dir, epoch: epoch, claim: claim}) do
     File.read(file(dir, epoch)) == {:ok, claim} and
-      not File.exists?(file(dir, epoch + 1)) and
+      highest(dir) == epoch and
       not released?(dir, epoch)
   end
 
@@ -80,6 +85,14 @@ defmodule CosmoHost.Agent.Journal.Lease do
       result = :file.sync(fd)
       _ = :file.close(fd)
       result
+    end
+  end
+
+  # A link would lead the claim, and the chmod, somewhere else.
+  defp not_a_link(dir) do
+    case File.lstat(dir) do
+      {:ok, %{type: :symlink}} -> {:error, :unsafe_path}
+      _other -> :ok
     end
   end
 
@@ -168,10 +181,15 @@ defmodule CosmoHost.Agent.Journal.Lease do
 
   defp file(dir, epoch), do: Path.join(dir, "lease.#{epoch}")
 
+  # A directory that cannot be listed holds no lease.
   defp epochs(dir) do
-    for "lease." <> number <- File.ls!(dir),
-        {epoch, ""} <- [Integer.parse(number)],
-        do: epoch
+    case File.ls(dir) do
+      {:ok, names} ->
+        for "lease." <> number <- names, {epoch, ""} <- [Integer.parse(number)], do: epoch
+
+      {:error, _reason} ->
+        []
+    end
   end
 
   defp highest(dir), do: Enum.max(epochs(dir), fn -> 0 end)

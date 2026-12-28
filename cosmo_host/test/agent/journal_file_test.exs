@@ -259,6 +259,32 @@ defmodule CosmoHost.Agent.Journal.FileTest do
     assert Journal.File.sessions() == {:ok, [id]}
   end
 
+  test "a symlinked session directory or log is refused", %{id: id, log: log, tmp_dir: tmp} do
+    written(id, [1])
+    dir = Path.dirname(log)
+    # No session name, so the search does not list it for itself.
+    elsewhere = Path.join(tmp, ".elsewhere")
+    bytes = File.read!(log)
+
+    # The log, then the whole directory.
+    for {link, target} <- [{log, Path.join(tmp, "moved.log")}, {dir, elsewhere}] do
+      File.rename!(link, target)
+      File.ln_s!(target, link)
+      before = File.stat!(target).mode
+
+      assert Journal.File.load(id) == {:error, :unsafe_path}
+      assert Journal.File.append(id, [entry(2)]) == {:error, :unsafe_path}
+      assert Journal.File.search("n1", 10) == {:ok, []}
+      assert File.read!(log) == bytes
+      assert File.stat!(target).mode == before
+
+      File.rm!(link)
+      File.rename!(target, link)
+    end
+
+    assert Journal.File.append(id, [entry(2)]) == :ok
+  end
+
   test "a whole frame that does not hold entries raises", %{id: id, log: log} do
     written(id, [1])
     whole = File.read!(log)

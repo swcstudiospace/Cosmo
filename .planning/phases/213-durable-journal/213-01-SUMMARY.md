@@ -15,7 +15,7 @@
 ## Verification
 - `cargo test` (cosmo_native): 5 passed. `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check`: clean.
 - `mix compile --warnings-as-errors`: clean.
-- `mix test` of the journal file, lease and ledger tests: 31 passed.
+- `mix test` of the journal file, lease and ledger tests: 35 passed.
 - `mix sobelow --threshold medium --skip --exit medium`: exit 0.
 - Full `mix test` not run (orchestrator).
 
@@ -40,6 +40,10 @@
 - A CRC-valid payload that is not a list of maps with integer `seq` is corruption.
 - Journal directories are 0700 and journal, lease and torn files 0600, whatever the umask.
 - `Lease.release/1` (and `Journal.File.close/1`) returns the write error.
+
+## PR #294 re-review fixes
+- F-8: `Lease.live?/2` is false for a directory that is gone. F-9: `held?/1` requires the highest epoch.
+- F-10: a symlinked session directory or `journal.log` is `{:error, :unsafe_path}` for load, append and acquire.
 
 ## For phase 216
 - The lease belongs to the calling process from its first append until it ends or calls

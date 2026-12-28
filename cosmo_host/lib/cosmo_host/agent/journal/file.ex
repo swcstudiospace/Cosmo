@@ -15,7 +15,9 @@ defmodule CosmoHost.Agent.Journal.File do
   or calls `close/1`; another live process is refused with `{:error, :locked}`.
   Opening cuts off a last frame that a crash cut short, keeping its bytes in
   `journal.log.torn`, which is started over rather than grow past 32 MiB. A frame
-  damaged in any other way raises, and nothing is changed.
+  damaged in any other way raises, and nothing is changed. A session directory or
+  log that is a symlink, or no directory or regular file, is
+  `{:error, :unsafe_path}`.
 
   Reading needs no lease and changes nothing. While a live process holds the
   lease, a last frame that does not read is taken for one not yet written. Without
@@ -204,11 +206,27 @@ defmodule CosmoHost.Agent.Journal.File do
     end
   end
 
+  # The session's directory and `file` in it are what they should be, or absent.
+  # The configured root may itself be a link.
+  defp confined(dir, file) do
+    with :ok <- plain(dir, :directory), do: plain(file, :regular)
+  end
+
+  defp plain(path, type) do
+    case File.lstat(path) do
+      {:ok, %{type: ^type}} -> :ok
+      {:ok, _other} -> {:error, :unsafe_path}
+      {:error, :enoent} -> :ok
+      {:error, _} = error -> error
+    end
+  end
+
   # Opens the log for writing, cut to its whole frames.
   defp recover(dir) do
     file = Path.join(dir, @file_name)
 
-    with {:ok, bytes} <- contents(file),
+    with :ok <- confined(dir, file),
+         {:ok, bytes} <- contents(file),
          {_frames, size, :ok} <- native(:journal_scan, [bytes]),
          {:ok, fd} <- :file.open(file, [:read, :write, :raw, :binary]) do
       case ready(fd, dir, file, size, bytes) do
@@ -244,7 +262,8 @@ defmodule CosmoHost.Agent.Journal.File do
     )
 
     # The copy is durable before the bytes leave the journal.
-    with :ok <- keep(torn, tail),
+    with :ok <- plain(torn, :regular),
+         :ok <- keep(torn, tail),
          :ok <- Lease.sync_dir(dir),
          :ok <- truncate(fd, size),
          do: :file.datasync(fd)
@@ -327,7 +346,10 @@ defmodule CosmoHost.Agent.Journal.File do
   # A last frame that is not all there may be an append in progress: it is left
   # out, and left alone.
   defp read(dir, again? \\ true) do
-    with {:ok, bytes} <- contents(Path.join(dir, @file_name)),
+    file = Path.join(dir, @file_name)
+
+    with :ok <- confined(dir, file),
+         {:ok, bytes} <- contents(file),
          {frames, _size, status} <- native(:journal_scan, [bytes]) do
       case status do
         :ok -> replay(frames)

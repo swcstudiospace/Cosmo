@@ -181,6 +181,31 @@ defmodule CosmoHost.Agent.Journal.LeaseTest do
     assert_receive {:trace, ^test, :call, {:file, :sync, [_fd]}}, 5_000
   end
 
+  test "a later epoch supersedes, though the next one is gone", %{dir: dir} do
+    {:ok, lease} = Lease.acquire(dir)
+    # What a refused claimant of epoch 2 leaves beside the holder of epoch 3.
+    File.write!(Path.join(dir, "lease.3"), "{}")
+
+    refute Lease.held?(lease)
+  end
+
+  test "a directory that is gone has no live holder", %{dir: dir} do
+    {:ok, _lease} = Lease.acquire(dir)
+    File.rm_rf!(dir)
+
+    refute Lease.live?(dir)
+  end
+
+  test "a symlinked directory is refused", %{dir: dir} do
+    target = Path.join(dir, "target")
+    File.mkdir_p!(target)
+    link = Path.join(dir, "link")
+    File.ln_s!(target, link)
+
+    assert Lease.acquire(link) == {:error, :unsafe_path}
+    assert File.ls!(target) == []
+  end
+
   test "a release that cannot be written says so", %{dir: dir} do
     {:ok, lease} = Lease.acquire(Path.join(dir, "gone"))
     File.rm_rf!(dir)
