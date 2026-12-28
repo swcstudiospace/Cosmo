@@ -168,7 +168,8 @@ fn private_keys(buf: &mut Buf) {
     }
 }
 
-/// Masks the body after a BEGIN marker, when key material follows it.
+/// Masks the body after a BEGIN marker, when key material follows it, up to
+/// the first line that is neither blank nor key material.
 fn key_body(buf: &mut Buf, mut at: usize) {
     let mut started = false;
     loop {
@@ -177,10 +178,11 @@ fn key_body(buf: &mut Buf, mut at: usize) {
         let (from, to) = trim(b, at, end);
         let seg = &b[from..to];
         if started {
-            if !material(seg) {
+            if material(seg) {
+                buf.mask(from, to);
+            } else if !seg.is_empty() {
                 return;
             }
-            buf.mask(from, to);
         } else if material(seg) && seg.len() >= 16 {
             started = true;
             buf.mask(from, to);
@@ -225,7 +227,7 @@ fn headless_key(buf: &mut Buf, marker: usize) {
         if material(&b[from..to]) {
             long |= to - from >= 16;
             spans.push((from, to));
-        } else if !(end == marker && from == to) {
+        } else if from != to {
             break;
         }
         let step = break_before(b, start);
@@ -243,9 +245,25 @@ fn headless_key(buf: &mut Buf, marker: usize) {
 
 // ---- prefixed tokens ----
 
-/// Not inside a longer word; a literal `\n`, `\r` or `\t` escape ends one.
+/// Not inside a longer word; a literal `\n`, `\r` or `\t` escape ends one, and
+/// so does a terminal color code.
 fn boundary(b: &[u8], at: usize) -> bool {
-    at == 0 || !alnum(b[at - 1]) || (at >= 2 && b[at - 2] == b'\\' && b"nrt".contains(&b[at - 1]))
+    at == 0
+        || !alnum(b[at - 1])
+        || (at >= 2 && b[at - 2] == b'\\' && b"nrt".contains(&b[at - 1]))
+        || color_ends(&b[..at])
+}
+
+/// Whether `s` ends in `ESC [ digits ; … m`; the bound keeps the pass linear.
+fn color_ends(s: &[u8]) -> bool {
+    let [head @ .., b'm'] = s else { return false };
+    let params = head
+        .iter()
+        .rev()
+        .take(32)
+        .take_while(|&&c| c.is_ascii_digit() || c == b';')
+        .count();
+    head[..head.len() - params].ends_with(b"\x1b[")
 }
 
 /// The span to mask for a token starting at `at`, or where to scan next.
@@ -719,6 +737,26 @@ mod tests {
         let jwt = format!("eyJ{body}.{body}.{body}");
         masked(&format!("got {jwt}."), &[&body]);
         masked(&format!("{{\"log\":\"\\nsk-{body}\"}}"), &[&body]);
+        masked(&format!("\x1b[1;32msk-{body}\x1b[0m"), &[&body]);
+    }
+
+    #[test]
+    fn blank_lines_inside_a_key_body() {
+        let line = "MIIEowIBAAKCAQEA0Z3VS5JJcds3".repeat(2);
+        let next = "q9XvTn2LmYb4HcJ8RwKd".repeat(2);
+        let begin = concat!("-----BEGIN ", "RSA PRIVATE KEY-----");
+        let end = "-----END RSA PRIVATE KEY-----";
+        for text in [
+            format!("{begin}\n{line}\n\n{next}\n{end}\n"),
+            format!("{begin}\\n{line}\\n\\n{next}\\n{end}"),
+            // The head or the tail was cut off.
+            format!("{line}\n\n{next}\n{end}\n"),
+            format!("{begin}\n{line}\n \n{next}\n"),
+        ] {
+            masked(&text, &[&line, &next]);
+        }
+        let out = masked(&format!("{begin}\n{line}\n\nnot a key\n{next}\n"), &[&line]);
+        assert!(out.contains(&next), "{out}");
     }
 
     #[test]
