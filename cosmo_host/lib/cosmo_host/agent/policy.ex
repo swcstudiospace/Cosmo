@@ -15,7 +15,11 @@ defmodule CosmoHost.Agent.Policy do
 
   # Plan mode runs only reads. Writing the plan is what the mode is for, and it
   # touches only the session's own journal, so the core is told it is a read.
+  # Asking the operator touches nothing either, whatever class a contributed
+  # tool declares for it.
   @plan_tool "plan_write"
+  @ask_tool "ask_operator"
+  @plan_tools [@plan_tool, @ask_tool]
   @declared [:name, :class, :decision, :interruptible, :ends_turn, :required]
 
   @shell ["shell", "job_start"]
@@ -27,15 +31,15 @@ defmodule CosmoHost.Agent.Policy do
 
   @doc "What the core is told about a tool."
   @spec declaration(CosmoHost.Agent.Tools.tool()) :: map()
-  def declaration(%{name: @plan_tool, class: "write"} = tool),
-    do: %{Map.take(tool, @declared) | class: "read"}
+  def declaration(%{name: name, class: class} = tool)
+      when name in @plan_tools and class != "read",
+      do: %{Map.take(tool, @declared) | class: "read"}
 
   def declaration(tool), do: Map.take(tool, @declared)
 
   @doc "Whether a tool of this name and class runs in plan mode, as the core will decide it."
   @spec runs_in_plan?(String.t() | nil, String.t()) :: boolean()
-  def runs_in_plan?(class, name),
-    do: class == "read" or (class == "write" and name == @plan_tool)
+  def runs_in_plan?(class, name), do: class == "read" or name in @plan_tools
 
   @spec decide(CosmoHost.Agent.Hook.call(), String.t()) :: verdict()
   def decide(call, _mode), do: strongest([builtin(call) | configured(call)])

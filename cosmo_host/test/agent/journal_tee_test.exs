@@ -263,6 +263,63 @@ defmodule CosmoHost.Agent.Journal.TeeTest do
     assert {:error, :timeout} = Tee.load("agt-hung")
   end
 
+  test "a ledger that hangs fails the load of a disk session closed", %{tmp_dir: tmp} do
+    id = "agt-hung-disk"
+    first = %{"seq" => 1, "kind" => "session", "turn" => 0, "title" => "t", "tools" => []}
+    :ok = Journal.File.append(id, [first])
+    :ok = Journal.File.close(id)
+
+    previous = Application.get_env(:cosmo_host, :agent_catch_up_ms)
+    Application.put_env(:cosmo_host, :agent_catch_up_ms, 50)
+
+    on_exit(fn ->
+      if previous,
+        do: Application.put_env(:cosmo_host, :agent_catch_up_ms, previous),
+        else: Application.delete_env(:cosmo_host, :agent_catch_up_ms)
+    end)
+
+    TestDatabend.start!(tmp, fn _sql ->
+      Process.sleep(5_000)
+      []
+    end)
+
+    assert {:error, :timeout} = Tee.load(id)
+  end
+
+  test "a ledger-only session loads and appends when the disk journal is unusable", %{
+    tmp_dir: tmp
+  } do
+    id = "agt-readonly-disk"
+    first = %{"seq" => 1, "kind" => "session", "turn" => 0, "title" => "old", "tools" => []}
+    note = %{"seq" => 2, "kind" => "note", "turn" => 0, "reason" => "r"}
+    later = %{"seq" => 3, "kind" => "note", "turn" => 0, "reason" => "later"}
+
+    test = self()
+
+    TestDatabend.start!(tmp, fn sql ->
+      cond do
+        sql =~ "REPLACE INTO" ->
+          send(test, :copied)
+          []
+
+        sql =~ "receipt_id > ''" ->
+          [row(id, first), row(id, note)]
+
+        true ->
+          []
+      end
+    end)
+
+    previous = Application.get_env(:cosmo_host, :agent_journal_dir)
+    bad = "/sys/cosmo-no-journal-#{System.unique_integer([:positive])}"
+    Application.put_env(:cosmo_host, :agent_journal_dir, bad)
+    on_exit(fn -> Application.put_env(:cosmo_host, :agent_journal_dir, previous) end)
+
+    assert {:ok, [^first, ^note]} = Tee.load(id)
+    assert :ok = Tee.append(id, [later])
+    assert_receive :copied, 1_000
+  end
+
   test "an emptied journal leaves no mark that would skip a later entry", %{tmp_dir: tmp} do
     test = self()
 

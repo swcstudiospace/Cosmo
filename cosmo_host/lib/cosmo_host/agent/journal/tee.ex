@@ -9,8 +9,11 @@ defmodule CosmoHost.Agent.Journal.Tee do
   Every read of the ledger has a time limit. What the ledger holds
   beyond the disk journal's last entry, as a release rolled back to writes only
   there, is appended to disk when the session is loaded, if the ledger answers
-  within `:agent_catch_up_ms` (2 s). Entries that cannot be written to disk fail
-  the load: a session without them would reuse their seqs.
+  within `:agent_catch_up_ms` (2 s). A ledger that does not answer in time
+  fails the load closed, so entries only it holds are not skipped; a ledger that
+  answers with an error is treated as holding nothing newer. Entries that cannot
+  be written to disk fail the load, unless the disk itself is unusable and the
+  ledger can hold them: a session without them would reuse their seqs.
   """
 
   @behaviour CosmoHost.Agent.Journal
@@ -29,7 +32,17 @@ defmodule CosmoHost.Agent.Journal.Tee do
 
   @impl true
   def append(session_id, entries) do
-    with :ok <- Journal.File.append(session_id, entries), do: Audit.dirty(session_id)
+    case Journal.File.append(session_id, entries) do
+      :ok ->
+        Audit.dirty(session_id)
+
+      {:error, reason} = error ->
+        # A disk that cannot be written leaves the ledger as the journal, as it
+        # was before the disk journal became the default.
+        if ledger_fallback?(reason),
+          do: Journal.Ledger.append(session_id, entries),
+          else: error
+    end
   end
 
   @impl true
@@ -66,19 +79,29 @@ defmodule CosmoHost.Agent.Journal.Tee do
     end
   end
 
-  # A ledger that does not answer costs nothing: the session loads what the disk
-  # has.
+  # A ledger that does not answer in time fails the load closed: it may hold
+  # records, such as a give-up, that the disk alone would miss. A ledger that
+  # answers with an error has no newer records, so the session loads what the
+  # disk has.
   defp catch_up(session_id, records) do
-    with true <- Ledger.enabled?(),
-         {:ok, [_ | _] = newer} <- ask(session_id, List.last(records)["seq"]) do
-      one_writer(session_id, fn -> store(session_id, newer) end)
-    else
-      {:error, reason} ->
-        Logger.warning("agent #{session_id}: not caught up from the ledger: #{inspect(reason)}")
-        {:ok, records}
+    if Ledger.enabled?() do
+      case ask(session_id, List.last(records)["seq"]) do
+        {:ok, [_ | _] = newer} ->
+          one_writer(session_id, fn -> store(session_id, newer) end)
 
-      _nothing ->
-        {:ok, records}
+        {:ok, _none} ->
+          {:ok, records}
+
+        {:error, :timeout} = timeout ->
+          Logger.warning("agent #{session_id}: the ledger did not answer in time")
+          timeout
+
+        {:error, reason} ->
+          Logger.warning("agent #{session_id}: not caught up from the ledger: #{inspect(reason)}")
+          {:ok, records}
+      end
+    else
+      {:ok, records}
     end
   end
 
@@ -171,12 +194,35 @@ defmodule CosmoHost.Agent.Journal.Tee do
   defp adopt(session_id) do
     case read_ledger(fn -> Journal.Ledger.load(session_id) end) do
       {:ok, [_ | _] = history} ->
-        import_once(session_id, history)
+        case import_once(session_id, history) do
+          {:error, reason} = error ->
+            if ledger_fallback?(reason), do: {:ok, history}, else: error
+
+          other ->
+            other
+        end
 
       other ->
         other
     end
   end
+
+  # The disk journal could not keep the history; the ledger is still the journal.
+  defp ledger_fallback?(reason),
+    do:
+      Ledger.enabled?() and
+        reason in [
+          :eacces,
+          :eperm,
+          :erofs,
+          :enospc,
+          :edquot,
+          :eio,
+          :enotdir,
+          :eloop,
+          :unsafe_path,
+          :native_unavailable
+        ]
 
   # One import at a time, and none over a journal that has entries by now: that
   # one is the history then. What came from the ledger is not copied back to it.

@@ -117,6 +117,23 @@ defmodule CosmoHost.Agent.PolicyTest do
     assert Effort.classify("1. a\n2. b\n3. c\n4. d\n5. e") == :high
   end
 
+  test "plan mode runs reads and keeps the plan and the operator question" do
+    assert CosmoHost.Agent.Policy.runs_in_plan?("read", "workspace_read")
+    assert CosmoHost.Agent.Policy.runs_in_plan?("write", "plan_write")
+    assert CosmoHost.Agent.Policy.runs_in_plan?("write", "ask_operator")
+
+    tool = %{
+      name: "ask_operator",
+      class: "write",
+      decision: "allow",
+      interruptible: false,
+      ends_turn: true,
+      required: ["question"]
+    }
+
+    assert CosmoHost.Agent.Policy.declaration(tool).class == "read"
+  end
+
   test "a planning request is rendered raw and plan mode is told to the model" do
     assert Prompt.render(%{purpose: :planning, system: "S", user: "U"}) == "S\n\nU"
 

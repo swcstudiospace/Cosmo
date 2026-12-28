@@ -12,7 +12,6 @@ defmodule CosmoHostWeb.ApprovalsLive do
   alias CosmoHostWeb.Approvals
 
   @refresh_ms 5_000
-  @session_id ~r/\Aagt-[0-9a-f]{16}\z/
 
   @impl true
   def mount(_params, _session, socket) do
@@ -48,7 +47,7 @@ defmodule CosmoHostWeb.ApprovalsLive do
       )
       when is_binary(id) and is_binary(call_id) and decision in ["approve", "deny"] do
     result =
-      if Regex.match?(@session_id, id),
+      if Agent.session_id?(id),
         do: Agent.answer_approval(id, call_id, decision == "approve", principal: "operator"),
         else: {:error, :not_found}
 
@@ -63,7 +62,7 @@ defmodule CosmoHostWeb.ApprovalsLive do
 
   def handle_event("revive", %{"session_id" => id}, socket) when is_binary(id) do
     result =
-      if Regex.match?(@session_id, id),
+      if Agent.session_id?(id),
         do: CosmoHost.Agent.Warden.revive(id),
         else: {:error, :not_found}
 

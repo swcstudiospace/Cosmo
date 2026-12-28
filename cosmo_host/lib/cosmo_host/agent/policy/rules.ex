@@ -11,7 +11,10 @@ defmodule CosmoHost.Agent.Policy.Rules do
   `{module, opts}` of this behaviour. The rules are read as each turn opens.
   When they cannot be read within 2 s, or are malformed, every tool is denied
   for that turn. So it is for a file in the agent's workspace, or reached
-  through it: the agent's own tools could rewrite its rules.
+  through it: the agent's own tools could rewrite its rules. A rules file with
+  more than one link is refused too: a hard link inside the workspace would let
+  the agent rewrite the inode. The file is checked again through the opened
+  descriptor, so a link swapped in after the path check cannot be read.
   """
 
   require Logger
@@ -58,10 +61,14 @@ defmodule CosmoHost.Agent.Policy.Rules do
   def read(path) when is_binary(path), do: read({__MODULE__, path})
 
   def read({module, opts}) when is_atom(module) do
-    task = Task.async(fn -> guarded(module, opts) end)
+    task =
+      Task.Supervisor.async_nolink(CosmoHost.Agent.TaskSupervisor, fn ->
+        guarded(module, opts)
+      end)
 
     case Task.yield(task, @read_ms) || Task.shutdown(task, :brutal_kill) do
       {:ok, answer} -> answer
+      {:exit, reason} -> {:error, {:rules_crashed, reason}}
       _no_answer -> {:error, :no_answer}
     end
   end
@@ -74,9 +81,7 @@ defmodule CosmoHost.Agent.Policy.Rules do
   def rules(path) do
     with :absolute <- Path.type(path),
          :outside <- place(path),
-         # Only a regular file: opening a pipe would wait for a writer.
-         {:ok, %File.Stat{type: :regular}} <- File.stat(path),
-         {:ok, text} <- contents(path),
+         {:ok, text} <- confined_contents(path),
          {:ok, %{"tools" => rules} = policy} when map_size(policy) == 1 <- decode(text) do
       {:ok, rules}
     else
@@ -108,33 +113,150 @@ defmodule CosmoHost.Agent.Policy.Rules do
   defp within?(path, root), do: path == root or String.starts_with?(path, root <> "/")
 
   # Every path passed on the way to `path`, links followed, the last one first.
-  # Past 40 links, where opening fails too, they are no longer followed.
-  defp walk(path), do: walk(Path.split(path), ["/"], 0)
+  # Symlink targets are resolved against the directory that holds the link, so
+  # `..` in a link target is looked at from the right place. Past 40 links,
+  # where opening fails too, they are no longer followed.
+  defp walk(path), do: resolve(parts(path), [], [], 0)
 
-  defp walk([], steps, _links), do: steps
-  defp walk(["/" | rest], steps, links), do: walk(rest, ["/" | steps], links)
-  defp walk(["." | rest], steps, links), do: walk(rest, steps, links)
+  defp resolve([], done, visited, _links), do: [at(done) | visited]
 
-  defp walk([".." | rest], [at | _] = steps, links),
-    do: walk(rest, [Path.dirname(at) | steps], links)
+  defp resolve([".." | rest], [], visited, links),
+    do: resolve(rest, [], [at([]) | visited], links)
 
-  defp walk([part | rest], [at | _] = steps, links) do
-    next = Path.join(at, part)
+  defp resolve([".." | rest], done, visited, links) do
+    parent = Enum.drop(done, -1)
+    resolve(rest, parent, [at(parent) | visited], links)
+  end
+
+  defp resolve([part | rest], done, visited, links) do
+    next = at(done ++ [part])
+    visited = [next | visited]
 
     case links < 40 && File.read_link(next) do
       # The link is passed through; what it names is relative to where it is.
-      {:ok, target} -> walk(Path.split(target) ++ rest, [at, next | steps], links + 1)
-      _not_a_link -> walk(rest, [next | steps], links)
+      {:ok, target} ->
+        {target_parts, base} = link_target(target, done)
+        resolve(target_parts ++ rest, base, visited, links + 1)
+
+      _not_a_link ->
+        resolve(rest, done ++ [part], visited, links)
     end
   end
 
-  # The cap holds for the bytes that are read: a file may grow after any look at its size.
-  defp contents(path) do
-    case File.open(path, [:read, :binary], &IO.binread(&1, @max_bytes + 1)) do
-      {:ok, text} when is_binary(text) and byte_size(text) > @max_bytes -> {:error, :too_large}
-      {:ok, text} when is_binary(text) -> {:ok, text}
-      {:ok, :eof} -> {:ok, ""}
-      {:ok, {:error, reason}} -> {:error, reason}
+  defp link_target(target, base) do
+    case Path.split(target) do
+      ["/" | rest] -> {clean(rest), []}
+      parts -> {clean(parts), base}
+    end
+  end
+
+  defp clean(parts), do: Enum.reject(parts, &(&1 in ["/", "."]))
+
+  defp parts(path), do: path |> Path.split() |> clean()
+
+  defp at([]), do: "/"
+  defp at(parts), do: "/" <> Enum.join(parts, "/")
+
+  # The file is opened once and read from that descriptor. It must be a single
+  # linked regular file, still outside the workspace, and the path must still
+  # name the same inode after the open: a component swapped for a link between
+  # the check and the open cannot pass.
+  defp confined_contents(path) do
+    with {:ok, fd} <- :file.open(path, [:read, :raw, :binary]) do
+      try do
+        with {:ok, info} <- :file.read_file_info(fd),
+             {:ok, opened} <- opened_info(info),
+             :ok <- opened_confined(opened, info, path),
+             {:ok, text} <- read_limited(fd) do
+          {:ok, text}
+        end
+      after
+        _ = :file.close(fd)
+      end
+    end
+  end
+
+  defp opened_info(
+         {:file_info, size, :regular, _access, _at, _mt, _ct, _mode, links, major, minor, inode,
+          _uid, _gid}
+       ) do
+    cond do
+      links != 1 ->
+        {:error, :hardlinked}
+
+      size > @max_bytes ->
+        {:error, :too_large}
+
+      true ->
+        {:ok, %{major: major, minor: minor, inode: inode}}
+    end
+  end
+
+  defp opened_info(
+         {:file_info, _size, _type, _access, _at, _mt, _ct, _mode, _links, _major, _minor, _inode,
+          _uid, _gid}
+       ),
+       do: {:error, :not_regular}
+
+  defp opened_info(_other), do: {:error, :not_regular}
+
+  defp opened_confined(%{major: major, minor: minor, inode: inode} = info, _raw, path) do
+    case opened_path(major, minor, inode) do
+      {:ok, opened} ->
+        if place(opened) == :inside, do: {:error, :inside_workspace}, else: :ok
+
+      :unknown ->
+        # Without /proc, anchor the opened descriptor to the path it came from.
+        with {:ok, %File.Stat{type: :regular} = stat} <- File.stat(path),
+             true <- stat.links == 1,
+             true <- same_file?(stat, info),
+             :outside <- place(path) do
+          :ok
+        else
+          _ -> {:error, :unsafe_path}
+        end
+    end
+  end
+
+  defp same_file?(%File.Stat{} = stat, %{major: major, minor: minor, inode: inode}),
+    do: stat.major_device == major and stat.minor_device == minor and stat.inode == inode
+
+  # The descriptor's own path, resolved by the kernel, in this Linux host's /proc.
+  defp opened_path(major, minor, inode) do
+    case File.ls("/proc/self/fd") do
+      {:ok, names} ->
+        Enum.find_value(names, :unknown, fn name ->
+          with {_, ""} <- Integer.parse(name),
+               {:ok,
+                %File.Stat{
+                  type: :regular,
+                  major_device: ^major,
+                  minor_device: ^minor,
+                  inode: ^inode
+                }} <- File.stat("/proc/self/fd/#{name}"),
+               {:ok, target} <- File.read_link("/proc/self/fd/#{name}") do
+            {:ok, strip_deleted(target)}
+          else
+            _ -> nil
+          end
+        end)
+
+      {:error, _reason} ->
+        :unknown
+    end
+  end
+
+  defp strip_deleted(path), do: String.replace_suffix(path, " (deleted)", "")
+
+  defp read_limited(fd), do: read_limited(fd, [], 0)
+
+  defp read_limited(_fd, _acc, size) when size > @max_bytes,
+    do: {:error, :too_large}
+
+  defp read_limited(fd, acc, size) do
+    case :file.read(fd, @max_bytes + 1 - size) do
+      {:ok, data} -> read_limited(fd, [data | acc], size + byte_size(data))
+      :eof -> {:ok, acc |> Enum.reverse() |> IO.iodata_to_binary()}
       {:error, reason} -> {:error, reason}
     end
   end

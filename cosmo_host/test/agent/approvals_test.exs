@@ -215,6 +215,17 @@ defmodule CosmoHost.Agent.ApprovalsTest do
       File.ln_s!("ws/hop", Path.join(dir, "through.json"))
       assert {:error, :inside_workspace} = Rules.read(Path.join(dir, "through.json"))
 
+      # A link outside whose relative target climbs back into the workspace.
+      File.mkdir_p!(Path.join(dir, "outside"))
+      File.ln_s!("../ws/conf/rules.json", Path.join(dir, "outside/climb.json"))
+      assert {:error, :inside_workspace} = Rules.read(Path.join(dir, "outside/climb.json"))
+
+      # A hard link in the workspace shares the operator's rules inode.
+      hard = Path.join(dir, "operator-rules.json")
+      File.write!(hard, text)
+      File.ln!(hard, Path.join(dir, "ws/hard-rules.json"))
+      assert {:error, :hardlinked} = Rules.read(hard)
+
       # As many links as the kernel follows, then one more: never read.
       chain = fn name, links ->
         Enum.reduce(1..links, inside, fn n, target ->
@@ -466,6 +477,47 @@ defmodule CosmoHost.Agent.ApprovalsTest do
       assert [%{"status" => "not_executed", "content" => content}] = entries(id, "tool_result")
       assert content =~ "not today"
       refute_received {:ran, "deploy"}
+    end
+
+    test "a replay keeps a hook-asked call that the recorded reply does not name" do
+      start_supervised!({Scripted, [reply("ok")]})
+      id = "agt-partial-#{System.unique_integer([:positive])}"
+      input = %{"id" => "in-1", "lane" => "follow_up", "source" => "operator", "content" => "go"}
+      recorded = %{"id" => "c1", "name" => "echo", "args" => %{}}
+
+      asked = %{
+        "id" => "c2",
+        "name" => "deploy",
+        "args" => %{},
+        "kind" => "approval",
+        "hook" => true
+      }
+
+      records = [
+        %{"kind" => "session", "turn" => 0, "tools" => ["echo", "deploy"]},
+        Map.put(input, "kind", "queued"),
+        %{"kind" => "turn_start", "node_id" => "agent-x/turn-1"},
+        Map.put(input, "kind", "input"),
+        %{"kind" => "assistant", "text" => "", "calls" => [recorded]},
+        asked
+      ]
+
+      stamped =
+        for {record, seq} <- Enum.with_index(records, 1),
+            do: Map.merge(%{"turn" => 1, "seq" => seq, "at" => "2026-01-01T00:00:00Z"}, record)
+
+      :ok = Journal.Memory.append(id, stamped)
+      :ok = Agent.subscribe(id)
+      revive(id, [])
+      await_approval(id)
+      assert :ok = Agent.answer_approval(id, "c2", true, principal: "operator")
+      assert %{"completed" => true} = turn_end(id)
+
+      assert [%{"id" => "c1", "status" => "ok"}, %{"id" => "c2", "status" => "ok"}] =
+               entries(id, "tool_result")
+
+      assert_received {:ran, "echo"}
+      assert_received {:ran, "deploy"}
     end
 
     test "a replay applies rules that now deny the call" do

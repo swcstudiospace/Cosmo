@@ -201,15 +201,18 @@ defmodule CosmoHost.Agent.Session do
     # other call would consume the head's gate and diverge from the kernel.
     case pending do
       [%{"id" => ^call_id} = call | rest] ->
-        decision = if approved, do: "approve", else: "reject"
+        blocked = approved and plan_blocked?(state, call)
+        effective = approved and not blocked
+        call = if blocked, do: Map.put(call, "reason", "plan mode is read-only"), else: call
+        decision = if effective, do: "approve", else: "reject"
         on_node(state, :answer_gate, [decision])
-        answered = %{"kind" => "approval_answer", "id" => call_id, "approved" => approved}
+        answered = %{"kind" => "approval_answer", "id" => call_id, "approved" => effective}
 
         state =
           %{state | turn: %{state.turn | pending: rest, gated: false}}
           |> gate_next()
           |> push({:persist, [answered]})
-          |> answer_kernel(call, approved)
+          |> answer_kernel(call, effective)
 
         {:reply, :ok, state, {:continue, :drain}}
 
@@ -631,32 +634,65 @@ defmodule CosmoHost.Agent.Session do
   # that never started are put to the new kernel as a reply of the model, under
   # their ids, and go through the hooks and the policy again. Those the kernel
   # asked about are in the journalled reply already; those a hook asked about
-  # were not yet, and are known from their approval records.
+  # were not yet, and are known from their approval records. Only records of
+  # this turn take part: an id refused or asked in an earlier turn is fresh.
   defp replay(state, records) do
+    turn_number = state.turn.n
+    records = Enum.filter(records, &(&1["turn"] == turn_number))
     {state, unfinished} = unfinished(state, records)
     {started, waiting} = Enum.split_with(unfinished, & &1["started"])
-    waiting = MapSet.new(waiting, & &1["id"])
+    waiting_ids = MapSet.new(waiting, & &1["id"])
+
     {since, rest} = records |> Enum.reverse() |> Enum.split_while(&(&1["kind"] != "assistant"))
 
-    recorded =
+    recorded_calls =
       case rest do
-        [%{"calls" => calls} | _] -> Enum.filter(calls, &MapSet.member?(waiting, &1["id"]))
-        [] -> []
+        [%{"calls" => calls} | _] when is_list(calls) -> calls
+        _ -> []
       end
+
+    settled = ids(records, ["started", "tool_result"])
+
+    approvals =
+      for(
+        %{"kind" => "approval", "id" => id} = asked <- Enum.reverse(since),
+        not MapSet.member?(settled, id),
+        into: %{},
+        do: {id, asked}
+      )
+
+    pending = pending_approvals(records)
+
+    waiting_ids =
+      Enum.reduce(pending, waiting_ids, fn approval, ids ->
+        MapSet.put(ids, approval["id"])
+      end)
+
+    recorded_by_id = Map.new(recorded_calls, &{&1["id"], &1})
 
     calls =
-      if recorded != [] do
-        recorded
-      else
-        settled = ids(since, ["started", "tool_result"])
+      (for(%{"id" => id, "started" => false} <- unfinished, do: id) ++
+         for(call <- recorded_calls, MapSet.member?(waiting_ids, call["id"]), do: call["id"]) ++
+         for(approval <- pending, do: approval["id"]))
+      |> Enum.uniq()
+      |> Enum.map(fn id ->
+        approval = Map.get(approvals, id)
+        recorded = Map.get(recorded_by_id, id)
 
-        for(
-          %{"kind" => "approval", "id" => id} = asked <- Enum.reverse(since),
-          not MapSet.member?(settled, id),
-          do: asked
-        )
-        |> Enum.uniq_by(& &1["id"])
-      end
+        call =
+          case {approval, recorded} do
+            {%{"name" => _} = asked, _} -> Map.take(asked, ["id", "name", "args"])
+            {_, %{"name" => _} = recorded_call} -> Map.take(recorded_call, ["id", "name", "args"])
+            _ -> nil
+          end
+
+        call
+      end)
+      |> Enum.reject(&is_nil/1)
+
+    recorded_ids = MapSet.new(recorded_calls, & &1["id"])
+    called_ids = MapSet.new(calls, & &1["id"])
+    recorded? = recorded_calls != [] and MapSet.subset?(called_ids, recorded_ids)
 
     refused =
       for {id, %{"kind" => "approval_answer", "approved" => false}} <- last_approvals(records),
@@ -665,8 +701,9 @@ defmodule CosmoHost.Agent.Session do
 
     turn = %{
       state.turn
-      | replay: Enum.map(calls, &Map.take(&1, ["id", "name", "args"])),
-        recorded: recorded != [],
+      | replay: calls,
+        recorded: recorded?,
+        recorded_ids: if(recorded?, do: recorded_ids, else: MapSet.new()),
         asked: ids(records, ["approval"]),
         refused: refused
     }
@@ -898,13 +935,11 @@ defmodule CosmoHost.Agent.Session do
 
   defp act({:input, input_id}, %{turn: %{kernel: kernel, sent: sent}} = state)
        when kernel != nil do
-    item = Enum.find(ready(state.queue), &(&1["id"] == input_id))
-
-    if item && not MapSet.member?(sent, input_id) do
-      state = %{state | turn: %{state.turn | sent: MapSet.put(sent, input_id)}}
-      feed(state, "input", Map.take(item, ["id", "lane", "source", "content"]))
-    else
+    if state.turn.replay != nil or state.turn.replay_pending != nil do
+      # Inputs wait for the replayed reply and its calls' results.
       state
+    else
+      feed_input(state, input_id, sent)
     end
   end
 
@@ -946,6 +981,17 @@ defmodule CosmoHost.Agent.Session do
 
   # Left over from a turn that has ended or been cancelled.
   defp act(_stale, state), do: state
+
+  defp feed_input(state, input_id, sent) do
+    item = Enum.find(ready(state.queue), &(&1["id"] == input_id))
+
+    if item && not MapSet.member?(sent, input_id) do
+      state = %{state | turn: %{state.turn | sent: MapSet.put(sent, input_id)}}
+      feed(state, "input", Map.take(item, ["id", "lane", "source", "content"]))
+    else
+      state
+    end
+  end
 
   defp kernel_mode("plan"), do: "plan"
   defp kernel_mode(_execute), do: "work"
@@ -1044,14 +1090,10 @@ defmodule CosmoHost.Agent.Session do
   # Effects
 
   defp effect("journal.append", %{"n" => n, "rows" => rows}, state) do
-    # A replayed reply that was journalled before the restart is not written twice.
-    {rows, state} =
-      if state.turn.recorded and Enum.any?(rows, &(&1["row"] == "assistant")) do
-        {Enum.reject(rows, &(&1["row"] == "assistant")),
-         %{state | turn: %{state.turn | recorded: false}}}
-      else
-        {rows, state}
-      end
+    # A replayed reply that was journalled before the restart is not written twice:
+    # only the assistant row that matches it is dropped, and only once.
+    {rows, state} = drop_recorded_assistant(rows, state)
+    state = finish_replayed_calls(rows, state)
 
     persist =
       case rows do
@@ -1065,13 +1107,31 @@ defmodule CosmoHost.Agent.Session do
   # The reply of a replay is the host's: the calls that waited, then what queued.
   defp effect("model.request", %{"call" => call}, %{turn: %{replay: calls}} = state)
        when calls != nil do
-    state = %{state | turn: %{state.turn | calls: call, replay: nil}}
+    pending = if calls == [], do: nil, else: MapSet.new(calls, & &1["id"])
 
-    if state.turn.cancelled do
+    state = %{
       state
-    else
-      state = push(state, {:event, "model.done", %{"stop" => "tool_use", "calls" => calls}})
-      Enum.reduce(ready(state.queue), state, &push(&2, {:input, &1["id"]}))
+      | turn: %{
+          state.turn
+          | calls: call,
+            replay: nil,
+            replay_pending: if(state.turn.cancelled, do: nil, else: pending)
+        }
+    }
+
+    cond do
+      state.turn.cancelled ->
+        state
+
+      pending == nil ->
+        state
+        |> push({:event, "model.done", %{"stop" => "tool_use", "calls" => calls}})
+        |> then(
+          &Enum.reduce(ready(state.queue), &1, fn item, acc -> push(acc, {:input, item["id"]}) end)
+        )
+
+      true ->
+        push(state, {:event, "model.done", %{"stop" => "tool_use", "calls" => calls}})
     end
   end
 
@@ -1233,6 +1293,50 @@ defmodule CosmoHost.Agent.Session do
     state
   end
 
+  defp drop_recorded_assistant(rows, %{turn: %{recorded: true, recorded_ids: ids}} = state) do
+    if MapSet.size(ids) == 0 do
+      {rows, state}
+    else
+      case Enum.split_while(rows, fn row -> not recorded_assistant?(row, ids) end) do
+        {before, [_dropped | rest]} ->
+          {before ++ rest,
+           %{state | turn: %{state.turn | recorded: false, recorded_ids: MapSet.new()}}}
+
+        {_rows, []} ->
+          {rows, state}
+      end
+    end
+  end
+
+  defp drop_recorded_assistant(rows, state), do: {rows, state}
+
+  defp recorded_assistant?(%{"row" => "assistant", "calls" => calls}, ids) when is_list(calls) do
+    MapSet.new(calls, & &1["id"]) == ids
+  end
+
+  defp recorded_assistant?(_row, _ids), do: false
+
+  # Inputs wait for the replayed reply until every replayed call has its result.
+  defp finish_replayed_calls(rows, %{turn: %{replay_pending: pending}} = state)
+       when pending != nil do
+    finished = for %{"row" => "result", "id" => id} <- rows, into: MapSet.new(), do: id
+    pending = MapSet.difference(pending, finished)
+
+    if MapSet.size(pending) > 0 do
+      %{state | turn: %{state.turn | replay_pending: pending}}
+    else
+      state = %{state | turn: %{state.turn | replay_pending: nil}}
+
+      if state.turn.cancelled do
+        state
+      else
+        Enum.reduce(ready(state.queue), state, &push(&2, {:input, &1["id"]}))
+      end
+    end
+  end
+
+  defp finish_replayed_calls(_rows, state), do: state
+
   defp row(%{"row" => "input", "id" => id, "lane" => lane, "source" => source}, state) do
     item = Enum.find(state.queue, &(&1["id"] == id))
 
@@ -1376,6 +1480,13 @@ defmodule CosmoHost.Agent.Session do
         push(state, {:event, "approval.answer", %{"id" => id, "approved" => approved}})
     end
   end
+
+  defp plan_blocked?(%{mode: "plan"} = state, call) do
+    tool = Tools.lookup(state.turn.tools, call["name"])
+    not (tool != nil and Policy.runs_in_plan?(tool.class, call["name"]))
+  end
+
+  defp plan_blocked?(_state, _call), do: false
 
   # ------------------------------------------------------------------
   # Inputs and their preparation
@@ -1916,7 +2027,9 @@ defmodule CosmoHost.Agent.Session do
       tools: [],
       # Set while a restart puts waiting calls to the kernel again.
       replay: nil,
+      replay_pending: nil,
       recorded: false,
+      recorded_ids: MapSet.new(),
       asked: MapSet.new(),
       refused: MapSet.new()
     }

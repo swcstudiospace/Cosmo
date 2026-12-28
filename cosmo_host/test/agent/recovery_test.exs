@@ -541,4 +541,79 @@ defmodule CosmoHost.Agent.RecoveryTest do
     assert Warden.gave_up?(records("agt-busy"))
     assert Agent.whereis("agt-busy") == nil
   end
+
+  test "a stray future timestamp does not make old pending work recent" do
+    now = DateTime.utc_now()
+    old = DateTime.add(now, -25 * 3600, :second)
+    future = DateTime.add(now, 2 * 86_400, :second)
+
+    stamped = [
+      Map.merge(session(), %{"turn" => 0, "seq" => 1, "at" => DateTime.to_iso8601(old)}),
+      Map.merge(queued(), %{"turn" => 0, "seq" => 2, "at" => DateTime.to_iso8601(old)}),
+      %{"kind" => "note", "turn" => 0, "seq" => 3, "at" => DateTime.to_iso8601(future)}
+    ]
+
+    :ok = Journal.File.append("agt-future", stamped)
+    :ok = Journal.File.close("agt-future")
+
+    :ok =
+      Recovery.run(
+        journal: Journal.File,
+        provider: Model,
+        graph: Graph.Memory,
+        tools: [counting_tool(:atomics.new(1, []))]
+      )
+
+    assert Agent.whereis("agt-future") == nil
+    assert of_kind("agt-future", "turn_start") == []
+  end
+
+  test "a child recorded after the first session record is left stopped" do
+    seed(
+      "agt-child-later",
+      [session(), session(%{"kind_of" => "child"}), queued()],
+      DateTime.utc_now()
+    )
+
+    :ok =
+      Recovery.run(
+        journal: Journal.File,
+        provider: Model,
+        graph: Graph.Memory,
+        tools: [counting_tool(:atomics.new(1, []))]
+      )
+
+    assert Agent.whereis("agt-child-later") == nil
+    assert of_kind("agt-child-later", "turn_start") == []
+  end
+
+  test "recovery stops asking after its bounded rounds" do
+    seed("agt-late", [session(), queued()], DateTime.utc_now())
+    Application.put_env(:cosmo_host, :patchy_journal, :atomics.new(1, []))
+    Application.put_env(:cosmo_host, :agent_recovery_rounds, 3)
+
+    on_exit(fn ->
+      Application.delete_env(:cosmo_host, :patchy_journal)
+      Application.delete_env(:cosmo_host, :agent_recovery_rounds)
+    end)
+
+    opts = [journal: PatchyJournal, provider: Model, graph: Graph.Memory, tools: []]
+    assert :ok = Task.async(fn -> Recovery.run(opts) end) |> Task.await(5_000)
+  end
+
+  test "records of a warden decision written at once get one seq each" do
+    seed("agt-records", [session()], DateTime.utc_now())
+
+    results =
+      1..8
+      |> Enum.map(fn _ ->
+        Task.async(fn -> Warden.record(Journal.File, "agt-records", "gave_up") end)
+      end)
+      |> Task.await_many(5_000)
+
+    assert Enum.uniq(results) == [:ok]
+    gave_up = of_kind("agt-records", "gave_up")
+    assert length(gave_up) == 8
+    assert gave_up |> Enum.map(& &1["seq"]) |> Enum.uniq() |> length() == 8
+  end
 end
