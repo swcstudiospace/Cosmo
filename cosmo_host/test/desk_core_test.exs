@@ -557,6 +557,7 @@ defmodule CosmoHost.DeskCoreTest do
         ] do
       # the quoted-word case may pass the token guard; the CTE forms must not
       result = DeskCore.index_query(%{"sql" => sql})
+
       if String.contains?(sql, "DELETE") or String.contains?(sql, "INSERT") do
         assert {:error, _} = result
       end
@@ -591,7 +592,11 @@ defmodule CosmoHost.DeskCoreTest do
       })
 
     {:ok, acked} =
-      DeskCore.contract_ack(%{"change_id" => "ct-consumer", "ack" => true, "consumer" => "other-bot"})
+      DeskCore.contract_ack(%{
+        "change_id" => "ct-consumer",
+        "ack" => true,
+        "consumer" => "other-bot"
+      })
 
     assert [%{"bot" => "other-bot"}] = acked["acknowledgements"]
 

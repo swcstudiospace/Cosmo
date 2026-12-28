@@ -455,7 +455,8 @@ defmodule CosmoHost.DeskCore do
               "actor" => "agent"
             })
 
-          {:ok, %{"tool" => "lead_event_emit", "ok" => true, "stored" => record, "emitted" => false}}
+          {:ok,
+           %{"tool" => "lead_event_emit", "ok" => true, "stored" => record, "emitted" => false}}
       end
     end
   rescue
@@ -1277,7 +1278,7 @@ defmodule CosmoHost.DeskCore do
           {:error, "invalid_args: migration_note must be a string"}
 
         secret_shaped?(summary) or
-            (is_binary(args["migration_note"]) and secret_shaped?(args["migration_note"])) or
+          (is_binary(args["migration_note"]) and secret_shaped?(args["migration_note"])) or
             Enum.any?(consumers, &secret_shaped?/1) ->
           {:error, "secret_refused: proposal text contains a credential shape"}
 
@@ -1610,7 +1611,9 @@ defmodule CosmoHost.DeskCore do
             |> String.replace(~r/[^A-Za-z0-9._-]/, "-")
 
           digest =
-            :crypto.hash(:sha256, receipt_path) |> Base.encode16(case: :lower) |> String.slice(0, 8)
+            :crypto.hash(:sha256, receipt_path)
+            |> Base.encode16(case: :lower)
+            |> String.slice(0, 8)
 
           "approval-" <> slug <> "-" <> digest
       end
