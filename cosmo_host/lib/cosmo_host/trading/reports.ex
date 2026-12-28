@@ -152,16 +152,25 @@ defmodule CosmoHost.Trading.Reports do
   def session_status(snapshot) when is_map(snapshot) do
     session = map_field(snapshot, :session)
 
+    # A session is only reported with both its run id and its run
+    # hash: without lineage the slot reports as unrecorded, with no
+    # feeds, metrics or posture carried from the unlineaged map.
+    recorded? =
+      string_field(session, :run_id, "") != "" and string_field(session, :run_hash, "") != ""
+
+    shown = if recorded?, do: session, else: %{}
+
     envelop(:session_status, %{
       "surface" => "session_status",
       "mode" => "paper",
-      "run_id" => string_field(session, :run_id, ""),
-      "run_hash" => string_field(session, :run_hash, ""),
-      "input_archive_sha256" => string_field(session, :input_archive_sha256, ""),
-      "witness_root" => string_field(session, :witness_root, ""),
-      "key_posture" => posture_fields(session),
+      "recorded" => recorded?,
+      "run_id" => string_field(shown, :run_id, ""),
+      "run_hash" => string_field(shown, :run_hash, ""),
+      "input_archive_sha256" => string_field(shown, :input_archive_sha256, ""),
+      "witness_root" => string_field(shown, :witness_root, ""),
+      "key_posture" => posture_fields(shown),
       "feeds" =>
-        session
+        shown
         |> list_field(:feeds)
         |> Enum.filter(&is_map/1)
         |> Enum.map(fn feed ->
@@ -171,7 +180,7 @@ defmodule CosmoHost.Trading.Reports do
             "events" => integer_field_in(feed, :events, 0, 0, 1_000_000_000)
           }
         end),
-      "metrics" => session_metrics(session)
+      "metrics" => session_metrics(shown)
     })
   end
 

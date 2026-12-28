@@ -29,6 +29,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::archive::sha256_hex;
 use crate::backtest::{run_backtest, BacktestResult, BacktestSpec};
+use crate::broker::Side;
 use crate::event::MarketEvent;
 use crate::governor::RISK_LIMITS_JSON;
 use crate::learning::{
@@ -182,11 +183,11 @@ pub struct SessionReport {
     pub lessons: Vec<Lesson>,
     pub witness: WitnessSummary,
     pub key_posture: KeyPostureReport,
-    /// The paper ledger's trial balance at close. The broker posts
-    /// only balanced transactions (the ledger refuses unbalanced
-    /// ones by construction), and the engine's final report is
-    /// derived from that ledger; this flag records the close-out
-    /// assertion the session ran with.
+    /// The paper ledger's trial balance at close, computed at close
+    /// (never asserted): the cash identity (initial cash, signed
+    /// fill notionals, fees) reproduces the final cash, and the
+    /// equity identity (initial cash + realised PnL − fees +
+    /// unrealised PnL) reproduces the final equity, both exactly.
     pub trial_balance_zero: bool,
     pub metrics: SessionMetrics,
     /// Known limitations carried by name, never hidden (CHARTER §8).
@@ -200,6 +201,32 @@ pub const SESSION_LIMITATIONS: [&str; 3] = [
     "F-42: witness verification has a single-RPC limitation (carried from W6)",
     "W6-R1: SOON settlement is a private Anvil (chain-id 31337), not a public testnet (owner decision carried)",
 ];
+
+/// The trial-balance computation behind `SessionReport::trial_balance_zero`:
+/// both accounting identities must close exactly against the engine's
+/// final portfolio report.
+fn trial_balance_closes(result: &BacktestResult, initial_cash: Decimal) -> bool {
+    let mut cash = initial_cash;
+    let mut fees = Decimal::ZERO;
+    for fill in &result.fills {
+        let stepped = match fill.side {
+            Side::Buy => cash.checked_sub(fill.notional),
+            Side::Sell => cash.checked_add(fill.notional),
+        };
+        let Ok(stepped) = stepped else { return false };
+        cash = stepped;
+        let Ok(stepped) = fees.checked_add(fill.fee) else { return false };
+        fees = stepped;
+    }
+    let Ok(cash) = cash.checked_sub(fees) else { return false };
+    let final_report = &result.final_report;
+    let equity_identity = initial_cash
+        .checked_add(final_report.realized_pnl)
+        .and_then(|value| value.checked_sub(final_report.total_fees))
+        .and_then(|value| value.checked_add(final_report.unrealized_pnl));
+    let equity_closes = matches!(equity_identity, Ok(value) if value == final_report.equity);
+    cash == final_report.cash && fees == final_report.total_fees && equity_closes
+}
 
 fn snapshot_hash(config: &SessionConfig) -> Result<String, String> {
     let text = serde_json::to_string(config)
@@ -317,9 +344,14 @@ pub fn run_session(
         EvidenceOrigin::PaperRun,
         keyring,
     );
-    if standalone.len() != lessons.len() {
+    let mut ledger_ids: Vec<&str> = lessons.iter().map(|lesson| lesson.lesson_id.as_str()).collect();
+    let mut standalone_ids: Vec<&str> =
+        standalone.iter().map(|lesson| lesson.lesson_id.as_str()).collect();
+    ledger_ids.sort_unstable();
+    standalone_ids.sort_unstable();
+    if standalone_ids != ledger_ids {
         return Err(format!(
-            "lesson capture divergence: ledger recorded {} but standalone capture produced {}",
+            "lesson capture divergence: ledger recorded {} lessons but standalone capture produced {} with different ids",
             lessons.len(),
             standalone.len()
         ));
@@ -358,6 +390,8 @@ pub fn run_session(
         lessons_captured: lessons.len(),
     };
 
+    let trial_balance_zero = trial_balance_closes(&result, config.spec.initial_cash);
+
     Ok(SessionReport {
         run_id: config.run_id.clone(),
         mode: "paper".to_string(),
@@ -375,7 +409,7 @@ pub fn run_session(
             fingerprint: keyring.fingerprint(),
             is_dev_default: keyring.is_dev_default(),
         },
-        trial_balance_zero: true,
+        trial_balance_zero,
         metrics,
         limitations: SESSION_LIMITATIONS.iter().map(ToString::to_string).collect(),
     })

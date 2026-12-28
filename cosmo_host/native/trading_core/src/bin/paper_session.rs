@@ -49,6 +49,17 @@ struct FetchOutcome {
     file: &'static str,
     http: Option<u32>,
     detail: String,
+    /// Unix seconds when this payload was fetched; becomes the
+    /// events' ingest stamp at run time (0 when a report predates
+    /// the field).
+    fetched_at: i64,
+}
+
+fn now_unix_seconds() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
 }
 
 /// One curl GET to a file; returns the HTTP status code. The URL
@@ -96,26 +107,27 @@ fn fetch(dir: &Path) -> Result<Vec<FetchOutcome>, String> {
     let mut outcomes = Vec::new();
 
     let (http, detail) = fetch_with_backoff(DIA_URL, &dir.join("dia_plume.json"), 1);
-    outcomes.push(FetchOutcome { source: "dia", file: "dia_plume.json", http, detail });
+    outcomes.push(FetchOutcome { source: "dia", file: "dia_plume.json", http, detail, fetched_at: now_unix_seconds() });
 
     let (http, detail) = fetch_with_backoff(CMC_URL, &dir.join("cmc_plume.json"), 4);
-    outcomes.push(FetchOutcome { source: "coinmarketcap", file: "cmc_plume.json", http, detail });
+    outcomes.push(FetchOutcome { source: "coinmarketcap", file: "cmc_plume.json", http, detail, fetched_at: now_unix_seconds() });
 
     // SQD warm-up: the archive head is the liveness + replay
     // verification sample for this phase (full archive replay
     // rides the existing archive path).
     let (http, detail) = fetch_with_backoff(SQD_HEAD_URL, &dir.join("sqd_head.json"), 2);
-    outcomes.push(FetchOutcome { source: "sqd_portal", file: "sqd_head.json", http, detail });
+    outcomes.push(FetchOutcome { source: "sqd_portal", file: "sqd_head.json", http, detail, fetched_at: now_unix_seconds() });
 
     // Pyth: attempted, and its standing keyless 401 is recorded as
     // the feed's absence in the report that follows.
     let (http, detail) = fetch_with_backoff(PYTH_URL, &dir.join("pyth_latest.json"), 1);
-    outcomes.push(FetchOutcome { source: "pyth_hermes", file: "pyth_latest.json", http, detail });
+    outcomes.push(FetchOutcome { source: "pyth_hermes", file: "pyth_latest.json", http, detail, fetched_at: now_unix_seconds() });
 
     let report = serde_json::json!({
         "fetched_by": "paper_session fetch",
         "outcomes": outcomes.iter().map(|o| serde_json::json!({
             "source": o.source, "file": o.file, "http": o.http, "detail": o.detail,
+            "fetched_at": o.fetched_at,
         })).collect::<Vec<_>>(),
     });
     std::fs::write(
@@ -133,7 +145,7 @@ fn load_fetch_report(dir: &Path) -> Vec<FetchOutcome> {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
         return Vec::new();
     };
-    value
+    let rows = value
         .get("outcomes")
         .and_then(|o| o.as_array())
         .map(|rows| {
@@ -160,11 +172,26 @@ fn load_fetch_report(dir: &Path) -> Vec<FetchOutcome> {
                             .and_then(|d| d.as_str())
                             .unwrap_or("")
                             .to_string(),
+                        fetched_at: row
+                            .get("fetched_at")
+                            .and_then(|t| t.as_i64())
+                            .unwrap_or(0),
                     })
                 })
-                .collect()
+                .collect::<Vec<_>>()
         })
-        .unwrap_or_default()
+        .unwrap_or_default();
+    // One outcome per source: a duplicated row must not let a stale
+    // first entry shadow the latest fetch — the last row wins.
+    let mut deduped: Vec<FetchOutcome> = Vec::new();
+    for outcome in rows {
+        if let Some(existing) = deduped.iter_mut().find(|o| o.source == outcome.source) {
+            *existing = outcome;
+        } else {
+            deduped.push(outcome);
+        }
+    }
+    deduped
 }
 
 fn feed_input(
@@ -218,16 +245,17 @@ fn feed_input(
 fn run(dir: &Path, run_id: &str, out_file: Option<&Path>) -> Result<String, String> {
     let outcomes = load_fetch_report(dir);
     let outcome_for = |source: &str| outcomes.iter().find(|o| o.source == source);
-    // Ingest stamp 0: this is the recorded-payload replay posture.
-    // Price ticks take their event time from the payloads
-    // themselves; the ingest stamp is provenance metadata, and a
-    // fixed stamp keeps a run over a given payload dir
-    // deterministic (the W2 standard).
-    let ingest_ts = 0i64;
+    // Ingest stamps come from the fetch report: each feed's events
+    // carry the time that feed's payload was actually fetched, as
+    // recorded by `fetch`. Price ticks take their event time from
+    // the payloads themselves; the ingest stamp is provenance, and
+    // because it is read from the recorded report, a run over a
+    // given payload dir stays deterministic (the W2 standard).
+    let stamp_for = |source: &str| outcome_for(source).map(|o| o.fetched_at).unwrap_or(0);
     let feeds = vec![
-        feed_input(dir, outcome_for("dia"), "dia", "dia_plume.json", &DiaAdapter, ingest_ts),
-        feed_input(dir, outcome_for("coinmarketcap"), "coinmarketcap", "cmc_plume.json", &CmcAdapter, ingest_ts),
-        feed_input(dir, outcome_for("pyth_hermes"), "pyth_hermes", "pyth_latest.json", &PythHermesAdapter, ingest_ts),
+        feed_input(dir, outcome_for("dia"), "dia", "dia_plume.json", &DiaAdapter, stamp_for("dia")),
+        feed_input(dir, outcome_for("coinmarketcap"), "coinmarketcap", "cmc_plume.json", &CmcAdapter, stamp_for("coinmarketcap")),
+        feed_input(dir, outcome_for("pyth_hermes"), "pyth_hermes", "pyth_latest.json", &PythHermesAdapter, stamp_for("pyth_hermes")),
         // SQD's session role is warm-up / replay verification: its
         // head payload carries no price ticks for the book, so it
         // enters as a recorded status, not as session events.
