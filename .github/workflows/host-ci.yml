@@ -111,10 +111,19 @@ jobs:
       - name: cargo test (trading core)
         working-directory: cosmo_host/native/trading_core
         run: cargo test
+      - name: cargo test (guest executor)
+        working-directory: cosmo_host/native/cosmo_executor
+        run: cargo test
+      - name: rustfmt (guest executor)
+        working-directory: cosmo_host/native/cosmo_executor
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          rustup component add rustfmt
+          cargo fmt --check
       - name: clippy
         run: |
           export PATH="$HOME/.cargo/bin:$PATH"
           rustup component add clippy
-          for crate in cosmo_native cosmo_kernel trading_core; do
+          for crate in cosmo_native cosmo_kernel trading_core cosmo_executor; do
             (cd "native/$crate" && cargo clippy --all-targets -- -D warnings)
           done
