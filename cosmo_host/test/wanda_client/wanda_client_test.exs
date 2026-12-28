@@ -282,7 +282,10 @@ defmodule CosmoHost.WandaClientTest do
     assert reply.receipt_id == "wanda-" <> reply.call_id
     assert reply.call_id =~ ~r/\Acosmo-[0-9a-f]{16}\z/
 
-    assert_received {:receipt, id, "wanda:read", "ok", "file contents here", corr}
+    # The receipt records a digest of the base content, never the
+    # content itself ("file contents here" is 18 bytes).
+    assert_received {:receipt, id, "wanda:read", "ok", detail, corr}
+    assert detail =~ ~r/\Asha256:[0-9a-f]{16} len:18\z/
     assert id == reply.receipt_id
     assert corr == reply.call_id
 
@@ -456,7 +459,8 @@ defmodule CosmoHost.WandaClientTest do
              WandaClient.call_tool("read", %{"path" => "x"})
 
     assert meta.receipt == :recorded
-    assert_received {:receipt, _id, "wanda:read", "tool_refused", "[denied: policy refuses]", _c}
+    assert_received {:receipt, _id, "wanda:read", "tool_refused", refusal_detail, _c}
+    assert refusal_detail =~ ~r/\Asha256:[0-9a-f]{16} len:24\z/
   end
 
   test "a JSON-RPC error degrades as :rpc_error, receipted", ctx do
@@ -481,6 +485,28 @@ defmodule CosmoHost.WandaClientTest do
              WandaClient.call_tool("read", %{})
 
     assert_received {:receipt, _id, "wanda:read", "degraded:rpc_error", _d, _c}
+  end
+
+  test "argument keys that are neither strings nor atoms are dropped, not crashed on", ctx do
+    result = %{"content" => [%{"type" => "text", "text" => "ok"}], "isError" => false}
+    install(ctx, mcp_ok(result))
+
+    assert {:ok, _} = WandaClient.call_tool("read", %{"path" => "x", 7 => "junk", {:t} => "junk"})
+    {_url, _h, body} = requests_to(ctx.agent, "/mcp") |> List.last()
+    sent_args = Jason.decode!(body)["params"]["arguments"]
+    assert sent_args["path"] == "x"
+    assert map_size(sent_args) == 2
+  end
+
+  test "unencodable argument values degrade by name instead of raising", ctx do
+    result = %{"content" => [%{"type" => "text", "text" => "ok"}], "isError" => false}
+    install(ctx, mcp_ok(result))
+
+    assert {:error, {:wanda_degraded, :unencodable_arguments, _detail, _meta}} =
+             WandaClient.call_tool("read", %{"path" => {:not, :json}})
+
+    assert_received {:receipt, _id, "wanda:read", "degraded:unencodable_arguments", _d, _c}
+    assert requests(ctx.agent) == []
   end
 
   test "status/0 states the binding without any network" do

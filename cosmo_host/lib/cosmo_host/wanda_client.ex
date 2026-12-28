@@ -128,7 +128,7 @@ defmodule CosmoHost.WandaClient do
     cond do
       uri.userinfo != nil ->
         {:wanda_degraded, :invalid_endpoint,
-         "endpoint #{url()} carries userinfo; credentials are not sent to it"}
+         "the configured endpoint carries userinfo; credentials are not sent to it"}
 
       uri.scheme == "https" and uri.host == @pinned_host ->
         nil
@@ -138,7 +138,7 @@ defmodule CosmoHost.WandaClient do
 
       true ->
         {:wanda_degraded, :invalid_endpoint,
-         "endpoint #{url()} is not the pinned connector origin (https://#{@pinned_host}) or a loopback host; credentials are not sent to it"}
+         "the configured endpoint (host #{inspect(uri.host)}) is not the pinned connector origin (https://#{@pinned_host}) or a loopback host; credentials are not sent to it"}
     end
   end
 
@@ -292,13 +292,13 @@ defmodule CosmoHost.WandaClient do
 
     case outcome do
       {:ok, result} ->
-        receipt = record_receipt(call_id, name, "ok", result.text, opts)
+        receipt = record_receipt(call_id, name, "ok", content_digest(result.text), opts)
 
         {:ok,
          Map.merge(result, %{call_id: call_id, receipt_id: receipt_id(call_id), receipt: receipt})}
 
       {:tool_refused, text} ->
-        receipt = record_receipt(call_id, name, "tool_refused", text, opts)
+        receipt = record_receipt(call_id, name, "tool_refused", content_digest(text), opts)
         meta = Map.put(receipt_meta(call_id, receipt), :origin, :wanda_base)
         {:error, {:tool_refused, text, meta}}
 
@@ -310,15 +310,24 @@ defmodule CosmoHost.WandaClient do
 
   defp receipt_meta(call_id, receipt), do: %{receipt_id: receipt_id(call_id), receipt: receipt}
 
+  # Base content is untrusted data; the ledger records that the call
+  # happened and what it returned in digest form — a hash and a
+  # length — never the content itself.
+  defp content_digest(text) when is_binary(text) do
+    hash = :crypto.hash(:sha256, text) |> Base.encode16(case: :lower) |> String.slice(0, 16)
+    "sha256:#{hash} len:#{byte_size(text)}"
+  end
+
   # Argument keys are normalised to strings first: an atom-keyed map
   # (%{task: "forged"}) would otherwise slip the reserved names past
   # the string-keyed drop and reach Jason as duplicate JSON keys.
   # Keys that are neither strings nor atoms cannot name a tool
   # argument and are dropped.
   defp normalize_arguments(arguments) do
-    Map.new(arguments, fn
-      {key, value} when is_binary(key) -> {key, value}
-      {key, value} when is_atom(key) -> {Atom.to_string(key), value}
+    Enum.reduce(arguments, %{}, fn
+      {key, value}, acc when is_binary(key) -> Map.put(acc, key, value)
+      {key, value}, acc when is_atom(key) -> Map.put(acc, Atom.to_string(key), value)
+      _other, acc -> acc
     end)
   end
 
@@ -390,8 +399,8 @@ defmodule CosmoHost.WandaClient do
   # JSON-RPC over the transport
 
   defp rpc(method, params) do
-    with {:ok, token} <- access_token(),
-         body = Jason.encode!(%{jsonrpc: "2.0", id: 1, method: method, params: params}),
+    with {:ok, body} <- encode_rpc(method, params),
+         {:ok, token} <- access_token(),
          headers = [
            {"content-type", "application/json"},
            {"accept", "application/json, text/event-stream"},
@@ -400,6 +409,19 @@ defmodule CosmoHost.WandaClient do
          {:ok, status, resp_body} <- call_transport(url(), headers, body) do
       handle_rpc_response(status, resp_body, method, token)
     end
+  end
+
+  # Caller-supplied argument values are not guaranteed encodable
+  # (tuples, pids, functions); an unencodable request degrades by
+  # name instead of raising.
+  defp encode_rpc(method, params) do
+    {:ok, Jason.encode!(%{jsonrpc: "2.0", id: 1, method: method, params: params})}
+  rescue
+    e in [Jason.EncodeError, Protocol.UndefinedError] ->
+      _ = e
+
+      {:error,
+       {:wanda_degraded, :unencodable_arguments, "#{method}: arguments are not JSON-encodable"}}
   end
 
   defp call_transport(target, headers, body) do
@@ -530,13 +552,16 @@ defmodule CosmoHost.WandaClient do
     end)
   end
 
-  # Compare-and-swap eviction: only the token that was actually
-  # rejected is removed.
+  # Eviction runs under the same lock as minting, and removes only
+  # the token that was actually rejected: atomic against a
+  # concurrent mint, and a newer token is never erased.
   defp evict_access_token(rejected) do
-    case :persistent_term.get({__MODULE__, :access_token}, nil) do
-      {^rejected, _expires_at} -> :persistent_term.erase({__MODULE__, :access_token})
-      _ -> :ok
-    end
+    :global.trans({__MODULE__, :token_mint}, fn ->
+      case :persistent_term.get({__MODULE__, :access_token}, nil) do
+        {^rejected, _expires_at} -> :persistent_term.erase({__MODULE__, :access_token})
+        _ -> :ok
+      end
+    end)
   end
 
   defp mint_access_token do
@@ -576,8 +601,8 @@ defmodule CosmoHost.WandaClient do
     case transport().(:post, token_url(), headers, form) do
       {:ok, 200, body} ->
         case Jason.decode(body) do
-          {:ok, %{"access_token" => token} = grant} ->
-            ttl = grant["expires_in"] || 3600
+          {:ok, %{"access_token" => token} = grant} when is_binary(token) and token != "" ->
+            ttl = grant_ttl(grant["expires_in"])
 
             :persistent_term.put(
               {__MODULE__, :access_token},
@@ -589,7 +614,7 @@ defmodule CosmoHost.WandaClient do
           _ ->
             {:error,
              {:wanda_degraded, :undecodable_response,
-              "token endpoint: no access_token in response"}}
+              "token endpoint: no usable access_token in response"}}
         end
 
       {:ok, status, _body} when status in [400, 401, 403] ->
@@ -604,6 +629,14 @@ defmodule CosmoHost.WandaClient do
         {:error, {:wanda_degraded, :unreachable, "token endpoint: #{inspect(reason)}"}}
     end
   end
+
+  # The stated TTL is trusted only inside sane bounds: a
+  # non-numeric or out-of-range expires_in falls back to the
+  # connector's own access-token lifetime (3600s in its config).
+  defp grant_ttl(value) when is_number(value) and value >= 60 and value <= 86_400,
+    do: trunc(value)
+
+  defp grant_ttl(_value), do: 3600
 
   # The token endpoint sits at the origin of the MCP endpoint (the
   # connector's auth router mounts it beside /mcp). The endpoint was
@@ -634,7 +667,7 @@ defmodule CosmoHost.WandaClient do
     timeout = Keyword.get(cfg(), :request_timeout_ms, @default_timeout_ms)
 
     http_options =
-      if String.starts_with?(target, "https://") do
+      if URI.parse(target).scheme == "https" do
         [
           timeout: timeout,
           ssl: [
