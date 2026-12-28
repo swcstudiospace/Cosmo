@@ -1,7 +1,7 @@
 defmodule CosmoHostWeb.ConnectorController do
   @moduledoc """
   The connector surface of the host (repoint serving leg): the kept
-  tools of `CosmoHost.KeptTools`, exposed for the `custom.omega-prime`
+  tools of `CosmoHost.KeptTools`, exposed for the `custom.cosmo`
   connector's staged helper behind `CosmoHostWeb.Plugs.ConnectorAuth`.
   Nothing beyond the kept surface is reachable here — an archived tool
   name is refused by KeptTools itself, and the refusal is the answer

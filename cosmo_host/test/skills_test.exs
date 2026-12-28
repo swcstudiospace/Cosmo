@@ -47,7 +47,7 @@ defmodule CosmoHost.SkillsTest do
   # are invalid XML Names), each section must be wrapped in its tag,
   # each referenced_files path must resolve relative to the skill's
   # directory to an existing file, and command definitions must use
-  # the real omega-prime server and /omega-<name> command forms.
+  # the real cosmo server and /omega-<name> command forms.
   test "every carried skill has valid XML section tags and resolvable referenced_files" do
     assert {:ok, entries} = Skills.list()
     assert entries != [], "manifest must not be empty"
@@ -110,13 +110,13 @@ defmodule CosmoHost.SkillsTest do
         stripped = Regex.replace(~r/<!--.*?-->/s, body_text, "")
 
         pattern =
-          ~r/Call\s+the\s+`?omega_command`?\s+tool\s+of\s+the\s+`?omega-prime`?\s+MCP\s+server\s+with\s+`?command`?\s+set\s+to\s+`?#{Regex.escape("/omega-" <> entry["name"])}`?(?![A-Za-z0-9_-])/
+          ~r/Call\s+the\s+`?omega_command`?\s+tool\s+of\s+the\s+`?cosmo`?\s+MCP\s+server\s+with\s+`?command`?\s+set\s+to\s+`?#{Regex.escape("/omega-" <> entry["name"])}`?(?![A-Za-z0-9_-])/
 
         # Negation-aware, mirroring skills.build: a match governed by
         # a negation since the last strong boundary (. ! ? paragraph
         # "but") does not count, so a negated-only body fails here too.
         assert positive_command_call?(stripped, pattern),
-               "#{entry["id"]} body must contain the exact `omega_command` call to `/omega-#{entry["name"]}` on the `omega-prime` MCP server"
+               "#{entry["id"]} body must contain the exact `omega_command` call to `/omega-#{entry["name"]}` on the `cosmo` MCP server"
       end
     end
 
@@ -338,17 +338,17 @@ defmodule CosmoHost.SkillsTest do
       end
 
       valid =
-        "<content>Call the `omega_command` tool of the `omega-prime` MCP server with `command` set to `/omega-audit`, followed by a space and the user's arguments.</content>"
+        "<content>Call the `omega_command` tool of the `cosmo` MCP server with `command` set to `/omega-audit`, followed by a space and the user's arguments.</content>"
 
       bad_bodies = [
-        "<content><!-- Call the `omega_command` tool of the `omega-prime` MCP server with `command` set to `/omega-audit` --></content>",
-        "<content>Do not call the `omega_command` tool on the `omega-prime` MCP server with `command` set to `/omega-audit`.</content>",
-        "<content>Never Call the `omega_command` tool of the `omega-prime` MCP server with `command` set to `/omega-audit`.</content>",
-        "<content>Never\nCall the `omega_command` tool of the `omega-prime` MCP server with `command` set to `/omega-audit`.</content>",
-        "<content>Do not run anything; never Call the `omega_command` tool of the `omega-prime` MCP server with `command` set to `/omega-audit`.</content>",
-        "<content>Never do this: never Call the `omega_command` tool of the `omega-prime` MCP server with `command` set to `/omega-audit`.</content>",
-        "<content>Call the `omega_command` tool of the `omega-prime` MCP server with `command` set to `/omega-audit-foo`.</content>",
-        "<content>Call `/omega-audit` on the `omega-prime` MCP server.</content>"
+        "<content><!-- Call the `omega_command` tool of the `cosmo` MCP server with `command` set to `/omega-audit` --></content>",
+        "<content>Do not call the `omega_command` tool on the `cosmo` MCP server with `command` set to `/omega-audit`.</content>",
+        "<content>Never Call the `omega_command` tool of the `cosmo` MCP server with `command` set to `/omega-audit`.</content>",
+        "<content>Never\nCall the `omega_command` tool of the `cosmo` MCP server with `command` set to `/omega-audit`.</content>",
+        "<content>Do not run anything; never Call the `omega_command` tool of the `cosmo` MCP server with `command` set to `/omega-audit`.</content>",
+        "<content>Never do this: never Call the `omega_command` tool of the `cosmo` MCP server with `command` set to `/omega-audit`.</content>",
+        "<content>Call the `omega_command` tool of the `cosmo` MCP server with `command` set to `/omega-audit-foo`.</content>",
+        "<content>Call `/omega-audit` on the `cosmo` MCP server.</content>"
       ]
 
       File.cd!(tmp, fn ->
@@ -391,13 +391,13 @@ defmodule CosmoHost.SkillsTest do
         end
 
         write_cmd.(
-          "<content>Never Call the `omega_command` tool of the `omega-prime` MCP server with `command` set to `/omega-audit`.\nCall the `omega_command` tool of the `omega-prime` MCP server with `command` set to `/omega-audit`.</content>"
+          "<content>Never Call the `omega_command` tool of the `cosmo` MCP server with `command` set to `/omega-audit`.\nCall the `omega_command` tool of the `cosmo` MCP server with `command` set to `/omega-audit`.</content>"
         )
 
         Mix.Tasks.Skills.Build.run(["--force"])
 
         write_cmd.(
-          "<content>Never Call the `omega_command` tool of the `omega-prime` MCP server with `command` set to `/omega-audit`; Call the `omega_command` tool of the `omega-prime` MCP server with `command` set to `/omega-audit`.</content>"
+          "<content>Never Call the `omega_command` tool of the `cosmo` MCP server with `command` set to `/omega-audit`; Call the `omega_command` tool of the `cosmo` MCP server with `command` set to `/omega-audit`.</content>"
         )
 
         Mix.Tasks.Skills.Build.run(["--force"])

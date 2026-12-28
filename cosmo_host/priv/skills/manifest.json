@@ -4,156 +4,156 @@
   "count": 147,
   "entries": [
     {
-      "bytes": 1034,
+      "bytes": 1028,
       "id": "commands/audit",
       "name": "audit",
       "pack": "commands",
       "path": "commands/audit/SKILL.json",
-      "sha256": "e8b1f808b0392350f357a2f2669ab37e85968f948f0fd93d0583b6836cad6d63"
+      "sha256": "b044111bc99ad4fdf8fe5f75b755b9269278b91afdfc0fd0de650208d0d653b0"
     },
     {
-      "bytes": 1120,
+      "bytes": 1114,
       "id": "commands/commands",
       "name": "commands",
       "pack": "commands",
       "path": "commands/commands/SKILL.json",
-      "sha256": "fac76a516e57ce945c56189302eb270c522c8332cd03bebaabd9148bb2057896"
+      "sha256": "cc1f1b661587869dfff0b936e1bdac5e84cca723afce9b3a373b8a37d5a5a927"
     },
     {
-      "bytes": 1031,
+      "bytes": 1025,
       "id": "commands/desk",
       "name": "desk",
       "pack": "commands",
       "path": "commands/desk/SKILL.json",
-      "sha256": "b47ba068a6206dffe80cb11d76fa35743f2e075d3b5e85c69cdb5759df8f7812"
+      "sha256": "6e073df3ec36b5dcd91fa3f2809d33d1f9ad2c17ba1dad09eee674347a8a2ef8"
     },
     {
-      "bytes": 1176,
+      "bytes": 1170,
       "id": "commands/desk-bootstrap",
       "name": "desk-bootstrap",
       "pack": "commands",
       "path": "commands/desk-bootstrap/SKILL.json",
-      "sha256": "09aba77ba480d1a3f4b076bb34bad4176411ce1b27b835bd3cc3b9fd2affaa2d"
+      "sha256": "ffbddfb12a7e5e2e352eed1c5ad12afde249e36a0e599e05402d67e7864a9e2d"
     },
     {
-      "bytes": 1146,
+      "bytes": 1140,
       "id": "commands/desk-doctor",
       "name": "desk-doctor",
       "pack": "commands",
       "path": "commands/desk-doctor/SKILL.json",
-      "sha256": "865fc50b5b20f42310ac1e71d148e1a6bc2c6f58010916b05f9c31174a1b70d4"
+      "sha256": "9ae0c778f11b27eb7f0090557c292b5e7a6245f7f6067a94b111eb2ba4a9f35e"
     },
     {
-      "bytes": 1168,
+      "bytes": 1162,
       "id": "commands/desk-gateway",
       "name": "desk-gateway",
       "pack": "commands",
       "path": "commands/desk-gateway/SKILL.json",
-      "sha256": "a3008d23d7112cf42c22ce347709985d29ba599d0d960cc71a03ad21b1ae8331"
+      "sha256": "93d24c5d6c81959e67586c68afb90857341ae19849ca86854832d5663937b930"
     },
     {
-      "bytes": 1159,
+      "bytes": 1153,
       "id": "commands/desk-lead",
       "name": "desk-lead",
       "pack": "commands",
       "path": "commands/desk-lead/SKILL.json",
-      "sha256": "64c7c937177e72feffd14b69176cdd7cbf03bbe3beb4fa2d5c9bfd692121fafa"
+      "sha256": "da7779d89dfb874dc540042aa0f860e8abb2692dcdb7180a07a83f3ab3e2fb48"
     },
     {
-      "bytes": 1016,
+      "bytes": 1010,
       "id": "commands/doctor",
       "name": "doctor",
       "pack": "commands",
       "path": "commands/doctor/SKILL.json",
-      "sha256": "57e8328c3854112142e6946d01e9526556136528b34aeaac675922a76dca0ad4"
+      "sha256": "e405e5f0919f0172b5b4e93e1d7c6ab42282b369be35e3ae47eaf85173d1bc06"
     },
     {
-      "bytes": 1011,
+      "bytes": 1005,
       "id": "commands/gates",
       "name": "gates",
       "pack": "commands",
       "path": "commands/gates/SKILL.json",
-      "sha256": "3c0956239fb30ab37adac0eb259d0002119dbf7da641e410605121125855358c"
+      "sha256": "da819919c8f65f91e28837d4043013431bb36ff689d71f4f4c926afaf56a2076"
     },
     {
-      "bytes": 1007,
+      "bytes": 1001,
       "id": "commands/help",
       "name": "help",
       "pack": "commands",
       "path": "commands/help/SKILL.json",
-      "sha256": "fd0f7ede9d606494abf284070e17caecd6a577a4637a8c47806afcccab536af0"
+      "sha256": "d6a6c567193fbcd475ea91eacda608cb7db4050fb8fee10b84823d4a797f036b"
     },
     {
-      "bytes": 1127,
+      "bytes": 1121,
       "id": "commands/lead-pack",
       "name": "lead-pack",
       "pack": "commands",
       "path": "commands/lead-pack/SKILL.json",
-      "sha256": "f57bbb46f5220fb6261467981e34c8039f601febbb4e0efdfce9012537d02576"
+      "sha256": "45f3b0a417cfb7cafc5196d130f65d3265c1e71e734157ac4bb3ddc5a61b98db"
     },
     {
-      "bytes": 1060,
+      "bytes": 1054,
       "id": "commands/recall",
       "name": "recall",
       "pack": "commands",
       "path": "commands/recall/SKILL.json",
-      "sha256": "93b77ff798c4bc4a35668f38d4d7e17645b89fe6f5018c6afbd4a350fb740302"
+      "sha256": "3a97383eac0bcb9b1a7f9ad4ed05b647a6f85d5113d8fe9fdaf2bb628f0475e8"
     },
     {
-      "bytes": 1064,
+      "bytes": 1058,
       "id": "commands/retain",
       "name": "retain",
       "pack": "commands",
       "path": "commands/retain/SKILL.json",
-      "sha256": "211f968d62f15f99b92dc7bac72289905f500140c0c295680519990556f4a550"
+      "sha256": "8dbadd0cadee12820646dade83c6b5168a9e9399357317074c70277d6b53e3a6"
     },
     {
-      "bytes": 1020,
+      "bytes": 1014,
       "id": "commands/roster",
       "name": "roster",
       "pack": "commands",
       "path": "commands/roster/SKILL.json",
-      "sha256": "7f21b9ff20ae31d12cd2bd0b7405e720c99925beea1c3d9eb5faafef443c0e87"
+      "sha256": "b35b6b1a853a6ea425c13cf5dec44df5c8cf7d8ab91f9bc71b1498f0afaed855"
     },
     {
-      "bytes": 1205,
+      "bytes": 1199,
       "id": "commands/security-secrets-handling",
       "name": "security-secrets-handling",
       "pack": "commands",
       "path": "commands/security-secrets-handling/SKILL.json",
-      "sha256": "c787822aeff6b51b25b59180702459d4e9f7c5b1cd2afe6d2a250f806014e6dd"
+      "sha256": "5a3a647b7fa1a3c46a39dee926f8ad4af8f4a0cf627a42331e057c4d8e3eb467"
     },
     {
-      "bytes": 1194,
+      "bytes": 1188,
       "id": "commands/security-supply-chain",
       "name": "security-supply-chain",
       "pack": "commands",
       "path": "commands/security-supply-chain/SKILL.json",
-      "sha256": "0d07633825e772c6f161ee41b7fe6a65e18a540fb0569bd0ee7c46ff0f37de1d"
+      "sha256": "2683cd44c09ae2aa46c4463ae965507db1a644f0cececdab119d313d37702136"
     },
     {
-      "bytes": 1221,
+      "bytes": 1215,
       "id": "commands/ultrathink-routine",
       "name": "ultrathink-routine",
       "pack": "commands",
       "path": "commands/ultrathink-routine/SKILL.json",
-      "sha256": "ec1b3edabd35180696aaaa8e8384a60b002353bb9977719bc770b707689ff433"
+      "sha256": "44a47412ddb89576e8c73633b7d8865d1fbd771c2a7c7789985a672339897ece"
     },
     {
-      "bytes": 1210,
+      "bytes": 1204,
       "id": "commands/ultrathink-skill",
       "name": "ultrathink-skill",
       "pack": "commands",
       "path": "commands/ultrathink-skill/SKILL.json",
-      "sha256": "cec93d182156fc47e3dacbe8ce8b44581ec9e2878ea9405d66961e709fe117cc"
+      "sha256": "2e9a868008042e82008478bb7f4a54e94d9a6b5861bb34a8ec38cfdb9af7d8e5"
     },
     {
-      "bytes": 1218,
+      "bytes": 1212,
       "id": "commands/verification-receipts",
       "name": "verification-receipts",
       "pack": "commands",
       "path": "commands/verification-receipts/SKILL.json",
-      "sha256": "7647ba01bdae30fa333bf1cd7d4fbcd77f36d5a411f47387fbe4bc95940d7688"
+      "sha256": "07bb69990ba8ee94094ccb463d069549608a0a854941efb4d12e72bfed2f32ff"
     },
     {
       "bytes": 7312,
@@ -308,12 +308,12 @@
       "sha256": "eb5e39ebae2118deba2b3932afb7ecd52a0c150c746df2ac4bfcf0e23bf000d6"
     },
     {
-      "bytes": 5137,
+      "bytes": 5131,
       "id": "core/prime",
       "name": "prime",
       "pack": "core",
       "path": "core/prime/SKILL.json",
-      "sha256": "112358554df502a53d6d14668f681c3106cc6a64da3634860374c5944a1aa9b2"
+      "sha256": "d5e073914d7034f68bc764ee25cae260fe67ae92853bbdd9d9402b4f7a05328e"
     },
     {
       "bytes": 6460,
@@ -532,12 +532,12 @@
       "sha256": "ccd50895c708f5b42992d9865f5290befb6d94cb6ae5f839dd6c0218ff4bce5a"
     },
     {
-      "bytes": 15959,
+      "bytes": 15913,
       "id": "prompts/core-directives",
       "name": "core-directives",
       "pack": "prompts",
       "path": "prompts/core-directives/SKILL.json",
-      "sha256": "f889ec6b2ed04c4d5b4911545eb0532197b1746a2fcd7190ebab2963aa70dd37"
+      "sha256": "c2b5b3d9d13816e60ec11db9145269e3f1d4fe3f741e292cf953d851ca6d6866"
     },
     {
       "bytes": 8049,
