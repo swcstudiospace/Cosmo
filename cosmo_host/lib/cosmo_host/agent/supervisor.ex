@@ -1,7 +1,7 @@
 defmodule CosmoHost.Agent.Supervisor do
   @moduledoc """
   The agent engine's tree: the session registry, the task supervisor of
-  providers and tools, the in-memory journal, graph and store, one temporary
+  providers and tools, the verifier of calls, the in-memory journal, graph and store, one temporary
   session process per live session, the job runner and guests behind the file
   and shell tools, and the processes that act between turns: memory, learning,
   goals and the scheduler.
@@ -17,6 +17,7 @@ defmodule CosmoHost.Agent.Supervisor do
     children = [
       {Registry, keys: :unique, name: CosmoHost.Agent.Registry},
       {Task.Supervisor, name: CosmoHost.Agent.TaskSupervisor},
+      CosmoHost.Agent.Verifier,
       CosmoHost.Agent.Journal.Memory,
       CosmoHost.Agent.Graph.Memory,
       {DynamicSupervisor,

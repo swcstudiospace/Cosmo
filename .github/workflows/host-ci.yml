@@ -98,12 +98,20 @@ jobs:
         run: |
           export PATH="$HOME/.cargo/bin:$PATH"
           mix sobelow --threshold medium --skip --exit medium
-      - name: build the turn core port binary
+      - name: build the turn core and verifier port binaries
         run: |
           export PATH="$HOME/.cargo/bin:$PATH"
-          cargo build --release --manifest-path native/cosmo_kernel/Cargo.toml --bin cosmo_turn_port \
-            --target-dir native/cosmo_kernel/target
-          install -D -m 755 native/cosmo_kernel/target/release/cosmo_turn_port priv/native/cosmo_turn_port
+          cargo build --release --manifest-path native/cosmo_kernel/Cargo.toml \
+            --bin cosmo_turn_port --bin cosmo_verify_port --target-dir native/cosmo_kernel/target
+          for bin in cosmo_turn_port cosmo_verify_port; do
+            install -D -m 755 "native/cosmo_kernel/target/release/$bin" "priv/native/$bin"
+          done
+      - name: verify the carried skills and tool descriptors
+        env:
+          MIX_ENV: test
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          mix verify.carried
       - name: mix test
         run: |
           export PATH="$HOME/.cargo/bin:$PATH"

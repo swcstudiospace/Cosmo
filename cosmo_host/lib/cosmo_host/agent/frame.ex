@@ -10,6 +10,7 @@ defmodule CosmoHost.Agent.Frame do
   @max_frame 1_048_576
   @max_input 262_144
   @max_result 65_536
+  @result_marker "\n[... truncated ...]"
   @max_name 128
   @max_args 65_536
   @max_arg_depth 16
@@ -18,9 +19,24 @@ defmodule CosmoHost.Agent.Frame do
   @spec cap_input(binary()) :: String.t()
   def cap_input(content), do: cap(content, @max_input)
 
-  @doc "The largest tool output the host keeps."
+  @doc """
+  What the host keeps of a tool output: at most `result_cap/0` bytes, a cut one
+  ending in `result_marker/0` (the delivery relation of `docs/verification.md`).
+  """
   @spec cap_result(binary()) :: String.t()
-  def cap_result(content), do: cap(content, @max_result)
+  def cap_result(content) do
+    content = String.replace_invalid(content)
+
+    if byte_size(content) <= @max_result,
+      do: content,
+      else: cap(content, @max_result - byte_size(@result_marker)) <> @result_marker
+  end
+
+  @spec result_cap() :: pos_integer()
+  def result_cap, do: @max_result
+
+  @spec result_marker() :: String.t()
+  def result_marker, do: @result_marker
 
   @doc """
   An id or tool name the protocol accepts: 1 to 128 bytes that JSON writes

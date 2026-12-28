@@ -1,0 +1,14 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+# The verify port: 4-byte big-endian length frames of JSON on standard input and output.
+rattle_binary(
+    name = "cosmo_verify_port",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//core/evidence:cosmo_evidence",
+        "//core/protocol:forge_protocol",
+        "//core/skill_call:cosmo_skill_call",
+        "//core/tool_call:cosmo_tool_call",
+        "@rattle//library/std",
+    ],
+)

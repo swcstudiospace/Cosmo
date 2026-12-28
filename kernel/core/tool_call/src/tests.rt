@@ -1,0 +1,86 @@
+//! Every reason code of the tool verifier.
+
+use crate::{Tool, call, descriptor, effect, gate, load};
+use cosmo_evidence::{Bad, Reason};
+use forge_protocol::json;
+
+const WRITE: &[u8] = b"{\"name\":\"w\",\"class\":\"write\",\"decision\":\"allow\",\"required\":[\"path\"],\"types\":{\"path\":\"string\",\"limit\":\"integer\"}}";
+const READ: &[u8] = b"{\"name\":\"w\",\"class\":\"read\",\"decision\":\"ask\",\"required\":[],\"types\":{}}";
+const EXTERNAL: &[u8] = b"{\"name\":\"w\",\"class\":\"external\",\"decision\":\"allow\",\"required\":[],\"types\":{}}";
+const DENIED: &[u8] = b"{\"name\":\"w\",\"class\":\"execute\",\"decision\":\"deny\",\"required\":[],\"types\":{}}";
+
+fn tool(text: &[u8]) -> Result<Option<Tool>, Bad> {
+    let nodes = match json::parse(text) {
+        Ok(nodes) => nodes,
+        Err(_) => return Err(Bad::Request),
+    };
+    descriptor(text, &nodes, 0)
+}
+
+fn gated(text: &[u8], name: &[u8], approved: bool, decided: &[u8], executed: &[u8]) -> Result<Option<usize>, Reason> {
+    match tool(text) {
+        Ok(found) => gate(found.as_ref(), name, approved, decided, executed),
+        Err(_) => Err(Reason::Descriptor),
+    }
+}
+
+/// What `CALL` says of the arguments `args`, with the whole output "hello".
+fn called(text: &[u8], ok: bool, args: &[u8]) -> Result<Option<usize>, Reason> {
+    match tool(text) {
+        Ok(found) => call(found.as_ref(), b"w", false, ok, args, args, 64, b"..", 5, b"hello", b"hello"),
+        Err(_) => Err(Reason::Descriptor),
+    }
+}
+
+#[test]
+fn descriptors_are_checked()
+    panics_only_if { ⊤ }
+{
+    assert!(matches!(tool(WRITE), Ok(Some(_))));
+    assert!(matches!(tool(b"[]"), Err(_)));
+    assert!(matches!(tool(b"{\"name\":\"a\",\"name\":\"a\"}"), Err(_)));
+    assert!(matches!(tool(b"{\"types\":{\"a\":\"any\",\"a\":\"any\"}}"), Err(_)));
+    assert!(matches!(tool(b"{\"name\":\"w\"}"), Ok(None)));
+    let class = b"{\"name\":\"w\",\"class\":\"admin\",\"decision\":\"allow\",\"required\":[],\"types\":{}}";
+    assert!(matches!(tool(class), Ok(None)));
+    let kind = b"{\"name\":\"w\",\"class\":\"read\",\"decision\":\"allow\",\"required\":[],\"types\":{\"a\":\"text\"}}";
+    assert!(matches!(tool(kind), Ok(None)));
+    assert!(matches!(load(None), Err(Reason::Descriptor)));
+    assert!(matches!(gate(None, b"w", true, b"{}", b"{}"), Err(Reason::Descriptor)));
+}
+
+#[test]
+fn a_gate_fails_with_the_first_check()
+    panics_only_if { ⊤ }
+{
+    assert!(matches!(gated(WRITE, b"w", false, b"{}", b"{}"), Ok(None)));
+    assert!(matches!(gated(WRITE, b"x", false, b"{}", b"[]"), Err(Reason::Name)));
+    assert!(matches!(gated(DENIED, b"w", true, b"{}", b"{}"), Err(Reason::Approval)));
+    assert!(matches!(gated(EXTERNAL, b"w", false, b"{}", b"{}"), Err(Reason::Approval)));
+    assert!(matches!(gated(EXTERNAL, b"w", true, b"{}", b"{}"), Ok(None)));
+    assert!(matches!(gated(WRITE, b"w", false, b"{}", b"[]"), Err(Reason::ArgsChanged)));
+    assert!(matches!(gated(WRITE, b"w", false, b"[]", b"[]"), Err(Reason::Args)));
+}
+
+#[test]
+fn a_successful_call_has_its_arguments_checked()
+    panics_only_if { ⊤ }
+{
+    assert!(matches!(called(WRITE, true, b"{\"path\":\"a\",\"limit\":1.5}"), Ok(None)));
+    assert!(matches!(called(WRITE, true, b"{\"path\":\"a\",\"limit\":null}"), Ok(None)));
+    assert!(matches!(called(WRITE, true, b"{\"path\":\"a\",\"_truncated\":true}"), Err(Reason::TruncatedArgs)));
+    assert!(matches!(called(WRITE, true, b"{\"path\":\"a\",\"_truncated\":false}"), Ok(None)));
+    assert!(matches!(called(READ, true, b"{\"_truncated\":true}"), Ok(None)));
+    assert!(matches!(called(WRITE, true, b"{}"), Err(Reason::MissingArgument)));
+    assert!(matches!(called(WRITE, true, b"{\"path\":null}"), Err(Reason::MissingArgument)));
+    assert!(matches!(called(WRITE, true, b"{\"path\":\"a\",\"limit\":\"1\"}"), Err(Reason::WrongType)));
+    assert!(matches!(called(WRITE, false, b"{}"), Ok(None)));
+}
+
+#[test]
+fn an_effect_is_the_expected_bytes()
+    panics_only_if { ⊤ }
+{
+    assert!(matches!(effect(b"a", b"a"), Ok(None)));
+    assert!(matches!(effect(b"a", b"b"), Err(Reason::EffectMismatch)));
+}

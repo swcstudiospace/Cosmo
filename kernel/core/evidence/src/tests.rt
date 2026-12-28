@@ -1,0 +1,101 @@
+//! SHA-256 vectors, hex, strings and the delivery relation.
+
+use crate::document::{self, unescape};
+use crate::sha256::sha256;
+use crate::{Reason, delivery, equal, hex, is_joined, is_label, unhex};
+
+fn digest_is(message: &[u8], digest: &[u8]) -> bool {
+    equal(&hex(&sha256(message)), digest)
+}
+
+#[test]
+fn sha256_matches_the_published_vectors()
+    panics_only_if { ⊤ }
+{
+    assert!(digest_is(b"", b"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"));
+    assert!(digest_is(b"abc", b"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"));
+    assert!(digest_is(
+        b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq",
+        b"248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1",
+    ));
+    let thousand = vec![b'a'; 1000];
+    assert!(digest_is(&thousand, b"41edece42d63e8d9bf515a9ba6932e1c20cbc9f5a5d134645adb5db1b9737ea3"));
+}
+
+#[test]
+fn hex_takes_even_lowercase_only()
+    panics_only_if { ⊤ }
+{
+    assert!(matches!(unhex(b"00ff1a"), Some(_)));
+    assert!(equal(&hex(&[0x00, 0xff, 0x1a]), b"00ff1a"));
+    assert!(matches!(unhex(b"0"), None));
+    assert!(matches!(unhex(b"0A"), None));
+    assert!(matches!(unhex(b"0g"), None));
+}
+
+#[test]
+fn strings_are_unescaped_with_surrogate_pairs()
+    panics_only_if { ⊤ }
+{
+    assert!(equal(&unescape(b"a\\n\\\"\\\\\\/\\b\\f\\r\\t"), b"a\n\"\\/\x08\x0c\r\t"));
+    assert!(equal(&unescape(b"\\u0041\\u00e9\\u20AC\\ud83d\\ude00"), b"A\xc3\xa9\xe2\x82\xac\xf0\x9f\x98\x80"));
+}
+
+#[test]
+fn a_repeated_key_is_bad_after_unescaping()
+    panics_only_if { ⊤ }
+{
+    match document::object(b"{\"a\":1,\"\\u0061\":2,\"b\":3}") {
+        Some(members) => {
+            assert!(matches!(document::only(&members, b"a"), Err(_)));
+            assert!(matches!(document::only(&members, b"b"), Ok(Some(_))));
+            assert!(matches!(document::only(&members, b"c"), Ok(None)));
+        }
+        None => assert!(false),
+    }
+    assert!(matches!(document::object(b"[1]"), None));
+    assert!(matches!(document::object(b"{"), None));
+}
+
+#[test]
+fn labels_have_a_length_and_no_escapes()
+    panics_only_if { ⊤ }
+{
+    assert!(is_label(b"ab", 2));
+    assert!(!is_label(b"", 2));
+    assert!(!is_label(b"abc", 2));
+    assert!(!is_label(b"a\"", 2));
+    assert!(!is_label(b"a\\", 2));
+    assert!(!is_label(b"a\n", 2));
+    assert!(is_joined(b"abc", b"ab", b"c"));
+    assert!(!is_joined(b"abc", b"ab", b""));
+    assert!(!is_joined(b"a", b"ab", b""));
+}
+
+#[test]
+fn a_whole_output_is_delivered_unchanged()
+    panics_only_if { ⊤ }
+{
+    assert!(matches!(delivery(5, b"..", 5, b"hello", b"hello"), Ok(None)));
+    assert!(matches!(delivery(5, b"..", 4, b"hello", b"hello"), Err(Reason::OutputLength)));
+    assert!(matches!(delivery(8, b"..", 6, b"hello", b"hello"), Err(Reason::OutputLength)));
+    assert!(matches!(delivery(5, b"..", 5, b"hello", b"hell."), Err(Reason::OutputChanged)));
+}
+
+#[test]
+fn a_cut_output_ends_on_a_character_and_the_marker()
+    panics_only_if { ⊤ }
+{
+    // One byte over the cap is cut.
+    assert!(matches!(delivery(5, b"..", 6, b"hello!", b"hel.."), Ok(Some(3))));
+    assert!(matches!(delivery(5, b"..", 6, b"hell", b"hel.."), Ok(Some(3))));
+    assert!(matches!(delivery(5, b"..", 6, b"hel", b"hel.."), Err(Reason::OutputLength)));
+    assert!(matches!(delivery(5, b"..", 6, b"hello!!", b"hel.."), Err(Reason::OutputLength)));
+    assert!(matches!(delivery(5, b"..", 6, b"hello!", b"hello!"), Err(Reason::OutputChanged)));
+    assert!(matches!(delivery(5, b"..", 6, b"hello!", b"he.."), Err(Reason::OutputChanged)));
+    // "aéz!" cut after two bytes would split the é.
+    assert!(matches!(delivery(4, b"..", 5, b"a\xc3\xa9z!", b"a.."), Ok(Some(1))));
+    assert!(matches!(delivery(4, b"..", 5, b"a\xc3\xa9z!", b"a\xc3.."), Err(Reason::OutputChanged)));
+    // Nothing but continuation bytes cuts to nothing.
+    assert!(matches!(delivery(3, b"..", 4, b"\x80\x80\x80\x80", b".."), Ok(Some(0))));
+}

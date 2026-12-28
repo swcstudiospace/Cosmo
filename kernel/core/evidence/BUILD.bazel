@@ -1,0 +1,17 @@
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+# What the call verifiers check with: hex, SHA-256, byte equality, the delivery relation and JSON
+# lookups. Building it proves that no function in it panics or runs forever.
+rattle_library(
+    name = "cosmo_evidence",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//core/protocol:forge_protocol",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "cosmo_evidence_test",
+    crate = ":cosmo_evidence",
+)

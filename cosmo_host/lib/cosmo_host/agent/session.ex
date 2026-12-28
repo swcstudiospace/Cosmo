@@ -12,6 +12,9 @@ defmodule CosmoHost.Agent.Session do
   `approval`, `approval_answer`, `outcome`, `mode`, `plan`, `question`,
   `answer` and `usage`, and the `summary` records of compaction.
 
+  Every call is checked by `CosmoHost.Agent.Verifier` before it runs and before
+  its result is journalled; the verdict is kept as the outcome's `verify`.
+
   The core decides Allow, Ask or Deny from the declarations, which carry the
   operator's rules (`CosmoHost.Agent.Policy.Rules`), and from the mode. A call
   still waiting for approval when the process stops is asked about again, under
@@ -25,7 +28,7 @@ defmodule CosmoHost.Agent.Session do
   use GenServer, restart: :temporary
 
   alias CosmoHost.Agent.{Compaction, Effort, Frame, Hooks, Preparation, Provider, Tools, Words}
-  alias CosmoHost.Agent.{Core, Policy, Shown, Warden}
+  alias CosmoHost.Agent.{Core, Policy, Shown, Verifier, Warden}
 
   require Logger
 
@@ -294,7 +297,7 @@ defmodule CosmoHost.Agent.Session do
     {task, tasks} = Map.pop(tasks, ref)
     span_stop(task.span, %{ok: ok, outcome: if(ok, do: "ok", else: "failed")})
     state = %{state | turn: %{state.turn | tasks: tasks}}
-    {:noreply, state |> finish_call(task.id, ok, content) |> drain()}
+    {:noreply, state |> finish_call(task, ok, content) |> drain()}
   end
 
   def handle_info({:DOWN, ref, :process, _pid, reason}, %{turn: %{tasks: tasks}} = state)
@@ -303,7 +306,7 @@ defmodule CosmoHost.Agent.Session do
     span_stop(task.span, %{ok: false, outcome: "crashed"})
     state = %{state | turn: %{state.turn | tasks: tasks}}
     content = "tool crashed: " <> describe(reason)
-    {:noreply, state |> finish_call(task.id, false, content) |> drain()}
+    {:noreply, state |> finish_call(task, false, content) |> drain()}
   end
 
   def handle_info(:retry, %{stall: %{} = stall} = state) do
@@ -740,8 +743,7 @@ defmodule CosmoHost.Agent.Session do
             end
           end)
 
-        contents = Map.new(outcomes, fn {id, o} -> {id, o["content"]} end)
-        {%{state | outcomes: contents}, unfinished}
+        {%{state | outcomes: outcomes}, unfinished}
 
       {_, _} ->
         {state, []}
@@ -1147,7 +1149,7 @@ defmodule CosmoHost.Agent.Session do
         stop_task(ref, task)
         span_stop(task.span, %{ok: false, outcome: "interrupted"})
         state = %{state | turn: %{state.turn | tasks: Map.delete(state.turn.tasks, ref)}}
-        finish_call(state, id, false, "interrupted: new input arrived")
+        finish_call(state, task, false, "interrupted: new input arrived")
     end
   end
 
@@ -1229,6 +1231,13 @@ defmodule CosmoHost.Agent.Session do
         end
       end
 
+    state =
+      case verdict do
+        {:deny, _reason} -> state
+        {:allow, new_args} -> decided(state, id, new_args)
+        {:ask, _reason, new_args} -> decided(state, id, new_args)
+      end
+
     case verdict do
       {:allow, new_args} ->
         hook_result(state, verdict(id, args, new_args))
@@ -1298,10 +1307,12 @@ defmodule CosmoHost.Agent.Session do
     do: %{"kind" => "assistant", "text" => state.turn.reply_text, "calls" => calls}
 
   defp row(%{"row" => "result", "id" => id, "name" => name, "status" => status} = row, state) do
+    outcome = state.outcomes[id]
+
     content =
       case {row["why"], state.turn.denials} do
         {"denied", %{^id => reason}} -> "not executed: denied — " <> reason
-        {why, _} -> result_content(status, why, state.outcomes[id])
+        {why, _} -> result_content(status, why, outcome["content"])
       end
 
     entry = %{
@@ -1311,6 +1322,12 @@ defmodule CosmoHost.Agent.Session do
       "status" => status,
       "content" => content
     }
+
+    entry =
+      case outcome do
+        %{"verify" => verify} -> Map.put(entry, "verify", verify)
+        _ -> entry
+      end
 
     if row["why"], do: Map.put(entry, "why", row["why"]), else: entry
   end
@@ -1395,6 +1412,8 @@ defmodule CosmoHost.Agent.Session do
   # The kernel matches a `before_tool` answer to its call by id.
   defp verdict(id, args, args), do: %{"id" => id, "stop" => false}
   defp verdict(id, _args, rewritten), do: %{"id" => id, "stop" => false, "args" => rewritten}
+
+  defp decided(state, id, args), do: put_in(state.turn.decided[id], args)
 
   defp denied(state, id, reason),
     do: %{state | turn: %{state.turn | denials: Map.put(state.turn.denials, id, reason)}}
@@ -1746,7 +1765,66 @@ defmodule CosmoHost.Agent.Session do
   # ------------------------------------------------------------------
   # Tools
 
+  # What the verifier is told about a call, fixed before it runs.
+  defp verified_call(state, id, name, args) do
+    asked = Enum.find(state.records, &match?(%{"kind" => "approval", "id" => ^id}, &1))
+
+    answered =
+      Enum.find(state.records, fn
+        %{"kind" => kind, "id" => ^id} -> kind in ["approval", "approval_answer"]
+        _ -> false
+      end)
+
+    %{
+      name: name,
+      args: args,
+      # What the operator saw, else what the guards passed, else what the model asked.
+      decided: (asked && asked["args"]) || state.turn.decided[id] || replied_args(state, id),
+      approved: match?(%{"kind" => "approval_answer", "approved" => true}, answered),
+      tool: Tools.lookup(state.turn.tools, name)
+    }
+  end
+
+  defp replied_args(state, id) do
+    Enum.find_value(state.records, fn
+      %{"kind" => "assistant", "calls" => calls} ->
+        Enum.find_value(calls, &(&1["id"] == id && &1["args"]))
+
+      _ ->
+        nil
+    end)
+  end
+
   defp launch(%{"id" => id, "name" => name, "args" => args}, state) do
+    call = verified_call(state, id, name, args)
+
+    case gate(call) do
+      :ok -> start_call(state, id, call)
+      {:refused, verdict} -> refuse_call(state, id, verdict)
+    end
+  end
+
+  defp gate(call) do
+    with :enforce <- Verifier.mode(),
+         %{verdict: :failed} = verdict <-
+           Verifier.tool_gate(
+             call.tool,
+             Map.take(call, [:name, :approved]),
+             call.decided,
+             call.args
+           ) do
+      {:refused, verdict}
+    else
+      _ -> :ok
+    end
+  end
+
+  defp refuse_call(state, id, verdict) do
+    content = "verification failed (#{verdict.reason}): nothing was run"
+    journal_outcome(state, id, false, content, verdict)
+  end
+
+  defp start_call(state, id, %{name: name, args: args} = call) do
     context = %{
       session_id: state.id,
       turn: state.turn.n,
@@ -1774,16 +1852,66 @@ defmodule CosmoHost.Agent.Session do
         self()
       ])
 
-    tasks = Map.put(state.turn.tasks, task.ref, %{id: id, pid: task.pid, span: span})
+    running = %{id: id, pid: task.pid, span: span, call: call}
+    tasks = Map.put(state.turn.tasks, task.ref, running)
     %{state | turn: %{state.turn | tasks: tasks}}
   end
 
+  defp finish_call(state, %{id: id, call: call}, ok, output) do
+    # The host keeps text only: invalid UTF-8 is replaced before anything is verified or cut.
+    output = String.replace_invalid(output)
+    content = Frame.cap_result(output)
+    mode = Verifier.mode()
+    verdict = if mode != :off, do: verify_call(call, ok, output, content)
+
+    case verdict do
+      %{verdict: :failed, reason: reason} when mode == :enforce ->
+        content = "verification failed (#{reason}): the call ran and may have had effects"
+        journal_outcome(state, id, false, content, verdict)
+
+      _ ->
+        journal_outcome(state, id, ok, content, verdict)
+    end
+  end
+
+  defp verify_call(call, ok, output, delivered) do
+    facts = %{name: call.name, approved: call.approved, ok: ok}
+    verdict = Verifier.tool_call(call.tool, facts, call.decided, call.args, output, delivered)
+
+    case call.tool do
+      %{verify: "skill"} when ok -> worst(verdict, verify_skill(call.args, output, delivered))
+      _ -> verdict
+    end
+  end
+
+  defp verify_skill(args, output, delivered) do
+    verdict =
+      case CosmoHost.Skills.carried(args["id"]) do
+        {:ok, entry, file} -> Verifier.skill_call(entry, file, output, delivered)
+        {:error, _} -> %{verdict: :failed, reason: "unresolved", sha256: nil}
+      end
+
+    if verdict.verdict == :failed,
+      do: %{verdict | reason: "skill_" <> verdict.reason},
+      else: verdict
+  end
+
+  defp worst(tool, skill),
+    do: if(rank(skill.verdict) > rank(tool.verdict), do: skill, else: tool)
+
+  defp rank(:verified), do: 0
+  defp rank(:truncated), do: 1
+  defp rank(:failed), do: 2
+
   # The outcome is durable before the kernel hears of it.
-  defp finish_call(state, id, ok, content) do
-    content = Frame.cap_result(content)
+  defp journal_outcome(state, id, ok, content, verdict) do
+    outcome = %{"kind" => "outcome", "id" => id, "ok" => ok, "content" => content}
+
+    outcome =
+      if verdict, do: Map.put(outcome, "verify", Verifier.record(verdict)), else: outcome
 
     state
-    |> push({:persist, [%{"kind" => "outcome", "id" => id, "ok" => ok, "content" => content}]})
+    |> push({:persist, [outcome]})
     |> push({:event, "tool.result", %{"id" => id, "ok" => ok, "content" => content}})
   end
 
@@ -1971,6 +2099,8 @@ defmodule CosmoHost.Agent.Session do
       request_bytes: 0,
       outage_since: nil,
       held_reason: nil,
+      # The arguments each call was decided on, by id.
+      decided: %{},
       denials: %{},
       reasons: %{},
       # The tools as the operator's rules have them this turn.
@@ -2034,8 +2164,8 @@ defmodule CosmoHost.Agent.Session do
 
   defp apply_entry(state, %{"kind" => "assistant"}), do: %{state | outcomes: %{}}
 
-  defp apply_entry(state, %{"kind" => "outcome", "id" => id, "content" => content}),
-    do: %{state | outcomes: Map.put(state.outcomes, id, content)}
+  defp apply_entry(state, %{"kind" => "outcome", "id" => id} = outcome),
+    do: %{state | outcomes: Map.put(state.outcomes, id, outcome)}
 
   defp apply_entry(state, entry), do: apply_meta(state, entry)
 

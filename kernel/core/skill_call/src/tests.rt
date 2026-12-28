@@ -1,0 +1,88 @@
+//! Every reason code of the skill verifier.
+
+use crate::{Skill, call, descriptor, load};
+use cosmo_evidence::{Bad, Reason};
+use forge_protocol::json;
+
+const FILE: &[u8] = b"{\"a\":1}\n";
+
+const ENTRY: &[u8] = b"{\"id\":\"c/a\",\"path\":\"c/a/SKILL.json\",\"bytes\":8,\"sha256\":\"e346432021b04179518d9614f3560ccd71354a4ee101ddcb893d6959a9d6301c\"}";
+
+const RESULT: &[u8] = b"{\"id\":\"c/a\",\"path\":\"c/a/SKILL.json\",\"sha256\":\"e346432021b04179518d9614f3560ccd71354a4ee101ddcb893d6959a9d6301c\",\"bytes\":8,\"content\":\"{\\\"a\\\":1}\\n\"}";
+
+fn entry(text: &[u8]) -> Result<Option<Skill>, Bad> {
+    let nodes = match json::parse(text) {
+        Ok(nodes) => nodes,
+        Err(_) => return Err(Bad::Request),
+    };
+    descriptor(text, &nodes, 0)
+}
+
+fn size(output: &[u8]) -> u32 {
+    match u32::try_from(output.len()) {
+        Ok(size) => size,
+        Err(_) => 0,
+    }
+}
+
+/// What `CALL` says of the whole result `output`, delivered as `delivered`.
+fn called(output: &[u8], output_len: u32, delivered: &[u8]) -> Result<Option<usize>, Reason> {
+    let skill = match entry(ENTRY) {
+        Ok(Some(skill)) => skill,
+        Ok(None) | Err(_) => return Err(Reason::Descriptor),
+    };
+    let mut content = Vec::new();
+    call(&skill, FILE, &mut content, 65536, b"", output_len, output, delivered)
+}
+
+fn whole(output: &[u8]) -> Result<Option<usize>, Reason> {
+    called(output, size(output), output)
+}
+
+#[test]
+fn entries_are_checked()
+    panics_only_if { ⊤ }
+{
+    assert!(matches!(entry(ENTRY), Ok(Some(_))));
+    assert!(matches!(entry(b"[]"), Err(_)));
+    assert!(matches!(entry(b"{\"id\":\"a\",\"id\":\"a\"}"), Err(_)));
+    assert!(matches!(entry(b"{\"id\":\"c/a\"}"), Ok(None)));
+    let other = b"{\"id\":\"c/a\",\"path\":\"c/b/SKILL.json\",\"bytes\":8,\"sha256\":\"e346432021b04179518d9614f3560ccd71354a4ee101ddcb893d6959a9d6301c\"}";
+    assert!(matches!(entry(other), Ok(None)));
+    let short = b"{\"id\":\"c/a\",\"path\":\"c/a/SKILL.json\",\"bytes\":8,\"sha256\":\"e346\"}";
+    assert!(matches!(entry(short), Ok(None)));
+    assert!(matches!(load(None, FILE), Err(Reason::Descriptor)));
+}
+
+#[test]
+fn load_checks_the_length_and_then_the_digest()
+    panics_only_if { ⊤ }
+{
+    match entry(ENTRY) {
+        Ok(Some(skill)) => {
+            assert!(matches!(load(Some(&skill), FILE), Ok(None)));
+            assert!(matches!(load(Some(&skill), b"{}"), Err(Reason::Length)));
+            assert!(matches!(load(Some(&skill), b"{\"a\":2}\n"), Err(Reason::Digest)));
+        }
+        Ok(None) | Err(_) => assert!(false),
+    }
+}
+
+#[test]
+fn a_call_gives_the_model_the_file()
+    panics_only_if { ⊤ }
+{
+    assert!(matches!(whole(RESULT), Ok(None)));
+    assert!(matches!(called(RESULT, 1, RESULT), Err(Reason::OutputLength)));
+    assert!(matches!(called(RESULT, size(RESULT), b"{}"), Err(Reason::OutputChanged)));
+    assert!(matches!(whole(b"[]"), Err(Reason::WrongSkill)));
+    assert!(matches!(whole(b"{\"id\":\"c/a\"}"), Err(Reason::WrongSkill)));
+    let other = b"{\"id\":\"c/b\",\"path\":\"c/a/SKILL.json\",\"sha256\":\"e346432021b04179518d9614f3560ccd71354a4ee101ddcb893d6959a9d6301c\",\"bytes\":8,\"content\":\"\"}";
+    assert!(matches!(whole(other), Err(Reason::WrongSkill)));
+    let twice = b"{\"id\":\"c/a\",\"id\":\"c/a\",\"path\":\"c/a/SKILL.json\",\"sha256\":\"e346432021b04179518d9614f3560ccd71354a4ee101ddcb893d6959a9d6301c\",\"bytes\":8,\"content\":\"\"}";
+    assert!(matches!(whole(twice), Err(Reason::WrongSkill)));
+    let changed = b"{\"id\":\"c/a\",\"path\":\"c/a/SKILL.json\",\"sha256\":\"e346432021b04179518d9614f3560ccd71354a4ee101ddcb893d6959a9d6301c\",\"bytes\":8,\"content\":\"{}\"}";
+    assert!(matches!(whole(changed), Err(Reason::Content)));
+    let number = b"{\"id\":\"c/a\",\"path\":\"c/a/SKILL.json\",\"sha256\":\"e346432021b04179518d9614f3560ccd71354a4ee101ddcb893d6959a9d6301c\",\"bytes\":8,\"content\":1}";
+    assert!(matches!(whole(number), Err(Reason::Content)));
+}

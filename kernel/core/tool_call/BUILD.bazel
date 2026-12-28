@@ -1,0 +1,18 @@
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+# The tool call verifier. Building it proves that a verified call ran the decided arguments and
+# delivered the tool's output.
+rattle_library(
+    name = "cosmo_tool_call",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//core/evidence:cosmo_evidence",
+        "//core/protocol:forge_protocol",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "cosmo_tool_call_test",
+    crate = ":cosmo_tool_call",
+)

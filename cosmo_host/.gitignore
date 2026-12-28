@@ -32,6 +32,7 @@ cosmo_host-*.tar
 /priv/native/*.so
 # Built by deploy/release.sh and host CI.
 /priv/native/cosmo_turn_port
+/priv/native/cosmo_verify_port
 
 # Dialyzer PLTs
 /priv/plts/
