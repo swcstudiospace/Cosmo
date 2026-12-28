@@ -47,7 +47,7 @@ defmodule CosmoHost.Cognitiveos.StoreTablesTest do
     {:ok, store, sup} =
       Store.open_superposition(Store.new(), %{}, "g/n", "g", [["g/n", 1]], 1, specs)
 
-    row = Tables.superposition_row(sup, "2026-12-24T00:00:00Z")
+    row = Tables.superposition_row(sup)
     assert row["superposition_id"] == "g/n#s1"
     assert row["generation"] == 1
     assert row["supersedes"] == nil

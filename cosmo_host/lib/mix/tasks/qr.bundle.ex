@@ -3,9 +3,9 @@ defmodule Mix.Tasks.Qr.Bundle do
 
   @moduledoc """
   Generates the `quantum-rainforest` skills pack from the supercompute
-  `000_foundations` tree.
+  `000_foundations` tree and the vendored kernel specifications.
 
-      mix qr.bundle --source <000_foundations> --commit <sha> [--out priv/skills/quantum-rainforest]
+      mix qr.bundle --source <000_foundations> --commit <sha> [--spec priv/spec] [--out priv/skills/quantum-rainforest]
 
   One skill is written per `<out>/<name>/SKILL.json`: `qr-foundations`
   (`FRAMEWORK.json`), `qr-cognitiveos`, `qr-etd`, `qr-tag-registry`
@@ -16,7 +16,14 @@ defmodule Mix.Tasks.Qr.Bundle do
   of `qr-foundations`. Companions are copied byte-identical, keeping
   their layout relative to the level (or, for `meta/`, to the source).
 
-  Body sections come from the source's `body` object when it has one,
+  The kernel specifications (`<spec>/cognitiveos/SPEC.md` and
+  `<spec>/spacetime/SPEC.md`) are carried verbatim as `qr-spec-<kernel>-N`
+  skills: the preamble and each `## ` heading with its subsections is one
+  body section `sNN-<slug>`, and consecutive sections are packed up to
+  32768 bytes per skill. Their provenance has no `commit`: the programme
+  repositories they come from have none.
+
+  Body sections of the other skills come from the source's `body` object when it has one,
   otherwise from its top-level keys. Markdown links that would not
   resolve inside the generated skill are de-linked in the body; the
   companion copies are never altered.
@@ -37,6 +44,10 @@ defmodule Mix.Tasks.Qr.Bundle do
   @default_out "priv/skills/quantum-rainforest"
   @manifest "BUNDLE-MANIFEST.json"
   @level_count 21
+  @default_spec "priv/spec"
+  @spec_kernels ["cognitiveos", "spacetime"]
+  # Keeps each spec SKILL.json well under the tool result cap once escaped.
+  @spec_skill_bytes 32_768
   @foundation_companions ["meta/julia-disposition.json", "meta/provenance.json"]
   @single_skills [
     {"qr-foundations", "FRAMEWORK.json", @foundation_companions},
@@ -48,7 +59,9 @@ defmodule Mix.Tasks.Qr.Bundle do
   @impl Mix.Task
   def run(args) do
     {opts, rest, invalid} =
-      OptionParser.parse(args, strict: [source: :string, out: :string, commit: :string])
+      OptionParser.parse(args,
+        strict: [source: :string, out: :string, commit: :string, spec: :string]
+      )
 
     if rest != [] or invalid != [] do
       Mix.raise("qr.bundle: unexpected arguments #{inspect(rest ++ invalid)}")
@@ -58,9 +71,14 @@ defmodule Mix.Tasks.Qr.Bundle do
     commit = required!(opts, :commit)
     out = Path.expand(Keyword.get(opts, :out, @default_out))
 
-    files =
+    spec = Path.expand(Keyword.get(opts, :spec, @default_spec))
+
+    skills =
       (@single_skills ++ level_skills(source))
       |> Enum.flat_map(&skill_files(source, commit, &1))
+
+    files =
+      (skills ++ Enum.flat_map(@spec_kernels, &spec_skill_files(spec, &1)))
       |> Enum.sort_by(&elem(&1, 0))
 
     write_bundle(out, files)
@@ -150,22 +168,99 @@ defmodule Mix.Tasks.Qr.Bundle do
       end)
 
     paths = Enum.map(companions, &elem(&1, 0))
+    provenance = %{"source" => source_rel, "sha256" => sha256(raw), "commit" => commit}
 
+    [
+      skill_json(
+        name,
+        description(doc, name, source_rel),
+        body(doc, source_rel, MapSet.new(paths)),
+        paths,
+        provenance
+      )
+      | Enum.map(companions, fn {path, bytes} -> {name <> "/" <> path, bytes} end)
+    ]
+  end
+
+  defp spec_skill_files(spec, kernel) do
+    source_rel = kernel <> "/SPEC.md"
+    raw = read_source!(spec, source_rel)
+    [preamble | headed] = Regex.split(~r/^(?=## )/m, raw)
+
+    title =
+      case Regex.run(~r/\A# (.+)/, preamble) do
+        [_, title] -> title
+        nil -> Mix.raise("qr.bundle: #{source_rel} does not start with a `# ` title")
+      end
+
+    sections = [{"s00-preamble", "preamble", preamble} | Enum.with_index(headed, &section/2)]
+    provenance = %{"source" => source_rel, "sha256" => sha256(raw)}
+
+    sections
+    |> pack_sections()
+    |> Enum.with_index(1)
+    |> Enum.map(fn {group, index} ->
+      headings = Enum.map_join(group, "; ", &elem(&1, 1))
+
+      body =
+        Map.new(group, fn {tag, _heading, text} ->
+          {tag, wrap(tag, text |> String.trim_trailing() |> delink(MapSet.new()))}
+        end)
+
+      skill_json(
+        "qr-spec-#{kernel}-#{index}",
+        "#{title}, verbatim: #{headings}",
+        body,
+        [],
+        provenance
+      )
+    end)
+  end
+
+  defp section(text, index) do
+    [line | _] = String.split(text, "\n", parts: 2)
+    heading = String.trim_leading(line, "## ")
+
+    slug =
+      heading
+      |> String.replace(~r/\A\d+\.\s*/, "")
+      |> String.downcase()
+      |> String.replace(~r/[^a-z0-9]+/, "-")
+      |> String.trim("-")
+
+    number = String.pad_leading(Integer.to_string(index + 1), 2, "0")
+    {"s#{number}-#{slug}", heading, text}
+  end
+
+  # Consecutive sections, as many per group as fit the byte budget.
+  defp pack_sections(sections) do
+    Enum.chunk_while(
+      sections,
+      {[], 0},
+      fn {_tag, _heading, text} = section, {group, size} ->
+        total = size + byte_size(text)
+
+        if group != [] and total > @spec_skill_bytes,
+          do: {:cont, Enum.reverse(group), {[section], byte_size(text)}},
+          else: {:cont, {[section | group], total}}
+      end,
+      fn {group, _size} -> {:cont, Enum.reverse(group), {[], 0}} end
+    )
+  end
+
+  defp skill_json(name, description, body, referenced, provenance) do
     skill = %{
       "schema_version" => "1.0.0",
       "id" => @pack <> "/" <> name,
       "name" => name,
       "pack" => @pack,
-      "description" => description(doc, name, source_rel),
-      "body" => body(doc, source_rel, MapSet.new(paths)),
-      "referenced_files" => Enum.map(paths, &%{"path" => &1}),
-      "provenance" => %{"source" => source_rel, "sha256" => sha256(raw), "commit" => commit}
+      "description" => description,
+      "body" => body,
+      "referenced_files" => Enum.map(referenced, &%{"path" => &1}),
+      "provenance" => provenance
     }
 
-    [
-      {name <> "/SKILL.json", encode(skill)}
-      | Enum.map(companions, fn {path, bytes} -> {name <> "/" <> path, bytes} end)
-    ]
+    {name <> "/SKILL.json", encode(skill)}
   end
 
   defp read_source!(source, rel) do
