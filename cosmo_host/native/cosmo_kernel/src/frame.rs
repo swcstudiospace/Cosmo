@@ -14,7 +14,7 @@ pub enum Incoming {
     Done,
     /// The input ended inside a frame, or could not be read.
     Truncated,
-    /// The announced length is over [`MAX_FRAME`]; the rest of the stream cannot be trusted.
+    /// The announced length is over the limit; the rest of the stream cannot be trusted.
     TooLarge,
 }
 
@@ -41,8 +41,14 @@ fn fill(input: &mut impl Read, buffer: &mut [u8]) -> Filled {
     Filled::Full
 }
 
-/// Reads one frame's payload into `payload`, reusing its allocation.
+/// Reads one frame's payload of at most [`MAX_FRAME`] bytes into `payload`, reusing its
+/// allocation.
 pub fn read_frame(input: &mut impl Read, payload: &mut Vec<u8>) -> Incoming {
+    read_frame_within(input, payload, MAX_FRAME)
+}
+
+/// Reads one frame's payload of at most `limit` bytes into `payload`, reusing its allocation.
+pub fn read_frame_within(input: &mut impl Read, payload: &mut Vec<u8>, limit: usize) -> Incoming {
     let mut prefix = [0u8; 4];
     match fill(input, &mut prefix) {
         Filled::Full => {}
@@ -50,7 +56,7 @@ pub fn read_frame(input: &mut impl Read, payload: &mut Vec<u8>) -> Incoming {
         Filled::Short => return Incoming::Truncated,
     }
     let length = match usize::try_from(u32::from_be_bytes(prefix)) {
-        Ok(length) if length <= MAX_FRAME => length,
+        Ok(length) if length <= limit => length,
         _ => return Incoming::TooLarge,
     };
     payload.clear();

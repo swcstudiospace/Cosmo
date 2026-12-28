@@ -9,10 +9,8 @@ defmodule CosmoHost.Agent.Tools.Builtin do
   fixed data rather than a reading of anything.
   """
 
-  alias CosmoHost.Agent.Provider.Prompt
   alias CosmoHost.KeptTools
 
-  @max_output 65_536
   @max_deadline_ms 50_000
 
   # These reads ask first and run only for a primary session.
@@ -25,14 +23,16 @@ defmodule CosmoHost.Agent.Tools.Builtin do
     session = %{"session_id" => string("Ultrathink session id.")}
 
     [
-      tool(
-        "skill_read",
+      # Its result is checked against the manifest (`CosmoHost.Agent.Verifier`).
+      "skill_read"
+      |> tool(
         "read",
         "Read one carried skill or prompt file by manifest id.",
         %{"id" => string("Manifest id, e.g. commands/audit.")},
         ["id"],
         30_000
-      ),
+      )
+      |> Map.put(:verify, "skill"),
       tool(
         "qua_secret_scan",
         "read",
@@ -283,12 +283,12 @@ defmodule CosmoHost.Agent.Tools.Builtin do
 
   defp genuine_envelope?(_other), do: false
 
-  defp output(value) when is_binary(value),
-    do: value |> String.replace_invalid() |> Prompt.truncate(@max_output)
+  # Not cut here: the session caps every result, and verifies that cut.
+  defp output(value) when is_binary(value), do: String.replace_invalid(value)
 
   defp output(value) do
     case Jason.encode(value) do
-      {:ok, json} -> Prompt.truncate(json, @max_output)
+      {:ok, json} -> json
       {:error, _} -> output(inspect(value))
     end
   end

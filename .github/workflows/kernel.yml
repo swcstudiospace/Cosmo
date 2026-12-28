@@ -63,7 +63,7 @@ jobs:
         run: toolchain/test.sh
       - name: Build the Rattle ports
         working-directory: kernel
-        run: bazel build //core/main:forge_core //core/kernel_port:cosmo_kernel_port
+        run: bazel build //core/main:forge_core //core/kernel_port:cosmo_kernel_port //core/verify_port:cosmo_verify_port
       - name: Build the Rust ports
         working-directory: cosmo_host/native/cosmo_kernel
         run: |
@@ -94,4 +94,6 @@ jobs:
           elixir run.exs --port "$rust/cosmo_turn_port" turn/*.jsonl || status=1
           elixir run.exs --port "$rattle/kernel_port/cosmo_kernel_port" "${qemu[@]}" phase.jsonl cycle.jsonl || status=1
           elixir run.exs --port "$rust/cosmo_kernel_port" phase.jsonl cycle.jsonl || status=1
+          elixir run.exs --port "$rattle/verify_port/cosmo_verify_port" "${qemu[@]}" verify.jsonl || status=1
+          elixir run.exs --port "$rust/cosmo_verify_port" verify.jsonl || status=1
           exit "$status"

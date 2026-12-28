@@ -4,8 +4,10 @@ defmodule CosmoHost.Agent.Tools do
   opens, and the runner that executes one call under its timeout.
   """
 
-  alias CosmoHost.Agent.Frame
+  alias CosmoHost.Agent.{Frame, Verifier}
   alias CosmoHost.Agent.Tools.Builtin
+
+  require Logger
 
   @type context :: %{
           session_id: String.t(),
@@ -18,16 +20,17 @@ defmodule CosmoHost.Agent.Tools do
         }
 
   @type tool :: %{
-          name: String.t(),
-          class: String.t(),
-          decision: String.t(),
-          interruptible: boolean(),
-          ends_turn: boolean(),
-          required: [String.t()],
-          description: String.t(),
-          schema: map(),
-          timeout_ms: pos_integer(),
-          run: (map(), context() -> {:ok, binary()} | {:error, binary()})
+          required(:name) => String.t(),
+          required(:class) => String.t(),
+          required(:decision) => String.t(),
+          required(:interruptible) => boolean(),
+          required(:ends_turn) => boolean(),
+          required(:required) => [String.t()],
+          required(:description) => String.t(),
+          required(:schema) => map(),
+          required(:timeout_ms) => pos_integer(),
+          required(:run) => (map(), context() -> {:ok, binary()} | {:error, binary()}),
+          optional(:verify) => String.t()
         }
 
   @classes ["read", "write", "execute", "external"]
@@ -51,13 +54,16 @@ defmodule CosmoHost.Agent.Tools do
         CosmoHost.Agent.Tools.Shell.tools()
   end
 
-  @doc "Check every tool and that no two share a name."
+  @doc """
+  Check every tool and that no two share a name. Unless verification is off,
+  the verifier loads each descriptor; under `:record` a refusal is only logged.
+  """
   @spec validate(term()) :: {:ok, [tool()]} | {:error, term()}
   def validate(tools) when is_list(tools) and length(tools) <= @max_tools do
     case Enum.reject(tools, &valid?/1) do
       [] ->
         if length(Enum.uniq_by(tools, & &1.name)) == length(tools),
-          do: {:ok, tools},
+          do: verify(tools, Verifier.mode()),
           else: {:error, :duplicate_tool_name}
 
       [invalid | _] ->
@@ -66,6 +72,30 @@ defmodule CosmoHost.Agent.Tools do
   end
 
   def validate(_tools), do: {:error, :invalid_tools}
+
+  defp verify(tools, :off), do: {:ok, tools}
+
+  defp verify(tools, mode) do
+    refused =
+      Enum.find_value(tools, fn tool ->
+        case Verifier.tool_load(tool) do
+          %{verdict: :failed, reason: reason} -> {tool, reason}
+          _ -> nil
+        end
+      end)
+
+    case refused do
+      nil ->
+        {:ok, tools}
+
+      {tool, _reason} when mode == :enforce ->
+        {:error, {:invalid_tool, tool}}
+
+      {tool, reason} ->
+        Logger.warning("agent tool #{tool.name} fails verification: #{reason}")
+        {:ok, tools}
+    end
+  end
 
   @doc "The tool of that name, or nil."
   @spec lookup([tool()], String.t()) :: tool() | nil

@@ -1,0 +1,374 @@
+//! The verify port (docs/verification.md). It reads a framed JSON request, judges it and writes a
+//! framed JSON reply. It keeps nothing between requests.
+
+#![targets("x86_64-linux")]
+
+use cosmo_evidence::document::{self, Member, Value};
+use cosmo_evidence::sha256::sha256;
+use cosmo_evidence::{Reason, hex};
+use forge_protocol::json::{self, Node};
+use std::io::{self, Errno};
+
+const INPUT: u32 = 0;
+const OUTPUT: u32 = 1;
+const INTERRUPTED: u16 = 4;
+const MAX_FRAME: usize = 4_194_304;
+
+const EXIT_DONE: u8 = 0;
+const EXIT_TRUNCATED: u8 = 2;
+const EXIT_TOO_LARGE: u8 = 3;
+const EXIT_OUTPUT: u8 = 5;
+
+const BAD_REQUEST: &[u8] = b"bad request";
+
+/// The request members that either machine reads.
+#[derive(Clone, Copy)]
+struct Request {
+    machine: Option<Value>,
+    event: Option<Value>,
+    tool: Option<Value>,
+    skill: Option<Value>,
+    call: Option<Value>,
+    decided: Option<Value>,
+    executed: Option<Value>,
+    cap: Option<Value>,
+    marker: Option<Value>,
+    output_len: Option<Value>,
+    output: Option<Value>,
+    delivered: Option<Value>,
+    expected: Option<Value>,
+    observed: Option<Value>,
+    file: Option<Value>,
+}
+
+/// What a `CALL` says was delivered.
+#[derive(Drop)]
+struct Delivered {
+    cap: u32,
+    marker: Vec<u8>,
+    output_len: u32,
+    output: Vec<u8>,
+    delivered: Vec<u8>,
+}
+
+fn is(left: &[u8], right: &[u8]) -> bool {
+    left == right
+}
+
+fn field(members: &[Member], name: &[u8]) -> Result<Option<Value>, &'static [u8]> {
+    match document::only(members, name) {
+        Ok(found) => Ok(found),
+        Err(_) => Err(BAD_REQUEST),
+    }
+}
+
+fn request(input: &[u8], nodes: &[Node]) -> Result<Request, &'static [u8]> {
+    let members = match document::members(input, nodes, 0) {
+        Some(members) => members,
+        None => return Err(b"expected an object"),
+    };
+    Ok(Request {
+        machine: field(&members, b"machine")?,
+        event: field(&members, b"event")?,
+        tool: field(&members, b"tool")?,
+        skill: field(&members, b"skill")?,
+        call: field(&members, b"call")?,
+        decided: field(&members, b"decided")?,
+        executed: field(&members, b"executed")?,
+        cap: field(&members, b"cap")?,
+        marker: field(&members, b"marker")?,
+        output_len: field(&members, b"output_len")?,
+        output: field(&members, b"output")?,
+        delivered: field(&members, b"delivered")?,
+        expected: field(&members, b"expected")?,
+        observed: field(&members, b"observed")?,
+        file: field(&members, b"file")?,
+    })
+}
+
+fn text(input: &[u8], value: Option<Value>) -> Option<Vec<u8>> {
+    document::string(input, value?.node)
+}
+
+fn bytes(input: &[u8], value: Option<Value>) -> Result<Vec<u8>, &'static [u8]> {
+    match value {
+        Some(value) => match document::bytes(input, value.node) {
+            Some(bytes) => Ok(bytes),
+            None => Err(BAD_REQUEST),
+        },
+        None => Err(BAD_REQUEST),
+    }
+}
+
+fn number(input: &[u8], value: Option<Value>) -> Result<u32, &'static [u8]> {
+    match value {
+        Some(value) => match document::number(input, value.node) {
+            Some(number) => Ok(number),
+            None => Err(BAD_REQUEST),
+        },
+        None => Err(BAD_REQUEST),
+    }
+}
+
+fn flag(input: &[u8], value: Option<Value>) -> Result<bool, &'static [u8]> {
+    match value {
+        Some(value) => match document::flag(input, value.node) {
+            Some(flag) => Ok(flag),
+            None => Err(BAD_REQUEST),
+        },
+        None => Err(BAD_REQUEST),
+    }
+}
+
+/// Where a member is. Reading it as an object refuses any other kind.
+fn place(value: Option<Value>) -> Result<usize, &'static [u8]> {
+    match value {
+        Some(value) => Ok(value.at),
+        None => Err(BAD_REQUEST),
+    }
+}
+
+fn delivery(input: &[u8], fields: Request) -> Result<Delivered, &'static [u8]> {
+    let cap = number(input, fields.cap)?;
+    let marker = bytes(input, fields.marker)?;
+    if (cap as usize) < marker.len() {
+        return Err(BAD_REQUEST);
+    }
+    let output_len = number(input, fields.output_len)?;
+    let output = bytes(input, fields.output)?;
+    let delivered = bytes(input, fields.delivered)?;
+    Ok(Delivered { cap, marker, output_len, output, delivered })
+}
+
+fn reason_name(reason: Reason) -> &'static [u8] {
+    match reason {
+        Reason::Descriptor => b"descriptor",
+        Reason::Name => b"name",
+        Reason::Approval => b"approval",
+        Reason::ArgsChanged => b"args_changed",
+        Reason::Args => b"args",
+        Reason::TruncatedArgs => b"truncated_args",
+        Reason::MissingArgument => b"missing_argument",
+        Reason::WrongType => b"wrong_type",
+        Reason::OutputLength => b"output_length",
+        Reason::OutputChanged => b"output_changed",
+        Reason::EffectMismatch => b"effect_mismatch",
+        Reason::Length => b"length",
+        Reason::Digest => b"digest",
+        Reason::WrongSkill => b"wrong_skill",
+        Reason::Content => b"content",
+    }
+}
+
+/// The verdict reply. `subject` is what its `sha256` is taken over.
+fn reply(verdict: Result<Option<usize>, Reason>, subject: Option<&[u8]>) -> Vec<u8> {
+    let (verdict, reason): (&[u8], &[u8]) = match verdict {
+        Ok(None) => (b"verified", b"ok"),
+        Ok(Some(_)) => (b"truncated", b"cut"),
+        Err(reason) => (b"failed", reason_name(reason)),
+    };
+    let mut out = Vec::new();
+    out.extend_from_slice(b"{\"accepted\":true,\"verdict\":\"");
+    out.extend_from_slice(verdict);
+    out.extend_from_slice(b"\",\"reason\":\"");
+    out.extend_from_slice(reason);
+    out.push(b'"');
+    if let Some(subject) = subject {
+        out.extend_from_slice(b",\"sha256\":\"");
+        let digest = hex(&sha256(subject));
+        out.extend_from_slice(&digest);
+        out.push(b'"');
+    }
+    out.push(b'}');
+    out
+}
+
+fn tool_machine(input: &[u8], nodes: &[Node], event: &[u8], fields: Request) -> Result<Vec<u8>, &'static [u8]> {
+    if is(event, b"EFFECT") {
+        let expected = bytes(input, fields.expected)?;
+        let observed = bytes(input, fields.observed)?;
+        return Ok(reply(cosmo_tool_call::effect(&expected, &observed), Some(&observed)));
+    }
+    let load = is(event, b"LOAD");
+    let gate = is(event, b"GATE");
+    if !load && !gate && !is(event, b"CALL") {
+        return Err(b"unknown event");
+    }
+    let tool = match cosmo_tool_call::descriptor(input, nodes, place(fields.tool)?) {
+        Ok(tool) => tool,
+        Err(_) => return Err(BAD_REQUEST),
+    };
+    if load {
+        return Ok(reply(cosmo_tool_call::load(tool.as_ref()), None));
+    }
+    let members = match document::members(input, nodes, place(fields.call)?) {
+        Some(members) => members,
+        None => return Err(BAD_REQUEST),
+    };
+    let name = field(&members, b"name")?;
+    let approved = field(&members, b"approved")?;
+    let ok = field(&members, b"ok")?;
+    let name = match text(input, name) {
+        Some(name) => name,
+        None => return Err(BAD_REQUEST),
+    };
+    let approved = flag(input, approved)?;
+    let decided = bytes(input, fields.decided)?;
+    let executed = bytes(input, fields.executed)?;
+    if gate {
+        let verdict = cosmo_tool_call::gate(tool.as_ref(), &name, approved, &decided, &executed);
+        return Ok(reply(verdict, Some(&executed)));
+    }
+    let ok = flag(input, ok)?;
+    let sent = delivery(input, fields)?;
+    let verdict = cosmo_tool_call::call(
+        tool.as_ref(),
+        &name,
+        approved,
+        ok,
+        &decided,
+        &executed,
+        sent.cap,
+        &sent.marker,
+        sent.output_len,
+        &sent.output,
+        &sent.delivered,
+    );
+    Ok(reply(verdict, Some(&sent.delivered)))
+}
+
+fn skill_machine(input: &[u8], nodes: &[Node], event: &[u8], fields: Request) -> Result<Vec<u8>, &'static [u8]> {
+    let load = is(event, b"LOAD");
+    if !load && !is(event, b"CALL") {
+        return Err(b"unknown event");
+    }
+    let skill = match cosmo_skill_call::descriptor(input, nodes, place(fields.skill)?) {
+        Ok(skill) => skill,
+        Err(_) => return Err(BAD_REQUEST),
+    };
+    let file = bytes(input, fields.file)?;
+    if load {
+        return Ok(reply(cosmo_skill_call::load(skill.as_ref(), &file), Some(&file)));
+    }
+    let sent = delivery(input, fields)?;
+    let verdict = match &skill {
+        Some(skill) => {
+            let mut content = Vec::new();
+            cosmo_skill_call::call(
+                skill,
+                &file,
+                &mut content,
+                sent.cap,
+                &sent.marker,
+                sent.output_len,
+                &sent.output,
+                &sent.delivered,
+            )
+        }
+        None => Err(Reason::Descriptor),
+    };
+    Ok(reply(verdict, Some(&file)))
+}
+
+fn answer(input: &[u8]) -> Result<Vec<u8>, &'static [u8]> {
+    let nodes = match json::parse(input) {
+        Ok(nodes) => nodes,
+        Err(_) => return Err(b"invalid JSON"),
+    };
+    let fields = request(input, &nodes)?;
+    let machine = match text(input, fields.machine) {
+        Some(machine) => machine,
+        None => return Err(b"missing machine"),
+    };
+    let tool = is(&machine, b"tool");
+    if !tool && !is(&machine, b"skill") {
+        return Err(b"unknown machine");
+    }
+    let event = match text(input, fields.event) {
+        Some(event) => event,
+        None => return Err(b"missing event"),
+    };
+    if is(&event, b"RESET") {
+        let mut out = Vec::new();
+        out.extend_from_slice(b"{\"accepted\":true}");
+        return Ok(out);
+    }
+    if tool {
+        tool_machine(input, &nodes, &event, fields)
+    } else {
+        skill_machine(input, &nodes, &event, fields)
+    }
+}
+
+/// Every message is a fixed string with nothing to escape.
+fn error(message: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(b"{\"error\":\"");
+    out.extend_from_slice(message);
+    out.extend_from_slice(b"\"}");
+    out
+}
+
+#[derive(Clone, Copy)]
+enum Filled {
+    Full,
+    Empty,
+    Short,
+}
+
+#[unconfined]
+fn fill(buffer: &mut [u8]) -> Filled {
+    let size = buffer.len();
+    let mut filled: usize = 0;
+    while filled < size {
+        match io::read(INPUT, buffer.split_at_mut(filled).1) {
+            Ok(0) => return if filled == 0 { Filled::Empty } else { Filled::Short },
+            Ok(count) => filled += count,
+            Err(Errno(errno)) => {
+                if errno != INTERRUPTED {
+                    return Filled::Short;
+                }
+            }
+        }
+    }
+    Filled::Full
+}
+
+#[unconfined]
+fn send(frame: &[u8]) -> bool {
+    let length = match u32::try_from(frame.len()) {
+        Ok(length) => length,
+        Err(_) => return false,
+    };
+    io::write_all(OUTPUT, &length.to_be_bytes()).is_ok() && io::write_all(OUTPUT, frame).is_ok()
+}
+
+#[unconfined]
+fn main() -> u8 {
+    loop {
+        let mut prefix = [0u8; 4];
+        match fill(&mut prefix) {
+            Filled::Full => {}
+            Filled::Empty => return EXIT_DONE,
+            Filled::Short => return EXIT_TRUNCATED,
+        }
+        let length = u32::from_be_bytes(prefix) as usize;
+        if length > MAX_FRAME {
+            // The rest of the stream cannot be trusted.
+            let _ = send(&error(b"frame too large"));
+            return EXIT_TOO_LARGE;
+        }
+        let mut payload = vec![0u8; length];
+        match fill(&mut payload) {
+            Filled::Full => {}
+            Filled::Empty | Filled::Short => return EXIT_TRUNCATED,
+        }
+        let reply = match answer(&payload) {
+            Ok(reply) => reply,
+            Err(message) => error(message),
+        };
+        if !send(&reply) {
+            return EXIT_OUTPUT;
+        }
+    }
+}

@@ -1,0 +1,17 @@
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+# The skill call verifier. Building it proves that a verified read gave the model the manifest's file.
+rattle_library(
+    name = "cosmo_skill_call",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//core/evidence:cosmo_evidence",
+        "//core/protocol:forge_protocol",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "cosmo_skill_call_test",
+    crate = ":cosmo_skill_call",
+)

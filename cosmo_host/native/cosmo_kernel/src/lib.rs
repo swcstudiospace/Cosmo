@@ -12,6 +12,7 @@ pub mod kernel_port;
 pub mod phase;
 pub mod protocol;
 pub mod turn;
+pub mod verify;
 
 /// The version of this crate.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

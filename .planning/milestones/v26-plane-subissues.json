@@ -1,0 +1,134 @@
+[
+ {
+  "parent": "COSMO-14",
+  "key": "cosmo-v26/224/prd",
+  "title": "224 PRD — Quantum Rainforest full spec (superlean W5)",
+  "description": "```\nGoal\n  The complete Quantum Rainforest / CognitiveOS spec is served to the SI as JSON/XML-tagged data and the Elixir implementation meets it.\n\nRequirements\n- QRS-01 Every normative CognitiveOS clause is present in carried JSON/XML-tagged skill data, served sha256-verified by skill_read.\n- QRS-02 Each clause maps to an implementing function and a test, with exact arithmetic preserved.\n- Already landed: Phase 206 (#232) landed the generated `quantum-rainforest` skill pack (mix qr.bundle) and docs/quantum-rainforest.md. CosmoHost.Cognitiveos cites CognitiveOS SPEC 1.0.0 sections, but no such spec file is in the repo, and Cognitiveos.Runtime is off by default and not wired into the supervised host.\n\nFiles\n- cosmo_host/priv/skills/quantum-rainforest/** (generated only)\n- cosmo_host/lib/mix/tasks/qr.bundle.ex\n- cosmo_host/lib/cosmo_host/cognitiveos.ex, cognitiveos/**\n- docs/quantum-rainforest.md, docs/continuum-map.md\n\nAcceptance\n- 224.1: a table lists every SPEC section cited by the code and by the pack with present, missing or diverging; the source of the missing normative text is named\n- 224.2: every gap-map clause is readable with skill_read; the pack is regenerated, never hand-edited; mix skills.build output is deterministic\n- 224.3: every gap-map row has a passing test; no diverging row remains\n- 224.4: the decision (wire it or keep it off by default) is recorded and docs/continuum-map.md matches\n\nSub-issues\n- 224.1 Clause-by-clause gap map of pack and Elixir\n- 224.2 Normative spec as carried data\n- 224.3 Elixir brought to the spec\n- 224.4 Owner decision on wiring Cognitiveos.Runtime\n\nOut of scope\n- Hand-editing generated skills\n- Enabling the runtime without the owner decision\n```"
+ },
+ {
+  "parent": "COSMO-14",
+  "key": "cosmo-v26/224.1",
+  "title": "224.1 Clause-by-clause gap map of pack and Elixir",
+  "description": "```\nAcceptance: a table lists every SPEC section cited by the code and by the pack with present, missing or diverging; the source of the missing normative text is named\n```"
+ },
+ {
+  "parent": "COSMO-14",
+  "key": "cosmo-v26/224.2",
+  "title": "224.2 Normative spec as carried data",
+  "description": "```\nAcceptance: every gap-map clause is readable with skill_read; the pack is regenerated, never hand-edited; mix skills.build output is deterministic\n```"
+ },
+ {
+  "parent": "COSMO-14",
+  "key": "cosmo-v26/224.3",
+  "title": "224.3 Elixir brought to the spec",
+  "description": "```\nAcceptance: every gap-map row has a passing test; no diverging row remains\n```"
+ },
+ {
+  "parent": "COSMO-14",
+  "key": "cosmo-v26/224.4",
+  "title": "224.4 Owner decision on wiring Cognitiveos.Runtime",
+  "description": "```\nAcceptance: the decision (wire it or keep it off by default) is recorded and docs/continuum-map.md matches\n```"
+ },
+ {
+  "parent": "COSMO-15",
+  "key": "cosmo-v26/225/prd",
+  "title": "225 PRD — Agent-logic port (superlean W6)",
+  "description": "```\nGoal\n  Every row of the agent-logic porting table is landed, ported as a Rust crate wired by NIF into continuums, or refused with a reason.\n\nRequirements\n- ALP-01 A porting inventory in the repo gives each source behaviour one disposition with evidence.\n- ALP-02 Open behaviours are Rust crates reached through NIFs or ports; the agent loop stays a continuum with no host loop.\n- ALP-03 No code is copied from a source without a licence.\n- Already landed: v23 207-209 landed the proved turn kernel with a Rust twin, the agent engine (ideas from oh-my-pi, prime-agent, hermes-agent, MIT) and the eternal-improvement loop on continuums; v24 212-218 added approvals, durable journal, recovery, edit safety, compaction and history search. Nothing was copied from Evot (no licence). The W1 19-row porting table is not in the repo.\n\nFiles\n- .planning/phases (inventory record)\n- cosmo_host/native/**(not trading_core, witness_program)\n- cosmo_host/lib/cosmo_host/agent/**\n- kernel/**\n\nAcceptance\n- 225.1: each row of the W1 table (obtained from the programme record, or rebuilt from the source census) is marked landed (with PR), open or refused\n- 225.2: each open row has a Rust implementation with tests, wired into the host; cargo test, clippy and mix test pass\n- 225.3: a record maps each turn stage and the learning, improvement, tooling and suggestion logic to its continuum, with no unrecorded transition\n\nSub-issues\n- 225.1 Porting inventory\n- 225.2 Port the open rows\n- 225.3 Modular-continuum check of the agent loop\n\nOut of scope\n- Copying Evot code\n- Re-porting behaviour v23 and v24 already landed\n```"
+ },
+ {
+  "parent": "COSMO-15",
+  "key": "cosmo-v26/225.1",
+  "title": "225.1 Porting inventory",
+  "description": "```\nAcceptance: each row of the W1 table (obtained from the programme record, or rebuilt from the source census) is marked landed (with PR), open or refused\n```"
+ },
+ {
+  "parent": "COSMO-15",
+  "key": "cosmo-v26/225.2",
+  "title": "225.2 Port the open rows",
+  "description": "```\nAcceptance: each open row has a Rust implementation with tests, wired into the host; cargo test, clippy and mix test pass\n```"
+ },
+ {
+  "parent": "COSMO-15",
+  "key": "cosmo-v26/225.3",
+  "title": "225.3 Modular-continuum check of the agent loop",
+  "description": "```\nAcceptance: a record maps each turn stage and the learning, improvement, tooling and suggestion logic to its continuum, with no unrecorded transition\n```"
+ },
+ {
+  "parent": "COSMO-16",
+  "key": "cosmo-v26/226/prd",
+  "title": "226 PRD — Rust bulk-up (superlean W7)",
+  "description": "```\nGoal\n  Thin modules are deepened into Rust crates, the board core reaches T3, and the Phoenix/Elixir/OTP shell is verified end to end.\n\nRequirements\n- BULK-01 A census names which modules move to Rust and why; each move keeps behaviour.\n- BULK-02 Console tranches T2 (full Board.Logic, write API, one-way mirror) and T3 (LiveView reader parity) meet the acceptance tests of W3-CONSOLE-MIGRATION-DESIGN.md §3.\n- BULK-03 A release of main is verified end to end.\n- Already landed: Rust crates cosmo_native, cosmo_kernel and cosmo_executor (and trading_core) exist; console tranche T1 (read-only board mirror) landed as phase 210 (#239). The W3 design assigns T2 and T3 to W7; the live parity run is still open (228).\n\nFiles\n- cosmo_host/native/** (not trading_core, witness_program)\n- cosmo_host/lib/cosmo_host/board.ex, board/**\n- cosmo_host/lib/cosmo_host_web/**\n- cosmo_host/deploy/release.sh\n- .planning/phases/cosmo-superlean-deepening/W3-CONSOLE-MIGRATION-DESIGN.md (design)\n\nAcceptance\n- 226.1: each listed module is moved with its tests passing unchanged, or kept with a reason\n- 226.2: full logic suite and write round-trip pass; live mirror parity reports zero mismatches; Databend write latency is recorded\n- 226.3: recorded side-by-side table agrees; LiveView tests pass; a mirrored write appears without reload; auth follows DP2\n- 226.4: release.sh builds and restarts main; health, auth and one agent turn pass on the host\n\nSub-issues\n- 226.1 Thin-module census and Rust moves\n- 226.2 Console T2\n- 226.3 Console T3\n- 226.4 End-to-end verification of the eternal shell\n\nOut of scope\n- T4 write cutover and later tranches (owner decisions DP1, DP4, DP5)\n- Trading crates\n- Changes under console/\n```"
+ },
+ {
+  "parent": "COSMO-16",
+  "key": "cosmo-v26/226.1",
+  "title": "226.1 Thin-module census and Rust moves",
+  "description": "```\nAcceptance: each listed module is moved with its tests passing unchanged, or kept with a reason\n```"
+ },
+ {
+  "parent": "COSMO-16",
+  "key": "cosmo-v26/226.2",
+  "title": "226.2 Console T2",
+  "description": "```\nAcceptance: full logic suite and write round-trip pass; live mirror parity reports zero mismatches; Databend write latency is recorded\n```"
+ },
+ {
+  "parent": "COSMO-16",
+  "key": "cosmo-v26/226.3",
+  "title": "226.3 Console T3",
+  "description": "```\nAcceptance: recorded side-by-side table agrees; LiveView tests pass; a mirrored write appears without reload; auth follows DP2\n```"
+ },
+ {
+  "parent": "COSMO-16",
+  "key": "cosmo-v26/226.4",
+  "title": "226.4 End-to-end verification of the eternal shell",
+  "description": "```\nAcceptance: release.sh builds and restarts main; health, auth and one agent turn pass on the host\n```"
+ },
+ {
+  "parent": "COSMO-30",
+  "key": "cosmo-v26/227/prd",
+  "title": "227 PRD — SI Waves W4 code-quality phases",
+  "description": "```\nGoal\n  Every open code-quality finding of the Cosmo milestones has a disposition against current code.\n\nRequirements\n- CQ-01 Each recorded open finding or unrun verification is dispositioned against current main with evidence.\n- CQ-02 Fixes ship only as directed PRs with green gates; SOTA Hardening is not touched.\n- Already landed: SI Waves W1-W3 (worktree census, consolidation, prevention) are completed on the board; v23 205 landed zero-warning and security gates. The record defines W4 by its title and by COSMO-31: SOTA Hardening stays with Ove's lane and W4 acts only on directed PRs.\n\nFiles\n- .planning/phases/**, .planning/milestones/** (records)\n- files named by a directed fix PR\n\nAcceptance\n- 227.1: a list cites each source record and its current-code status\n- 227.2: each item is fixed already (commit), still open (owner of the fix) or refused (reason), written back to its record\n- 227.3: each PR the owner directs merges with green CI\n\nSub-issues\n- 227.1 Census of open findings and verifications\n- 227.2 Disposition each item\n- 227.3 Directed fix PRs\n\nOut of scope\n- SOTA Hardening (owner lane)\n- Undirected refactors\n- Trading code\n```"
+ },
+ {
+  "parent": "COSMO-30",
+  "key": "cosmo-v26/227.1",
+  "title": "227.1 Census of open findings and verifications",
+  "description": "```\nAcceptance: a list cites each source record and its current-code status\n```"
+ },
+ {
+  "parent": "COSMO-30",
+  "key": "cosmo-v26/227.2",
+  "title": "227.2 Disposition each item",
+  "description": "```\nAcceptance: each item is fixed already (commit), still open (owner of the fix) or refused (reason), written back to its record\n```"
+ },
+ {
+  "parent": "COSMO-30",
+  "key": "cosmo-v26/227.3",
+  "title": "227.3 Directed fix PRs",
+  "description": "```\nAcceptance: each PR the owner directs merges with green CI\n```"
+ },
+ {
+  "parent": "COSMO-17",
+  "key": "cosmo-v26/230/prd",
+  "title": "230 PRD — Close-out (superlean WZ)",
+  "description": "```\nGoal\n  Plane matches the repo, .planning is complete, production is verified and the remainders are registered.\n\nRequirements\n- CLO-01 Every v26 issue has a state backed by evidence.\n- CLO-02 Production runs the closing main commit and is verified.\n- CLO-03 A remainders register names each holder and next step.\n- Already landed: COSMO-9 waves W1-W4 are completed on the board.\n\nFiles\n- .planning/milestones/v26-MILESTONE-AUDIT.md (new)\n- .planning/phases/cosmo-superlean-deepening/SUMMARY.md\n\nAcceptance\n- 230.1: each issue state matches a PR, record or ruling\n- 230.2: the released commit is recorded with health and auth checks\n- 230.3: every unfinished or owner-gated item has holder and next step\n\nSub-issues\n- 230.1 Plane and .planning reconciliation\n- 230.2 Production verification\n- 230.3 Remainders register\n\nOut of scope\n- New implementation work\n```"
+ },
+ {
+  "parent": "COSMO-17",
+  "key": "cosmo-v26/230.1",
+  "title": "230.1 Plane and .planning reconciliation",
+  "description": "```\nAcceptance: each issue state matches a PR, record or ruling\n```"
+ },
+ {
+  "parent": "COSMO-17",
+  "key": "cosmo-v26/230.2",
+  "title": "230.2 Production verification",
+  "description": "```\nAcceptance: the released commit is recorded with health and auth checks\n```"
+ },
+ {
+  "parent": "COSMO-17",
+  "key": "cosmo-v26/230.3",
+  "title": "230.3 Remainders register",
+  "description": "```\nAcceptance: every unfinished or owner-gated item has holder and next step\n```"
+ }
+]
