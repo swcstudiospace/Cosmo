@@ -3,8 +3,9 @@ defmodule CosmoHost.Trading.Reports do
   Read-first status/report surfaces for the Cosmo Trading
   Component (build plan §4.10, W5 integration).
 
-  Four surfaces — component status, risk report, backtest
-  results, lessons list — each a pure function from a
+  Seven surfaces — component status, risk report, backtest
+  results, lessons list, and (paper-run phase P2) session status,
+  session report and paper lessons — each a pure function from a
   host-assembled snapshot map to a structured result map, rendered
   through the host's structured-output envelope
   (`CosmoHost.Dispatch.xml_tool_envelope/2`), the same hook the
@@ -28,7 +29,10 @@ defmodule CosmoHost.Trading.Reports do
     component_status: "trading_component_status",
     risk_report: "trading_risk_report",
     backtest_results: "trading_backtest_results",
-    lessons_list: "trading_lessons_list"
+    lessons_list: "trading_lessons_list",
+    session_status: "trading_session_status",
+    session_report: "trading_session_report",
+    paper_lessons: "trading_paper_lessons"
   }
   @key_sources ~w(dev_default secret_file secret_env)
   @gate_policies ~w(paper_only trust_all undecided)
@@ -134,6 +138,131 @@ defmodule CosmoHost.Trading.Reports do
       "mode" => "paper",
       "lessons" => lessons
     })
+  end
+
+  @doc """
+  Paper-session status (paper-run phase, P2): the latest session's
+  identity, feed record and headline metrics, from the snapshot's
+  `:session` map (assembled from the runner's session report).
+  A session is only reported with both its run id and its run
+  hash — a session without lineage is not a session. Read-only:
+  nothing here starts or stops a session; the run-start gate is
+  the owner's (CHARTER §7.1).
+  """
+  def session_status(snapshot) when is_map(snapshot) do
+    session = map_field(snapshot, :session)
+
+    # A session is only reported with both its run id and its run
+    # hash: without lineage the slot reports as unrecorded, with no
+    # feeds, metrics or posture carried from the unlineaged map.
+    recorded? =
+      string_field(session, :run_id, "") != "" and string_field(session, :run_hash, "") != ""
+
+    shown = if recorded?, do: session, else: %{}
+
+    envelop(:session_status, %{
+      "surface" => "session_status",
+      "mode" => "paper",
+      "recorded" => recorded?,
+      "run_id" => string_field(shown, :run_id, ""),
+      "run_hash" => string_field(shown, :run_hash, ""),
+      "input_archive_sha256" => string_field(shown, :input_archive_sha256, ""),
+      "witness_root" => string_field(shown, :witness_root, ""),
+      "key_posture" => posture_fields(shown),
+      "feeds" =>
+        shown
+        |> list_field(:feeds)
+        |> Enum.filter(&is_map/1)
+        |> Enum.map(fn feed ->
+          %{
+            "source" => string_field(feed, :source, ""),
+            "state" => string_field(feed, :state, ""),
+            "events" => integer_field_in(feed, :events, 0, 0, 1_000_000_000)
+          }
+        end),
+      "metrics" => session_metrics(shown)
+    })
+  end
+
+  @doc """
+  Paper-session report (paper-run phase, P2): one entry per
+  session in the snapshot's `:sessions` list, each carrying its
+  run id, run hash, input hash, trade count, halt count and
+  lesson count. A session missing its run hash or input hash is
+  dropped — lineage first, exactly like backtest results.
+  """
+  def session_report(snapshot) when is_map(snapshot) do
+    sessions =
+      snapshot
+      |> list_field(:sessions)
+      |> Enum.filter(&is_map/1)
+      |> Enum.map(fn session ->
+        %{
+          "run_id" => string_field(session, :run_id, ""),
+          "run_hash" => string_field(session, :run_hash, ""),
+          "input_archive_sha256" => string_field(session, :input_archive_sha256, ""),
+          "trades" => integer_field_in(session, :trades, 0, 0, 1_000_000_000),
+          "governor_interventions" =>
+            integer_field_in(session, :governor_interventions, 0, 0, 1_000_000_000),
+          "lessons_captured" => integer_field_in(session, :lessons_captured, 0, 0, 1_000_000_000),
+          "trial_balance_zero" => boolean_field(session, :trial_balance_zero, false)
+        }
+      end)
+      |> Enum.reject(fn s -> s["run_hash"] == "" or s["input_archive_sha256"] == "" end)
+
+    envelop(:session_report, %{
+      "surface" => "session_report",
+      "mode" => "paper",
+      "sessions" => sessions
+    })
+  end
+
+  @doc """
+  Paper lessons (paper-run phase, P2): the lessons list restricted
+  to lessons earned in live paper runs — `origin == "paper_run"`
+  only. This is the set the owner-ruled `paper_only` live-gate
+  policy consumes: backtest- and archive-taught lessons are never
+  rendered here, whatever the snapshot claims.
+  """
+  def paper_lessons(snapshot) when is_map(snapshot) do
+    lessons =
+      snapshot
+      |> list_field(:lessons)
+      |> Enum.filter(&is_map/1)
+      |> Enum.filter(fn lesson -> string_field(lesson, :origin, "") == "paper_run" end)
+      |> Enum.map(fn lesson ->
+        %{
+          "lesson_id" => string_field(lesson, :lesson_id, ""),
+          "instrument" => string_field(lesson, :instrument, ""),
+          "regime" => string_field(lesson, :regime, ""),
+          "origin" => "paper_run",
+          "confidence_bps" => integer_field_in(lesson, :confidence_bps, 0, 0, 10_000),
+          "run_id" => string_field(lesson, :run_id, "")
+        }
+      end)
+      |> Enum.reject(fn lesson -> lesson["lesson_id"] == "" or lesson["run_id"] == "" end)
+
+    envelop(:paper_lessons, %{
+      "surface" => "paper_lessons",
+      "mode" => "paper",
+      "lessons" => lessons
+    })
+  end
+
+  # Session metrics render only inside their meaningful ranges,
+  # like every other count on these surfaces (W7 F-29 discipline):
+  # a malformed metric falls back to zero rather than leaking a
+  # negative trade count into the envelope.
+  defp session_metrics(session) do
+    metrics = map_field(session, :metrics)
+
+    %{
+      "trades" => integer_field_in(metrics, :trades, 0, 0, 1_000_000_000),
+      "governor_interventions" =>
+        integer_field_in(metrics, :governor_interventions, 0, 0, 1_000_000_000),
+      "lessons_captured" => integer_field_in(metrics, :lessons_captured, 0, 0, 1_000_000_000),
+      "max_drawdown_bps" => integer_field_in(metrics, :max_drawdown_bps, 0, 0, 10_000)
+    }
   end
 
   # Wrap a surface result in the structured-output envelope shape
