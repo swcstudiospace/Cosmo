@@ -3,7 +3,7 @@ defmodule CosmoHost.StructuredOutputTest do
   Superlean-deepening W4 — the structured-output hook conformance
   proof (design D4, Option A).
 
-  Every one of the 35 served tools is exercised through
+  Every one of the 44 served tools is exercised through
   `KeptTools.run/2`, the single choke point, and every outcome —
   success or served error — must arrive in the envelope:
   structured JSON (`Jason.encode!/1` must not raise) carrying its
@@ -84,7 +84,35 @@ defmodule CosmoHost.StructuredOutputTest do
     "sys_design_artifact_get" => %{"path" => "no-such-artifact.md", "ref" => "HEAD"},
     "qua_receipt_approve" => %{"receipt_path" => "no-such-receipt.json"},
     "qua_contract_ack" => %{"change_id" => "ct-probe", "ack" => true, "note" => "probe"},
-    "qua_contract_ack_status" => %{"change_id" => "ct-probe"}
+    "qua_contract_ack_status" => %{"change_id" => "ct-probe"},
+    # Wave 2 state writes: approval-required tools are exercised
+    # unapproved here too; the two unapproved ones exercise their
+    # structured-error paths (no live gateway in the fixture).
+    "cron_job_create" => %{"prompt" => "envelope conformance probe", "session" => "agt-none"},
+    "cron_job_remove" => %{"job_id" => "sch-none"},
+    "ult_track_complete" => %{"state" => "sessions/none.json"},
+    "ult_session_mark" => %{"state" => "sessions/none.json", "mark" => "synced"},
+    "substrate_graph_claim" => %{
+      "graph_id" => "g-none",
+      "node_id" => "n-none",
+      "session_id" => "s-none"
+    },
+    "substrate_graph_release" => %{
+      "graph_id" => "g-none",
+      "node_id" => "n-none",
+      "lease_id" => "l-none"
+    },
+    "substrate_graph_complete" => %{
+      "graph_id" => "g-none",
+      "node_id" => "n-none",
+      "lease_id" => "l-none"
+    },
+    "substrate_graph_heartbeat" => %{
+      "graph_id" => "g-none",
+      "node_id" => "n-none",
+      "lease_id" => "l-none"
+    },
+    "infra_db_health" => %{}
   }
 
   setup do

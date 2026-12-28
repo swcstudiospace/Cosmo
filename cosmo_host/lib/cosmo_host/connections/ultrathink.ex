@@ -134,6 +134,45 @@ defmodule CosmoHost.Connections.Ultrathink do
   def call_tool_full(name, arguments) when is_binary(name) and is_map(arguments),
     do: invoke(name, arguments, &parse_call_full/2)
 
+  # The gateway's own CLI (`bin/ultrathink-mcp` of the served
+  # release): the tracking/session-mark verbs exist only on this
+  # CLI, not on the MCP surface — the connector doc records that
+  # tracking controls are not part of the connector's 9 tools, and
+  # the shelved Python build's ult writes exec'd exactly this CLI.
+  # The gateway state dir is owned by the gateway's own user
+  # (mode 700), so the CLI runs under `sudo -n` — the estate's
+  # established on-host privilege seam (the request pipeline above
+  # uses it for the key file) — with HOME set to the gateway
+  # service's own home, so the CLI resolves the same config the
+  # service resolves. $1 is the home; the rest of "$@" is the CLI
+  # argv, positional only, never interpolated.
+  @cli_script "home=$1; shift; exec sudo -n env HOME=\"$home\" \"$@\" 2>&1\n"
+  @default_cli "/opt/ultrathink/current/bin/ultrathink-mcp"
+  @default_home "/var/lib/ultrathink/home"
+
+  @doc """
+  Run one gateway CLI verb (Wave 2 of the tool re-port — the
+  Ultrathink write surface: `track complete`, `session mark`). The
+  binary is `:ultrathink_cli` config, defaulting to the served
+  release's `bin/ultrathink-mcp`; `argv` rides as positional
+  parameters of a fixed `exec "$@"` script, so no value is ever
+  interpolated into shell text. stderr is merged into the output
+  (the CLI reports its gate outcomes there). Returns
+  `{:ok, output}` or `{:error, %{exit:, output:}}` from
+  `Connections.Exec`.
+  """
+  def cli(argv) when is_list(argv) do
+    bin = Connections.cfg(:ultrathink_cli, @default_cli)
+    home = Connections.cfg(:ultrathink_home, @default_home)
+
+    if is_binary(bin) and bin != "" and is_binary(home) and
+         Enum.all?(argv, &is_binary/1) do
+      Exec.shell(@cli_script, 120, args: [home, bin | argv])
+    else
+      {:error, %{exit: -1, output: "ultrathink CLI is not configured"}}
+    end
+  end
+
   defp invoke(name, arguments, parse) do
     payload =
       Jason.encode!(%{

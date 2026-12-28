@@ -49,6 +49,22 @@ defmodule CosmoHost.KeptTools do
       they refuse without an explicit `"approved" => true` in the
       args — a structured refusal, never a silent drop.
 
+    * **The state writes (Cosmo tool re-port Wave 2, 2026-12-29):**
+      the 9 ELIXIR session/state writes restored beside kept
+      reads — `cron_job_create` / `cron_job_remove` (the write
+      surface over `Agent.Scheduler`, whose schedules
+      `cron_jobs_list` reads), `ult_track_complete` /
+      `ult_session_mark` (the Ultrathink gateway writes, riding
+      the gateway's own CLI through the Ultrathink connection),
+      `substrate_graph_claim` / `release` / `complete` /
+      `heartbeat` (Graph-of-Thought leases over the Substrate
+      connection's authenticated direction) and `infra_db_health`
+      (the host's own Databend + JetStream data plane). Their
+      work lives in `CosmoHost.StateWrites`. The catalogue's
+      approval-required writes among them (cron create/remove,
+      the ult writes, graph claim/release/complete) keep their
+      approval semantics, in the same arg-carried form as Wave 1.
+
   Every invocation writes invocation telemetry (K13) before it
   returns — the census defect (no usage evidence) is not repeated.
 
@@ -109,14 +125,32 @@ defmodule CosmoHost.KeptTools do
     "qua_contract_ack",
     "qua_contract_ack_status"
   ]
-  @tools @gate_trio ++ @desk_reads ++ @ult_reads ++ @bounded_actions ++ @desk_core
+  # The Wave 2 state writes (Cosmo tool re-port): restored ELIXIR
+  # session/state write tools, implemented in
+  # CosmoHost.StateWrites.
+  @state_writes [
+    "cron_job_create",
+    "cron_job_remove",
+    "ult_track_complete",
+    "ult_session_mark",
+    "substrate_graph_claim",
+    "substrate_graph_release",
+    "substrate_graph_complete",
+    "substrate_graph_heartbeat",
+    "infra_db_health"
+  ]
+
+  @tools @gate_trio ++
+           @desk_reads ++ @ult_reads ++ @bounded_actions ++ @desk_core ++ @state_writes
 
   # Approval-required in the Python originals (catalogue, tag
   # python-build-final-2026-12-23): these refuse without an
   # explicit approval in the args (see the moduledoc).
   @approval_required ~w(lead_event_emit lead_intake_next lead_intake_ack lead_graph_register
                         lead_graph_state lead_bus_start sys_cache sys_contract_propose
-                        qua_receipt_approve qua_contract_ack)
+                        qua_receipt_approve qua_contract_ack) ++
+                       ~w(cron_job_create cron_job_remove ult_track_complete ult_session_mark
+                          substrate_graph_claim substrate_graph_release substrate_graph_complete)
 
   @doc "The restored desk-core tools that require approval before they run."
   def approval_required_tools, do: @approval_required
@@ -139,11 +173,13 @@ defmodule CosmoHost.KeptTools do
   # which includes memory notes and agent journals.
   @sensitive ~w(qua_secret_scan lead_doctor ult_session_get ult_sessions_list ult_status
                 lead_roster_status durable_status lead_brief ult_ship_assess lead_receipt_check) ++
-               @desk_core_sensitive
+               @desk_core_sensitive ++ ["infra_db_health"]
 
   # The gate trio's `qua_gates_run` runs tests, so it is not a read.
   @scans ["qua_secret_scan", "qua_supply_chain_check"]
-  @read_tools (@scans ++ @desk_reads ++ @ult_reads ++ @desk_core_reads ++ ["skill_read"]) --
+  @read_tools (@scans ++
+                 @desk_reads ++
+                 @ult_reads ++ @desk_core_reads ++ ["skill_read", "infra_db_health"]) --
                 @sensitive
 
   @doc "The read tools that need more than a plain read grant."
@@ -1454,6 +1490,16 @@ defmodule CosmoHost.KeptTools do
     end
   end
 
+  # The state writes (Wave 2) — work in CosmoHost.StateWrites
+
+  defp dispatch(tool, args) when tool in @state_writes do
+    if tool in @approval_required do
+      dispatch_state_approved(tool, args)
+    else
+      dispatch_state(tool, args)
+    end
+  end
+
   # Approval gate (the Python registry's requires_approval, in
   # this host's arg-carried form): without an explicit approval
   # the tool refuses with a structured error and does nothing.
@@ -1492,6 +1538,40 @@ defmodule CosmoHost.KeptTools do
 
   defp dispatch_desk("qua_contract_ack_status", args),
     do: CosmoHost.DeskCore.contract_ack_status(args)
+
+  # ------------------------------------------------------------------
+  # The state writes (Wave 2) — work in CosmoHost.StateWrites
+
+  defp dispatch_state_approved(tool, args) do
+    if args["approved"] == true do
+      dispatch_state(tool, args)
+    else
+      {:error,
+       "approval_required: #{tool} requires approval — re-run with \"approved\" => true once the operator has approved; nothing was done"}
+    end
+  end
+
+  defp dispatch_state("cron_job_create", args), do: CosmoHost.StateWrites.cron_create(args)
+  defp dispatch_state("cron_job_remove", args), do: CosmoHost.StateWrites.cron_remove(args)
+
+  defp dispatch_state("ult_track_complete", args),
+    do: CosmoHost.StateWrites.ult_track_complete(args)
+
+  defp dispatch_state("ult_session_mark", args), do: CosmoHost.StateWrites.ult_session_mark(args)
+
+  defp dispatch_state("substrate_graph_claim", args),
+    do: CosmoHost.StateWrites.graph_claim(args)
+
+  defp dispatch_state("substrate_graph_release", args),
+    do: CosmoHost.StateWrites.graph_release(args)
+
+  defp dispatch_state("substrate_graph_complete", args),
+    do: CosmoHost.StateWrites.graph_complete(args)
+
+  defp dispatch_state("substrate_graph_heartbeat", args),
+    do: CosmoHost.StateWrites.graph_heartbeat(args)
+
+  defp dispatch_state("infra_db_health", args), do: CosmoHost.StateWrites.db_health(args)
 
   # A forge trial: propose the job, and — when candidate files are
   # supplied — write and verify the candidate. The artefact stays

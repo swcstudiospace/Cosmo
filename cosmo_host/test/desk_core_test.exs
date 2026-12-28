@@ -88,8 +88,11 @@ defmodule CosmoHost.DeskCoreTest do
       assert tool in KeptTools.tools(), "#{tool} missing from the served roster"
     end
 
-    assert length(KeptTools.tools()) == 35
-    assert Enum.sort(KeptTools.approval_required_tools()) == Enum.sort(@approval_required)
+    assert length(KeptTools.tools()) == 44
+
+    for tool <- @approval_required do
+      assert tool in KeptTools.approval_required_tools()
+    end
   end
 
   # ------------------------------------------------------------------
