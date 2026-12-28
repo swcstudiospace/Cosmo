@@ -1,6 +1,6 @@
 defmodule CosmoHost.Agent.Frame do
   @moduledoc """
-  The host side of the turn kernel's wire format (`kernel/docs/PROTOCOL.md`):
+  The host side of the turn kernel's wire format (`docs/kernel.md`):
   event envelopes out, effect frames in.
 
   The kernel reads no content, so the host keeps what it stores within bounds
