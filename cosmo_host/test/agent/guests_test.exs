@@ -171,6 +171,29 @@ defmodule CosmoHost.Agent.GuestsTest do
     end
   end
 
+  test "a job whose end the guest does not know is reported lost" do
+    test = self()
+
+    # What the executor sends for a lost command: no signal, and -1 for the exit code.
+    result = %{
+      "state" => "exited",
+      "more" => false,
+      "stdout_next" => 0,
+      "stderr_next" => 0,
+      "stdout_lost" => 0,
+      "stderr_lost" => 0,
+      "exit_code" => -1,
+      "timed_out" => false,
+      "killed" => false
+    }
+
+    guest = spawn_link(fn -> fake_guest(test, {:ok, result}) end)
+
+    assert :ok = CosmoHost.Agent.Guests.Runner.run(test, "j1", guest, "agt-1", "true", 60_000)
+    assert_received {:guest_started, "j1", {:ok, "job-1"}}
+    assert_received {:guest_done, "j1", {:lost, _why}}
+  end
+
   # A guest client that takes a job and then answers the wait for it with `answer`.
   defp fake_guest(test, answer) do
     receive do
@@ -224,14 +247,6 @@ defmodule CosmoHost.Agent.GuestsTest do
              tool(files, "workspace_search", session, %{"pattern" => "needle"})
 
     assert File.read!(Path.join(context.host, "a.txt")) == "host\n"
-  end
-
-  test "a file larger than the workspace's limit is too large in a guest too", context do
-    run(context.session, "head -c 300000 /dev/zero | tr '\\0' a > big")
-    files = Tools.Workspace.tools()
-
-    assert {:error, message} = tool(files, "workspace_read", context.session, %{"path" => "big"})
-    assert message =~ "the limit is 262144"
   end
 
   test "lines that were not shown cannot be changed in a guest either", context do

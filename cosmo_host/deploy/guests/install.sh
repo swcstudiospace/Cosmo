@@ -131,7 +131,7 @@ chown "$owner" "$etc/tls/client-key.pem"
 chmod 0400 "$etc/tls/client-key.pem"
 token=
 # Read, not sourced: the file is the host account's, and this runs as root.
-[[ ! -s $env_file ]] || token=$(sed -n 's/^COSMO_NOMAD_TOKEN=//p' "$env_file" | tail -n 1)
+[[ ! -s $env_file ]] || token=$(sed -n 's/^COSMO_NOMAD_TOKEN=//p' "$env_file")
 # A token that Nomad no longer takes is replaced.
 [[ -z $token ]] || NOMAD_TOKEN=$token asked "$NOMAD_ADDR/v1/acl/token/self" >/dev/null 2>&1 || token=
 if [[ -z $token ]]; then
@@ -139,17 +139,14 @@ if [[ -z $token ]]; then
   token=$(nomad acl token create -name="$name" -policy="$name" -json |
     python3 -I -c 'import json,sys;print(json.load(sys.stdin)["SecretID"])')
 fi
-[[ -n $token ]] || die "Nomad made no token"
-# A fresh file with a private mode, replaced whole: no window where the token is world-readable.
-env_new=$(mktemp "$etc/guests.env.XXXXXX")
 (
   umask 077
   printf 'COSMO_NOMAD_%s\n' "ADDR=$NOMAD_ADDR" "TOKEN=$token" "CACERT=$etc/tls/ca.pem" \
-    "CLIENT_CERT=$etc/tls/client.pem" "CLIENT_KEY=$etc/tls/client-key.pem" >"$env_new"
+    "CLIENT_CERT=$etc/tls/client.pem" "CLIENT_KEY=$etc/tls/client-key.pem" >"$env_file.new"
 )
-chown "$owner" "$env_new"
-chmod 0400 "$env_new"
-mv "$env_new" "$env_file"
+chown "$owner" "$env_file.new"
+chmod 0400 "$env_file.new"
+mv "$env_file.new" "$env_file"
 
 step "a guest of each kernel, through Nomad, with the host's token and certificate"
 NOMAD_TOKEN=$token

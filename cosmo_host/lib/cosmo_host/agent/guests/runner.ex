@@ -124,6 +124,9 @@ defmodule CosmoHost.Agent.Guests.Runner do
   # and the host's jail give it. The executor names it, or says "signal N".
   defp outcome(%{"signal" => "signal " <> number}), do: {:exit, 128 + String.to_integer(number)}
 
-  defp outcome(%{"signal" => name}),
+  defp outcome(%{"signal" => name}) when name in @signals,
     do: {:exit, 129 + Enum.find_index(@signals, &(&1 == name))}
+
+  # An end that the executor does not know: neither an exit code nor a signal.
+  defp outcome(_result), do: {:lost, "the guest does not know how the command ended"}
 end

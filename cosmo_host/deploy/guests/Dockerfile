@@ -16,6 +16,3 @@ RUN apk add --no-cache git=~2.49 python3=~3.12 make=~4.4 gcc=~14.2 musl-dev=~1.2
  && git config --system --add safe.directory /alloc/data \
  && git config --system --add safe.directory '/alloc/data/*'
 COPY --from=executor /src/target/x86_64-unknown-linux-musl/release/cosmo-executor /usr/local/bin/cosmo-executor
-# Root is deliberate: the executor preserves file ownership while writing for the
-# session, and the guest is a Kata VM with a read-only root and no capabilities.
-USER root

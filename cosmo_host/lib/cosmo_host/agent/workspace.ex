@@ -270,9 +270,7 @@ defmodule CosmoHost.Agent.Workspace do
     end
   end
 
-  defp absolute({:guest, session_id}, rel),
-    do: Path.join(["/guest", Guests.key(session_id), rel])
-
+  defp absolute({:guest, session_id}, rel), do: Path.join(["/guest", session_id, rel])
   defp absolute(root, rel), do: Path.join(root, rel)
 
   defp fs_list({:guest, session_id}, parts), do: Guests.Files.list(session_id, parts)
