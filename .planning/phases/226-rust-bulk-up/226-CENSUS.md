@@ -4,7 +4,7 @@ Requirement BULK-01, step 226.1. Plan: `226-01-PLAN.md`.
 
 ## Result
 
-One move is listed: `Workspace.search` in `agent/workspace.ex`, because the measurement below exceeds 2 s. It is not executed here. Every other module outside `trading/` is kept.
+No move. `Workspace.search` in `agent/workspace.ex` exceeds 2 s in the measurement below, but a Rust move would change the accepted patterns and error text (fails criterion 3), so its Elixir line handling was cut instead. Every module outside `trading/` is kept.
 
 ## Move criteria (all must hold)
 
@@ -27,7 +27,7 @@ Tree: 60 text files of 1,000,000 bytes each (80-byte lines, 750,000 lines in tot
 | 3 | 4.84 s | not recorded; about 92 before the batch |
 | 4 | 12.60 s | about 83 |
 
-The host was oversubscribed, so these times are inflated. Time the same tree again on a quiet host before opening the move plan; at 2 s or less the move is dropped.
+The host was oversubscribed, so these times are inflated.
 
 The same work done in pieces on the BEAM (60 repeats over one file's content, same loaded host, no file reads):
 
@@ -38,15 +38,27 @@ The same work done in pieces on the BEAM (60 repeats over one file's content, sa
 | `chomp/1`: two `String.trim_trailing` per line | 0.51 s |
 | `text?/1`: NUL scan and UTF-8 check | 0.27 s |
 
-So most of the measured cost in these pieces is line handling around the match, not PCRE itself. The move plan should first try removing that copy-then-trim in Elixir, and re-time.
+So most of the measured cost in these pieces is line handling around the match, not PCRE itself. That copy-then-trim was then removed from `search` (next section).
 
-Constraint on any move (criterion 3): `native/cosmo_executor/src/search.rs` uses the `regex` crate with other limits, while the host uses PCRE with a match limit and answers "too costly". Matching must keep accepted patterns and error text, so the existing executor search cannot be substituted as it is.
+### After cutting the line handling
+
+`match_lines` now walks the parts of `:binary.split/3` and only trims trailing `\r`: no line is joined to its `\n` and trimmed again, and no indexed list is built. Matches, line numbers, limits, error text and the redaction of scanned data are unchanged; `mix test test/agent/workspace_test.exs test/agent/redact_wiring_test.exs` passed unchanged (25 tests). Same script and tree, before and after, on 2026-12-28:
+
+| Run | Before | After |
+| --- | --- | --- |
+| 1 | 5.46 s | 3.13 s |
+| 2 | 4.90 s | 3.25 s |
+| 3 | 4.93 s | 3.12 s |
+
+1-minute load on 48 cores: 64 to 58 across the runs before, 61 to 58 across the runs after. A whole-file pre-match to skip the split was not used: with `^`, `$`, `\A`, `\z`, lookarounds and the match limit, PCRE on the whole text does not answer as it does line by line.
+
+Constraint on any move (criterion 3): `native/cosmo_executor/src/search.rs` uses the `regex` crate with other limits, while the host uses PCRE with a match limit and answers "too costly". Matching must keep accepted patterns and error text, so the existing executor search cannot be substituted as it is. PR #334 has merged, so `native.ex` no longer blocks a NIF; this criterion alone does.
 
 ## Candidates
 
 | Module | Lines | Disposition | Reason |
 | --- | --- | --- | --- |
-| `cosmo_host/lib/cosmo_host/agent/workspace.ex` | 711 | **move** (`search` only; listed, not done here) | The 2 s threshold is exceeded (measurement below). Only the `search`/glob walk is in scope; a plan of its own, after PR #334 merges (the NIF needs `native.ex`). `splice`/`lines` as used by edits stay: the edit check is already the Rust twin. |
+| `cosmo_host/lib/cosmo_host/agent/workspace.ex` | 724 | keep | `search` is still above 2 s (about 3.1 s at load about 60, down from about 5 s), but a Rust move changes the PCRE dialect, match limit and "too costly" error text (fails criterion 3). `splice`/`lines` as used by edits are tiny, and the edit check is already the Rust twin. |
 | `cosmo_host/lib/cosmo_host/agent/shown.ex` | 74 | keep | Interval merge over journal maps; marshalling exceeds the work. |
 | `cosmo_host/lib/cosmo_host/agent/journal/file.ex` | 608 | keep | Frame header and recovery scan are already NIFs (`journal_header`, `journal_scan`); what remains is files, leases and Jason. |
 | `cosmo_host/lib/cosmo_host/agent/compaction.ex` | 216 | keep | Pure transforms of BEAM maps; no measured cost. |
