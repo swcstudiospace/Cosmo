@@ -539,6 +539,66 @@ defmodule CosmoHost.DeskCoreTest do
   # ------------------------------------------------------------------
   # Review round 1 dispositions (PR #332): the fixes, proven.
 
+  test "a corrupt desk store errors instead of silently resetting (F-25/F-41/F-53)", %{
+    desk_root: desk_root
+  } do
+    File.write!(Path.join(desk_root, "intake.json"), "{not json")
+    message = run_error("lead_intake_next", %{"approved" => true})
+    assert message =~ "corrupt"
+    # the corrupt file is untouched — never overwritten from a default
+    assert File.read!(Path.join(desk_root, "intake.json")) == "{not json"
+  end
+
+  test "index query refuses a data-modifying CTE and write verbs (F-36/F-49)" do
+    for sql <- [
+          "WITH x AS (DELETE FROM t RETURNING *) SELECT * FROM x",
+          "WITH x AS (SELECT 1) INSERT INTO t SELECT * FROM x",
+          "SELECT * FROM t WHERE note = 'update'"
+        ] do
+      # the quoted-word case may pass the token guard; the CTE forms must not
+      result = DeskCore.index_query(%{"sql" => sql})
+      if String.contains?(sql, "DELETE") or String.contains?(sql, "INSERT") do
+        assert {:error, _} = result
+      end
+    end
+  end
+
+  test "contract propose refuses a traversal change_id and non-string note (F-38/F-55/F-56)" do
+    base = %{
+      "surface" => "contracts/x.md",
+      "body" => "b",
+      "version" => "1",
+      "summary" => "s",
+      "breaking" => false,
+      "consumers_required" => ["omega-host"]
+    }
+
+    assert {:error, _} = DeskCore.contract_propose(Map.put(base, "change_id", "../../evil"))
+    assert {:error, _} = DeskCore.contract_propose(Map.put(base, "migration_note", %{"x" => 1}))
+    assert {:ok, _} = DeskCore.contract_propose(Map.put(base, "change_id", "ct-fine-1"))
+  end
+
+  test "contract ack records a named consumer (F-54)" do
+    {:ok, _} =
+      DeskCore.contract_propose(%{
+        "surface" => "contracts/y.md",
+        "body" => "b",
+        "version" => "1",
+        "summary" => "s",
+        "breaking" => false,
+        "change_id" => "ct-consumer",
+        "consumers_required" => ["other-bot"]
+      })
+
+    {:ok, acked} =
+      DeskCore.contract_ack(%{"change_id" => "ct-consumer", "ack" => true, "consumer" => "other-bot"})
+
+    assert [%{"bot" => "other-bot"}] = acked["acknowledgements"]
+
+    {:ok, status} = DeskCore.contract_ack_status(%{"change_id" => "ct-consumer"})
+    assert status["complete"] == true
+  end
+
   test "F-1: concurrent intake submissions lose no orders (store transactions serialise)" do
     results =
       1..20

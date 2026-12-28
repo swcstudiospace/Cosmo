@@ -75,12 +75,18 @@ defmodule CosmoHost.DeskCore do
     case File.read(store_path(name)) do
       {:ok, text} ->
         case Jason.decode(text) do
-          {:ok, decoded} when is_map(decoded) -> decoded
-          _ -> default
+          {:ok, decoded} when is_map(decoded) ->
+            decoded
+
+          _ ->
+            raise ArgumentError, "desk store #{name} is corrupt (not a JSON object)"
         end
 
-      _ ->
+      {:error, :enoent} ->
         default
+
+      {:error, reason} ->
+        raise ArgumentError, "desk store #{name} cannot be read: #{inspect(reason)}"
     end
   end
 
@@ -148,6 +154,14 @@ defmodule CosmoHost.DeskCore do
   defp repo_relative?(_), do: false
 
   defp secret_shaped?(text) when is_binary(text), do: KeptTools.scan_content(text) != []
+
+  defp no_secret(_field, text) when not is_binary(text), do: :ok
+
+  defp no_secret(field, text) do
+    if secret_shaped?(text),
+      do: {:error, "secret_refused: #{field} may not contain credential shapes"},
+      else: :ok
+  end
 
   # ------------------------------------------------------------------
   # lead_docs_search — search the docs index (read-only)
@@ -441,10 +455,11 @@ defmodule CosmoHost.DeskCore do
               "actor" => "agent"
             })
 
-          {:ok,
-           %{"tool" => "lead_event_emit", "ok" => true, "stored" => record, "emitted" => false}}
+          {:ok, %{"tool" => "lead_event_emit", "ok" => true, "stored" => record, "emitted" => false}}
       end
     end
+  rescue
+    e in ArgumentError -> {:error, Exception.message(e)}
   end
 
   defp events_path, do: store_path("events.ndjson")
@@ -519,6 +534,8 @@ defmodule CosmoHost.DeskCore do
 
       {:ok, %{"tool" => "sys_events_query", "rows" => rows, "count" => length(rows)}}
     end
+  rescue
+    e in ArgumentError -> {:error, Exception.message(e)}
   end
 
   defp check_filter(args, name) do
@@ -912,7 +929,8 @@ defmodule CosmoHost.DeskCore do
   """
   def bus_start(args) do
     with {:ok, runtime} <- req_string(args, "runtime"),
-         {:ok, goal} <- req_string(args, "goal") do
+         {:ok, goal} <- req_string(args, "goal"),
+         :ok <- no_secret("goal", goal) do
       transact("bus.json", @bus_default, fn data ->
         jobs = data["jobs"] || %{}
         key = args["idempotency_key"]
@@ -1030,8 +1048,19 @@ defmodule CosmoHost.DeskCore do
     with {:ok, sql} <- req_string(args, "sql"),
          {:ok, limit} <- opt_limit(args, 100, 500),
          :ok <- check_read_sql(sql) do
+      # Push the bound into the statement when it carries no LIMIT
+      # of its own: trailing semicolons are stripped and the LIMIT
+      # goes on a fresh line, so a trailing line comment cannot
+      # comment it out. A statement with its own LIMIT keeps it;
+      # the ledger binding's page cap still bounds what reaches
+      # this process, and the rows are bounded again below.
       sql =
-        if Regex.match?(~r/\blimit\b/i, sql), do: sql, else: sql <> " LIMIT #{limit}"
+        if Regex.match?(~r/\blimit\b/i, sql) do
+          sql
+        else
+          trimmed = sql |> String.trim() |> String.trim_trailing(";") |> String.trim()
+          trimmed <> "\nLIMIT #{limit}"
+        end
 
       if Ledger.enabled?() do
         case Ledger.query(sql) do
@@ -1099,6 +1128,15 @@ defmodule CosmoHost.DeskCore do
 
     joined = lines |> Enum.join(" ") |> String.trim() |> String.trim_trailing(";")
 
+    write_verbs =
+      ~w(insert update delete merge replace drop alter create truncate grant revoke copy)
+
+    tokens =
+      joined
+      |> String.downcase()
+      |> String.split(~r/[^a-z0-9_]+/, trim: true)
+      |> MapSet.new()
+
     cond do
       lines == [] ->
         {:error, "sql must be a read-only SELECT/WITH query"}
@@ -1108,6 +1146,9 @@ defmodule CosmoHost.DeskCore do
 
       String.contains?(joined, ";") ->
         {:error, "sql must be a single statement"}
+
+      not MapSet.disjoint?(tokens, MapSet.new(write_verbs)) ->
+        {:error, "sql must be a read-only SELECT/WITH query (write verb present)"}
 
       true ->
         :ok
@@ -1127,7 +1168,8 @@ defmodule CosmoHost.DeskCore do
   """
   def cache(args) do
     with {:ok, action} <- req_string(args, "action"),
-         {:ok, key} <- req_string(args, "key") do
+         {:ok, key} <- req_string(args, "key"),
+         :ok <- no_secret("key", key) do
       if action not in ["get", "set", "delete"] do
         {:error, "action must be get, set, or delete"}
       else
@@ -1228,13 +1270,24 @@ defmodule CosmoHost.DeskCore do
         secret_shaped?(body) ->
           {:error, "secret_refused: proposal body contains a credential shape"}
 
+        not is_nil(args["change_id"]) and not plain_id?(args["change_id"]) ->
+          {:error, "change_id must be a plain identifier"}
+
+        not is_nil(args["migration_note"]) and not is_binary(args["migration_note"]) ->
+          {:error, "invalid_args: migration_note must be a string"}
+
+        secret_shaped?(summary) or
+            (is_binary(args["migration_note"]) and secret_shaped?(args["migration_note"])) or
+            Enum.any?(consumers, &secret_shaped?/1) ->
+          {:error, "secret_refused: proposal text contains a credential shape"}
+
         not is_boolean(args["breaking"]) ->
           {:error, "breaking must be a boolean"}
 
         true ->
           change_id =
             case args["change_id"] do
-              value when is_binary(value) and value != "" -> value
+              value when is_binary(value) -> value
               _ -> "ct-" <> unique_hex(3)
             end
 
@@ -1404,18 +1457,47 @@ defmodule CosmoHost.DeskCore do
   end
 
   defp do_receipt_approve(args, receipt_path) do
-    # The joined path must expand to a location under the repo
-    # root (a lexical check alone would let a symlinked segment
-    # carry the read/write outside it; the expansion check at
-    # least pins the named location, and the write goes only
-    # where the expansion points).
-    root = Path.expand(repo_root())
-    target = Path.expand(Path.join(root, receipt_path))
+    # Confinement is canonical, not lexical: both the repo root
+    # and the target's existing prefix are resolved through
+    # symlinks, and the canonical target must sit under the
+    # canonical root — a symlinked segment cannot carry the read
+    # or the write outside the repo.
+    root = canonical_path(repo_root())
+    target = canonical_path(Path.join(repo_root(), receipt_path))
 
     if not (target == root or String.starts_with?(target, root <> "/")) do
       {:error, "invalid_args: receipt_path escapes the repo root"}
     else
       do_receipt_approve_at(args, receipt_path, target)
+    end
+  end
+
+  # Resolve an absolute path through the symlinks of its existing
+  # prefix; non-existent trailing components are appended as-is.
+  defp canonical_path(path) do
+    parts = Path.split(Path.expand(path))
+    canonical_walk(parts, [], 0)
+  end
+
+  defp canonical_walk([], acc, _depth), do: Path.join(Enum.reverse(acc))
+
+  defp canonical_walk(parts, acc, depth) when depth > 40,
+    do: Path.join(Enum.reverse(acc) ++ parts)
+
+  defp canonical_walk([part | rest], acc, depth) do
+    candidate = Path.join(Enum.reverse([part | acc]))
+
+    case File.read_link(candidate) do
+      {:ok, link} ->
+        target =
+          if Path.type(link) == :absolute,
+            do: link,
+            else: Path.expand(link, Path.dirname(candidate))
+
+        canonical_walk(Path.split(target) ++ rest, [], depth + 1)
+
+      _ ->
+        canonical_walk(rest, [part | acc], depth)
     end
   end
 
@@ -1527,7 +1609,10 @@ defmodule CosmoHost.DeskCore do
             |> String.replace(~r/\.[A-Za-z0-9]+\z/, "")
             |> String.replace(~r/[^A-Za-z0-9._-]/, "-")
 
-          "approval-" <> slug
+          digest =
+            :crypto.hash(:sha256, receipt_path) |> Base.encode16(case: :lower) |> String.slice(0, 8)
+
+          "approval-" <> slug <> "-" <> digest
       end
 
     ref = "ledger://receipts/" <> receipt_id
@@ -1574,10 +1659,16 @@ defmodule CosmoHost.DeskCore do
           {:error, "secret_refused: ack notes may not contain credential shapes"}
 
         true ->
+          consumer =
+            case args["consumer"] do
+              value when is_binary(value) and value != "" -> String.trim(value)
+              _ -> @bot_id
+            end
+
           transact("acks.json", @acks_default, fn data ->
             acks = data["acks"] || %{}
             entry = acks[change_id] || %{"acknowledgements" => []}
-            record = %{"bot" => @bot_id, "ack" => ack, "note" => note}
+            record = %{"bot" => consumer, "ack" => ack, "note" => note}
             entry = %{"acknowledgements" => (entry["acknowledgements"] || []) ++ [record]}
 
             {{:ok,
