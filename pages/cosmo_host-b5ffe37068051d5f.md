@@ -1,34 +1,37 @@
-<!-- openwiki:v1 {"module":"cosmo_host","sourcesHash":"15fed11abda0cb346cb0acf5d4965f52c5b4dc2bd64c73ee45d68aa929829512","sourceSha":"3ae1fa0ccd2d24d314d10f3df7900edb2ecda76e","sources":["cosmo_host/deploy/cosmo-host-health.sh","cosmo_host/deploy/guests/install.sh","cosmo_host/deploy/release.sh"]} -->
+<!-- openwiki:v1 {"module":"cosmo_host","sourcesHash":"53563fa80cd39ba1b0e38609d49b8ea7724f86f141b95edd50a854d1edde9da2","sourceSha":"92359bccff2f0d82fe9a684c7deaa7083ea38bf0","sources":["cosmo_host/deploy/cosmo-host-health.sh","cosmo_host/deploy/guests/install.sh","cosmo_host/deploy/release.sh"]} -->
 # cosmo_host
 
 > Written by a model from the files listed below. Whoever can change those files can influence this text: check a claim in the code before relying on it.
 
-This part of the codebase provides shell scripts for deploying, health-checking, and provisioning guest infrastructure for the `cosmo-host` service.
+This part of the codebase contains deployment scripts that release the Cosmo host, periodically restart it when it stops answering health checks, and provision its Nomad-managed guest environment.
 
 ## Interface
 
-- `cosmo_host/deploy/cosmo-host-health.sh` is an executable script with no arguments shown. It reads `HEALTH_URL` (default `[link removed]`), `HEALTH_FAILS` (default `3`), `STATE_DIRECTORY` (default `/var/lib/cosmo-host-health`), and `RESTART_CMD` (default `systemctl try-restart cosmo-host.service`). No caller is shown in the given source.
-- `cosmo_host/deploy/release.sh` takes an optional ref argument (default `main`) and reads `COSMO_HOST_ROOT` (default `/data/opt/cosmo-host`), `COSMO_HOST_REPO` (default `swcstudiospace/Cosmo`), and `HEALTH_URL` (default `[link removed]`). No caller is shown.
-- `cosmo_host/deploy/guests/install.sh` accepts `--user NAME` or `--uninstall`, reads the invoking account from `SUDO_USER` when `--user` is absent, and writes `/etc/cosmo-guest/guests.env` containing `COSMO_NOMAD_ADDR`, `COSMO_NOMAD_TOKEN`, `COSMO_NOMAD_CACERT`, `COSMO_NOMAD_CLIENT_CERT`, and `COSMO_NOMAD_CLIENT_KEY`. Its final output instructs setting `COSMO_GUESTS_ENV` to that file for the host.
+- `cosmo_host/deploy/release.sh` accepts an optional Git ref, defaulting to `main`. It is configured through `COSMO_HOST_ROOT` (default `/data/opt/cosmo-host`), `COSMO_HOST_REPO` (default `swcstudiospace/Cosmo`), and `HEALTH_URL` (default `[link removed]`). No caller is shown in the provided source.
+- `cosmo_host/deploy/cosmo-host-health.sh` takes no command-line arguments. Its interface is `HEALTH_URL`, `HEALTH_FAILS` (default `3`), `STATE_DIRECTORY` (default `/var/lib/cosmo-host-health`), and `RESTART_CMD` (default `systemctl try-restart cosmo-host.service`). No caller is shown in the provided source.
+- `cosmo_host/deploy/guests/install.sh` is invoked with either `--user NAME` or `--uninstall`. When `--user` is omitted, it defaults to `SUDO_USER`. It writes configuration intended to be consumed by setting `COSMO_GUESTS_ENV=/etc/cosmo-guest/guests.env` for the Cosmo host.
 
 ## Contracts
 
-- In `cosmo_host/deploy/cosmo-host-health.sh`, a probe succeeds only when `curl -fsS -m 10` succeeds and the body contains both `"status":"ok"` and `"native":"loaded"` as substrings; success deletes the failure-count file and exits 0. Each failure increments the persisted count; below the limit it writes the count and exits 0, at the limit it deletes the count file and runs `$RESTART_CMD` unquoted.
-- In `cosmo_host/deploy/release.sh`, running under `set -euo pipefail`, the target commit is resolved through `gh api`, materialised under `$root/releases/<​first 12 chars of sha>`, checked out detached, and built in `<​dir>/cosmo_host` with `mix deps.get` and `mix compile` after sourcing `/data/dev/env.sh`. `$root/current` is switched to that directory and `cosmo-host` is restarted before health is checked. Health requires the same two substrings over up to 90 attempts; on failure it exits 1, first repointing `$root/current` to the previous target and restarting only when a previous target exists and differs from the new one.
-- In `cosmo_host/deploy/guests/install.sh`, running under `set -euo pipefail`, installation requires root, a non-root existing owner, the tools `docker nomad curl python3 openssl`, five non-empty files under `/etc/wanda`, an active `wanda-nomad` service, and Docker runtimes including `kata-linux` and `kata-asterinas`; each unmet condition exits 1 via `die`. It tags the built image as `cosmo-guest:<​digest without sha256: prefix>`, applies the Nomad namespace, policy, and job, recreates the client certificate when it is missing, expires within 90 days, or fails `openssl verify`, and replaces the stored token when it is absent or rejected by `/v1/acl/token/self`. It then dispatches one guest for each of `linux` and `asterinas` and requires a running allocation, `lo` as the only network interface, a failed write to `/usr/local/bin/probe`, and eventual terminal allocation status, exiting 1 otherwise. Uninstall stops and purges jobs in reverse-sorted order, deletes tokens named `cosmo-guest` and the policy, retries namespace deletion up to 300 times, removes `cosmo-guest` images, and deletes `/etc/cosmo-guest`.
+- A health probe succeeds in both `cosmo_host/deploy/cosmo-host-health.sh` and `cosmo_host/deploy/release.sh` only when `curl -fsS` succeeds and the body contains both `"status":"ok"` and `"native":"loaded"`.
+- `cosmo_host/deploy/cosmo-host-health.sh` persists a failure count in `$STATE_DIRECTORY/failures`. A successful probe removes that file. A failed probe below the limit stores the incremented count and exits `0`; reaching the limit removes the count and runs `try-restart`.
+- `cosmo_host/deploy/release.sh` resolves the requested ref to a commit SHA, checks out that SHA under `$COSMO_HOST_ROOT/releases/<​first-12-of-sha>`, builds it there, points `$COSMO_HOST_ROOT/current` at it, and restarts `cosmo-host`. It polls health up to 90 times, two seconds apart. On failure, it restores the previous `current` target if one exists and differs, restarts again, and exits `1`.
+- `cosmo_host/deploy/guests/install.sh` requires root, a non-root existing owner account, the commands `docker`, `nomad`, `curl`, `python3`, and `openssl`, pre-existing files under `/etc/wanda`, an active `wanda-nomad` service, and Docker runtimes including `kata-linux` and `kata-asterinas`. It aborts with `die` messages when these checks fail, and runs under `set -euo pipefail`.
+- Install creates or reuses a client certificate unless it is missing, expires within 90 days, or fails verification against the Nomad CA. It replaces a Nomad token that is absent or no longer accepted, writes `guests.env` with mode `0400` owned by the host account, and sets the client key to mode `0400` owned by that account. It then dispatches one guest for each of `linux` and `asterinas`, requiring each to reach `running`, report only the `lo` network interface, fail a write to `/usr/local/bin/probe`, and reach a terminal allocation state.
+- Uninstall stops and purges jobs in the `cosmo-guest` namespace in reverse-sorted ID order, deletes tokens named `cosmo-guest`, deletes the policy and namespace when present, removes the `cosmo-guest` Docker image, and deletes `/etc/cosmo-guest`. Namespace deletion is retried up to 300 times and aborts if the namespace still exists.
 
 ## Connections
 
-- `cosmo_host/deploy/cosmo-host-health.sh` depends on `curl`, `grep`, and the command in `RESTART_CMD`; it persists state in `$STATE_DIRECTORY/failures`, which the script does not create.
-- `cosmo_host/deploy/release.sh` depends on `gh`, `git`, `mix`, `curl`, `sudo systemctl`, and `/data/dev/env.sh`.
-- `cosmo_host/deploy/guests/install.sh` depends on Docker, Nomad at `[link removed]`, and pre-existing Wanda files under `/etc/wanda`, including its CA, management token, and client credentials. It references `cosmo_host/deploy/guests/Dockerfile`, `cosmo_host/deploy/guests/host-policy.hcl`, `cosmo_host/deploy/guests/cosmo-guest.nomad.hcl`, and the `native/cosmo_executor` directory; their contents are not in the given source.
+- `cosmo_host/deploy/release.sh` depends on `gh`, `git`, `mix`, `cargo`, `curl`, `systemctl`, `/data/dev/env.sh`, and the `cosmo-host` systemd service. It builds the checkout's `cosmo_host` directory and `native/cosmo_kernel/Cargo.toml` binary target `cosmo_turn_port`.
+- `cosmo_host/deploy/cosmo-host-health.sh` depends on `curl`, `grep`, the failure-count file, and the configurable restart command.
+- `cosmo_host/deploy/guests/install.sh` depends on files under `/etc/wanda`, a Nomad server at `[link removed]`, Docker, the image build rooted at `native/cosmo_executor`, and the sibling files `cosmo_host/deploy/guests/Dockerfile`, `cosmo_host/deploy/guests/host-policy.hcl`, and `cosmo_host/deploy/guests/cosmo-guest.nomad.hcl`, whose contents are not shown here.
 
 ## Review notes
 
-- Check any change to the health substrings, probe timeout, failure limit, or state-file location in both `cosmo_host/deploy/cosmo-host-health.sh` and `cosmo_host/deploy/release.sh`, since each hardcodes its own copy.
-- Check permission and ownership changes in `cosmo_host/deploy/guests/install.sh`: the client key and `guests.env` are set to mode `0400` and owned by the host account, while the CA and client certificate are `0644`.
-- Check changes to retry counts and sleeps in `cosmo_host/deploy/release.sh` and `cosmo_host/deploy/guests/install.sh`, which bound how long a release rollback or guest verification can take.
-- Check that changes to `cosmo_host/deploy/guests/install.sh` keep install and uninstall operating on the same names: namespace, job, policy, token, and image are all `cosmo-guest`.
+- Check changes to the two health-body substrings or timeout and retry counts in both places, since `cosmo_host/deploy/cosmo-host-health.sh` and `cosmo_host/deploy/release.sh` duplicate the health predicate.
+- Check any change to the failure-count file handling, `HEALTH_FAILS`, or the use of `try-restart`, since these determine whether repeated probe failures restart the service and whether an already-stopped service stays stopped.
+- Check credential and permission changes around the Nomad token header, `guests.env`, certificate renewal, and ownership of `client-key.pem`.
+- Check the verification loop for each kernel, especially interface, writability, and termination assertions, before weakening any of them.
 
 <!-- openwiki:generated -->
 
