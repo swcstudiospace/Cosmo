@@ -1,0 +1,6 @@
+# Origin: wanda
+*
+!Cargo.toml
+!Cargo.lock
+!.cargo
+!src

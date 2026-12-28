@@ -20,7 +20,7 @@ Static binary (run inside the crate directory, so that `.cargo/config.toml` appl
 ## Deviations from Wanda
 
 - Names: binary and holder `cosmo-executor`, token `COSMO_EXECUTOR_TOKEN`, command mark `COSMO_REQUEST`, staging files `.cosmo-<24 hex>.tmp`. Phase 219 must use these. The wire is unchanged.
-- Confinement is `openat2(RESOLVE_BENEATH)` instead of Go's `os.Root`, and commands are watched with `pidfd`: Linux 5.6 or newer. The server fails to start without openat2.
+- Confinement is `openat2(RESOLVE_BENEATH)` instead of Go's `os.Root`, and commands are watched with `pidfd`. Without openat2 (Asterinas) the walk below stands in.
 - Search uses the Rust `regex` crate. `\d \w \s \b` are rewritten to RE2's ASCII meaning; other dialect differences (e.g. `\Q...\E` is refused) remain.
 - A request with a duplicated field name is `bad_request` (Go took the last value).
 - `docs/EXECUTOR.md` was not copied; Wanda's remains the reference.
@@ -61,6 +61,17 @@ Further fixes (F-5 to F-10 are in the table above):
 66 tests passed (debug and release), clippy and fmt clean, musl binary `not a dynamic executable`, `test/agent/guests_test.exs` 15 passed. The other findings are Wanda parity or not defects.
 
 - F-66: a wipe enters no mount below the root (`openat2` `RESOLVE_NO_XDEV`; Go's `RemoveAll` does). `a_wipe_does_not_enter_a_mount` checks the open, as a test cannot make a mount.
+
+## Asterinas guests (no `openat2`)
+
+Asterinas answers `openat2` with `ENOSYS`, so the executor did not start there. It was the only missing call found (`pidfd_open`, `statx` mount ids, `/proc` and `eventfd` work). `sys::open_walked` now stands in for it: one component at a time with `O_NOFOLLOW`, links read and walked by the executor (absolute ones refused), `..` back through the directories already entered, and `statx` mount ids for `RESOLVE_NO_XDEV`.
+
+- `a_walk_opens_what_openat2_opens` compares both on links, `..`, loops and a mount.
+- `COSMO_TEST_NO_OPENAT2=1 cargo test` (test builds only) runs the whole suite on the walk; host CI runs both. 68 passed each way.
+- After `deploy/guests/install.sh`, `mix test --only guests_live` passes on both kernels (2 passed).
+- By hand in both guests: `--sole --wipe` with a host directory mounted in the tree empties the rest, reports `EXDEV` and leaves the mount's files.
+
+The walk was checked against `openat2` on every path of up to four links, names and `..` (kept at three in the test, for time), and the suite's binary was run inside an Asterinas guest. There, link walking and the mount refusal pass; the failures are the kernel's (no `mkfifo`, non-UTF-8 names arrive as U+FFFD), the harness's (`CARGO_MANIFEST_DIR`) or its speed (slow `fork` on one CPU: the deep-nest, held-frames and race tests do not finish in time).
 
 ## Go test mapping
 

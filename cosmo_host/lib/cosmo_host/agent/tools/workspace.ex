@@ -1,9 +1,11 @@
 defmodule CosmoHost.Agent.Tools.Workspace do
   @moduledoc """
   The file tools over the agent workspace. They exist only when a workspace is
-  configured; the two that change files wait for the operator.
+  configured, or guests, where they work in the session's own guest; the two that
+  change files wait for the operator.
   """
 
+  alias CosmoHost.Agent.Guests
   alias CosmoHost.Agent.Tools
   alias CosmoHost.Agent.Workspace
 
@@ -11,7 +13,7 @@ defmodule CosmoHost.Agent.Tools.Workspace do
 
   @spec tools() :: [Tools.tool()]
   def tools do
-    if Workspace.root(), do: all(), else: []
+    if Guests.enabled?() or Workspace.root() != nil, do: all(), else: []
   end
 
   defp all do
@@ -104,11 +106,13 @@ defmodule CosmoHost.Agent.Tools.Workspace do
 
   defp positive?(value), do: is_integer(value) and value >= 1
 
-  defp list(%{"path" => path}, _context), do: Workspace.list(path)
+  defp list(%{"path" => path}, context), do: Workspace.list(path, context.session_id)
   defp list(_args, _context), do: {:error, "path is required"}
 
-  defp search(%{"pattern" => pattern} = args, _context),
-    do: Workspace.search(pattern, Map.get(args, "path") || ".", Map.get(args, "glob"))
+  defp search(%{"pattern" => pattern} = args, context) do
+    path = Map.get(args, "path") || "."
+    Workspace.search(pattern, path, Map.get(args, "glob"), context.session_id)
+  end
 
   defp search(_args, _context), do: {:error, "pattern is required"}
 
