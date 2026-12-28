@@ -52,8 +52,20 @@ defmodule CosmoHost.Cognitiveos.Runtime do
     * `GATE_APPROVE` / `GATE_REJECT` / `RESUME` → re-evaluation
       only: a currency report is attached, no weight changes (§4.3);
     * `REPROPOSE` → re-superposition: the next generation restores
-      the prior generation's latest weights exactly (§5.4);
+      the prior generation's latest weights exactly, then applies the
+      recorded-but-unapplied evidence at the REPROPOSE cut (§5.4);
     * `ACTIVATE` / `HOLD` / `BLOCK` → no CognitiveOS effect.
+
+  In a both-layers host (`:spacetime` supplied), a GATE or LAND with
+  no Spacetime citation is a refused collapse: no emergence is
+  written (`spacetime_collapse_refused`, §2.3 rule 2).
+
+  ## Deferred evidence (§4.3, §5.3(b))
+
+  `defer_evidence/4` defers a pending coupling-propagated item. The
+  SPEC records that in a "snapshot note", but snapshot rows have no
+  note column (§8.1, I9), so a `deferred_evidence` report row holds
+  it instead.
 
   ## Plane modes
 
@@ -93,6 +105,10 @@ defmodule CosmoHost.Cognitiveos.Runtime do
   alias CosmoHost.Continuum.{Driver, Machine, Node}
   alias CosmoHost.Cognitiveos
   alias CosmoHost.Cognitiveos.{Canonical, Kernel, Store, Tables}
+
+  # §4.3, §5.3(b): only coupling-propagated items may be deferred
+  # (the two source kinds `propagate_coupling_evidence/6` takes).
+  @deferrable_kinds ["coupling", "emergence"]
 
   defstruct store: nil,
             transitions: %{},
@@ -244,7 +260,8 @@ defmodule CosmoHost.Cognitiveos.Runtime do
   accrued. This is the runtime's recorded-but-unapplied set: while
   it is non-empty the superposition is not *current* (§5.3(b)) and a
   LAND drive is refused `stale_superposition`. Accruing the item
-  (by `evidence_id`) clears it.
+  (same `evidence_id`, branch and kind), a REPROPOSE, or
+  `defer_evidence/4` (deferrable kinds) clears it.
   """
   def note_evidence(rt, node_id, item) do
     %{rt | pending: Map.update(rt.pending, node_id, [item], &(&1 ++ [item]))}
@@ -252,6 +269,56 @@ defmodule CosmoHost.Cognitiveos.Runtime do
 
   @doc "Evidence items recorded against the node but not yet accrued (§5.3(b) currency)."
   def pending_evidence(rt, node_id), do: Map.get(rt.pending, node_id, [])
+
+  @doc """
+  Explicitly defer a pending coupling-propagated item (§4.3,
+  §5.3(b)): a `deferred_evidence` report row is recorded against the
+  latest snapshot and the item leaves the pending set; no weight
+  moves. Returns `{:ok, runtime}`, `{:refusal, why, runtime}`
+  (`node_landed`, `no_open_superposition`, `no_pending_evidence`,
+  `not_deferrable`), or `{:error, reason, runtime}` when the live
+  insert fails — the item then stays pending, because that row is the
+  only durable record of the deferral.
+  """
+  def defer_evidence(rt, node_id, evidence_id, reason) do
+    sup = Store.open_superposition_for(rt.store, node_id)
+    items = Enum.filter(pending_evidence(rt, node_id), &(&1["evidence_id"] == evidence_id))
+    # One evidence id may name several items; only a deferrable one leaves.
+    item = Enum.find(items, &(&1["kind"] in @deferrable_kinds))
+
+    cond do
+      MapSet.member?(landed_nodes(rt), node_id) ->
+        {:refusal, "node_landed", rt}
+
+      sup == nil ->
+        {:refusal, "no_open_superposition", rt}
+
+      items == [] ->
+        {:refusal, "no_pending_evidence", rt}
+
+      item == nil ->
+        {:refusal, "not_deferrable", rt}
+
+      true ->
+        sup_id = sup["superposition_id"]
+        snapshot_seq = Store.latest_snapshot(rt.store, sup_id)["snapshot_seq"]
+        report = %{"evidence_id" => evidence_id, "reason" => reason}
+
+        store =
+          Store.record_report(rt.store, sup_id, snapshot_seq, "deferred_evidence", report)
+
+        case persist_deferral(rt, List.last(Store.reports(store))) do
+          :ok -> {:ok, delete_pending(%{rt | store: store}, node_id, item)}
+          {:error, reason} -> {:error, reason, rt}
+        end
+    end
+  end
+
+  defp persist_deferral(%{live: false}, _row), do: :ok
+
+  defp persist_deferral(_rt, row) do
+    with :ok <- Tables.ensure_tables(), do: Tables.insert_report(row)
+  end
 
   @doc "The §5.3(b) currency report for a node: current, settled, and what is pending."
   def currency(rt, node_id) do
@@ -303,17 +370,24 @@ defmodule CosmoHost.Cognitiveos.Runtime do
     end
   end
 
+  # Applied items leave the pending set. The same evidence id on another
+  # branch or of another kind is a different item and stays.
   defp clear_pending(rt, node_id, batch) do
-    ids = MapSet.new(Enum.map(batch, & &1["evidence_id"]))
+    applied = MapSet.new(batch, &pending_key/1)
 
     %{
       rt
       | pending:
           Map.update(rt.pending, node_id, [], fn items ->
-            Enum.reject(items, &MapSet.member?(ids, &1["evidence_id"]))
+            Enum.reject(items, &MapSet.member?(applied, pending_key(&1)))
           end)
     }
   end
+
+  defp delete_pending(rt, node_id, item),
+    do: %{rt | pending: Map.update!(rt.pending, node_id, &List.delete(&1, item))}
+
+  defp pending_key(item), do: {item["evidence_id"], item["target_branch_id"], item["kind"]}
 
   # ------------------------------------------------------------------
   # The lifecycle wrapper — drive one kernel event, attach §4.3
@@ -324,13 +398,15 @@ defmodule CosmoHost.Cognitiveos.Runtime do
   Options: `:designated` (a branch id to designate at a GATE/LAND
   emergence, §5.2), `:spacetime` (the §2.3 citation for this
   transition), `:extra_batches` (REPROPOSE post-snapshot batches,
-  §5.4).
+  §5.4; pending items not in them follow as one more batch).
 
   Returns `{:ok, runtime, result}` where `result` carries the
   transition (`seq`, `event`, `from`, `to`) plus `"emergence"` (the
   emergence record, with its W4 Tables row under `"tables_row"`,
   or nil), `"emergence_refusal"`, `"resuperposed"`,
-  `"resuperpose_refusal"` and `"currency"` as applicable;
+  `"resuperpose_refusal"`, `"pending_refusal"` (the re-superposition
+  stands but the pending batch was refused and stays pending) and
+  `"currency"` as applicable;
   `{:refused, why, runtime}` when the kernel machine, the driver's
   evidence leg, or the §5.3 driver-layer LAND precheck refuses —
   in every refusal nothing is mirrored and no emergence is written;
@@ -417,6 +493,7 @@ defmodule CosmoHost.Cognitiveos.Runtime do
       "emergence_refusal" => nil,
       "resuperposed" => nil,
       "resuperpose_refusal" => nil,
+      "pending_refusal" => nil,
       "currency" => nil
     }
 
@@ -452,86 +529,101 @@ defmodule CosmoHost.Cognitiveos.Runtime do
         sup_id = sup["superposition_id"]
         designated = Keyword.get(opts, :designated)
         spacetime = Keyword.get(opts, :spacetime) || spacetime_for(rt, node_id, seq, kind)
-        view = view(rt, node_id)
 
-        result =
-          cond do
-            rt.live and kind == "gate" ->
-              Cognitiveos.emerge_at_gate_live(
-                rt.store,
-                view,
-                sup_id,
-                %{"seq" => seq},
-                designated,
-                spacetime
-              )
-
-            rt.live ->
-              Cognitiveos.emerge_at_land_live(
-                rt.store,
-                view,
-                sup_id,
-                %{"seq" => seq},
-                designated,
-                spacetime
-              )
-
-            kind == "gate" ->
-              Store.emerge_at_gate(
-                rt.store,
-                view,
-                sup_id,
-                %{"seq" => seq},
-                designated,
-                spacetime,
-                Cognitiveos.emergence_receipt_id(node_id, seq, kind)
-              )
-
-            true ->
-              Store.emerge_at_land(
-                rt.store,
-                view,
-                sup_id,
-                %{"seq" => seq},
-                designated,
-                spacetime,
-                Cognitiveos.emergence_receipt_id(node_id, seq, kind)
-              )
-          end
-
-        case result do
-          {:ok, store, record} ->
-            record = Map.put(record, "tables_row", Tables.emergence_row(record))
-            {:ok, %{rt | store: store}, %{base | "emergence" => record}}
-
-          {:refusal, why} ->
-            {:ok, rt, %{base | "emergence_refusal" => why}}
-
-          {:error, reason, store} ->
-            {:error, reason, %{rt | store: store}}
+        if spacetime == nil and rt.spacetime != nil do
+          # §2.3 rule 2: the refused Spacetime collapse writes no emergence.
+          {:ok, rt, %{base | "emergence_refusal" => "spacetime_collapse_refused"}}
+        else
+          emerge(rt, sup_id, node_id, kind, seq, designated, spacetime, base)
         end
+    end
+  end
+
+  defp emerge(rt, sup_id, node_id, kind, seq, designated, spacetime, base) do
+    view = view(rt, node_id)
+
+    result =
+      cond do
+        rt.live and kind == "gate" ->
+          Cognitiveos.emerge_at_gate_live(
+            rt.store,
+            view,
+            sup_id,
+            %{"seq" => seq},
+            designated,
+            spacetime
+          )
+
+        rt.live ->
+          Cognitiveos.emerge_at_land_live(
+            rt.store,
+            view,
+            sup_id,
+            %{"seq" => seq},
+            designated,
+            spacetime
+          )
+
+        kind == "gate" ->
+          Store.emerge_at_gate(
+            rt.store,
+            view,
+            sup_id,
+            %{"seq" => seq},
+            designated,
+            spacetime,
+            Cognitiveos.emergence_receipt_id(node_id, seq, kind)
+          )
+
+        true ->
+          Store.emerge_at_land(
+            rt.store,
+            view,
+            sup_id,
+            %{"seq" => seq},
+            designated,
+            spacetime,
+            Cognitiveos.emergence_receipt_id(node_id, seq, kind)
+          )
+      end
+
+    case result do
+      {:ok, store, record} ->
+        record = Map.put(record, "tables_row", Tables.emergence_row(record))
+        {:ok, %{rt | store: store}, %{base | "emergence" => record}}
+
+      {:refusal, why} ->
+        {:ok, rt, %{base | "emergence_refusal" => why}}
+
+      {:error, reason, store} ->
+        {:error, reason, %{rt | store: store}}
     end
   end
 
   defp resuperpose_and_reply(rt, node_id, seq, base, opts) do
     if Enum.any?(Store.superpositions(rt.store), &(&1["node_id"] == node_id)) do
+      extra_batches = Keyword.get(opts, :extra_batches, [])
+
       case Store.resuperpose(
              rt.store,
              view(rt, node_id),
              node_id,
              %{"seq" => seq},
-             Keyword.get(opts, :extra_batches, [])
+             extra_batches
            ) do
         {:ok, store, sup} ->
-          rt = %{rt | store: store}
+          applied = Enum.flat_map(extra_batches, fn {_cut, batch} -> batch end)
+          rt = clear_pending(%{rt | store: store}, node_id, applied)
+          {rt, refusal} = accrue_pending(rt, node_id, sup["superposition_id"], seq)
+          base = %{base | "resuperposed" => sup, "pending_refusal" => refusal}
 
           if rt.live do
             case persist_superposition(rt, sup) do
-              :ok -> {:ok, rt, %{base | "resuperposed" => sup}}
+              :ok -> {:ok, rt, base}
               {:error, reason} -> {:error, reason, rt}
             end
           else
-            {:ok, rt, %{base | "resuperposed" => sup}}
+            {:ok, rt, base}
           end
 
         {:refusal, why} ->
@@ -542,11 +634,31 @@ defmodule CosmoHost.Cognitiveos.Runtime do
     end
   end
 
+  # §5.4: recorded evidence not yet applied goes into the new
+  # generation as one batch at the REPROPOSE cut. Kept apart from
+  # `Store.resuperpose/5`'s all-or-nothing `extra_batches`, so a
+  # refused pending item never blocks the re-superposition.
+  defp accrue_pending(rt, node_id, sup_id, seq) do
+    case pending_evidence(rt, node_id) do
+      [] ->
+        {rt, nil}
+
+      batch ->
+        cut = [[node_id, seq]]
+
+        case Store.accrue_evidence(rt.store, view(rt, node_id), sup_id, cut, batch) do
+          {:ok, store, _snapshot} -> {clear_pending(%{rt | store: store}, node_id, batch), nil}
+          {:refusal, why} -> {rt, why}
+        end
+    end
+  end
+
   defp spacetime_for(rt, node_id, seq, kind) do
     if is_function(rt.spacetime, 3), do: rt.spacetime.(node_id, seq, kind), else: nil
   end
 
-  # Live persistence of a superposition + all its snapshots through
+  # Live persistence of a superposition, all its snapshots and its
+  # reports (the `restored_trace` of a re-superposition) through
   # the W4 Tables layer (the facade's live path persists emergences;
   # openings and re-superpositions have no facade live function, so
   # the same Tables calls are made here, in the same order).
@@ -556,13 +668,16 @@ defmodule CosmoHost.Cognitiveos.Runtime do
     with :ok <- Tables.ensure_tables() do
       case Tables.insert_superposition(sup) do
         outcome when outcome in [:inserted, :already_recorded] ->
-          Enum.reduce_while(Store.snapshots_for(rt.store, sup_id), :ok, fn snapshot, :ok ->
-            case Tables.insert_snapshot(snapshot) do
-              outcome when outcome in [:ok, :already_recorded] -> {:cont, :ok}
-              {:error, _} = error -> {:halt, error}
-              other -> {:halt, {:error, other}}
-            end
-          end)
+          snapshots =
+            Enum.reduce_while(Store.snapshots_for(rt.store, sup_id), :ok, fn snapshot, :ok ->
+              case Tables.insert_snapshot(snapshot) do
+                outcome when outcome in [:ok, :already_recorded] -> {:cont, :ok}
+                {:error, _} = error -> {:halt, error}
+                other -> {:halt, {:error, other}}
+              end
+            end)
+
+          with :ok <- snapshots, do: persist_reports(rt, sup_id)
 
         {:error, _} = error ->
           error
@@ -570,6 +685,18 @@ defmodule CosmoHost.Cognitiveos.Runtime do
     else
       {:error, _} = error -> error
     end
+  end
+
+  defp persist_reports(rt, sup_id) do
+    rt.store
+    |> Store.reports()
+    |> Enum.filter(&(&1["superposition_id"] == sup_id))
+    |> Enum.reduce_while(:ok, fn report, :ok ->
+      case Tables.insert_report(report) do
+        :ok -> {:cont, :ok}
+        {:error, _} = error -> {:halt, error}
+      end
+    end)
   end
 
   # ------------------------------------------------------------------
@@ -589,8 +716,9 @@ defmodule CosmoHost.Cognitiveos.Runtime do
   superposition: the §6.2 readout (`level`, `band`) together with
   the measured quantities behind it — the current snapshot's
   concentration / H_micro / Neff_micro, the per-snapshot measures,
-  and the sustainment window data. A plain string-keyed map,
-  serialisable as-is (`readout_json/2`).
+  and the sustainment window data, plus the `constants` the rule was
+  read with (§6.2). A plain string-keyed map, serialisable as-is
+  (`readout_json/2`).
   """
   def readout(rt, node_id) do
     case superposition_for(rt, node_id) do
@@ -649,6 +777,7 @@ defmodule CosmoHost.Cognitiveos.Runtime do
       end)
 
     readout = Kernel.level_readout(history, node_id)
+    constants = Kernel.readout_constants()
 
     per_snapshot =
       Enum.map(history, fn snap ->
@@ -709,14 +838,15 @@ defmodule CosmoHost.Cognitiveos.Runtime do
       "window" => %{
         "snapshot_seqs" => window_seqs,
         "snapshot_count" => length(window_seqs),
-        "required_snapshots" => 5,
+        "required_snapshots" => constants["sustain_snapshots"],
         "distinct_transition_seqs" => distinct_transition_seqs,
-        "required_transitions" => 3,
+        "required_transitions" => constants["sustain_transitions"],
         "sustain_mult" => readout["sustain_mult"],
         "sustain_conv" => readout["sustain_conv"]
       },
       "snapshots" => per_snapshot,
-      "emergences" => emergences
+      "emergences" => emergences,
+      "constants" => constants
     }
   end
 

@@ -233,13 +233,37 @@ defmodule CosmoHost.Cognitiveos.Kernel do
   @neff_floor 2_000_000
   @omega_neff_ceil 1_500_000
 
+  # Lower concentration bound of each band.
+  @alpha_floor 100_000_000
+  @beta_floor 300_000_000
+  @gamma_floor 500_000_000
+  @delta_floor 700_000_000
+  @omega_candidate_floor 900_000_000
+
+  @readout_constants %{
+    "band_thresholds" => %{
+      "alpha" => @alpha_floor,
+      "beta" => @beta_floor,
+      "gamma" => @gamma_floor,
+      "delta" => @delta_floor,
+      "omega_candidate" => @omega_candidate_floor
+    },
+    "sustain_snapshots" => @sustain_snapshots,
+    "sustain_transitions" => @sustain_transitions,
+    "neff_floor_micro" => @neff_floor,
+    "omega_neff_ceil_micro" => @omega_neff_ceil
+  }
+
+  @doc "The §6.2 constants the level readout applies, as recorded data."
+  def readout_constants, do: @readout_constants
+
   def band(concentration) do
     cond do
-      concentration < 100_000_000 -> "none"
-      concentration < 300_000_000 -> "alpha"
-      concentration < 500_000_000 -> "beta"
-      concentration < 700_000_000 -> "gamma"
-      concentration < 900_000_000 -> "delta"
+      concentration < @alpha_floor -> "none"
+      concentration < @beta_floor -> "alpha"
+      concentration < @gamma_floor -> "beta"
+      concentration < @delta_floor -> "gamma"
+      concentration < @omega_candidate_floor -> "delta"
       true -> "omega_candidate"
     end
   end
@@ -284,7 +308,7 @@ defmodule CosmoHost.Cognitiveos.Kernel do
         conv =
           spans and
             Enum.all?(window, fn snap ->
-              concentration(snap["weights"]) >= 900_000_000 and
+              concentration(snap["weights"]) >= @omega_candidate_floor and
                 neff_micro(snap["weights"]) <= @omega_neff_ceil
             end)
 

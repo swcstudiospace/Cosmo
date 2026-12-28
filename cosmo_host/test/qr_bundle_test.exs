@@ -28,14 +28,20 @@ defmodule Mix.Tasks.Qr.BundleTest do
     # Unusual formatting proves companions are not re-encoded.
     put(source, "levels/01-level/concepts/a.json", "{ \"b\":2,\n\n\"a\" :1 }")
 
-    %{source: source, out: Path.join(tmp, "out")}
+    spec = Path.join(tmp, "spec")
+
+    for kernel <- ~w(cognitiveos spacetime) do
+      put(spec, kernel <> "/SPEC.md", "# #{kernel}\n\nPreamble.\n\n## 1. Scope\n\ntext\n")
+    end
+
+    %{source: source, spec: spec, out: Path.join(tmp, "out")}
   end
 
   test "generation is deterministic, copies companions verbatim and emits valid skills",
-       %{source: source, out: out} do
-    run(source, out)
+       %{source: source, spec: spec, out: out} do
+    run(source, spec, out)
     first = snapshot(out)
-    run(source, out)
+    run(source, spec, out)
     assert snapshot(out) == first
 
     assert first["qr-level-01-level/concepts/a.json"] ==
@@ -45,7 +51,7 @@ defmodule Mix.Tasks.Qr.BundleTest do
              File.read!(Path.join(source, "meta/provenance.json"))
 
     skills = for {path, raw} <- first, Path.basename(path) == "SKILL.json", do: {path, raw}
-    assert length(skills) == 25
+    assert length(skills) == 27
 
     for {path, raw} <- skills do
       doc = Jason.decode!(raw)
@@ -69,9 +75,12 @@ defmodule Mix.Tasks.Qr.BundleTest do
         assert Map.has_key?(first, name <> "/" <> ref)
       end
 
-      source_raw = File.read!(Path.join(source, doc["provenance"]["source"]))
+      {root, commit} =
+        if String.starts_with?(name, "qr-spec-"), do: {spec, nil}, else: {source, "abc123"}
+
+      source_raw = File.read!(Path.join(root, doc["provenance"]["source"]))
       assert doc["provenance"]["sha256"] == sha256(source_raw)
-      assert doc["provenance"]["commit"] == "abc123"
+      assert doc["provenance"]["commit"] == commit
     end
 
     listed = Jason.decode!(first["BUNDLE-MANIFEST.json"])["files"]
@@ -84,27 +93,43 @@ defmodule Mix.Tasks.Qr.BundleTest do
     end
   end
 
-  test "a removed companion does not survive regeneration", %{source: source, out: out} do
-    run(source, out)
+  test "a removed companion does not survive regeneration", %{
+    source: source,
+    spec: spec,
+    out: out
+  } do
+    run(source, spec, out)
     File.rm!(Path.join(source, "levels/01-level/concepts/a.json"))
-    run(source, out)
+    run(source, spec, out)
 
     refute File.exists?(Path.join(out, "qr-level-01-level/concepts/a.json"))
   end
 
-  test "a missing source file or level refuses without writing", %{source: source, out: out} do
+  test "a missing source file or level refuses without writing", %{
+    source: source,
+    spec: spec,
+    out: out
+  } do
     File.rm!(Path.join(source, "meta/provenance.json"))
-    assert_raise Mix.Error, ~r/meta\/provenance\.json/, fn -> run(source, out) end
+    assert_raise Mix.Error, ~r/meta\/provenance\.json/, fn -> run(source, spec, out) end
 
     put(source, "meta/provenance.json", "{}")
     File.rm_rf!(Path.join(source, "levels/07-level"))
-    assert_raise Mix.Error, ~r/01\.\.21/, fn -> run(source, out) end
+    assert_raise Mix.Error, ~r/01\.\.21/, fn -> run(source, spec, out) end
 
     refute File.exists?(out)
   end
 
-  defp run(source, out),
-    do: Bundle.run(["--source", source, "--out", out, "--commit", "abc123"])
+  test "a missing spec file refuses without writing", %{source: source, spec: spec, out: out} do
+    File.rm!(Path.join(spec, "spacetime/SPEC.md"))
+    assert_raise Mix.Error, ~r/spacetime\/SPEC\.md/, fn -> run(source, spec, out) end
+
+    refute File.exists?(out)
+  end
+
+  defp run(source, spec, out) do
+    Bundle.run(["--source", source, "--spec", spec, "--out", out, "--commit", "abc123"])
+  end
 
   defp put(root, rel, content) do
     path = Path.join(root, rel)

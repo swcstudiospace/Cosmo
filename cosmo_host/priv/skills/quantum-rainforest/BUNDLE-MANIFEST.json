@@ -876,6 +876,31 @@
       "sha256": "4706a46c62bb3f107d9b2d31c2cf8e97e7b97a059c3d47b078fcb1786bdc8a0c"
     },
     {
+      "bytes": 25373,
+      "path": "qr-spec-cognitiveos-1/SKILL.json",
+      "sha256": "acd20d986dda1fbdffe412e0c4e1ecbc2ad58bada98ffbd06ebdc2935b6435ba"
+    },
+    {
+      "bytes": 32908,
+      "path": "qr-spec-cognitiveos-2/SKILL.json",
+      "sha256": "102ccc96fbbcbeb1fdef18c0e9c83aa32ac183707c255a2b2720289724b9d263"
+    },
+    {
+      "bytes": 25016,
+      "path": "qr-spec-cognitiveos-3/SKILL.json",
+      "sha256": "47a3ac0e9a2ef6ebcdf77b8c9ed7393ba60211ac05901fce7a60bc2849489e2e"
+    },
+    {
+      "bytes": 34240,
+      "path": "qr-spec-spacetime-1/SKILL.json",
+      "sha256": "a02a59e44cce61f6268b4d4c13d0f8a7c38a5714e5a213cb743c97e11d6e6764"
+    },
+    {
+      "bytes": 17599,
+      "path": "qr-spec-spacetime-2/SKILL.json",
+      "sha256": "5a401ae17d3860916e9a25ccb710f4afde02ed5ad793198c366392a171347063"
+    },
+    {
       "bytes": 66202,
       "path": "qr-tag-registry/SKILL.json",
       "sha256": "45f1bf1ad9c1096a545398d1e7b04eca6b00fdce587c249355cd8d153caf33c3"

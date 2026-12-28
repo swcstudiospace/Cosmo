@@ -36,7 +36,8 @@ defmodule CosmoHost.Cognitiveos do
   defdelegate normalise(scores), to: Kernel
   defdelegate apply_batch(weights, batch), to: Kernel
   defdelegate coherence_report(weights), to: Kernel
-  defdelegate level_readout(snapshots, node_id), to: Kernel
+  defdelegate coherence_report(store, sup_id, snapshot_seq), to: Store
+  defdelegate level_readout(store, sup_id), to: Store
 
   defdelegate open_superposition(store, view, node_id, graph_id, cut, opened_seq, specs),
     to: Store
@@ -161,12 +162,10 @@ defmodule CosmoHost.Cognitiveos do
   defp persist(store, sup_id, record) do
     {:ok, sup} = Store.fetch_superposition(store, sup_id)
 
-    detail =
-      "superposition_id=#{sup_id} emerged_branch_id=#{record["emerged_branch_id"]} " <>
-        "transition_seq=#{record["transition_seq"]} emergence_id=#{record["emergence_id"]}" <>
-        if(record["kind"] == "land", do: " evidence_ref=#{record["evidence_ref"]}", else: "")
-
-    with :ok <- Tables.ensure_tables() do
+    # A recorded emergence is refused before any write: the receipt seed is a
+    # REPLACE and would overwrite the recorded one (I11).
+    with :ok <- Tables.ensure_tables(),
+         :ok <- Tables.check_emergence_absent(record["emergence_id"]) do
       case Tables.insert_superposition(sup) do
         outcome when outcome in [:inserted, :already_recorded] ->
           with :ok <- insert_all_snapshots(store, sup_id),
@@ -175,7 +174,7 @@ defmodule CosmoHost.Cognitiveos do
                    record["emergence_receipt_id"],
                    "cognitiveos.emergence",
                    record["kind"],
-                   detail
+                   Store.receipt_detail(record)
                  ),
                :ok <- Tables.insert_emergence(record) do
             :ok
