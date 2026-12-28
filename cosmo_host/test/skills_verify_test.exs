@@ -60,6 +60,23 @@ defmodule CosmoHost.SkillsVerifyTest do
     assert File.read!(Path.join(base, "a.txt")) == "one\n"
   end
 
+  test "under :enforce a skill that cannot be verified is not read" do
+    put_env(:agent_verify_binary, "/nonexistent/cosmo_verify_port")
+
+    assert {:error, "core/rust failed verification (verifier_unavailable)"} =
+             Skills.read("core/rust")
+  end
+
+  test "under :enforce an unverifiable write fails and leaves the file as found", %{base: base} do
+    put_env(:agent_workspace, base)
+    put_env(:agent_verify_binary, "/nonexistent/cosmo_verify_port")
+    session = "agt-verify-#{System.unique_integer([:positive])}"
+
+    assert {:error, message} = Workspace.write(session, "a.txt", "absent", "one\n", %{})
+    assert message =~ "write verification failed (verifier_unavailable)"
+    assert File.read!(Path.join(base, "a.txt")) == "one\n"
+  end
+
   test "workspace writes succeed when the bytes read back are verified", %{base: base} do
     put_env(:agent_workspace, base)
     session = "agt-verify-#{System.unique_integer([:positive])}"

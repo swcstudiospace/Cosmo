@@ -1781,7 +1781,9 @@ defmodule CosmoHost.Agent.Session do
       # What the operator saw, else what the guards passed, else what the model asked.
       decided: (asked && asked["args"]) || state.turn.decided[id] || replied_args(state, id),
       approved: match?(%{"kind" => "approval_answer", "approved" => true}, answered),
-      tool: Tools.lookup(state.turn.tools, name)
+      tool: Tools.lookup(state.turn.tools, name),
+      # One mode for the whole call: the gate and the result check agree.
+      mode: Verifier.mode()
     }
   end
 
@@ -1805,7 +1807,7 @@ defmodule CosmoHost.Agent.Session do
   end
 
   defp gate(call) do
-    with :enforce <- Verifier.mode(),
+    with :enforce <- call.mode,
          %{verdict: :failed} = verdict <-
            Verifier.tool_gate(
              call.tool,
@@ -1861,7 +1863,7 @@ defmodule CosmoHost.Agent.Session do
     # The host keeps text only: invalid UTF-8 is replaced before anything is verified or cut.
     output = String.replace_invalid(output)
     content = Frame.cap_result(output)
-    mode = Verifier.mode()
+    mode = call.mode
     verdict = if mode != :off, do: verify_call(call, ok, output, content)
 
     case verdict do
