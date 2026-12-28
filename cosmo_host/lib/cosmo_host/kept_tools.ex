@@ -1077,7 +1077,7 @@ defmodule CosmoHost.KeptTools do
   # The gate trio (K6)
 
   # Every Rust crate the host builds or ships.
-  @crates ["cosmo_native", "cosmo_kernel", "trading_core"]
+  @crates ["cosmo_native", "cosmo_kernel", "trading_core", "cosmo_executor"]
 
   # A gate leg keeps enough output to name its failures: runners print
   # them well before the closing counts.
@@ -1093,8 +1093,10 @@ defmodule CosmoHost.KeptTools do
         env: [{"MIX_ENV", "test"}]
       )
 
-    [cargo, cargo_kernel, cargo_trading] = Enum.map(@crates, &cargo_test(root, &1))
-    ok = Enum.all?([mix, cargo, cargo_kernel, cargo_trading], &(&1["exit"] == 0))
+    [cargo, cargo_kernel, cargo_trading, cargo_executor] =
+      Enum.map(@crates, &cargo_test(root, &1))
+
+    ok = Enum.all?([mix, cargo, cargo_kernel, cargo_trading, cargo_executor], &(&1["exit"] == 0))
 
     {:ok,
      %{
@@ -1103,7 +1105,8 @@ defmodule CosmoHost.KeptTools do
        "mix_test" => mix,
        "cargo_test" => cargo,
        "cargo_test_kernel" => cargo_kernel,
-       "cargo_test_trading" => cargo_trading
+       "cargo_test_trading" => cargo_trading,
+       "cargo_test_executor" => cargo_executor
      }}
   end
 

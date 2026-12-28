@@ -1,0 +1,4 @@
+# The guest binary is `cargo build --release --target x86_64-unknown-linux-musl`, run in this
+# directory. A static relocation model makes it a plain static executable, not a static-pie.
+[target.x86_64-unknown-linux-musl]
+rustflags = ["-C", "relocation-model=static"]
