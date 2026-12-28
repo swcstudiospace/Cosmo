@@ -93,6 +93,16 @@ defmodule CosmoHost.Agent.Journal.TeeTest do
     ]
   end
 
+  test "a new session keeps its history on disk unless another journal is configured" do
+    previous = Application.get_env(:cosmo_host, :agent_journal)
+    Application.delete_env(:cosmo_host, :agent_journal)
+    on_exit(fn -> Application.put_env(:cosmo_host, :agent_journal, previous) end)
+
+    {:ok, id} = Agent.open_session(provider: Model, tools: [])
+
+    assert {:ok, [%{"kind" => "session"} | _]} = Journal.File.load(id)
+  end
+
   test "a ledger outage does not fail a session, and the ledger gets it all later",
        %{tmp_dir: tmp} do
     outage(tmp)
