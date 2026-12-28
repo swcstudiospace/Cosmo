@@ -1,10 +1,12 @@
 defmodule CosmoHost.Agent.Tools.Shell do
   @moduledoc """
   `shell` and the background job tools, run by `CosmoHost.Agent.Jobs` in its
-  jail. They exist only with a workspace and a working `bwrap`. Starting a
-  command waits for the operator.
+  jail. They exist only with a workspace and a working `bwrap`, or with guests
+  configured, where they run in the session's own guest. Starting a command
+  waits for the operator.
   """
 
+  alias CosmoHost.Agent.Guests
   alias CosmoHost.Agent.Jobs
   alias CosmoHost.Agent.Tools
   alias CosmoHost.Agent.Workspace
@@ -19,7 +21,7 @@ defmodule CosmoHost.Agent.Tools.Shell do
 
   @spec tools() :: [Tools.tool()]
   def tools do
-    with root when is_binary(root) <- Workspace.root(),
+    with root when is_binary(root) <- root(),
          {:ok, _bwrap} <- Jobs.sandbox(root) do
       all()
     else
@@ -135,12 +137,14 @@ defmodule CosmoHost.Agent.Tools.Shell do
        when is_binary(command) and command != "" and byte_size(command) <= @max_command do
     cond do
       String.contains?(command, <<0>>) -> {:error, "command must not contain NUL"}
-      root = Workspace.root() -> {:ok, root, command}
+      root = root() -> {:ok, root, command}
       true -> {:error, "no workspace is configured"}
     end
   end
 
   defp prepare(_args), do: {:error, "command must be a non-empty string"}
+
+  defp root, do: if(Guests.enabled?(), do: Guests.work(), else: Workspace.root())
 
   # A longer request than the limit is given the limit.
   defp duration(args, key, default, most) do

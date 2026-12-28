@@ -8,7 +8,7 @@
 //! machine that the executor runs in, not this crate.
 
 #[cfg(not(target_os = "linux"))]
-compile_error!("the executor needs Linux: openat2, pidfd and /proc");
+compile_error!("the executor needs Linux: pidfd and /proc");
 
 mod cancel;
 mod exec;

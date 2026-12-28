@@ -27,6 +27,7 @@ defmodule CosmoHost.Agent.Supervisor do
       CosmoHost.Agent.Scheduler.Store.Memory,
       CosmoHost.Agent.Memory,
       CosmoHost.Agent.Workspace,
+      CosmoHost.Agent.Guests,
       CosmoHost.Agent.Jobs
     ]
 

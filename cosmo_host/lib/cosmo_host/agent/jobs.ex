@@ -5,6 +5,10 @@ defmodule CosmoHost.Agent.Jobs do
   is none), `/usr` read-only, an empty `/tmp`, no network, a cleared environment,
   and nothing that outlives its jail. There is no unsandboxed fallback.
 
+  With `CosmoHost.Agent.Guests` configured, a command runs instead as an executor
+  job in the session's own guest, under the same limits and with the same
+  answers; there is no fallback to the jail on the host.
+
   A session owns its jobs and runs at most 8 at a time. Each stream keeps its
   last 256 KiB and counts what it dropped. A job ends on exit, on its timeout,
   on `kill/2`, or with its session: a crashed or stopped session process, or
@@ -17,6 +21,7 @@ defmodule CosmoHost.Agent.Jobs do
   use GenServer
 
   alias CosmoHost.Agent
+  alias CosmoHost.Agent.Guests
   alias CosmoHost.Connections.Exec
 
   require Logger
@@ -52,10 +57,13 @@ defmodule CosmoHost.Agent.Jobs do
 
   @doc """
   The `bwrap` that can set up the jail around `root`, or `:error`. Probed once
-  for each executable and root.
+  for each executable and root. With guests configured there is no jail to
+  probe: it is `"guest"`.
   """
   @spec sandbox(String.t()) :: {:ok, String.t()} | :error
-  def sandbox(root) do
+  def sandbox(root), do: if(Guests.enabled?(), do: {:ok, "guest"}, else: jail_for(root))
+
+  defp jail_for(root) do
     bwrap = Application.get_env(:cosmo_host, :agent_bwrap) || System.find_executable("bwrap")
     key = {__MODULE__, bwrap, root}
 
@@ -74,8 +82,8 @@ defmodule CosmoHost.Agent.Jobs do
   @spec run(String.t(), String.t(), String.t(), pos_integer()) ::
           {:ok, snapshot()} | {:error, String.t()}
   def run(session_id, root, command, timeout_ms) do
-    with {:ok, bwrap} <- available(root) do
-      call({:run, session_id, spec(bwrap, root, command, timeout_ms)}, :infinity)
+    with {:ok, spec} <- prepare(session_id, root, command, timeout_ms) do
+      call({:run, session_id, spec}, :infinity)
     end
   end
 
@@ -83,8 +91,8 @@ defmodule CosmoHost.Agent.Jobs do
   @spec start(String.t(), String.t(), String.t(), pos_integer()) ::
           {:ok, String.t()} | {:error, String.t()}
   def start(session_id, root, command, timeout_ms) do
-    with {:ok, bwrap} <- available(root) do
-      call({:start, session_id, spec(bwrap, root, command, timeout_ms)}, 30_000)
+    with {:ok, spec} <- prepare(session_id, root, command, timeout_ms) do
+      call({:start, session_id, spec}, 30_000)
     end
   end
 
@@ -132,8 +140,21 @@ defmodule CosmoHost.Agent.Jobs do
     end
   end
 
-  defp spec(bwrap, root, command, timeout_ms),
-    do: %{bwrap: bwrap, root: root, command: command, timeout_ms: timeout_ms}
+  # The guest is made or found by the caller: it can take long, and the runner
+  # does not wait for it.
+  defp prepare(session_id, root, command, timeout_ms) do
+    spec = %{command: command, timeout_ms: timeout_ms}
+
+    if Guests.enabled?() do
+      case Guests.ensure(session_id) do
+        {:ok, guest} -> {:ok, Map.merge(spec, %{guest: guest, owner: session_id})}
+        {:error, message} -> {:error, message <> "; nothing was run"}
+      end
+    else
+      with {:ok, bwrap} <- available(root),
+           do: {:ok, Map.merge(spec, %{bwrap: bwrap, root: root})}
+    end
+  end
 
   # ------------------------------------------------------------------
   # The jail
@@ -205,9 +226,26 @@ defmodule CosmoHost.Agent.Jobs do
     end
   end
 
+  defp launch(%{guest: guest} = spec, id) do
+    args = [self(), id, guest, spec.owner, spec.command, spec.timeout_ms]
+    follower = spawn_link(Guests.Runner, :run, args)
+
+    {:ok,
+     %{
+       dir: nil,
+       out: nil,
+       err: nil,
+       out_pid: nil,
+       err_pid: nil,
+       guest: guest,
+       follower: follower,
+       remote: nil
+     }}
+  end
+
   # A port carries one stream, so the error stream goes through a fifo that a
   # second port reads.
-  defp launch(spec) do
+  defp launch(spec, _id) do
     name = "cosmo-job-" <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
     dir = Path.join(System.tmp_dir!(), name)
     fifo = Path.join(dir, "stderr")
@@ -237,7 +275,18 @@ defmodule CosmoHost.Agent.Jobs do
       argv = jail(spec.root) ++ git_args(spec.root) ++ ["--", "/bin/sh", "-c", spec.command]
       script = ~S(f="$1"; shift; exec /usr/bin/env -i "$@" </dev/null 2>"$f")
       out = open("/bin/sh", ["-c", script, "sh", fifo, spec.bwrap | argv])
-      {:ok, %{dir: dir, out: out, err: err, out_pid: os_pid(out), err_pid: err_pid}}
+
+      {:ok,
+       %{
+         dir: dir,
+         out: out,
+         err: err,
+         out_pid: os_pid(out),
+         err_pid: err_pid,
+         guest: nil,
+         follower: nil,
+         remote: nil
+       }}
     rescue
       e ->
         # No writer will ever open the fifo, so its reader would wait forever.
@@ -295,10 +344,17 @@ defmodule CosmoHost.Agent.Jobs do
     end
   end
 
-  def handle_call({:start, session_id, spec}, _from, state) do
+  def handle_call({:start, session_id, spec}, from, state) do
     case add(state, session_id, :job, spec) do
-      {:ok, id, state} -> {:reply, {:ok, id}, state}
-      {:error, _} = error -> {:reply, error, state}
+      # A guest's job has an id once the guest has taken it.
+      {:ok, id, state} when is_map_key(spec, :guest) ->
+        {:noreply, update_job(state, id, &%{&1 | starting: from})}
+
+      {:ok, id, state} ->
+        {:reply, {:ok, id}, state}
+
+      {:error, _} = error ->
+        {:reply, error, state}
     end
   end
 
@@ -376,6 +432,66 @@ defmodule CosmoHost.Agent.Jobs do
     {:noreply, state}
   end
 
+  def handle_info({:guest_started, id, result}, state) do
+    case {state.jobs[id], result} do
+      {nil, _} ->
+        {:noreply, state}
+
+      {job, {:ok, remote}} ->
+        if job.starting, do: GenServer.reply(job.starting, {:ok, id})
+        job = %{job | remote: remote, starting: nil}
+        # One that was stopped before the guest had taken it.
+        if job.reason, do: kill_remote(job)
+        {:noreply, put_in(state.jobs[id], job)}
+
+      {job, {:error, _} = error} ->
+        Enum.each(job.waiters, fn waiter ->
+          Process.demonitor(waiter.ref, [:flush])
+          GenServer.reply(waiter.from, error)
+        end)
+
+        if job.starting, do: GenServer.reply(job.starting, error)
+        {:noreply, drop(state, id)}
+    end
+  end
+
+  # What the guest no longer held is counted as lost, ahead of what it gave.
+  def handle_info({:guest_output, id, lost, chunks}, state) do
+    state =
+      update_job(state, id, fn job ->
+        job = %{
+          job
+          | stdout: skip(job.stdout, lost.stdout),
+            stderr: skip(job.stderr, lost.stderr)
+        }
+
+        Enum.reduce(chunks, job, fn
+          {"stdout", data}, job -> %{job | stdout: push(job.stdout, data)}
+          {"stderr", data}, job -> %{job | stderr: push(job.stderr, data)}
+        end)
+      end)
+
+    {:noreply, state}
+  end
+
+  def handle_info({:guest_done, id, outcome}, state),
+    do: {:noreply, ended_in_guest(state, id, outcome)}
+
+  # A follower that says how its job ended has done so before it exits.
+  def handle_info({:EXIT, pid, reason}, state) when is_pid(pid) and reason != :normal do
+    case Enum.find(state.jobs, fn {_, job} -> job.follower == pid end) do
+      {id, %{status: :running, remote: nil}} ->
+        error = {:error, "the guest was lost; nothing is known of the command"}
+        handle_info({:guest_started, id, error}, state)
+
+      {id, _job} ->
+        {:noreply, ended_in_guest(state, id, {:lost, "the guest was lost"})}
+
+      nil ->
+        {:noreply, state}
+    end
+  end
+
   def handle_info({:job_timeout, id}, state),
     do: {:noreply, update_job(state, id, &stop(&1, :timeout, &1.kind == :job))}
 
@@ -419,7 +535,7 @@ defmodule CosmoHost.Agent.Jobs do
       {_id, %{status: :running} = job} ->
         kill_os(job.out_pid)
         kill_os(job.err_pid)
-        File.rm_rf(job.dir)
+        if job.dir, do: File.rm_rf(job.dir)
 
       _ ->
         :ok
@@ -437,9 +553,10 @@ defmodule CosmoHost.Agent.Jobs do
         job.session_id == session_id and job.status == :running
       end)
 
+    id = "job-" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
+
     with true <- running < @max_running,
-         {:ok, process} <- launch(spec) do
-      id = "job-" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
+         {:ok, process} <- launch(spec, id) do
       Process.send_after(self(), {:job_timeout, id}, spec.timeout_ms)
 
       job =
@@ -457,14 +574,19 @@ defmodule CosmoHost.Agent.Jobs do
           stderr: ring(),
           waiters: [],
           owner: nil,
+          # The caller of `start` that waits for a guest to take the job.
+          starting: nil,
           # Set when the job ends: the oldest ended jobs are forgotten first.
           order: nil
         })
 
       ports =
-        state.ports
-        |> Map.put(job.out, {id, :stdout})
-        |> Map.put(job.err, {id, :stderr})
+        if job.out,
+          do:
+            state.ports
+            |> Map.put(job.out, {id, :stdout})
+            |> Map.put(job.err, {id, :stderr}),
+          else: state.ports
 
       state = %{state | jobs: Map.put(state.jobs, id, job), ports: ports}
       {:ok, id, monitor_session(state, session_id)}
@@ -492,16 +614,48 @@ defmodule CosmoHost.Agent.Jobs do
 
   # The first reason to stop is the one reported.
   defp stop(%{status: :running, reason: nil} = job, reason, notify) do
-    kill_os(job.out_pid)
+    if job.guest, do: kill_remote(job), else: kill_os(job.out_pid)
     %{job | reason: reason, notify: notify}
   end
 
   defp stop(job, _reason, _notify), do: job
 
+  # Without its id in the guest yet, it is killed once it has one.
+  defp kill_remote(%{remote: nil}), do: :ok
+
+  defp kill_remote(%{guest: guest, remote: remote, session_id: owner}) do
+    Task.Supervisor.start_child(CosmoHost.Agent.TaskSupervisor, fn ->
+      Guests.Client.request(guest, "job_kill", %{"job" => remote, "owner" => owner})
+    end)
+
+    :ok
+  end
+
+  defp ended_in_guest(state, id, outcome) do
+    state =
+      update_job(state, id, fn
+        %{status: :running} = job ->
+          {code, job} = guest_end(job, outcome)
+          %{job | code: code, err_done: true}
+
+        job ->
+          job
+      end)
+
+    maybe_finish(state, id)
+  end
+
+  defp guest_end(job, {:exit, code}), do: {code, job}
+  defp guest_end(job, :timeout), do: {137, %{job | reason: job.reason || :timeout}}
+  defp guest_end(job, :killed), do: {137, %{job | reason: job.reason || :killed}}
+
+  defp guest_end(job, {:lost, why}),
+    do: {255, %{job | stderr: push(job.stderr, why <> "\n")}}
+
   defp maybe_finish(state, id) do
     case state.jobs[id] do
       %{status: :running, code: code, err_done: true} = job when code != nil ->
-        File.rm_rf(job.dir)
+        if job.dir, do: File.rm_rf(job.dir)
         job = %{job | status: job.reason || {:exit, code}, order: state.order}
         if job.notify, do: notify(job)
         job = answer(job)
@@ -670,6 +824,11 @@ defmodule CosmoHost.Agent.Jobs do
 
   # `total` counts every byte written; the chunks hold the last `size` of them.
   defp ring, do: %{chunks: :queue.new(), size: 0, total: 0, read: 0}
+
+  defp skip(ring, 0), do: ring
+
+  defp skip(ring, lost),
+    do: %{ring | chunks: :queue.new(), size: 0, total: ring.total + lost}
 
   defp push(ring, data) do
     bytes = byte_size(data)

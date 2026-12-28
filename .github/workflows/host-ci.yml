@@ -113,7 +113,10 @@ jobs:
         run: cargo test
       - name: cargo test (guest executor)
         working-directory: cosmo_host/native/cosmo_executor
-        run: cargo test
+        # Again without openat2, as on the Asterinas guests' kernel.
+        run: |
+          cargo test
+          COSMO_TEST_NO_OPENAT2=1 cargo test
       - name: rustfmt (guest executor)
         working-directory: cosmo_host/native/cosmo_executor
         run: |

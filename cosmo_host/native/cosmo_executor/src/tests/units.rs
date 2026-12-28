@@ -344,7 +344,8 @@ fn signals_outlast_an_interrupted_wait_and_give_their_handlers_back() {
     let waiter = std::thread::spawn(move || {
         let _ = told.send(waiting.wait().map_err(|error| error.kind()));
     });
-    let thread = std::os::unix::thread::JoinHandleExt::as_pthread_t(&waiter);
+    // The standard library and libc do not give it the same type on musl.
+    let thread = std::os::unix::thread::JoinHandleExt::as_pthread_t(&waiter) as libc::pthread_t;
     for _ in 0..20 {
         std::thread::sleep(Duration::from_millis(5));
         // SAFETY: the thread is not joined yet.
@@ -391,4 +392,208 @@ fn a_wipe_does_not_enter_a_mount() {
     let root = std::fs::File::open("/").unwrap();
     let error = crate::guest::open_below(root.as_fd(), b"proc").unwrap_err();
     assert_eq!(error.raw_os_error(), Some(libc::EXDEV), "{error}");
+}
+
+/// What a path gives below `dir`: the file that was opened, or the error's number.
+fn opened(result: io::Result<std::os::fd::OwnedFd>) -> Result<(u64, u64), i32> {
+    let stat = result.and_then(|fd| crate::sys::fstat(fd.as_raw_fd()));
+    stat.map(|stat| (stat.st_dev, stat.st_ino))
+        .map_err(|error| error.raw_os_error().unwrap())
+}
+
+/// The walk that stands in for `openat2` answers as the call does.
+#[test]
+fn a_walk_opens_what_openat2_opens() {
+    use std::os::fd::AsFd;
+    let tree = TempDir::new();
+    file(tree.path(), "d/e/f", "x");
+    let outside = tree.path().parent().unwrap();
+    for (target, name) in [
+        ("d", "to_dir"),
+        ("d/e/f", "to_file"),
+        ("d/", "slashed"),
+        ("d/e/f/", "file_slashed"),
+        ("..", "up"),
+        ("d/e/../../to_dir/./e", "winding"),
+        ("../d", "d/self"),
+        ("../../..", "d/e/too_far"),
+        ("gone", "dangling"),
+        ("loop", "loop"),
+        ("to_file", "d/../twice"),
+    ] {
+        symlink(target, tree.path().join(name)).unwrap();
+    }
+    symlink(outside, tree.path().join("absolute")).unwrap();
+    let dir = std::fs::File::open(tree.path()).unwrap();
+    let paths = [
+        ".",
+        "..",
+        "d",
+        "d/",
+        "d/e",
+        "d/e/f",
+        "d/e/f/",
+        "d/e/f/g",
+        "d/..",
+        "d/../..",
+        "gone",
+        "gone/x",
+        "to_dir",
+        "to_dir/",
+        "to_dir/e/f",
+        "to_file",
+        "to_file/x",
+        "slashed/e",
+        "file_slashed",
+        "up",
+        "up/x",
+        "winding/f",
+        "d/self/e",
+        "d/e/too_far",
+        "dangling",
+        "loop",
+        "loop/x",
+        "twice",
+        "absolute",
+        "absolute/x",
+        "d/e/../e/f",
+        "../d",
+    ];
+    let flags = [
+        libc::O_PATH,
+        libc::O_PATH | libc::O_NOFOLLOW,
+        libc::O_PATH | libc::O_DIRECTORY,
+        libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW,
+        libc::O_RDONLY | libc::O_NONBLOCK,
+        libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOFOLLOW,
+        libc::O_RDONLY | libc::O_DIRECTORY,
+    ];
+    for path in paths {
+        for flags in flags {
+            let called = crate::sys::openat2_call(dir.as_fd(), path.as_bytes(), flags, 0);
+            let walked = crate::sys::open_walked(dir.as_fd(), path.as_bytes(), flags, false);
+            assert_eq!(opened(walked), opened(called), "{path:?} with {flags:#o}");
+        }
+    }
+    // Every path of up to three of these, so that ".." follows every kind of link in every place.
+    symlink("d/e", tree.path().join("to_e")).unwrap();
+    symlink("../..", tree.path().join("d/e/back")).unwrap();
+    symlink("/", tree.path().join("to_root")).unwrap();
+    let names = [
+        "d", "e", "f", ".", "..", "to_dir", "to_e", "to_file", "back", "up", "self", "too_far",
+        "dangling", "loop", "absolute", "to_root", "",
+    ];
+    let mut longer = vec![String::new()];
+    for _ in 0..3 {
+        longer = longer
+            .iter()
+            .flat_map(|path| {
+                names.iter().map(move |name| match path.as_str() {
+                    "" => name.to_string(),
+                    _ => format!("{path}/{name}"),
+                })
+            })
+            .collect();
+        for path in &longer {
+            for flags in flags {
+                let path = path.as_bytes();
+                let called = crate::sys::openat2_call(dir.as_fd(), path, flags, 0);
+                let walked = crate::sys::open_walked(dir.as_fd(), path, flags, false);
+                let (walked, called) = (opened(walked), opened(called));
+                let path = String::from_utf8_lossy(path);
+                assert_eq!(walked, called, "{path:?} with {flags:#o}");
+            }
+        }
+    }
+    // Mounts: `/proc` is one below `/`.
+    let root = std::fs::File::open("/").unwrap();
+    for path in [".", "usr", "proc", "proc/self", "proc/self/fd"] {
+        let flags = libc::O_PATH | libc::O_DIRECTORY;
+        let xdev = crate::sys::RESOLVE_NO_XDEV;
+        let called = crate::sys::openat2_call(root.as_fd(), path.as_bytes(), flags, xdev);
+        let walked = crate::sys::open_walked(root.as_fd(), path.as_bytes(), flags, true);
+        assert_eq!(opened(walked).err(), opened(called).err(), "{path:?}");
+    }
+}
+
+/// A name that turns from a file into a link out of the tree while it is walked.
+#[test]
+fn a_walk_that_races_a_link_stays_in_the_tree() {
+    use std::os::fd::AsFd;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let outside = TempDir::new();
+    file(outside.path(), "tree/d/inside", "x");
+    file(outside.path(), "secret", "s");
+    let tree = outside.path().join("tree");
+    let dir = std::fs::File::open(&tree).unwrap();
+    let secret = opened(Ok(std::fs::File::open(outside.path().join("secret"))
+        .unwrap()
+        .into()));
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !stop.load(Ordering::Relaxed) {
+                for target in [Some("../../secret"), None, Some("inside"), Some("../..")] {
+                    let next = tree.join("d/next");
+                    match target {
+                        Some(target) => symlink(target, &next).unwrap(),
+                        None => std::fs::write(&next, "y").unwrap(),
+                    }
+                    std::fs::rename(next, tree.join("d/raced")).unwrap();
+                }
+            }
+        });
+        for _ in 0..20_000 {
+            for path in [&b"d/raced"[..], b"d/raced/secret", b"d/raced/../secret"] {
+                let walked = crate::sys::open_walked(dir.as_fd(), path, libc::O_RDONLY, false);
+                assert_ne!(opened(walked), secret, "left the tree");
+            }
+        }
+        stop.store(true, Ordering::Relaxed);
+    });
+}
+
+/// The walk's answers where there is no `openat2` to compare with, as in an Asterinas guest.
+#[test]
+fn a_walk_reads_links_and_stays_below() {
+    use std::os::fd::AsFd;
+    let tree = TempDir::new();
+    file(tree.path(), "d/e/f", "x");
+    for (target, name) in [
+        ("d/e", "to_e"),
+        ("to_e/f", "chain"),
+        ("..", "up"),
+        ("/etc", "absolute"),
+        ("loop", "loop"),
+    ] {
+        symlink(target, tree.path().join(name)).unwrap();
+    }
+    let dir = std::fs::File::open(tree.path()).unwrap();
+    let walk = |path: &str| {
+        let path = path.as_bytes();
+        opened(crate::sys::open_walked(
+            dir.as_fd(),
+            path,
+            libc::O_RDONLY,
+            true,
+        ))
+    };
+    let at = |path: &str| opened(std::fs::File::open(tree.path().join(path)).map(Into::into));
+    for (path, same) in [
+        ("to_e/f", "d/e/f"),
+        ("chain", "d/e/f"),
+        ("to_e/../e/f", "d/e/f"),
+        ("to_e/..", "d"),
+    ] {
+        assert_eq!(walk(path), at(same), "{path}");
+    }
+    for (path, error) in [
+        ("up", libc::EXDEV),
+        ("..", libc::EXDEV),
+        ("absolute", libc::EXDEV),
+        ("to_e/../../..", libc::EXDEV),
+        ("loop", libc::ELOOP),
+    ] {
+        assert_eq!(walk(path), Err(error), "{path}");
+    }
 }

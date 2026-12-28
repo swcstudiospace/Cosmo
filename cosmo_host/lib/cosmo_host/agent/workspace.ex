@@ -15,11 +15,16 @@ defmodule CosmoHost.Agent.Workspace do
 
   Shown lines live in this process and die with the session process: after a
   restart the model reads again.
+
+  With `CosmoHost.Agent.Guests` configured, the files are those of the session's
+  guest (`CosmoHost.Agent.Guests.Files`) instead of the configured directory;
+  paths, hashes and shown lines work the same.
   """
 
   use GenServer
 
   alias CosmoHost.Agent
+  alias CosmoHost.Agent.Guests
   alias CosmoHost.Native
 
   @max_file 262_144
@@ -67,10 +72,10 @@ defmodule CosmoHost.Agent.Workspace do
   @doc "Numbered lines of a file with the hash of the whole file."
   @spec read(String.t(), String.t(), pos_integer(), pos_integer() | nil) :: result()
   def read(session_id, path, offset, limit) do
-    with {:ok, root} <- require_root(),
+    with {:ok, root} <- require_root(session_id),
          {:ok, parts, rel} <- resolve(path),
          {:ok, data, _mode} <- load(root, parts) do
-      abs = Path.join(root, rel)
+      abs = absolute(root, rel)
       lines = lines(data)
       total = length(lines)
 
@@ -99,11 +104,11 @@ defmodule CosmoHost.Agent.Workspace do
   end
 
   @doc "The entries of one directory: `name/` for a directory, `name@` for a symlink."
-  @spec list(String.t()) :: result()
-  def list(path) do
-    with {:ok, root} <- require_root(),
+  @spec list(String.t(), String.t() | nil) :: result()
+  def list(path, session_id \\ nil) do
+    with {:ok, root} <- require_root(session_id),
          {:ok, parts, _rel} <- resolve(path) do
-      case Native.fs_list(root, parts) do
+      case fs_list(root, parts) do
         {:ok, found} ->
           {shown, rest} = found |> Enum.sort() |> Enum.split(@max_entries)
 
@@ -130,9 +135,9 @@ defmodule CosmoHost.Agent.Workspace do
   end
 
   @doc "Lines matching a regular expression, in text files under `path`."
-  @spec search(String.t(), String.t(), String.t() | nil) :: result()
-  def search(pattern, path, glob) do
-    with {:ok, root} <- require_root(),
+  @spec search(String.t(), String.t(), String.t() | nil, String.t() | nil) :: result()
+  def search(pattern, path, glob, session_id \\ nil) do
+    with {:ok, root} <- require_root(session_id),
          {:ok, parts, rel} <- resolve(path),
          {:ok, regex} <- compile(pattern),
          {:ok, filter} <- glob_filter(glob) do
@@ -156,7 +161,7 @@ defmodule CosmoHost.Agent.Workspace do
   end
 
   defp search_from(parts, rel, acc) do
-    case Native.fs_list(acc.root, parts) do
+    case fs_list(acc.root, parts) do
       {:ok, entries} -> {:ok, report(walk_listing(entries, parts, rel, acc))}
       {:error, :not_directory} -> {:ok, report(visit(parts, rel, 0, acc))}
       {:error, fault} -> {:error, explain("search", fault)}
@@ -184,10 +189,10 @@ defmodule CosmoHost.Agent.Workspace do
   """
   @spec edit(String.t(), String.t(), String.t(), list()) :: result()
   def edit(session_id, path, hash, edits) do
-    with {:ok, root} <- require_root(),
+    with {:ok, root} <- require_root(session_id),
          {:ok, parts, rel} <- resolve(path),
          {:ok, edits} <- parse_edits(edits) do
-      abs = Path.join(root, rel)
+      abs = absolute(root, rel)
 
       locked(abs, fn ->
         with {:ok, data, mode} <- load(root, parts),
@@ -209,10 +214,10 @@ defmodule CosmoHost.Agent.Workspace do
   """
   @spec write(String.t(), String.t(), String.t(), String.t()) :: result()
   def write(session_id, path, hash, content) do
-    with {:ok, root} <- require_root(),
+    with {:ok, root} <- require_root(session_id),
          {:ok, parts, rel} <- resolve(path),
          :ok <- not_root(rel) do
-      abs = Path.join(root, rel)
+      abs = absolute(root, rel)
 
       locked(abs, fn ->
         case hash do
@@ -225,7 +230,7 @@ defmodule CosmoHost.Agent.Workspace do
 
   defp create(root, parts, rel, content) do
     with :ok <- storable(content),
-         {:ok, :done} <- Native.fs_create(root, parts, content, 0o644) do
+         {:ok, :done} <- fs_create(root, parts, content) do
       {:ok, "created #{rel}\nsha256: #{hash(content)}"}
     else
       {:error, message} when is_binary(message) -> {:error, message}
@@ -238,7 +243,7 @@ defmodule CosmoHost.Agent.Workspace do
          {:ok, data, mode} <- load(root, parts),
          :ok <- unchanged(data, hash),
          total = length(lines(data)),
-         abs = Path.join(root, rel),
+         abs = absolute(root, rel),
          :ok <- check_edit(session_id, abs, hash, total, [{0, total, content}]),
          :ok <- replace(root, parts, content, mode, data) do
       {:ok, "wrote #{rel}\nsha256: #{hash(content)}"}
@@ -248,12 +253,42 @@ defmodule CosmoHost.Agent.Workspace do
   # ------------------------------------------------------------------
   # Paths
 
-  defp require_root do
-    case root() do
-      nil -> {:error, "no workspace is configured"}
-      root -> {:ok, root}
+  # The directory, or the guest of the session.
+  defp require_root(session_id) do
+    cond do
+      not Guests.enabled?() ->
+        case root() do
+          nil -> {:error, "no workspace is configured"}
+          root -> {:ok, root}
+        end
+
+      is_binary(session_id) ->
+        {:ok, {:guest, session_id}}
+
+      true ->
+        {:error, "a call without a session has no guest"}
     end
   end
+
+  defp absolute({:guest, session_id}, rel), do: Path.join(["/guest", session_id, rel])
+  defp absolute(root, rel), do: Path.join(root, rel)
+
+  defp fs_list({:guest, session_id}, parts), do: Guests.Files.list(session_id, parts)
+  defp fs_list(root, parts), do: Native.fs_list(root, parts)
+
+  defp fs_read({:guest, session_id}, parts, max), do: Guests.Files.read(session_id, parts, max)
+  defp fs_read(root, parts, max), do: Native.fs_read(root, parts, max)
+
+  defp fs_create({:guest, session_id}, parts, content),
+    do: Guests.Files.create(session_id, parts, content)
+
+  defp fs_create(root, parts, content), do: Native.fs_create(root, parts, content, 0o644)
+
+  defp fs_replace({:guest, session_id}, parts, content, _mode, expected),
+    do: Guests.Files.replace(session_id, parts, content, expected)
+
+  defp fs_replace(root, parts, content, mode, expected),
+    do: Native.fs_replace(root, parts, content, mode, expected)
 
   # The names of a path under the root, and the root-relative path they spell.
   # Symlinks are refused where the file is opened, not here.
@@ -281,7 +316,7 @@ defmodule CosmoHost.Agent.Workspace do
   # Files
 
   defp load(root, parts) do
-    case Native.fs_read(root, parts, @max_file) do
+    case fs_read(root, parts, @max_file) do
       {:ok, {data, mode}} ->
         if text?(data), do: {:ok, data, mode}, else: {:error, "not a UTF-8 text file"}
 
@@ -291,7 +326,7 @@ defmodule CosmoHost.Agent.Workspace do
   end
 
   defp replace(root, parts, content, mode, expected) do
-    case Native.fs_replace(root, parts, content, mode, expected) do
+    case fs_replace(root, parts, content, mode, expected) do
       {:ok, :done} -> :ok
       {:error, fault} -> {:error, explain("write", fault)}
     end
@@ -547,7 +582,7 @@ defmodule CosmoHost.Agent.Workspace do
   end
 
   defp enter(:directory, parts, rel, _size, acc) do
-    case Native.fs_list(acc.root, parts) do
+    case fs_list(acc.root, parts) do
       {:ok, entries} -> walk_listing(entries, parts, rel, acc)
       {:error, _} -> acc
     end
@@ -573,7 +608,7 @@ defmodule CosmoHost.Agent.Workspace do
   end
 
   defp scan(parts, rel, acc) do
-    case Native.fs_read(acc.root, parts, @max_search_file) do
+    case fs_read(acc.root, parts, @max_search_file) do
       {:ok, {data, _mode}} ->
         acc = %{acc | files: acc.files + 1, bytes: acc.bytes + byte_size(data)}
         if text?(data), do: match_lines(data, rel, acc), else: acc
