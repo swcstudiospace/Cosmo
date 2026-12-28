@@ -535,4 +535,82 @@ defmodule CosmoHost.DeskCoreTest do
     assert run_error("sys_design_artifact_get", %{"path" => "no-such.md", "ref" => "HEAD"}) =~
              "not_found"
   end
+
+  # ------------------------------------------------------------------
+  # Review round 1 dispositions (PR #332): the fixes, proven.
+
+  test "F-1: concurrent intake submissions lose no orders (store transactions serialise)" do
+    results =
+      1..20
+      |> Task.async_stream(fn i -> DeskCore.submit_intake("order #{i}", "local") end,
+        max_concurrency: 20
+      )
+      |> Enum.map(fn {:ok, {:ok, record}} -> record end)
+
+    assert length(Enum.uniq_by(results, & &1["intake_id"])) == 20
+    assert DeskCore.intake_counts() == %{"open" => 20}
+  end
+
+  test "F-3/F-4: change_id traversal and git option injection are refused" do
+    status = run_ok("qua_contract_ack_status", %{"change_id" => "../../etc/passwd"})
+    assert status["consumers_required"] == []
+
+    assert run_error("sys_design_artifact_get", %{
+             "path" => "cosmo_host/mix.exs",
+             "ref" => "--output=/tmp/w1-pwn"
+           }) =~ "plain VCS ref"
+  end
+
+  test "F-6/F-15: a credential shape nested in a structured cache value is refused" do
+    assert run_error("sys_cache", %{
+             "approved" => true,
+             "action" => "set",
+             "key" => "nested",
+             "value" => %{"token" => "AKIA" <> String.duplicate("B2", 8)}
+           }) =~ "secret_refused"
+  end
+
+  test "F-8: ack status follows each consumer's latest record" do
+    run_ok("sys_contract_propose", %{
+      "approved" => true,
+      "change_id" => "ct-w2",
+      "surface" => "contracts/probe2.ex",
+      "body" => "defmodule Probe2 do\nend\n",
+      "version" => "1",
+      "summary" => "probe 2",
+      "breaking" => false,
+      "consumers_required" => ["omega-host"]
+    })
+
+    run_ok("qua_contract_ack", %{
+      "approved" => true,
+      "change_id" => "ct-w2",
+      "ack" => false,
+      "note" => "blocked on the missing migration plan"
+    })
+
+    status = run_ok("qua_contract_ack_status", %{"change_id" => "ct-w2"})
+    assert status["complete"] == false
+    assert length(status["rejected"]) == 1
+
+    run_ok("qua_contract_ack", %{
+      "approved" => true,
+      "change_id" => "ct-w2",
+      "ack" => true,
+      "note" => "consumed after fix"
+    })
+
+    status = run_ok("qua_contract_ack_status", %{"change_id" => "ct-w2"})
+    assert status["rejected"] == []
+    assert status["complete"] == true
+  end
+
+  test "F-9: a corrupt non-final event line is an error, not a silent drop" do
+    run_ok("lead_event_emit", %{"approved" => true, "kind" => "w1.one"})
+    run_ok("lead_event_emit", %{"approved" => true, "kind" => "w1.two"})
+    path = Path.join(DeskCore.root(), "events.ndjson")
+    lines = path |> File.read!() |> String.split("\n", trim: true)
+    File.write!(path, Enum.join([hd(lines), "{corrupt", List.last(lines)], "\n") <> "\n")
+    assert run_error("sys_events_query", %{}) =~ "corrupt"
+  end
 end

@@ -236,17 +236,18 @@ defmodule CosmoHost.DeskCore do
     haystack |> :binary.matches(needle) |> length()
   end
 
+  # Grapheme-safe snippet: the first line containing the needle,
+  # with one neighbour each side, cut with String.slice/2 (which
+  # never splits a UTF-8 codepoint) — byte offsets computed on the
+  # downcased text would not be valid offsets into the original.
   defp snippet(content, needle) do
-    down = String.downcase(content)
+    lines = String.split(content, "\n")
+    index = Enum.find_index(lines, &String.contains?(String.downcase(&1), needle))
 
-    case :binary.match(down, needle) do
-      {index, _} ->
-        start = max(index - 200, 0)
-        content |> binary_part(start, min(@snippet_limit, byte_size(content) - start))
-
-      :nomatch ->
-        binary_part(content, 0, min(@snippet_limit, byte_size(content)))
-    end
+    lines
+    |> Enum.slice(max((index || 0) - 1, 0), 3)
+    |> Enum.join("\n")
+    |> String.slice(0, @snippet_limit)
   end
 
   # ------------------------------------------------------------------
@@ -479,11 +480,19 @@ defmodule CosmoHost.DeskCore do
         lines = text |> String.split("\n") |> Enum.filter(&(String.trim(&1) != ""))
 
         lines
-        |> Enum.with_index()
+        |> Enum.with_index(1)
         |> Enum.flat_map(fn {line, index} ->
           case Jason.decode(line) do
-            {:ok, row} when is_map(row) -> [row]
-            _ -> if index == length(lines) - 1, do: [], else: []
+            {:ok, row} when is_map(row) ->
+              [row]
+
+            _ ->
+              if index == length(lines) do
+                # a torn final record (crash mid-append) is skipped
+                []
+              else
+                raise ArgumentError, "event store corrupt at line #{index}"
+              end
           end
         end)
 
@@ -1021,6 +1030,9 @@ defmodule CosmoHost.DeskCore do
     with {:ok, sql} <- req_string(args, "sql"),
          {:ok, limit} <- opt_limit(args, 100, 500),
          :ok <- check_read_sql(sql) do
+      sql =
+        if Regex.match?(~r/\blimit\b/i, sql), do: sql, else: sql <> " LIMIT #{limit}"
+
       if Ledger.enabled?() do
         case Ledger.query(sql) do
           {:ok, rows} ->
@@ -1130,6 +1142,12 @@ defmodule CosmoHost.DeskCore do
     end
   end
 
+  # The credential-shape scan runs over the value's JSON form, so
+  # a credential shape nested in a map/list value is refused too,
+  # not only a bare string value.
+  defp value_text(value) when is_binary(value), do: value
+  defp value_text(value), do: Jason.encode!(value)
+
   defp cache_get(key, namespaced) do
     transact("cache.json", @cache_default, fn data ->
       entries = data["entries"] || %{}
@@ -1170,7 +1188,7 @@ defmodule CosmoHost.DeskCore do
       not is_number(ttl) ->
         {:error, "ttl_sec must be a number of seconds"}
 
-      is_binary(value) and secret_shaped?(value) ->
+      secret_shaped?(value_text(value)) ->
         {:error, "secret_refused: cache values may not contain credentials"}
 
       true ->
@@ -1321,8 +1339,9 @@ defmodule CosmoHost.DeskCore do
         not repo_relative?(path) ->
           {:error, "invalid_args: path must be repo-relative"}
 
-        not (is_binary(ref) and ref != "") ->
-          {:error, "ref must be a non-empty string"}
+        not valid_ref?(ref) ->
+          {:error,
+           "invalid_args: ref must be a plain VCS ref (letters, digits, '.', '_', '-', '/'; never option-shaped)"}
 
         true ->
           case Exec.cmd("git", ["show", "#{ref}:#{path}"], 30, cd: repo_root()) do
@@ -1332,8 +1351,8 @@ defmodule CosmoHost.DeskCore do
                  "tool" => "sys_design_artifact_get",
                  "path" => path,
                  "ref" => ref,
-                 "content" => binary_part(text, 0, min(@artifact_limit, byte_size(text))),
-                 "truncated" => byte_size(text) > @artifact_limit
+                 "content" => String.slice(text, 0, @artifact_limit),
+                 "truncated" => String.length(text) > @artifact_limit
                }}
 
             {:error, _} ->
@@ -1342,6 +1361,16 @@ defmodule CosmoHost.DeskCore do
       end
     end
   end
+
+  # A VCS ref the artifact reader will pass to git: a plain ref
+  # shape only — no leading dash (option injection), no colon or
+  # whitespace (rev:path splitting), no ".." (range/parent games).
+  defp valid_ref?(ref) when is_binary(ref) and ref != "" do
+    not String.starts_with?(ref, "-") and not String.contains?(ref, "..") and
+      Regex.match?(~r/\A[A-Za-z0-9][A-Za-z0-9._\/-]*\z/, ref)
+  end
+
+  defp valid_ref?(_), do: false
 
   # ------------------------------------------------------------------
   # qua_receipt_approve — validate, stamp, and write one receipt
@@ -1376,8 +1405,22 @@ defmodule CosmoHost.DeskCore do
   end
 
   defp do_receipt_approve(args, receipt_path) do
-    target = Path.join(repo_root(), receipt_path)
+    # The joined path must expand to a location under the repo
+    # root (a lexical check alone would let a symlinked segment
+    # carry the read/write outside it; the expansion check at
+    # least pins the named location, and the write goes only
+    # where the expansion points).
+    root = Path.expand(repo_root())
+    target = Path.expand(Path.join(root, receipt_path))
 
+    if not (target == root or String.starts_with?(target, root <> "/")) do
+      {:error, "invalid_args: receipt_path escapes the repo root"}
+    else
+      do_receipt_approve_at(args, receipt_path, target)
+    end
+  end
+
+  defp do_receipt_approve_at(args, receipt_path, target) do
     with {:ok, text} <- read_receipt_file(target, receipt_path),
          {:ok, receipt} <- decode_receipt(text),
          :ok <- validate_receipt_shape(receipt),
@@ -1563,14 +1606,19 @@ defmodule CosmoHost.DeskCore do
       acknowledgements = entry["acknowledgements"] || []
       required = required_consumers(change_id)
 
-      acked =
-        acknowledgements
-        |> Enum.filter(& &1["ack"])
-        |> Enum.map(& &1["bot"])
-        |> Enum.uniq()
-        |> Enum.sort()
+      # Coverage is computed from each bot's LATEST record: a
+      # consumer who first rejects and later acks has acked.
+      latest_by_bot =
+        Enum.reduce(acknowledgements, %{}, fn record, acc ->
+          Map.put(acc, record["bot"], record)
+        end)
 
-      rejected = Enum.reject(acknowledgements, & &1["ack"])
+      latest = Map.values(latest_by_bot)
+
+      acked =
+        latest |> Enum.filter(& &1["ack"]) |> Enum.map(& &1["bot"]) |> Enum.uniq() |> Enum.sort()
+
+      rejected = Enum.reject(latest, & &1["ack"])
       missing = Enum.sort(required -- acked)
 
       {:ok,
@@ -1586,6 +1634,18 @@ defmodule CosmoHost.DeskCore do
     end
   end
 
+  # A change_id names a file under contracts/changes only when it
+  # is a plain identifier; anything else (path segments, dots,
+  # separators) resolves no file, so no caller-supplied change_id
+  # can read outside that directory.
+  defp plain_id?(value) when is_binary(value) do
+    byte_size(value) >= 1 and byte_size(value) <= 128 and
+      not String.contains?(value, "..") and
+      Regex.match?(~r/\A[A-Za-z0-9][A-Za-z0-9_-]*\z/, value)
+  end
+
+  defp plain_id?(_), do: false
+
   defp required_consumers(change_id) do
     proposals = read_store("proposals.json", @proposals_default)["proposals"] || %{}
 
@@ -1594,25 +1654,29 @@ defmodule CosmoHost.DeskCore do
         list
 
       _ ->
-        Enum.find_value([".yaml", ".yml", ".json"], [], fn suffix ->
-          path = Path.join([repo_root(), "contracts", "changes", change_id <> suffix])
-
-          case File.read(path) do
-            {:ok, text} ->
-              if suffix == ".json" do
-                case Jason.decode(text) do
-                  {:ok, %{"consumers_required" => list}} when is_list(list) -> list
-                  _ -> []
-                end
-              else
-                yaml_consumers(text)
-              end
-
-            _ ->
-              nil
-          end
-        end)
+        if not plain_id?(change_id), do: [], else: find_consumers_file(change_id)
     end
+  end
+
+  defp find_consumers_file(change_id) do
+    Enum.find_value([".yaml", ".yml", ".json"], [], fn suffix ->
+      path = Path.join([repo_root(), "contracts", "changes", change_id <> suffix])
+
+      case File.read(path) do
+        {:ok, text} ->
+          if suffix == ".json" do
+            case Jason.decode(text) do
+              {:ok, %{"consumers_required" => list}} when is_list(list) -> list
+              _ -> []
+            end
+          else
+            yaml_consumers(text)
+          end
+
+        _ ->
+          nil
+      end
+    end)
   end
 
   # The `consumers_required` block list from the fixed-shape

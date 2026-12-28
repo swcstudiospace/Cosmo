@@ -123,7 +123,8 @@ defmodule CosmoHost.KeptTools do
 
   # Desk-core reads that disclose host state, docs or event
   # history: served to primary sessions only, like the desk reads.
-  @desk_core_sensitive ~w(lead_docs_search sys_index_query sys_events_query)
+  @desk_core_sensitive ~w(lead_docs_search sys_index_query sys_events_query lead_render_prompt
+                          sys_design_artifact_get)
   @desk_core_reads ~w(lead_docs_search lead_ownership_resolve lead_render_prompt lead_bus_wait
                       sys_index_query sys_events_query sys_design_artifact_get
                       qua_contract_ack_status)
