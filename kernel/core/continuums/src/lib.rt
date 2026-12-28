@@ -1,0 +1,61 @@
+//! Continuums: branch and confluence predicates over continuum
+//! records (Cosmo Logic Upgrade W3 model lane B, W4 kernel module —
+//! STAGED, not yet compiled or proved; landing step compiles it under
+//! the standing scope).
+//!
+//! The record is the continuum: a graph's transitions in seq order and
+//! its receipts. This module specifies the two cross-record decisions
+//! the W3 model defines as novel (rows: branch relation, confluence
+//! predicate):
+//!   - A branch relation is a (parent graph, fork seq) pair recorded
+//!     by the child — here judged only for well-formedness: the fork
+//!     position must exist in the parent record (seq <= parent's last
+//!     seq) and a graph is never its own parent.
+//!   - Confluence of two branch records over one subject: positions
+//!     comparable and no two accepted transitions at the same position
+//!     with different outcomes. The predicate is judged over outcome
+//!     digests supplied by the caller (the kernel judges the shape;
+//!     the host holds the rows), in the same style as the phase crate
+//!     taking `evidence: bool`.
+
+#![targets("x86_64-linux")]
+#![total]
+
+#[cfg(test)]
+mod tests;
+
+/// Well-formed branch: child != parent, and the fork position exists
+/// in the parent record (1 <= fork_seq <= parent_last_seq; positions
+/// are 1-based in the ledger's seq order).
+pub fn branch_well_formed(child: u64, parent: u64, fork_seq: u64, parent_last_seq: u64) -> bool
+    ensures acyclic { result ≡ true → child != parent }
+    ensures grounded { result ≡ true → fork_seq >= 1 × fork_seq <= parent_last_seq }
+{
+    child != parent && fork_seq >= 1 && fork_seq <= parent_last_seq
+}
+
+/// Confluence over two branches' outcome digests at shared positions.
+/// `a` and `b` are the outcome digests (opaque 32-byte values, as in
+/// the states crate) at the positions both branches record, in
+/// position order, already aligned by the caller: confluent iff every
+/// aligned pair is equal. Branches with no shared positions are
+/// trivially confluent — comparability is the caller's prior check,
+/// recorded in the harness cases.
+pub fn confluent(a: &[[u8; 32]], b: &[[u8; 32]]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    let mut same: bool = true;
+    while i < a.len() {
+        let mut j: usize = 0;
+        while j < 32 {
+            if a[i][j] != b[i][j] {
+                same = false;
+            }
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    same
+}

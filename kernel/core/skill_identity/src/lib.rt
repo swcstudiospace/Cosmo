@@ -1,0 +1,54 @@
+//! Skill identity: skills as commitments (Cosmo Logic Upgrade W5
+//! referential module, consumed by W6 — STAGED, not yet compiled or
+//! proved).
+//!
+//! A skill's identity in the host today is its manifest entry
+//! {id, name, pack, path, bytes, sha256} (cosmo_host/priv/skills/
+//! manifest.json, CENSUS §7) and the host already verifies the served
+//! bytes against that entry at load (CosmoHost.Skills.read via the
+//! verifier's skill LOAD check). This module specifies the
+//! CognitiveOS-side identity decision W6 wires: a skill is
+//! CognitiveOS-addressable BY COMMITMENT — a reference names
+//! (pack, name, sha256, bytes) and resolves iff a manifest entry with
+//! exactly that pack, name, hash and length exists. The hash is an
+//! opaque 32-byte value here (the evidence crate owns SHA-256; its
+//! standard-conformance is test-covered, not proved — verification.md,
+//! quoted in the W4 record).
+//!
+//! The write/curate side is NOT in this module and is not changed by
+//! the programme: skill write/curate stays Forge-gated exactly as it
+//! stands. This module judges identity only; it grants nothing.
+
+#![targets("x86_64-linux")]
+#![total]
+
+#[cfg(test)]
+mod tests;
+
+/// Does a presented commitment match a manifest entry's commitment?
+/// (Byte length is part of identity: the verifier's skill CALL check
+/// already pins "the file has the manifest's length" — verification.md,
+/// CENSUS §2 — so a hash match with a length mismatch is not a match.)
+pub fn identity_matches(
+    presented_hash: &[u8; 32],
+    presented_bytes: u64,
+    manifest_hash: &[u8; 32],
+    manifest_bytes: u64,
+) -> bool
+    ensures length_is_identity {
+        result ≡ true → presented_bytes ≡ manifest_bytes
+    }
+{
+    if presented_bytes != manifest_bytes {
+        return false;
+    }
+    let mut i: usize = 0;
+    let mut same: bool = true;
+    while i < 32 {
+        if presented_hash[i] != manifest_hash[i] {
+            same = false;
+        }
+        i = i + 1;
+    }
+    same
+}

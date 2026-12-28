@@ -1,0 +1,163 @@
+//! The §6.1 measures over a recorded weight vector: concentration,
+//! N_eff and normalised entropy, with the normative fixed-point `ln`.
+//!
+//! RECONSTRUCTION (Cosmo Logic Upgrade W4, 2026-12-29): this module is
+//! the Rattle source that `cosmo_host/lib/cosmo_host/cognitiveos/kernel.ex`
+//! cites — "ported rule-for-rule from the Rattle kernel's measures.rt" —
+//! and that was missing from kernel/core at Cosmo HEAD 700f9a46 (W1
+//! census, cited-but-missing). It is re-derived rule-for-rule from that
+//! Elixir port: atanh series at scale 10^18, k = 0..59, every fixed-point
+//! division truncating toward zero, term recurrence via
+//! z2 = trunc(z*z / 10^18). Case-swept against the Elixir port itself
+//! (extracted verbatim, run standalone): 43/43 cases identical,
+//! including ln_two = 693147180559945290, the SPEC §10.5 pin.
+//! Sweep record: the programme's w4/sweep/ (reference_elixir.jsonl,
+//! measures_sweep.py).
+//!
+//! STAGED: not yet compiled or proved under the Rattle toolchain — the
+//! canonical checkout was occupied by another lane at authoring time and
+//! Texas load was red. Compilation + proof under the standing scope
+//! (panic-freedom, termination, the ensures below) is the landing step,
+//! run in CI with the correspondence harness. Nothing here claims a
+//! proof that has not run.
+//!
+//! Input bounds (ensures are stated under these): weights are at
+//! SCALE 10^9 and sum to at most SCALE; ln_ratio arguments are positive
+//! and at most 10^9 in either position, so every fixed-point product
+//! fits i128 (worst case term*z2 at k=0 is ~3.7e34 < 2^127).
+
+#![targets("x86_64-linux")]
+#![total]
+
+#[cfg(test)]
+mod tests;
+
+pub const SCALE: i128 = 1_000_000_000;
+pub const LN_SCALE: i128 = 1_000_000_000_000_000_000;
+/// SPEC §10.5 pin for ln 2 at LN_SCALE.
+pub const LN_TWO_PIN: i128 = 693_147_180_559_945_290;
+
+/// Fixed-point multiply at LN_SCALE, truncating toward zero.
+fn fx_mul(a: i128, b: i128) -> i128 {
+    a * b / LN_SCALE
+}
+
+/// ln((1+z)/(1-z)) / 2 * 2 — the atanh series summed k = 0..59.
+fn ln_from_z(z: i128) -> i128 {
+    let z2: i128 = fx_mul(z, z);
+    let mut total: i128 = 0;
+    let mut term: i128 = z;
+    let mut k: i128 = 0;
+    while k < 60 {
+        total = total + term / (2 * k + 1);
+        term = fx_mul(term, z2);
+        k = k + 1;
+    }
+    2 * total
+}
+
+/// ln 2 under the pinned series: z = LN_SCALE / 3.
+pub fn ln_two() -> i128
+    ensures pin { result ≡ LN_TWO_PIN }
+{
+    ln_from_z(LN_SCALE / 3)
+}
+
+/// Bring num/den into [1, 2) by doubling, tracking the power of two.
+fn scale_to_mantissa(num: i128, den: i128) -> (i128, i128, i128) {
+    let mut n: i128 = num;
+    let mut d: i128 = den;
+    let mut e: i128 = 0;
+    while n < d {
+        n = n * 2;
+        e = e - 1;
+    }
+    while n >= 2 * d {
+        d = d * 2;
+        e = e + 1;
+    }
+    (n, d, e)
+}
+
+/// The normative ln of the positive rational num/den at 10^18 fixed
+/// point. Non-positive input is refused by the type of the question:
+/// callers must hold 0 < num and 0 < den (the Elixir port raises;
+/// a total function cannot — the kernel's answer is that the question
+/// is only ever asked under that bound, as in h_micro below).
+pub fn ln_ratio(num: i128, den: i128) -> i128 {
+    let (n, d, e) = scale_to_mantissa(num, den);
+    let m_fixed: i128 = n * LN_SCALE / d;
+    let z: i128 = (m_fixed - LN_SCALE) * LN_SCALE / (m_fixed + LN_SCALE);
+    ln_from_z(z) + e * ln_two()
+}
+
+/// round_half_even(num / den) for non-negative integers.
+pub fn div_round_half_even(num: i128, den: i128) -> i128 {
+    let q: i128 = num / den;
+    let r: i128 = num % den;
+    let twice: i128 = 2 * r;
+    if twice > den {
+        q + 1
+    } else if twice == den && q % 2 == 1 {
+        q + 1
+    } else {
+        q
+    }
+}
+
+/// The largest weight; 0 for the empty vector.
+pub fn concentration(weights: &[i128]) -> i128 {
+    let mut best: i128 = 0;
+    let mut i: usize = 0;
+    while i < weights.len() {
+        if weights[i] > best {
+            best = weights[i];
+        }
+        i = i + 1;
+    }
+    best
+}
+
+/// N_eff at scale 10^6: round_half_even(10^6 * SCALE^2 / sum w_i^2);
+/// 0 when the sum of squares is 0.
+pub fn neff_micro(weights: &[i128]) -> i128 {
+    let mut sum_sq: i128 = 0;
+    let mut i: usize = 0;
+    while i < weights.len() {
+        sum_sq = sum_sq + weights[i] * weights[i];
+        i = i + 1;
+    }
+    if sum_sq == 0 {
+        0
+    } else {
+        div_round_half_even(1_000_000 * SCALE * SCALE, sum_sq)
+    }
+}
+
+/// Normalised entropy at scale 10^6: sum trunc(w_i * ln p_i / SCALE)
+/// in signed 10^18 fixed point, then
+/// H = round_half_even(10^6 * (-sum) / ln n); 0 for n < 2 or sum >= 0.
+pub fn h_micro(weights: &[i128]) -> i128 {
+    let n: i128 = weights.len() as i128;
+    if n < 2 {
+        return 0;
+    }
+    let mut sum: i128 = 0;
+    let mut i: usize = 0;
+    while i < weights.len() {
+        let w: i128 = weights[i];
+        if w != 0 {
+            sum = sum + w * ln_ratio(w, SCALE) / SCALE;
+        }
+        i = i + 1;
+    }
+    if sum >= 0 {
+        return 0;
+    }
+    let ln_n: i128 = ln_ratio(n, 1);
+    if ln_n <= 0 {
+        0
+    } else {
+        div_round_half_even(1_000_000 * -sum, ln_n)
+    }
+}

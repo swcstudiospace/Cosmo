@@ -1,0 +1,76 @@
+//! Linkcheck: the Rattle-side checker for the CognitiveOS <-> Quantum
+//! Rainforest byte link (Cosmo Logic Upgrade W5 — STAGED, not yet
+//! compiled or proved; landing step compiles it under the standing
+//! scope).
+//!
+//! The link's commitments are SHA-256 values produced host-side (the
+//! registry generator in supercompute, over git's stored bytes). As
+//! with the states crate, the hash FUNCTION is the evidence crate's
+//! and its standard-conformance is test-covered, not proved — this
+//! module specifies the SET-LEVEL decisions over hash values:
+//!   - leaf check: a presented (path, hash) pair is in the link iff
+//!     the hash equals the registry's hash for that path (equality of
+//!     opaque 32-byte values, as in states::commitments_equal);
+//!   - root derivation: the Merkle root over the path-sorted leaf
+//!     hashes, parent = hash of (left || right) with the hash supplied
+//!     by the caller as a function value — here specified as the fold
+//!     SHAPE: pairing order, odd-leaf promotion. The fold shape is
+//!     case-checked against the generator's actual root for the
+//!     55-entry registry at supercompute HEAD fc99ee43
+//!     (2bdf020518471022…c7946) by the Python semantics sweep in the
+//!     programme's w5 record — the same transcription-sweep technique
+//!     as W4's measures reconstruction, with the generator (not a
+//!     transcription) as the reference implementation.
+//!
+//! Supersession (2026-12-29, supercompute PR #52 review F-1): the
+//! generator's leaf/node derivation gained domain separation and
+//! path binding (registry version 2; new root
+//! e6439b5e43085dad…06ded9). The tags enter inside the
+//! caller-supplied hash, so this module's fold SHAPE — pairing
+//! order, odd-leaf promotion — is unchanged, and the new root was
+//! re-derived by an independent fold from the published rule
+//! strings during the landing. The v1 root cited above stands as
+//! the historical sweep reference.
+
+#![targets("x86_64-linux")]
+#![total]
+
+#[cfg(test)]
+mod tests;
+
+/// One Merkle level from the level below: parents[i] is the pair hash
+/// at i/2; an odd last leaf is promoted unchanged. The caller supplies
+/// pair hashes (computed with the evidence crate's SHA-256 over the
+/// concatenation); this function fixes only the SHAPE — how many
+/// parents a level has and which leaf an odd promotion carries.
+pub fn level_len(leaves: usize) -> usize
+    ensures shape { result ≡ (leaves + 1) / 2 }
+{
+    (leaves + 1) / 2
+}
+
+/// Depth of the tree over `leaves` leaves: the number of folds to a
+/// single root. 0 leaves is refused by the question (a link with no
+/// entries has no root; the generator asserts count > 0).
+pub fn depth(leaves: usize) -> usize {
+    let mut n: usize = leaves;
+    let mut d: usize = 0;
+    while n > 1 {
+        n = (n + 1) / 2;
+        d = d + 1;
+    }
+    d
+}
+
+/// A presented hash matches the registry hash for its path.
+pub fn leaf_matches(presented: &[u8; 32], registry: &[u8; 32]) -> bool {
+    let mut i: usize = 0;
+    let mut same: bool = true;
+    while i < 32 {
+        if presented[i] != registry[i] {
+            same = false;
+        }
+        i = i + 1;
+    }
+    same
+}
