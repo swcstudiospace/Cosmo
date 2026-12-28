@@ -19,6 +19,8 @@ defmodule CosmoHost.Agent.Recovery do
 
   @within_ms 86_400_000
   @every_ms 200
+  # Rounds before a source or session that never answers is left for the next boot.
+  @rounds 10
 
   @spec start_link(keyword()) :: {:ok, pid()}
   def start_link(opts), do: Task.start_link(__MODULE__, :run, [opts])
@@ -30,14 +32,16 @@ defmodule CosmoHost.Agent.Recovery do
   @spec run(keyword()) :: :ok
   def run(opts \\ []) do
     journal = opts[:journal] || Journal.default()
+    rounds = Application.get_env(:cosmo_host, :agent_recovery_rounds, @rounds)
 
-    take_up_all(sources(journal), MapSet.new(), [], journal, opts, 0)
+    take_up_all(sources(journal), MapSet.new(), [], journal, opts, 0, rounds)
   end
 
   # A round lists the sources not yet listed, takes up what they name and asks
   # again for the sessions that did not answer, so that neither a source nor a
-  # session that stays unreadable keeps another from being taken up.
-  defp take_up_all(sources, seen, unanswered, journal, opts, failures) do
+  # session that stays unreadable keeps another from being taken up. Retries are
+  # bounded: an answer that never comes must not keep the boot task alive for ever.
+  defp take_up_all(sources, seen, unanswered, journal, opts, failures, rounds) do
     unanswered = take_up(unanswered, journal, opts)
 
     {unlisted, seen, unanswered} =
@@ -54,11 +58,21 @@ defmodule CosmoHost.Agent.Recovery do
         end
       end)
 
-    if unlisted == [] and unanswered == [] do
-      :ok
-    else
-      wait(failures)
-      take_up_all(unlisted, seen, unanswered, journal, opts, failures + 1)
+    cond do
+      unlisted == [] and unanswered == [] ->
+        :ok
+
+      failures + 1 >= rounds ->
+        Logger.error(
+          "agent recovery: giving up after #{rounds} rounds: #{length(unlisted)} source(s) " <>
+            "and #{length(unanswered)} session(s) did not answer"
+        )
+
+        :ok
+
+      true ->
+        wait(failures)
+        take_up_all(unlisted, seen, unanswered, journal, opts, failures + 1, rounds)
     end
   end
 
@@ -77,8 +91,28 @@ defmodule CosmoHost.Agent.Recovery do
     Enum.filter(ids, fn id ->
       case attempt(fn -> journal.load(id) end) do
         {:ok, records} ->
-          if interrupted?(records), do: start(id, opts)
-          false
+          case safe(fn -> interrupted?(records) end) do
+            {:ok, true} ->
+              case safe(fn -> start(id, opts) end) do
+                {:ok, :ok} ->
+                  :ok
+
+                {:error, reason} ->
+                  Logger.warning("agent #{id}: could not be taken up: #{inspect(reason)}")
+              end
+
+              false
+
+            {:ok, false} ->
+              false
+
+            {:error, reason} ->
+              Logger.warning(
+                "agent #{id}: not taken up: its journal cannot be read: #{inspect(reason)}"
+              )
+
+              false
+          end
 
         {:error, :corrupt_journal} ->
           Logger.warning("agent #{id}: not taken up: its journal cannot be read")
@@ -99,27 +133,45 @@ defmodule CosmoHost.Agent.Recovery do
     _, _ -> {:error, :corrupt_journal}
   end
 
+  # A broken record must not take the whole recovery task down with it.
+  defp safe(read) do
+    {:ok, read.()}
+  rescue
+    _ -> {:error, :corrupt_journal}
+  catch
+    _, _ -> {:error, :corrupt_journal}
+  end
+
   defp interrupted?(records) do
     # A child is left stopped: after a restart no parent waits for it.
     Reviver.unfinished?(records) and not child?(records) and not Warden.gave_up?(records) and
       recent?(records)
   end
 
-  defp child?(records),
-    do: match?(%{"kind_of" => "child"}, Enum.find(records, &(&1["kind"] == "session")))
+  defp child?(records) do
+    case records |> Enum.filter(&(&1["kind"] == "session")) |> List.last() do
+      %{"kind_of" => "child"} -> true
+      _ -> false
+    end
+  end
 
   defp recent?(records) do
     within = Application.get_env(:cosmo_host, :agent_recover_within_ms, @within_ms)
-    since = DateTime.add(DateTime.utc_now(), -within, :millisecond)
+    now = DateTime.utc_now()
+    since = DateTime.add(now, -within, :millisecond)
 
-    Enum.any?(records, fn record ->
+    # A stray future timestamp from an old release does not make old work recent.
+    records
+    |> Enum.flat_map(fn record ->
       with %{"at" => at} when is_binary(at) <- record,
-           {:ok, time, _} <- DateTime.from_iso8601(at) do
-        DateTime.compare(time, since) != :lt
+           {:ok, time, _} <- DateTime.from_iso8601(at),
+           true <- DateTime.compare(time, now) != :gt do
+        [time]
       else
-        _ -> false
+        _ -> []
       end
     end)
+    |> Enum.any?(&(DateTime.compare(&1, since) != :lt))
   end
 
   defp start(id, opts) do

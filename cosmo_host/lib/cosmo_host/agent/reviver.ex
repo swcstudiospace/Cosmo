@@ -79,7 +79,16 @@ defmodule CosmoHost.Agent.Reviver do
   @impl true
   def init(_opts) do
     backoff = Application.get_env(:cosmo_host, :agent_revive_ms, {250, 30_000})
-    {:ok, %{watched: %{}, crashes: %{}, unrecorded: %{}, backoff: backoff}, {:continue, :live}}
+
+    {:ok,
+     %{
+       watched: %{},
+       crashes: %{},
+       unrecorded: %{},
+       give_up_refs: %{},
+       tokens: :ets.new(:cosmo_reviver_give_ups, [:set, :public]),
+       backoff: backoff
+     }, {:continue, :live}}
   end
 
   @impl true
@@ -97,17 +106,37 @@ defmodule CosmoHost.Agent.Reviver do
 
   @impl true
   def handle_info({:DOWN, ref, :process, _pid, reason}, state) do
-    {session, watched} = Map.pop(state.watched, ref)
-    state = %{state | watched: watched}
+    case Map.pop(state.give_up_refs, ref) do
+      {nil, _refs} ->
+        {session, watched} = Map.pop(state.watched, ref)
+        state = %{state | watched: watched}
 
-    case session do
-      {id, _pid, opts} ->
-        if clean?(reason),
-          do: {:noreply, %{state | crashes: Map.delete(state.crashes, id)}},
-          else: {:noreply, failed(state, id, opts)}
+        case session do
+          {id, _pid, opts} ->
+            # A clean stop leaves the failure count: only a stable run or an
+            # operator revival clears it.
+            if clean?(reason),
+              do: {:noreply, state},
+              else: {:noreply, failed(state, id, opts)}
 
-      nil ->
+          nil ->
+            {:noreply, state}
+        end
+
+      {id, refs} ->
+        state = %{state | give_up_refs: refs}
+        {:noreply, give_up_failed(state, id, {:error, reason})}
+    end
+  end
+
+  def handle_info({ref, result}, state) when is_reference(ref) do
+    case Map.pop(state.give_up_refs, ref) do
+      {nil, _refs} ->
         {:noreply, state}
+
+      {id, refs} ->
+        Process.demonitor(ref, [:flush])
+        {:noreply, give_up_failed(%{state | give_up_refs: refs}, id, result)}
     end
   end
 
@@ -123,7 +152,7 @@ defmodule CosmoHost.Agent.Reviver do
     state = drop_give_up(state, id)
 
     if Agent.whereis(id) == nil,
-      do: {:noreply, give_up(state, id, journal, failures)},
+      do: {:noreply, start_give_up(state, id, journal, failures)},
       else: {:noreply, state}
   end
 
@@ -172,35 +201,78 @@ defmodule CosmoHost.Agent.Reviver do
     else
       Logger.error("agent #{id}: failed #{crashes} times in a row, given up")
       journal = Keyword.get_lazy(opts, :journal, &Journal.default/0)
-      give_up(drop_give_up(state, id), id, journal, 0)
+      start_give_up(drop_give_up(state, id), id, journal, 0)
     end
   end
 
   # A record still to be written is not written once the operator revived.
   defp drop_give_up(state, id) do
-    {timer, unrecorded} = Map.pop(state.unrecorded, id)
-    if timer, do: Process.cancel_timer(timer)
+    {entry, unrecorded} = Map.pop(state.unrecorded, id)
+
+    if entry do
+      if entry.timer, do: Process.cancel_timer(entry.timer)
+      # The write checks this token under Warden's lock.
+      :ets.delete(state.tokens, id)
+    end
+
     %{state | unrecorded: unrecorded}
   end
 
-  # Written here, before a start that waits in `watch` reads the journal. A write
-  # that fails is tried until it holds: the session does not run meanwhile.
-  defp give_up(state, id, journal, failures) do
-    case Warden.record(journal, id, "gave_up") do
-      :ok ->
-        state
+  # Written beside this process, before a start that waits in `watch` reads the
+  # journal. A write that fails is tried until it holds: the session does not
+  # run meanwhile, and the Reviver stays free for other sessions.
+  defp start_give_up(state, id, journal, failures) do
+    token = make_ref()
+    :ets.insert(state.tokens, {id, token})
+    tokens = state.tokens
 
-      # Nothing that could be written to, and nothing that could run.
-      {:error, reason} when reason in [:corrupt_journal, :not_found] ->
-        Logger.error("agent #{id}: giving up is not recorded: #{inspect(reason)}")
-        state
+    %Task{ref: ref} =
+      Task.Supervisor.async_nolink(CosmoHost.Agent.TaskSupervisor, fn ->
+        Warden.record_if(journal, id, "gave_up", fn ->
+          :ets.lookup(tokens, id) == [{id, token}]
+        end)
+      end)
 
-      {:error, reason} ->
-        Logger.warning("agent #{id}: giving up is not recorded yet: #{inspect(reason)}")
-        message = {:give_up, id, journal, failures + 1}
-        timer = Process.send_after(self(), message, delay(state, failures))
-        put_in(state.unrecorded[id], timer)
+    entry = %{journal: journal, failures: failures, token: token, timer: nil, ref: ref}
+
+    %{
+      state
+      | unrecorded: Map.put(state.unrecorded, id, entry),
+        give_up_refs: Map.put(state.give_up_refs, ref, id)
+    }
+  end
+
+  defp give_up_failed(state, id, result) do
+    case Map.get(state.unrecorded, id) do
+      %{token: token, journal: journal, failures: failures} ->
+        case result do
+          :ok ->
+            :ets.delete(state.tokens, id)
+            %{state | unrecorded: Map.delete(state.unrecorded, id)}
+
+          {:error, reason} when reason in [:corrupt_journal, :not_found] ->
+            Logger.error("agent #{id}: giving up is not recorded: #{inspect(reason)}")
+            :ets.delete(state.tokens, id)
+            %{state | unrecorded: Map.delete(state.unrecorded, id)}
+
+          {:error, reason} ->
+            Logger.warning("agent #{id}: giving up is not recorded yet: #{inspect(reason)}")
+            retry(state, id, journal, failures + 1, token)
+
+          _other ->
+            retry(state, id, journal, failures + 1, token)
+        end
+
+      nil ->
+        state
     end
+  end
+
+  defp retry(state, id, journal, failures, token) do
+    timer = Process.send_after(self(), {:give_up, id, journal, failures}, delay(state, failures))
+
+    entry = %{journal: journal, failures: failures, token: token, timer: timer, ref: nil}
+    %{state | unrecorded: Map.put(state.unrecorded, id, entry)}
   end
 
   defp delay(%{backoff: {first, longest}}, failures),

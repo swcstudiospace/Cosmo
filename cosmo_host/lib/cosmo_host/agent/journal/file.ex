@@ -124,11 +124,14 @@ defmodule CosmoHost.Agent.Journal.File do
       file = Path.join(dir, @file_name)
 
       result =
-        with :ok <- File.chmod(root(), 0o700),
-             :ok <- confined(dir, file),
-             do: create(dir, file, frames)
+        try do
+          with :ok <- File.chmod(root(), 0o700),
+               :ok <- confined(dir, file),
+               do: create(dir, file, frames)
+        after
+          _ = Lease.release(lease)
+        end
 
-      _ = Lease.release(lease)
       result
     end
   end
@@ -210,6 +213,7 @@ defmodule CosmoHost.Agent.Journal.File do
   defp read_from(fd, offset, count) do
     case :file.pread(fd, offset, count) do
       :eof -> :reset
+      {:error, :einval} -> :reset
       result -> result
     end
   end
@@ -268,15 +272,19 @@ defmodule CosmoHost.Agent.Journal.File do
         {:ok, size}
 
       _ ->
-        draft = file <> ".import"
+        draft = "#{file}.import.#{System.pid()}.#{System.unique_integer([:positive])}"
 
-        with :ok <- plain(draft, :regular),
-             :ok <- File.write(draft, frames, [:sync]),
-             :ok <- File.chmod(draft, 0o600),
-             :ok <- File.rename(draft, file),
-             :ok <- Lease.sync_dir(dir),
-             :ok <- Lease.sync_dir(Path.dirname(dir)),
-             do: {:ok, IO.iodata_length(frames)}
+        result =
+          with :ok <- plain(draft, :regular),
+               :ok <- File.write(draft, frames, [:sync, :exclusive]),
+               :ok <- File.chmod(draft, 0o600),
+               :ok <- File.rename(draft, file),
+               :ok <- Lease.sync_dir(dir),
+               :ok <- Lease.sync_dir(Path.dirname(dir)),
+               do: {:ok, IO.iodata_length(frames)}
+
+        if not match?({:ok, _}, result), do: File.rm(draft)
+        result
     end
   end
 

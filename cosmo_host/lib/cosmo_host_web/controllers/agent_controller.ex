@@ -15,7 +15,6 @@ defmodule CosmoHostWeb.AgentController do
 
   @lanes ~w(steering aside follow_up continuation)
   @modes ~w(execute plan)
-  @session_id ~r/\Aagt-[0-9a-f]{16}\z/
   @max_title 200
   @max_content 100_000
 
@@ -44,18 +43,30 @@ defmodule CosmoHostWeb.AgentController do
   end
 
   def approvals(conn, _params) do
-    {approvals, _gave_up, _stopped} = CosmoHostWeb.Approvals.list()
-    json(conn, %{ok: true, approvals: approvals})
+    case operator?(conn) do
+      true ->
+        {approvals, _gave_up, _stopped} = CosmoHostWeb.Approvals.list()
+        json(conn, %{ok: true, approvals: approvals})
+
+      false ->
+        refuse(conn, :operator_only)
+    end
   end
 
   def revive(conn, %{"id" => id}) do
-    with true <- Regex.match?(@session_id, id),
-         {:ok, _pid} <- CosmoHost.Agent.Warden.revive(id) do
-      json(conn, %{ok: true})
-    else
-      false -> error(conn, 404, "no such session")
-      {:error, :not_found} -> error(conn, 404, "no such session")
-      {:error, reason} -> refuse(conn, reason)
+    case operator?(conn) do
+      false ->
+        refuse(conn, :operator_only)
+
+      true ->
+        with true <- Agent.session_id?(id),
+             {:ok, _pid} <- CosmoHost.Agent.Warden.revive(id) do
+          json(conn, %{ok: true})
+        else
+          false -> error(conn, 404, "no such session")
+          {:error, :not_found} -> error(conn, 404, "no such session")
+          {:error, reason} -> refuse(conn, reason)
+        end
     end
   end
 
@@ -168,7 +179,7 @@ defmodule CosmoHostWeb.AgentController do
   # for every per-session route.
   defp require_session(conn, _opts) do
     with id when is_binary(id) <- conn.path_params["id"],
-         true <- Regex.match?(@session_id, id),
+         true <- Agent.session_id?(id),
          {:ok, status} <- Agent.status(id) do
       assign(conn, :session, status)
     else
@@ -177,6 +188,8 @@ defmodule CosmoHostWeb.AgentController do
       _ -> conn |> error(404, "no such session") |> halt()
     end
   end
+
+  defp operator?(conn), do: match?(p when is_binary(p) and p != "", conn.assigns[:principal])
 
   defp text?(value, max) do
     is_binary(value) and String.valid?(value) and String.length(value) <= max and

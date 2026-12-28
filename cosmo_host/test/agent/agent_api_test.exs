@@ -196,6 +196,28 @@ defmodule CosmoHostWeb.AgentApiTest do
         end
       end
     end
+
+    test "serves a legacy session id that its journal holds", %{api: api} do
+      id = "agt-legacy-#{System.unique_integer([:positive])}"
+
+      records = [
+        %{
+          "kind" => "session",
+          "turn" => 0,
+          "seq" => 1,
+          "at" => DateTime.utc_now() |> DateTime.to_iso8601(),
+          "title" => "legacy",
+          "owner" => "operator",
+          "kind_of" => "primary",
+          "tools" => []
+        }
+      ]
+
+      :ok = CosmoHost.Agent.Journal.default().append(id, records)
+
+      assert %{"ok" => true, "session" => %{"id" => ^id}} =
+               json_response(get(api, "/agent/sessions/#{id}"), 200)
+    end
   end
 
   describe "console LiveView" do

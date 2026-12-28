@@ -157,8 +157,9 @@ defmodule CosmoHost.Agent.Journal.Audit do
       :reset when offset > 0 ->
         with :ok <- Journal.File.put_ack(id, 0), do: copy(id, 0)
 
+      # A race on a journal at offset 0 is retried by the audit, not dropped.
       :reset ->
-        :ok
+        {:error, :journal_reset}
 
       {:error, _} = error ->
         error

@@ -12,6 +12,12 @@ defmodule CosmoHost.Agent do
   @lanes ["steering", "aside", "follow_up", "continuation"]
   @sources ["operator", "runtime"]
   @timeout 60_000
+  # The same shape the file journal confines a session directory to.
+  @session_id ~r/\A[A-Za-z0-9_-][A-Za-z0-9._-]{0,200}\z/
+
+  @doc "Whether `id` is a session id a journal can hold (new ids are `agt-...`)."
+  @spec session_id?(term()) :: boolean()
+  def session_id?(id), do: is_binary(id) and Regex.match?(@session_id, id)
 
   @doc """
   Open a session. Options: `:title`, `:owner` (default `"operator"`), `:kind`

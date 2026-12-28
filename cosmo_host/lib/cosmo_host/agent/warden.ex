@@ -22,9 +22,22 @@ defmodule CosmoHost.Agent.Warden do
 
   @doc "Appends a `gave_up` or `revived` record to a session that is not running."
   @spec record(module(), String.t(), String.t()) :: :ok | {:error, term()}
-  def record(journal, id, kind) do
+  def record(journal, id, kind), do: record_if(journal, id, kind, fn -> true end)
+
+  @doc """
+  As `record/3`, if `guard` says so while the session is locked: a give-up that
+  an operator's revival cancelled is not written after the revival.
+  """
+  @spec record_if(module(), String.t(), String.t(), (-> boolean())) :: :ok | {:error, term()}
+  def record_if(journal, id, kind, guard) do
+    locked(id, fn ->
+      if guard.(), do: record_locked(journal, id, kind), else: :ok
+    end)
+  end
+
+  defp record_locked(journal, id, kind) do
     with {:ok, records} <- load(journal, id) do
-      last = List.last(records)
+      last = Enum.max_by(records, &(&1["seq"] || 0))
 
       entry = %{
         "kind" => kind,
@@ -38,8 +51,14 @@ defmodule CosmoHost.Agent.Warden do
       if journal in [Journal.File, Journal.Tee], do: Journal.File.close(id)
       result
     end
+  end
+
+  defp locked(id, fun) do
+    :global.trans({{__MODULE__, id}, self()}, fun, [node()])
   rescue
     _ -> {:error, :corrupt_journal}
+  catch
+    _, _ -> {:error, :corrupt_journal}
   end
 
   @doc """
@@ -52,17 +71,13 @@ defmodule CosmoHost.Agent.Warden do
 
     # One revival at a time: a second one finds the session revived, and does not
     # number a record beside the one the started session is about to write.
-    :global.trans(
-      {{__MODULE__, id}, self()},
-      fn ->
-        with :ok <- Reviver.forget(id),
-             {:ok, records} <- load(journal, id),
-             :ok <- if(gave_up?(records), do: record(journal, id, "revived"), else: :ok) do
-          Agent.revive(id, opts)
-        end
-      end,
-      [node()]
-    )
+    locked(id, fn ->
+      with :ok <- Reviver.forget(id),
+           {:ok, records} <- load(journal, id),
+           :ok <- if(gave_up?(records), do: record_locked(journal, id, "revived"), else: :ok) do
+        Agent.revive(id, opts)
+      end
+    end)
   end
 
   defp load(journal, id) do
