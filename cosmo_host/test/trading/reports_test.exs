@@ -322,6 +322,7 @@ defmodule CosmoHost.Trading.ReportsTest do
 
     envelope = Reports.session_report(snapshot)
     assert_envelope(envelope, "trading_session_report")
+
     assert [%{"run_id" => "paper-run-1", "trial_balance_zero" => true}] =
              envelope["result"]["sessions"]
   end

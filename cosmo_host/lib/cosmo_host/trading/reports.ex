@@ -195,8 +195,7 @@ defmodule CosmoHost.Trading.Reports do
           "trades" => integer_field_in(session, :trades, 0, 0, 1_000_000_000),
           "governor_interventions" =>
             integer_field_in(session, :governor_interventions, 0, 0, 1_000_000_000),
-          "lessons_captured" =>
-            integer_field_in(session, :lessons_captured, 0, 0, 1_000_000_000),
+          "lessons_captured" => integer_field_in(session, :lessons_captured, 0, 0, 1_000_000_000),
           "trial_balance_zero" => boolean_field(session, :trial_balance_zero, false)
         }
       end)
