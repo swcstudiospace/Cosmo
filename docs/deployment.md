@@ -1,0 +1,61 @@
+# Deployment
+
+## Building
+
+The estate's toolchains live under `/data/dev` on the Texas host and are
+put on the path by sourcing `/data/dev/env.sh` — the same file the systemd
+unit sources, so a shell build and the service build see one toolchain.
+
+- **Host:** `cd cosmo_host && mix deps.get && mix compile`. The Rust NIFs
+  and crates build through Rustler/cargo as part of the mix build.
+- **Kernel:** Bazel (`MODULE.bazel`, `BUILD.bazel` at the root; the kernel
+  has its own module). The lockfile regeneration command is
+  `bazel mod deps --lockfile_mode=update` (see `.bazelrc`). The kernel
+  suite runs via `kernel/toolchain/test.sh`.
+- **Ports:** the turn and verify ports are cargo binaries from the
+  `cosmo_kernel` crate, installed into `cosmo_host/priv/native/` by the
+  release build (below).
+
+## Releasing the host
+
+`cosmo_host/deploy/release.sh [ref]` (default `main`) is the release path,
+and its first rule is that **the source checkout is never read** — branch
+work in the checkout cannot reach the live host. It:
+
+1. resolves the ref to a commit and clones the repository at that commit
+   into `/data/opt/cosmo-host/releases/<sha12>`;
+2. builds there: `mix deps.get`, `mix compile`, and a release cargo build
+   of `cosmo_turn_port` and `cosmo_verify_port`, installed into
+   `priv/native/`;
+3. points the `current` symlink at the new release and restarts
+   `cosmo-host.service`;
+4. health-gates the result: `/health` must answer `"status":"ok"` with
+   `"native":"loaded"`. If it does not, the release is rolled back to the
+   previous `current`.
+
+A merge is not a deployment: code reaches the live host only through this
+script, at the ref it is given.
+
+## The service
+
+`cosmo_host/deploy/cosmo-host.service` runs the host with its working
+directory at `/data/opt/cosmo-host/current/cosmo_host`, an environment file
+at `~/.omega-host/env` (the path predates the Cosmo naming and is kept), and
+`/data/dev/env.sh` sourced for the toolchain and `COSMO_CONNECTOR_ALLOW`.
+
+Runtime configuration is environment-driven (`cosmo_host/config/runtime.exs`):
+`PORT` (default 4000) for the web surface, the `WANDA_*` family for the
+delegation client (see [The Wanda delegation client](wanda.md)), and the
+ledger's credential file path for Databend (see
+[The dataplane](dataplane.md)).
+
+## The health watchdog
+
+A BEAM that answers with errors is still "up" to systemd, so the host has a
+watchdog of its own: `cosmo-host-health.timer` runs
+`cosmo-host-health.sh`, which probes `/health` and counts consecutive
+failures; after `HEALTH_FAILS` (default 3) failed probes in a row it
+restarts the service with `try-restart` — a host an operator stopped on
+purpose stays stopped. The health body must carry both `"status":"ok"` and
+`"native":"loaded"`: a host whose native layer failed to load is not
+healthy, however politely it answers.
