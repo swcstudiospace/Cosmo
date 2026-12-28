@@ -155,12 +155,12 @@ defmodule CosmoHost.DeskCore do
 
   defp secret_shaped?(text) when is_binary(text), do: KeptTools.scan_content(text) != []
 
-  defp no_secret(_field, text) when not is_binary(text), do: :ok
-
   defp no_secret(field, text) do
-    if secret_shaped?(text),
-      do: {:error, "secret_refused: #{field} may not contain credential shapes"},
-      else: :ok
+    if is_binary(text) and secret_shaped?(text) do
+      {:error, "secret_refused: #{field} may not contain credential shapes"}
+    else
+      :ok
+    end
   end
 
   # ------------------------------------------------------------------
