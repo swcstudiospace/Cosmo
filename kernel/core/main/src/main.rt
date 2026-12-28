@@ -1,4 +1,4 @@
-// Origin: forge
+// Origin: wanda
 
 //! The core process. It reads a frame, asks the protocol what to answer and writes that. It exits
 //! with a status that says why it stopped (docs/PROTOCOL.md).
@@ -95,6 +95,10 @@ fn main() -> u8 {
             Answer::Fatal(frame) => {
                 let _ = send(&frame);
                 return EXIT_PROTOCOL;
+            }
+            Answer::TooLarge(frame) => {
+                let _ = send(&frame);
+                return EXIT_TOO_LARGE;
             }
         }
     }

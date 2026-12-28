@@ -52,6 +52,10 @@ defmodule CosmoHost.Agent.SessionTest do
         send(test, :deployed)
         {:ok, "deployed"}
       end),
+      tool("post", "external", "allow", fn _args, _ctx ->
+        send(test, :posted)
+        {:ok, "posted"}
+      end),
       tool("block", "execute", "allow", fn _args, _ctx ->
         send(test, {:blocking, self()})
 
@@ -219,6 +223,19 @@ defmodule CosmoHost.Agent.SessionTest do
     assert :ok = Agent.answer_approval(id, "c1", false, principal: "operator")
     assert %{"completed" => true} = turn_end(id)
     refute_received :deployed
+
+    assert [%{"status" => "not_executed", "why" => "denied"}] = entries(id, "tool_result")
+  end
+
+  # Origin: wanda. The host's "allow" does not reach outside: the core asks every time.
+  test "an external action declared allowed still asks and a refusal runs nothing" do
+    id = start([use_tool("post"), reply("fine")])
+    await_approval(id)
+    refute_received :posted
+
+    assert :ok = Agent.answer_approval(id, "c1", false, principal: "operator")
+    assert %{"completed" => true} = turn_end(id)
+    refute_received :posted
 
     assert [%{"status" => "not_executed", "why" => "denied"}] = entries(id, "tool_result")
   end

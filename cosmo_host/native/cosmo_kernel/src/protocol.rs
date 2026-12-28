@@ -1,3 +1,5 @@
+//! Origin: wanda
+//!
 //! The core protocol: the frame envelope `{"v":1,"seq":N,"type":"…","run_id":"…","body":{…}}`,
 //! the events read from bodies, the effects written back, and what the core answers to each frame.
 //! Nothing here does IO.
@@ -13,8 +15,8 @@ pub use crate::frame::MAX_FRAME;
 use crate::json;
 use crate::turn::edit::{self, Span, Verdict, MAX_EDITS, MAX_SHOWN};
 use crate::turn::{
-    Args, Call, Class, Config, Decision, Effect, Event, Input, Lane, Machine, Point, Row, Source,
-    Status, Tool, Unfinished, MAX_ARGS,
+    Args, Call, Class, Config, Decision, Effect, Event, Input, Lane, Machine, Mode, Point, Row,
+    Source, Status, Tool, Unfinished, MAX_ARGS,
 };
 
 /// The protocol version that this core speaks.
@@ -29,6 +31,8 @@ pub const MAX_CALLS: usize = 128;
 pub const MAX_LIST: usize = 256;
 /// The longest delta, which leaves room for the frame that passes it on.
 pub const MAX_DELTA: usize = 1_044_480;
+/// The most names at the top of a call's arguments.
+pub const MAX_KEYS: usize = 1024;
 
 /// Why a frame was not taken.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,8 +67,10 @@ pub enum Answer {
     Echo,
     /// Send these frames, in order, and go on. There may be none.
     Reply(Vec<Vec<u8>>),
-    /// Send this frame and end: the host and the core cannot understand each other.
+    /// Send this frame and end: the host and the core speak different versions.
     Fatal(Vec<u8>),
+    /// Send this frame and end: what had to be written is over `MAX_FRAME`.
+    TooLarge(Vec<u8>),
 }
 
 /// One run's side of the protocol.
@@ -193,9 +199,10 @@ fn args(value: &RawValue) -> Option<Args> {
     if text.len() > MAX_ARGS {
         return None;
     }
-    // An object whose names are repeated or written with a backslash gives no names, which
-    // settles its call as `bad_arguments` and leaves the rest of the batch.
+    // An object with too many names, or with one repeated or written with a backslash, gives no
+    // names, which settles its call as `bad_arguments` and leaves the rest of the batch.
     let keys = json::members(value)
+        .filter(|members| members.len() <= MAX_KEYS)
         .map(|members| members.iter().map(|&(key, _)| key.to_owned()).collect());
     Some(Args {
         json: text.to_owned(),
@@ -214,14 +221,17 @@ fn call(value: &RawValue) -> Option<Call> {
 
 fn calls(value: &RawValue) -> Option<Vec<Call>> {
     let mut bytes = 0usize;
-    json::items(value, MAX_CALLS)?
-        .into_iter()
-        .map(|item| {
-            let call = call(item)?;
-            bytes = bytes.saturating_add(call.args.json.len());
-            (bytes <= MAX_ARGS).then_some(call)
-        })
-        .collect()
+    let mut calls: Vec<Call> = Vec::new();
+    for item in json::items(value, MAX_CALLS)? {
+        let call = call(item)?;
+        bytes = bytes.saturating_add(call.args.json.len());
+        // Results, and the model's next request, name a call by its id alone.
+        if bytes > MAX_ARGS || calls.iter().any(|existing| existing.id == call.id) {
+            return None;
+        }
+        calls.push(call);
+    }
+    Some(calls)
 }
 
 fn tool(value: &RawValue) -> Option<Tool> {
@@ -244,12 +254,12 @@ fn tool(value: &RawValue) -> Option<Tool> {
         "external" => Class::External,
         _ => return None,
     };
-    // A tool that the policy does not speak of is denied.
+    // What a tool that declares nothing may do follows from its class.
     let decision = match object.find("decision").map(json::text) {
-        None => Decision::Deny,
-        Some(Some("allow")) => Decision::Allow,
-        Some(Some("ask")) => Decision::Ask,
-        Some(Some("deny")) => Decision::Deny,
+        None => None,
+        Some(Some("allow")) => Some(Decision::Allow),
+        Some(Some("ask")) => Some(Decision::Ask),
+        Some(Some("deny")) => Some(Decision::Deny),
         Some(_) => return None,
     };
     Some(Tool {
@@ -313,6 +323,8 @@ fn open(body: &RawValue) -> Option<Event> {
             "unfinished",
             "queued",
             "resume",
+            "on_result",
+            "mode",
         ],
     )?;
     // There is always a limit.
@@ -330,6 +342,7 @@ fn open(body: &RawValue) -> Option<Event> {
     let mut config = Config {
         tools,
         max_model_calls,
+        mode: object.find("mode").map_or(Some(Mode::Work), mode)?,
         ..Config::default()
     };
     for item in object.list("hooks")? {
@@ -362,7 +375,21 @@ fn open(body: &RawValue) -> Option<Event> {
         unfinished: left,
         queued,
         resume: object.switch("resume")?,
+        on_result: object.switch("on_result")?,
     })
+}
+
+fn mode(value: &RawValue) -> Option<Mode> {
+    match json::text(value)? {
+        "work" => Some(Mode::Work),
+        "plan" => Some(Mode::Plan),
+        _ => None,
+    }
+}
+
+fn mode_set(body: &RawValue) -> Option<Event> {
+    let mode = mode(Object::read(body, &["mode"])?.find("mode")?)?;
+    Some(Event::Mode { mode })
 }
 
 fn model_done(body: &RawValue) -> Option<Event> {
@@ -425,13 +452,17 @@ fn approval(body: &RawValue) -> Option<Event> {
 }
 
 fn hook_result(body: &RawValue) -> Option<Event> {
-    let object = Object::read(body, &["stop", "args"])?;
+    let object = Object::read(body, &["id", "stop", "args"])?;
+    let id = match object.find("id") {
+        Some(value) => Some(name(value)?),
+        None => None,
+    };
     let stop = object.flag("stop")?;
     let args = match object.find("args") {
         Some(value) => Some(args(value)?),
         None => None,
     };
-    Some(Event::HookResult { stop, args })
+    Some(Event::HookResult { id, stop, args })
 }
 
 enum Body<'a> {
@@ -460,6 +491,7 @@ fn read_body<'a>(kind: &str, body: &'a RawValue) -> Body<'a> {
         "journal.ack" => journal_ack(body),
         "approval.answer" => approval(body),
         "hook.result" => hook_result(body),
+        "mode" => mode_set(body),
         "cancel" => Object::read(body, &[]).map(|_| Event::Cancel),
         _ => return Body::UnknownType,
     };
@@ -469,10 +501,12 @@ fn read_body<'a>(kind: &str, body: &'a RawValue) -> Body<'a> {
     }
 }
 
-/// A list of `[start, end]` pairs.
+/// A list of `[start, end]` pairs, read no further than one past `most`: enough for
+/// [`edit::check`] to say that it is too long for an edit.
 fn spans(value: &RawValue, most: usize) -> Option<Vec<Span>> {
-    json::items(value, most)?
+    json::items(value, usize::MAX)?
         .into_iter()
+        .take(most.saturating_add(1))
         .map(|item| match json::items(item, 2)?.as_slice() {
             [start, end] => Some(Span {
                 start: json::unsigned(start)?,
@@ -637,7 +671,7 @@ impl Session {
     /// Answers one frame's payload.
     pub fn handle(&mut self, payload: &[u8]) -> Answer {
         if payload.len() > MAX_FRAME {
-            return Answer::Fatal(self.error("", Reason::FrameTooLarge));
+            return Answer::TooLarge(self.error("", Reason::FrameTooLarge));
         }
         let Some(root) = json::parse(payload) else {
             return self.one_error("", Reason::InvalidJson);
@@ -720,7 +754,7 @@ impl Session {
             // back: the error frame takes the next one and no number is skipped.
             if frame.len() > MAX_FRAME {
                 self.seq = seq_before;
-                return Answer::Fatal(self.error(run_id, Reason::FrameTooLarge));
+                return Answer::TooLarge(self.error(run_id, Reason::FrameTooLarge));
             }
             frames.push(frame);
         }

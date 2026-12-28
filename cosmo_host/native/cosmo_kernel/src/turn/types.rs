@@ -1,3 +1,5 @@
+//! Origin: wanda
+//!
 //! What goes into the turn loop and what comes out of it.
 
 /// Which wave of admissions an input waits for.
@@ -25,7 +27,16 @@ pub enum Class {
     External,
 }
 
-/// What the policy says about a tool.
+/// Whether calls that change something may run at all.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mode {
+    #[default]
+    Work,
+    /// Only what reads runs.
+    Plan,
+}
+
+/// What the policy says about a call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Decision {
     Allow,
@@ -38,7 +49,8 @@ pub enum Decision {
 pub struct Tool {
     pub name: String,
     pub class: Class,
-    pub decision: Decision,
+    /// What the host declared, if it did. `policy::resolve` says what it comes to.
+    pub decision: Option<Decision>,
     /// Its wait may be ended by steering, if it also only reads.
     pub interruptible: bool,
     /// Once it has run and succeeded, the turn ends. It never runs beside the calls after it.
@@ -56,6 +68,7 @@ pub struct Config {
     pub before_stop: bool,
     /// The most requests to the model in one turn.
     pub max_model_calls: u32,
+    pub mode: Mode,
 }
 
 /// The arguments of a call: the JSON as the model or a hook wrote it, and the names in it if it is
@@ -95,13 +108,14 @@ pub struct Input {
 /// What the host tells the turn.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
-    /// `queued` is what the host still holds for the session, and `resume` says that the model
-    /// has not yet answered the last rows.
+    /// `queued` is what the host still holds for the session, `resume` says that the model has not
+    /// yet answered the last rows, and `on_result` that the last of them is a result.
     Open {
         config: Config,
         unfinished: Vec<Unfinished>,
         queued: Vec<Input>,
         resume: bool,
+        on_result: bool,
     },
     Input(Input),
     ModelDelta,
@@ -123,8 +137,13 @@ pub enum Event {
         approved: bool,
     },
     HookResult {
+        id: Option<String>,
         stop: bool,
         args: Option<Args>,
+    },
+    /// The operator changed the mode. It holds for every call that has not started.
+    Mode {
+        mode: Mode,
     },
     Cancel,
 }

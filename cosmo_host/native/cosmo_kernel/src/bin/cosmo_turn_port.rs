@@ -39,6 +39,10 @@ fn main() -> ExitCode {
                 let _ = write_frame(&mut output, &frame);
                 return ExitCode::from(EXIT_PROTOCOL);
             }
+            Answer::TooLarge(frame) => {
+                let _ = write_frame(&mut output, &frame);
+                return ExitCode::from(EXIT_TOO_LARGE);
+            }
         };
         if sent.is_err() {
             return ExitCode::from(EXIT_OUTPUT);
