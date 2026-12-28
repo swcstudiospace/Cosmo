@@ -1,44 +1,41 @@
-<!-- openwiki:v1 {"module":"cosmo_host/native/cosmo_kernel","sourcesHash":"84c06d4d1e8d04d09337f81caee4078e5ffbae961b19b49108078823d21e0cfe","sourceSha":"fb7658f0d55e25779bd9aa60ea7d360c21966d9f","sources":["cosmo_host/native/cosmo_kernel/src/bin/cosmo_kernel_port.rs","cosmo_host/native/cosmo_kernel/src/bin/cosmo_turn_port.rs","cosmo_host/native/cosmo_kernel/src/cycle.rs","cosmo_host/native/cosmo_kernel/src/frame.rs","cosmo_host/native/cosmo_kernel/src/json.rs","cosmo_host/native/cosmo_kernel/src/kernel_port.rs","cosmo_host/native/cosmo_kernel/src/lib.rs","cosmo_host/native/cosmo_kernel/src/phase.rs","cosmo_host/native/cosmo_kernel/src/protocol.rs","cosmo_host/native/cosmo_kernel/src/turn/edit.rs","cosmo_host/native/cosmo_kernel/src/turn/mod.rs","cosmo_host/native/cosmo_kernel/src/turn/policy.rs","cosmo_host/native/cosmo_kernel/src/turn/types.rs"]} -->
+<!-- openwiki:v1 {"module":"cosmo_host/native/cosmo_kernel","sourcesHash":"d9430a0de3a2573dff3e0e0cb01d94714463498a0fff75771e4d9d484df77914","sourceSha":"345961b1ec4c44c833b9463390ff035c2779c0fe","sources":["cosmo_host/native/cosmo_kernel/src/bin/cosmo_kernel_port.rs","cosmo_host/native/cosmo_kernel/src/bin/cosmo_turn_port.rs","cosmo_host/native/cosmo_kernel/src/bin/cosmo_verify_port.rs","cosmo_host/native/cosmo_kernel/src/cycle.rs","cosmo_host/native/cosmo_kernel/src/frame.rs","cosmo_host/native/cosmo_kernel/src/json.rs","cosmo_host/native/cosmo_kernel/src/kernel_port.rs","cosmo_host/native/cosmo_kernel/src/lib.rs","cosmo_host/native/cosmo_kernel/src/phase.rs","cosmo_host/native/cosmo_kernel/src/protocol.rs","cosmo_host/native/cosmo_kernel/src/turn/edit.rs","cosmo_host/native/cosmo_kernel/src/turn/mod.rs","cosmo_host/native/cosmo_kernel/src/turn/policy.rs","cosmo_host/native/cosmo_kernel/src/turn/types.rs","cosmo_host/native/cosmo_kernel/src/verify/evidence.rs","cosmo_host/native/cosmo_kernel/src/verify/mod.rs","cosmo_host/native/cosmo_kernel/src/verify/skill.rs","cosmo_host/native/cosmo_kernel/src/verify/tool.rs"]} -->
 # cosmo_host/native/cosmo_kernel
 
 > Written by a model from the files listed below. Whoever can change those files can influence this text: check a claim in the code before relying on it.
 
-This module implements the Cosmo kernel's phase, cycle, and turn state machines plus the framed JSON port processes that expose them.
+This crate provides pure phase, cycle, and turn state machines plus verifiers, exposed to a host as framed JSON over stdin/stdout by three port processes.
 
 ## Interface
 
-- `cosmo_host/native/cosmo_kernel/src/lib.rs` exports `cycle`, `frame`, `kernel_port`, `phase`, `protocol`, `turn`, and `VERSION`; `json` is crate-private.
-- `cosmo_host/native/cosmo_kernel/src/bin/cosmo_kernel_port.rs`: `main` loops `read_frame` → `Machines::handle` → `write_frame` over locked stdin/stdout.
-- `cosmo_host/native/cosmo_kernel/src/bin/cosmo_turn_port.rs`: `main` loops `read_frame` → `Session::handle`, then writes `Answer::Echo|Reply|Fatal|TooLarge` variants.
-- `cosmo_host/native/cosmo_kernel/src/frame.rs`: `read_frame`, `write_frame`, `Incoming::{Payload, Done, Truncated, TooLarge}`, and `MAX_FRAME`.
-- `cosmo_host/native/cosmo_kernel/src/cycle.rs`: `Cycle::{new, step, stage, chosen, retries, deadlocked}`, `Stage`, `Event`, and branch/retry bounds.
-- `cosmo_host/native/cosmo_kernel/src/phase.rs`: `State`, `Event`, `Origin`, `Step`, `step`, and wire-name conversions.
-- `cosmo_host/native/cosmo_kernel/src/kernel_port.rs`: `Machines::{default, handle}` and `FRAME_TOO_LARGE`.
-- `cosmo_host/native/cosmo_kernel/src/protocol.rs`: `Session::{new, handle, error}`, `Answer`, `Reason`, and protocol limits.
-- `cosmo_host/native/cosmo_kernel/src/turn/mod.rs`: `Machine::{new, step}` returning ordered `Effect` values; `cosmo_host/native/cosmo_kernel/src/turn/edit.rs` exports `check`, `Span`, `Verdict`, `Why`; `cosmo_host/native/cosmo_kernel/src/turn/policy.rs` exports `resolve`; `cosmo_host/native/cosmo_kernel/src/turn/types.rs` defines the turn event/effect vocabulary.
+- `cosmo_host/native/cosmo_kernel/src/lib.rs` exports `cycle`, `frame`, `kernel_port`, `phase`, `protocol`, `turn`, `verify`, and `VERSION`; `json` is crate-private.
+- `cosmo_host/native/cosmo_kernel/src/bin/cosmo_kernel_port.rs` drives `kernel_port::Machines::handle` per frame; `cosmo_host/native/cosmo_kernel/src/bin/cosmo_turn_port.rs` drives `protocol::Session::handle` and `Session::error`; `cosmo_host/native/cosmo_kernel/src/bin/cosmo_verify_port.rs` drives `verify::handle` with `verify::MAX_FRAME`.
+- `cosmo_host/native/cosmo_kernel/src/frame.rs` exports `MAX_FRAME`, `Incoming`, `read_frame`, `read_frame_within`, and `write_frame`, used by all three binaries.
+- `cosmo_host/native/cosmo_kernel/src/phase.rs` exports `State`, `Event`, `Origin`, `Step`, and `step`. `cosmo_host/native/cosmo_kernel/src/cycle.rs` exports `Stage`, `Event`, `Cycle::{new,stage,chosen,retries,deadlocked,step}`, `MIN_BRANCHES`, `MAX_BRANCHES`, and `MAX_RETRIES`.
+- `cosmo_host/native/cosmo_kernel/src/turn/mod.rs` exports `Machine::{new,step}` and re-exports types from `cosmo_host/native/cosmo_kernel/src/turn/types.rs`; `cosmo_host/native/cosmo_kernel/src/turn/edit.rs` exports `Span`, `Why`, `Verdict`, and `check`; `cosmo_host/native/cosmo_kernel/src/turn/policy.rs` exports `resolve`.
+- `cosmo_host/native/cosmo_kernel/src/protocol.rs` exports `Session`, `Answer`, `Reason`, and limit constants; it calls `Machine::step` and `edit::check`. `cosmo_host/native/cosmo_kernel/src/verify/mod.rs` exports `MAX_FRAME` and stateless `handle`; `cosmo_host/native/cosmo_kernel/src/verify/evidence.rs` exports `sha256_hex`, `Delivery`, and `Verdict`.
 
 ## Contracts
 
-- Framing in `frame.rs` is a 4-byte big-endian length followed by that many bytes; announced lengths above `MAX_FRAME` (1,048,576) yield `TooLarge`, clean EOF between frames yields `Done`, and EOF or read error inside a frame yields `Truncated`.
-- Both binaries return exit 2 on `Truncated`, 3 on `TooLarge`, and 5 on output write failure; `cosmo_turn_port.rs` also returns 4 on `Answer::Fatal`, and both write a final error frame on `TooLarge` while ignoring that write's result.
-- `phase::step` returns `accepted: false` with unchanged state/origin for unlisted transitions; `Land` requires `Active` plus `evidence`, and `Resume` from `Held` returns to `Gated` only when `origin` is `Gated`.
-- `Cycle::step` returns `false` without the listed mutation on refusal: `Open` requires 3–9 branches, re-`Open` in `Reflect` requires deadlock and fewer than 3 retries, `Score` requires `Reflect`, an unscored branch, and marks ≤ 1000, scoring vetoes truth <​ 920 or `power_veto` and otherwise stores `(truth*50 + beauty*25 + power*25) / 100`, and collapse requires a live branch or exactly one live branch scoring > 920.
-- `json.rs` rejects invalid UTF-8/JSON, nesting deeper than 64, and unpaired `\u` surrogates before delegating to `serde_json`; `text` rejects strings containing backslashes and `unsigned` accepts only ASCII digits.
-- `protocol.rs` requires envelope members `v`, `seq`, `type`, `run_id`, `body`, checking version before shape completeness; a non-1 version is `Fatal`, unknown types and invalid bodies produce single error frames, the first `Open` binds `run_id`, and an oversized generated frame rolls `Session::seq` back before returning `TooLarge`.
-- `turn::Machine::step` emits `Effect::Refused` and preserves phase for events invalid in the current phase, gates post-journal work on matching `JournalAck::n`, caps the queue at 256, ends repeated empty replies after 2 nudges, cut replies after 3 cuts, and repeated batches after 2 repeats; `policy::resolve` denies non-`Read` tools in `Plan` mode and downgrades `External` `Allow` to `Ask`; `edit::check` refuses empty edits, out-of-range or overlapping spans, and spans whose replaced lines are not all inside `shown`.
+- Frames in `cosmo_host/native/cosmo_kernel/src/frame.rs` are a 4-byte big-endian length plus payload. `read_frame_within` returns `Done` only on EOF before any prefix byte, `Truncated` on partial prefix/payload or read error, and `TooLarge` when the announced length exceeds the limit or `u32` conversion. `write_frame` rejects lengths not fitting `u32` and flushes after writing.
+- Binaries return exit `2` on `Truncated`, `3` on `TooLarge`, and `5` on output write failure; `cosmo_turn_port.rs` also returns `4` on `Answer::Fatal`. On `TooLarge`, `cosmo_kernel_port.rs` and `cosmo_verify_port.rs` attempt to write `FRAME_TOO_LARGE` before exiting.
+- `cosmo_host/native/cosmo_kernel/src/phase.rs:step` returns `accepted:false` with unchanged `state` and `origin` for unmatched pairs; `Land` requires `Active` plus `evidence:true`. `cosmo_host/native/cosmo_kernel/src/cycle.rs:Cycle::step` returns `false` for out-of-stage events, branch counts outside `3..=9`, marks above `1000`, re-scoring a scored branch, or collapse without a live chosen branch. Scoring vetoes when `truth <​ 920` or `power_veto` is set.
+- `cosmo_host/native/cosmo_kernel/src/json.rs:parse` rejects invalid UTF-8, nesting deeper than 64, and unpaired surrogates before delegating to `serde_json`. Helpers reject duplicate keys in `members`, non-digit or overflowing values in `unsigned`, and backslash-containing values in `text`.
+- `cosmo_host/native/cosmo_kernel/src/protocol.rs` rejects payloads over `MAX_FRAME`, requires envelope version `1`, and maps version mismatch to `Answer::Fatal`, oversized generated frames to `Answer::TooLarge` with `seq` restored to its pre-event value, and other rejections to a single `error` reply. `edit.check` is answered without stepping the turn machine.
+- `cosmo_host/native/cosmo_kernel/src/verify/evidence.rs:Delivery::verdict` verifies exact delivery when `output_len <​= cap`; otherwise it requires `delivered` to equal a UTF-8-boundary prefix of `output` plus `marker`. Verifiers in `cosmo_host/native/cosmo_kernel/src/verify/tool.rs` and `cosmo_host/native/cosmo_kernel/src/verify/skill.rs` return the first failing reason string.
 
 ## Connections
 
-- The binaries depend only on `frame` plus `kernel_port` or `protocol` respectively, and on `std::io` and `std::process::ExitCode`.
-- `kernel_port` depends on `cycle`, `phase`, and `json`; `protocol` depends on `frame::MAX_FRAME`, `json`, `turn`, and `turn::edit`; `turn/mod.rs` depends on its `types` and `policy` submodules.
-- All parsing modules depend on `serde_json` raw values; the state-machine files use only `std` collections and formatting.
+- Binaries depend only on `std::io`, `std::process::ExitCode`, `frame`, and their respective handler module.
+- `cosmo_host/native/cosmo_kernel/src/kernel_port.rs` depends on `cycle`, `phase`, and `json`. `cosmo_host/native/cosmo_kernel/src/protocol.rs` depends on `json`, `turn` types, and `turn::edit`. `cosmo_host/native/cosmo_kernel/src/turn/mod.rs` depends on `turn::policy` and `turn::types`.
+- `cosmo_host/native/cosmo_kernel/src/json.rs` depends on `serde` and `serde_json::value::RawValue`. `cosmo_host/native/cosmo_kernel/src/verify/evidence.rs` additionally depends on `sha2`. No module shown performs IO except `frame.rs` and the three binaries.
 
 ## Review notes
 
-- Check wire strings in `State::name`, `Stage::name`, `Event::from_name`, `Reason`, `Why`, and `Refusal` against frame bodies whenever variants change.
-- Check exit-code constants and the final-write-ignores-error behaviour in both binaries after any `Incoming` or `Answer` change.
-- Check limit constants together: `MAX_FRAME`, `MAX_DELTA`, `MAX_ARGS`, `MAX_CALLS`, `MAX_LIST`, and `Session::seq` rollback interact to bound emitted frames.
-- Check duplicate/escaped-key handling through `json::all_members`, `json::members`, and `kernel_port::request` for any new field, and queue/run binding after any `protocol::envelope` or `Session::event` change.
+- Check wire names, numeric limits, and reply field order in `kernel_port.rs`, `protocol.rs`, and `verify/mod.rs` together, since replies are built by string formatting.
+- Check any change to `frame.rs` limits against `protocol::MAX_DELTA`, `turn::MAX_ARGS`, and `verify::MAX_FRAME`, and confirm `TooLarge` still terminates the process.
+- Check new events against every dispatch site: `phase::Event::from_name`, `kernel_port::cycle_event`, `protocol::read_body`, and `turn::Machine::on`.
+- Check duplicate-key, escaped-key, and duplicate-id handling in `json.rs`, `protocol.rs`, and `verify/evidence.rs`, which implement object reading separately.
+- Check `Session::seq` allocation in `protocol.rs` when adding effects, especially the rollback path for oversized frames.
 
 <!-- openwiki:generated -->
 
@@ -46,6 +43,7 @@ This module implements the Cosmo kernel's phase, cycle, and turn state machines 
 
 - `cosmo_host/native/cosmo_kernel/src/bin/cosmo_kernel_port.rs`
 - `cosmo_host/native/cosmo_kernel/src/bin/cosmo_turn_port.rs`
+- `cosmo_host/native/cosmo_kernel/src/bin/cosmo_verify_port.rs`
 - `cosmo_host/native/cosmo_kernel/src/cycle.rs`
 - `cosmo_host/native/cosmo_kernel/src/frame.rs`
 - `cosmo_host/native/cosmo_kernel/src/json.rs`
@@ -57,3 +55,7 @@ This module implements the Cosmo kernel's phase, cycle, and turn state machines 
 - `cosmo_host/native/cosmo_kernel/src/turn/mod.rs`
 - `cosmo_host/native/cosmo_kernel/src/turn/policy.rs`
 - `cosmo_host/native/cosmo_kernel/src/turn/types.rs`
+- `cosmo_host/native/cosmo_kernel/src/verify/evidence.rs`
+- `cosmo_host/native/cosmo_kernel/src/verify/mod.rs`
+- `cosmo_host/native/cosmo_kernel/src/verify/skill.rs`
+- `cosmo_host/native/cosmo_kernel/src/verify/tool.rs`
