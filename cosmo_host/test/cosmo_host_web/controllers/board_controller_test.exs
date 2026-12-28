@@ -86,7 +86,7 @@ defmodule CosmoHostWeb.BoardControllerTest do
   } do
     {:ok, _} = Board.import_payload(payload())
     before = rows()
-    newer = Jason.encode!(export([task(9)], [], [], "2027-01-01T00:00:00.000Z"))
+    newer = Jason.encode!(export([task(9)], [], [], "2026-12-02T00:00:00.000Z"))
 
     assert json_response(mirror(conn, newer), 403)["error"] =~ "board_mirror"
     grant(path, ["board_write"])

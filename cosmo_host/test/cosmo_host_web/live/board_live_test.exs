@@ -176,7 +176,7 @@ defmodule CosmoHostWeb.BoardLiveTest do
     assert stamp(view) =~ first
 
     newer =
-      export([task(1, %{"title" => "Renamed by the mirror"})], [], [], "2027-01-01T00:00:00Z")
+      export([task(1, %{"title" => "Renamed by the mirror"})], [], [], "2026-12-02T00:00:00Z")
 
     # Stamps have millisecond precision.
     Process.sleep(2)
