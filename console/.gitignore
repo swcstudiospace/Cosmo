@@ -1,6 +1,0 @@
-node_modules/
-.bun-cache/
-client/dist/
-client/dist-cvm/
-server/dist/
-*.tsbuildinfo*
