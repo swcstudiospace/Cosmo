@@ -1,0 +1,165 @@
+//! The skill call verifier (docs/verification.md). It knows no skill by name: every check reads the
+//! manifest entry. `Ok(None)` is verified, `Ok(Some(k))` is truncated after `k` bytes, and `Err` is
+//! the first check that failed.
+
+#![targets("x86_64-linux")]
+#![total]
+
+use cosmo_evidence::document::{self, Member, Value};
+use cosmo_evidence::sha256::sha256;
+use cosmo_evidence::{Bad, Reason, delivery, equal, hex, is_joined, is_label, unhex};
+use forge_protocol::json::Node;
+
+#[cfg(test)]
+mod tests;
+
+/// The most bytes of a skill's id.
+const MAX_ID: usize = 256;
+
+/// A valid manifest entry.
+#[derive(Drop)]
+pub struct Skill {
+    id: Vec<u8>,
+    path: Vec<u8>,
+    /// The file's size.
+    pub bytes: u32,
+    sha256: Vec<u8>,
+}
+
+/// The descriptor made of these values, if it is valid.
+fn valid(input: &[u8], id: Option<Value>, path: Option<Value>, size: Option<Value>, digest: Option<Value>) -> Option<Skill> {
+    let id = document::string(input, id?.node)?;
+    if !is_label(&id, MAX_ID) {
+        return None;
+    }
+    let path = document::string(input, path?.node)?;
+    if !is_joined(&path, &id, b"/SKILL.json") {
+        return None;
+    }
+    let sha256 = document::string(input, digest?.node)?;
+    let digest = unhex(&sha256)?;
+    if digest.len() != 32 {
+        return None;
+    }
+    let bytes = document::number(input, size?.node)?;
+    Some(Skill { id, path, bytes, sha256 })
+}
+
+/// The request's `skill`, which is the value at `at`. `Ok(None)` is an entry that is not valid; a
+/// value that is not an object, or that repeats a key, is a bad request.
+pub fn descriptor(input: &[u8], nodes: &[Node], at: usize) -> Result<Option<Skill>, Bad> {
+    let fields = match document::members(input, nodes, at) {
+        Some(fields) => fields,
+        None => return Err(Bad::Request),
+    };
+    let id = document::only(&fields, b"id")?;
+    let path = document::only(&fields, b"path")?;
+    let size = document::only(&fields, b"bytes")?;
+    let digest = document::only(&fields, b"sha256")?;
+    Ok(valid(input, id, path, size, digest))
+}
+
+/// Why `file` is not the one that the entry names, if it isn't.
+fn admit(skill: &Skill, file: &[u8]) -> Option<Reason>
+    ensures sized { result ≡ None → length file.now ≡ skill.now.bytes }
+{
+    if file.len() != skill.bytes as usize {
+        return Some(Reason::Length);
+    }
+    let digest = hex(&sha256(file));
+    if !equal(&digest, &skill.sha256) {
+        return Some(Reason::Digest);
+    }
+    None
+}
+
+/// `LOAD`: whether a file's bytes are the ones that the manifest entry names.
+pub fn load(skill: Option<&Skill>, file: &[u8]) -> Result<Option<usize>, Reason> {
+    let skill = match skill {
+        Some(skill) => skill,
+        None => return Err(Reason::Descriptor),
+    };
+    match admit(skill, file) {
+        Some(reason) => Err(reason),
+        None => Ok(None),
+    }
+}
+
+/// The value of a member that must be there once.
+fn held(members: &[Member], name: &[u8]) -> Result<Node, Reason> {
+    match document::only(members, name) {
+        Ok(Some(value)) => Ok(value.node),
+        Ok(None) | Err(_) => Err(Reason::WrongSkill),
+    }
+}
+
+/// Whether the member `name` of `output` is the string `wanted`.
+fn names(output: &[u8], node: Node, wanted: &[u8]) -> bool {
+    match document::string(output, node) {
+        Some(value) => equal(&value, wanted),
+        None => false,
+    }
+}
+
+/// The unescaped `content` of a `skill_read` result that is about this skill.
+fn result_content(skill: &Skill, output: &[u8]) -> Result<Vec<u8>, Reason> {
+    let members = match document::object(output) {
+        Some(members) => members,
+        None => return Err(Reason::WrongSkill),
+    };
+    let id = held(&members, b"id")?;
+    let path = held(&members, b"path")?;
+    let digest = held(&members, b"sha256")?;
+    let size = held(&members, b"bytes")?;
+    let content = held(&members, b"content")?;
+    if !names(output, id, &skill.id) || !names(output, path, &skill.path) || !names(output, digest, &skill.sha256) {
+        return Err(Reason::WrongSkill);
+    }
+    match document::number(output, size) {
+        Some(size) => {
+            if size != skill.bytes {
+                return Err(Reason::WrongSkill);
+            }
+        }
+        None => return Err(Reason::WrongSkill),
+    }
+    match document::string(output, content) {
+        Some(content) => Ok(content),
+        None => Err(Reason::Content),
+    }
+}
+
+/// `CALL`: what the model is given after `skill_read` ran. `content` receives the unescaped
+/// `content` of the result once the checks before it have passed.
+pub fn call(
+    skill: &Skill,
+    file: &[u8],
+    content: &mut Vec<u8>,
+    cap: u32,
+    marker: &[u8],
+    output_len: u32,
+    output: &[u8],
+    delivered: &[u8],
+) -> Result<Option<usize>, Reason>
+    ensures sized { result ≡ Ok None → length file.now ≡ skill.now.bytes }
+    ensures unescaped { result ≡ Ok None → content.new ≡ file.now }
+    ensures whole { result ≡ Ok None → delivered.now ≡ output.now }
+    ensures cut { (k : ℕ) → result ≡ Ok (Some k) → delivered.now ≡ take k output.now ++ marker.now }
+{
+    if let Some(reason) = admit(skill, file) {
+        return Err(reason);
+    }
+    // The whole result is required.
+    if output.len() != output_len as usize {
+        return Err(Reason::OutputLength);
+    }
+    let found = match result_content(skill, output) {
+        Ok(found) => found,
+        Err(reason) => return Err(reason),
+    };
+    if !equal(&found, file) {
+        return Err(Reason::Content);
+    }
+    *content = found;
+    delivery(cap, marker, output_len, output, delivered)
+}

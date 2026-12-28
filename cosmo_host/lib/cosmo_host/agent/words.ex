@@ -92,10 +92,10 @@ defmodule CosmoHost.Agent.Words do
     end
   end
 
-  # Read straight from the carried file: describing a skill is not invoking it.
-  defp description(%{"path" => path}) do
-    with {:ok, raw} <- File.read(Path.join(Skills.root(), path)),
-         {:ok, %{"description" => description}} <- Jason.decode(raw) do
+  # Loaded and checked, but not recorded: describing a skill is not invoking it.
+  defp description(%{"id" => id}) do
+    with {:ok, _entry, content} <- Skills.verified(id),
+         {:ok, %{"description" => description}} <- Jason.decode(content) do
       description
     else
       _ -> nil

@@ -22,7 +22,10 @@ defmodule CosmoHost.Agent.Workspace do
 
   alias CosmoHost.Agent.Guests
   alias CosmoHost.Agent.Shown
+  alias CosmoHost.Agent.Verifier
   alias CosmoHost.Native
+
+  require Logger
 
   @max_file 262_144
   @default_lines 2_000
@@ -192,7 +195,8 @@ defmodule CosmoHost.Agent.Workspace do
              :ok <- check_edit(shown, rel, hash, length(lines), edits),
              new = splice(data, lines, edits),
              :ok <- storable(new),
-             :ok <- replace(root, parts, new, mode, data) do
+             :ok <- replace(root, parts, new, mode, data),
+             :ok <- verify_written(root, parts, rel, new) do
           {:ok, "edited #{rel}\nsha256: #{hash(new)}\nRead it again before editing further."}
         end
       end)
@@ -221,7 +225,8 @@ defmodule CosmoHost.Agent.Workspace do
 
   defp create(root, parts, rel, content) do
     with :ok <- storable(content),
-         {:ok, :done} <- fs_create(root, parts, content) do
+         {:ok, :done} <- fs_create(root, parts, content),
+         :ok <- verify_written(root, parts, rel, content) do
       {:ok, "created #{rel}\nsha256: #{hash(content)}"}
     else
       {:error, message} when is_binary(message) -> {:error, message}
@@ -235,7 +240,8 @@ defmodule CosmoHost.Agent.Workspace do
          :ok <- unchanged(data, hash),
          total = length(lines(data)),
          :ok <- check_edit(shown, rel, hash, total, [{0, total, content}]),
-         :ok <- replace(root, parts, content, mode, data) do
+         :ok <- replace(root, parts, content, mode, data),
+         :ok <- verify_written(root, parts, rel, content) do
       {:ok, "wrote #{rel}\nsha256: #{hash(content)}"}
     end
   end
@@ -322,6 +328,35 @@ defmodule CosmoHost.Agent.Workspace do
       {:error, fault} -> {:error, explain("write", fault)}
     end
   end
+
+  # The bytes now in the file, read back under the lock of its path, against
+  # the bytes that were meant to be there. Detection only: nothing is rolled
+  # back, since the bytes found may be another writer's.
+  defp verify_written(root, parts, rel, intended) do
+    case Verifier.mode() do
+      :off -> :ok
+      mode -> root |> observe(parts, intended) |> judge(mode, rel)
+    end
+  end
+
+  defp observe(root, parts, intended) do
+    case fs_read(root, parts, @max_file) do
+      {:ok, {observed, _mode}} -> Verifier.effect(intended, observed)
+      {:error, fault} -> %{verdict: :failed, reason: explain("read", fault), sha256: nil}
+    end
+  end
+
+  defp judge(%{verdict: :failed, reason: reason}, :enforce, rel) do
+    {:error,
+     "write verification failed (#{reason}): #{rel} does not hold the intended bytes and " <>
+       "was left as found; read it before relying on it"}
+  end
+
+  defp judge(%{verdict: :failed, reason: reason}, :record, rel) do
+    Logger.warning("write verification failed (#{reason}): #{rel}")
+  end
+
+  defp judge(_verdict, _mode, _rel), do: :ok
 
   # A larger file, or one that is not text, could never be read, and so never
   # changed, again.

@@ -1,0 +1,158 @@
+//! What the tool and skill call verifiers check with (docs/verification.md). Nothing here does IO.
+
+#![targets("x86_64-linux")]
+#![total]
+
+pub mod document;
+pub mod sha256;
+
+#[cfg(test)]
+mod tests;
+
+/// Why a check failed.
+#[derive(Clone, Copy)]
+pub enum Reason {
+    Descriptor,
+    Name,
+    Approval,
+    ArgsChanged,
+    Args,
+    TruncatedArgs,
+    MissingArgument,
+    WrongType,
+    OutputLength,
+    OutputChanged,
+    EffectMismatch,
+    Length,
+    Digest,
+    WrongSkill,
+    Content,
+}
+
+/// A request that cannot be judged.
+#[derive(Clone, Copy)]
+pub enum Bad {
+    Request,
+}
+
+/// Whether two byte strings are the same.
+pub fn equal(left: &[u8], right: &[u8]) -> bool
+    ensures same { result ≡ true → left.now ≡ right.now }
+{
+    left == right
+}
+
+/// Whether `whole` is `first` followed by `second`.
+pub fn is_joined(whole: &[u8], first: &[u8], second: &[u8]) -> bool
+    ensures joined { result ≡ true → whole.now ≡ first.now ++ second.now }
+{
+    if whole.len() < first.len() {
+        return false;
+    }
+    let (head, tail) = whole.split_at(first.len());
+    if !equal(head, first) {
+        return false;
+    }
+    equal(tail, second)
+}
+
+/// Whether `name` is 1 to `most` bytes with nothing that JSON has to escape.
+pub fn is_label(name: &[u8], most: usize) -> bool {
+    if name.is_empty() || name.len() > most {
+        return false;
+    }
+    for &byte in name {
+        if byte < 0x20 || byte == b'"' || byte == b'\\' {
+            return false;
+        }
+    }
+    true
+}
+
+fn hex_digit(nibble: u8) -> u8 {
+    if nibble < 10 {
+        b'0'.saturating_add(nibble)
+    } else {
+        b'a'.saturating_add(nibble.saturating_sub(10))
+    }
+}
+
+/// `bytes` in lowercase hex.
+pub fn hex(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for &byte in bytes {
+        out.push(hex_digit(byte >> 4));
+        out.push(hex_digit(byte & 15));
+    }
+    out
+}
+
+/// The bytes that lowercase hex stands for. `None` for an odd length or any other character.
+pub fn unhex(text: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut high: Option<u8> = None;
+    for &byte in text {
+        let value = match byte {
+            b'0'..=b'9' => byte.saturating_sub(b'0'),
+            b'a'..=b'f' => byte.saturating_sub(b'a').saturating_add(10),
+            _ => return None,
+        };
+        match high {
+            None => high = Some(value),
+            Some(first) => {
+                out.push((first << 4) | value);
+                high = None;
+            }
+        }
+    }
+    if high.is_some() {
+        return None;
+    }
+    Some(out)
+}
+
+/// The largest `k <= limit` such that `k` is 0 or `output[k]` does not continue a UTF-8 character.
+fn boundary(output: &[u8], limit: usize) -> usize
+    ensures within { result ≤ limit }
+{
+    let mut found: usize = 0;
+    let mut at: usize = 0;
+    for &byte in output {
+        if at <= limit {
+            if byte < 0x80 || byte > 0xbf {
+                found = at;
+            }
+        }
+        at = at.saturating_add(1);
+    }
+    found
+}
+
+/// The delivery relation: `delivered` is the whole output, or a cut of it at a character boundary
+/// followed by `marker`. `Ok(None)` is whole, `Ok(Some(k))` is cut after `k` bytes.
+pub fn delivery(cap: u32, marker: &[u8], output_len: u32, output: &[u8], delivered: &[u8]) -> Result<Option<usize>, Reason>
+    ensures whole { result ≡ Ok None → delivered.now ≡ output.now }
+    ensures cut { (k : ℕ) → result ≡ Ok (Some k) → delivered.now ≡ take k output.now ++ marker.now }
+{
+    let most = cap as usize;
+    let size = output_len as usize;
+    if size <= most {
+        if output.len() != size {
+            return Err(Reason::OutputLength);
+        }
+        if !equal(delivered, output) {
+            return Err(Reason::OutputChanged);
+        }
+        return Ok(None);
+    }
+    let limit = most.saturating_sub(marker.len());
+    if output.len() <= limit || output.len() > size {
+        return Err(Reason::OutputLength);
+    }
+    let at = boundary(output, limit);
+    let (prefix, _) = output.split_at(at);
+    if !is_joined(delivered, prefix, marker) {
+        return Err(Reason::OutputChanged);
+    }
+    Ok(Some(at))
+}

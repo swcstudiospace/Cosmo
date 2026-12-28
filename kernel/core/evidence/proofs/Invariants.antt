@@ -1,0 +1,10 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.cosmo_evidence.crate.given use boundary-given
+from RattleGenerated.Prelude use ◌≤◌
+
+abbrev pub boundary {𝓁} : boundary-given {𝓁, _}
+boundary = record {
+  loop-byte = λ now. now.found ≤ now.limit;
+}

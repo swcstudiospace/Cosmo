@@ -1,0 +1,73 @@
+{
+ "key": "cosmo-v26",
+ "project": "COSMO",
+ "issues": [
+  {
+   "key": "prog",
+   "title": "v26 Open remainders",
+   "column": "unstarted",
+   "description": "```\nGoal\n  Finish the recorded open work: superlean W5-W7 and close-out, SI Waves W4, v23/v24 audit items and the owner-gated paper run.\n\nRequirements\n- QRS-01 (224) Every normative CognitiveOS clause is present in carried JSON/XML-tagged skill data, served sha256-verified by skill_read.\n- QRS-02 (224) Each clause maps to an implementing function and a test, with exact arithmetic preserved.\n- ALP-01 (225) A porting inventory in the repo gives each source behaviour one disposition with evidence.\n- ALP-02 (225) Open behaviours are Rust crates reached through NIFs or ports; the agent loop stays a continuum with no host loop.\n- ALP-03 (225) No code is copied from a source without a licence.\n- BULK-01 (226) A census names which modules move to Rust and why; each move keeps behaviour.\n- BULK-02 (226) Console tranches T2 (full Board.Logic, write API, one-way mirror) and T3 (LiveView reader parity) meet the acceptance tests of W3-CONSOLE-MIGRATION-DESIGN.md §3.\n- BULK-03 (226) A release of main is verified end to end.\n- CQ-01 (227) Each recorded open finding or unrun verification is dispositioned against current main with evidence.\n- CQ-02 (227) Fixes ship only as directed PRs with green gates; SOTA Hardening is not touched.\n- AUD-01 (228) The live host has a model bridge on 127.0.0.1:18743.\n- AUD-02 (228) The two flaky tests are deterministic without weakening them.\n- AUD-03 (228) The board parity check runs on a real export.\n- AUD-04 (228) Owner-only items have a recorded ruling; closed items are recorded in the audits.\n- TRD-01 (229) paper_only binds: no real funds, live trading or wallet keys.\n- TRD-02 (229) P3 starts only after the owner's run-start ruling (CHARTER §7.1).\n- TRD-03 (229) No trading code changes are planned by this phase.\n- CLO-01 (230) Every v26 issue has a state backed by evidence.\n- CLO-02 (230) Production runs the closing main commit and is verified.\n- CLO-03 (230) A remainders register names each holder and next step.\n\nFiles\n- .planning/milestones/v26-REQUIREMENTS.md\n\nAcceptance\n- Each phase's steps are accepted or registered as remainders with a holder\n\nSub-issues\n- 224 Quantum Rainforest full spec (superlean W5) (COSMO-14, wave A)\n- 225 Agent-logic port (superlean W6) (COSMO-15, wave A)\n- 226 Rust bulk-up (superlean W7) (COSMO-16, wave B)\n- 227 SI Waves W4 code-quality phases (COSMO-30, wave A)\n- 228 v23/v24 audit open items (new issue, wave A)\n- 229 Trading hardening record and paper run (owner-gated) (new issue, wave A)\n- 230 Close-out (superlean WZ) (COSMO-17, wave C)\n\nOut of scope\n- Never touch trading code; phase 229 records owner-gated items only.\n- Preserve Continuum invariants, CognitiveOS exact arithmetic and generated Quantum Rainforest skills.\n- Gates are never weakened.\n- Python-era milestones\n```"
+  },
+  {
+   "key": "228",
+   "title": "Phase 228 — v23/v24 audit open items",
+   "column": "unstarted",
+   "description": "```\nGoal\n  Every Open entry of the v23 and v24 audits is done, ruled on, or recorded as closed.\n\nRequirements\n- AUD-01 The live host has a model bridge on 127.0.0.1:18743.\n- AUD-02 The two flaky tests are deterministic without weakening them.\n- AUD-03 The board parity check runs on a real export.\n- AUD-04 Owner-only items have a recorded ruling; closed items are recorded in the audits.\n- Already landed: Already closed in code: the dispatch check-then-act window (originations serialised with a global lock), the kept_tools stubs and twin-crate coverage (#252), and all but one Dialyzer ignore. release.sh now restores `current` when a restart fails.\n\nFiles\n- session-provider/deploy/harness-kanbanos-bridge.service\n- cosmo_host/native/cosmo_executor/src/tests/protocol.rs\n- cosmo_host/test/agent/jobs_test.exs (and the code under test)\n- cosmo_host/priv/board/parity_check.md\n- cosmo_host/.dialyzer_ignore.exs\n- .planning/milestones/v23-MILESTONE-AUDIT.md, v24-MILESTONE-AUDIT.md\n\nAcceptance\n- 228.1: the bridge service is installed and serving; a live agent turn gets a provider reply instead of ending provider_failed\n- 228.2: the causes of `output_past_its_limit_is_dropped_and_said_so` and `a job killed right after it starts never stays running` are fixed and both pass repeated runs under load\n- 228.3: parity_check.md run on a real export with zero mismatches or each one named; /console/board captured\n- 228.4: rulings recorded for stale dispatches dsp-6ee51103d0a8 and dsp-360e384f830e; the Muse chat export is provided or dropped by the owner\n- 228.5: each Open bullet carries a disposition with PR or ruling; the remaining Dialyzer ignore is removed or justified\n\nSub-issues\n- 228.1 Model bridge on the live host\n- 228.2 Flaky tests\n- 228.3 Board parity run (needs DP3 export consent)\n- 228.4 Owner rulings and inputs\n- 228.5 Audit write-back\n\nOut of scope\n- The accepted ledger-rollback limit\n- Changing the provider, its address or retry window\n- Trading code\n```",
+   "subIssues": [
+    {
+     "key": "228.1",
+     "title": "228.1 Model bridge on the live host",
+     "description": "```\nAcceptance: the bridge service is installed and serving; a live agent turn gets a provider reply instead of ending provider_failed\n```"
+    },
+    {
+     "key": "228.2",
+     "title": "228.2 Flaky tests",
+     "description": "```\nAcceptance: the causes of `output_past_its_limit_is_dropped_and_said_so` and `a job killed right after it starts never stays running` are fixed and both pass repeated runs under load\n```"
+    },
+    {
+     "key": "228.3",
+     "title": "228.3 Board parity run (needs DP3 export consent)",
+     "description": "```\nAcceptance: parity_check.md run on a real export with zero mismatches or each one named; /console/board captured\n```"
+    },
+    {
+     "key": "228.4",
+     "title": "228.4 Owner rulings and inputs",
+     "description": "```\nAcceptance: rulings recorded for stale dispatches dsp-6ee51103d0a8 and dsp-360e384f830e; the Muse chat export is provided or dropped by the owner\n```"
+    },
+    {
+     "key": "228.5",
+     "title": "228.5 Audit write-back",
+     "description": "```\nAcceptance: each Open bullet carries a disposition with PR or ruling; the remaining Dialyzer ignore is removed or justified\n```"
+    }
+   ]
+  },
+  {
+   "key": "229",
+   "title": "Phase 229 — Trading hardening record and paper run (owner-gated)",
+   "column": "unstarted",
+   "description": "```\nGoal\n  The owner-gated trading items are recorded, and the bounded paper run and its evaluation happen only on the owner's ruling.\n\nRequirements\n- TRD-01 paper_only binds: no real funds, live trading or wallet keys.\n- TRD-02 P3 starts only after the owner's run-start ruling (CHARTER §7.1).\n- TRD-03 No trading code changes are planned by this phase.\n- Already landed: Trading W0-W6 landed and the registered W7 hardening findings merged (#275, #276, #277, #280). Paper-run P1 and P2 landed (#326). P3 is GATE-HELD on the owner's run-start ruling; P4 is queued behind it. The repo holds no W7 evaluation report and no P2-RECEIPT.md, though the paper-run plan cites the latter.\n\nFiles\n- .planning/phases/cosmo-trading-paper-run/**\n- .planning/phases/cosmo-trading-component/**\n\nAcceptance\n- 229.1: the P2 receipt exists or its absence is stated; the W7 evaluation report is linked from the programme record or registered as missing\n- 229.2: the owner's ruling is recorded before the run; session reports and witness root are recorded\n- 229.3: the run is judged against the charter's pass bar and the result recorded\n- 229.4: W6-R1 (public-testnet settlement and AltDA) and the real LessonKeyring key are recorded with their owner\n\nSub-issues\n- 229.1 Complete the repo records\n- 229.2 P3 bounded live paper run (owner-gated)\n- 229.3 P4 evaluation and lessons close-out\n- 229.4 Register remaining owner acts\n\nOut of scope\n- Live trading, real funds, wallet keys, token or public mainnet\n- Code changes in trading_core, witness_program, lib/cosmo_host/trading, priv/trading, priv/skills/trading\n```",
+   "subIssues": [
+    {
+     "key": "229.1",
+     "title": "229.1 Complete the repo records",
+     "description": "```\nAcceptance: the P2 receipt exists or its absence is stated; the W7 evaluation report is linked from the programme record or registered as missing\n```"
+    },
+    {
+     "key": "229.2",
+     "title": "229.2 P3 bounded live paper run (owner-gated)",
+     "description": "```\nAcceptance: the owner's ruling is recorded before the run; session reports and witness root are recorded\n```"
+    },
+    {
+     "key": "229.3",
+     "title": "229.3 P4 evaluation and lessons close-out",
+     "description": "```\nAcceptance: the run is judged against the charter's pass bar and the result recorded\n```"
+    },
+    {
+     "key": "229.4",
+     "title": "229.4 Register remaining owner acts",
+     "description": "```\nAcceptance: W6-R1 (public-testnet settlement and AltDA) and the real LessonKeyring key are recorded with their owner\n```"
+    }
+   ]
+  }
+ ]
+}

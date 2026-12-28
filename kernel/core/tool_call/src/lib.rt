@@ -1,0 +1,357 @@
+//! The tool call verifier (docs/verification.md). It knows no tool by name: every check reads the
+//! descriptor. `Ok(None)` is verified, `Ok(Some(k))` is truncated after `k` bytes, and `Err` is the
+//! first check that failed.
+
+#![targets("x86_64-linux")]
+#![total]
+
+use cosmo_evidence::document::{self, Member, Value};
+use cosmo_evidence::{Bad, Reason, delivery, equal, is_label};
+use forge_protocol::json::{Kind, Node};
+
+#[cfg(test)]
+mod tests;
+
+/// The most bytes of a tool's name.
+const MAX_NAME: usize = 128;
+/// The most required names, and the most typed members, of a descriptor.
+const MAX_ARGUMENTS: usize = 256;
+
+#[derive(Clone, Copy)]
+enum Class {
+    Read,
+    Write,
+    Execute,
+    External,
+}
+
+#[derive(Clone, Copy)]
+enum Decision {
+    Allow,
+    Ask,
+    Deny,
+}
+
+/// The JSON kind that an argument must have.
+#[derive(Clone, Copy)]
+enum Expected {
+    String,
+    Integer,
+    Number,
+    Boolean,
+    Object,
+    Array,
+    Null,
+    Any,
+}
+
+#[derive(Drop)]
+struct Typed {
+    name: Vec<u8>,
+    kind: Expected,
+}
+
+/// A valid tool descriptor.
+#[derive(Drop)]
+pub struct Tool {
+    name: Vec<u8>,
+    class: Class,
+    decision: Decision,
+    required: Vec<Vec<u8>>,
+    types: Vec<Typed>,
+}
+
+fn class(name: &[u8]) -> Option<Class> {
+    if equal(name, b"read") {
+        Some(Class::Read)
+    } else if equal(name, b"write") {
+        Some(Class::Write)
+    } else if equal(name, b"execute") {
+        Some(Class::Execute)
+    } else if equal(name, b"external") {
+        Some(Class::External)
+    } else {
+        None
+    }
+}
+
+fn decision(name: &[u8]) -> Option<Decision> {
+    if equal(name, b"allow") {
+        Some(Decision::Allow)
+    } else if equal(name, b"ask") {
+        Some(Decision::Ask)
+    } else if equal(name, b"deny") {
+        Some(Decision::Deny)
+    } else {
+        None
+    }
+}
+
+fn expected_kind(name: &[u8]) -> Option<Expected> {
+    if equal(name, b"string") {
+        Some(Expected::String)
+    } else if equal(name, b"integer") {
+        Some(Expected::Integer)
+    } else if equal(name, b"number") {
+        Some(Expected::Number)
+    } else if equal(name, b"boolean") {
+        Some(Expected::Boolean)
+    } else if equal(name, b"object") {
+        Some(Expected::Object)
+    } else if equal(name, b"array") {
+        Some(Expected::Array)
+    } else if equal(name, b"null") {
+        Some(Expected::Null)
+    } else if equal(name, b"any") {
+        Some(Expected::Any)
+    } else {
+        None
+    }
+}
+
+fn required_names(input: &[u8], nodes: &[Node], value: Value) -> Option<Vec<Vec<u8>>> {
+    if !matches!(value.node.kind, Kind::Array) {
+        return None;
+    }
+    let places = document::children(nodes, value.at);
+    if places.len() > MAX_ARGUMENTS {
+        return None;
+    }
+    let mut out = Vec::new();
+    for &place in &places {
+        let node = match nodes.get(place) {
+            Some(&node) => node,
+            None => return None,
+        };
+        out.push(document::string(input, node)?);
+    }
+    Some(out)
+}
+
+fn typed_members(input: &[u8], members: &[Member]) -> Option<Vec<Typed>> {
+    if members.len() > MAX_ARGUMENTS {
+        return None;
+    }
+    let mut out = Vec::new();
+    for member in members {
+        let kind = expected_kind(&document::string(input, member.value.node)?)?;
+        let mut name = Vec::new();
+        name.extend_from_slice(&member.key);
+        out.push(Typed { name, kind });
+    }
+    Some(out)
+}
+
+/// The descriptor made of these values, if it is valid.
+fn valid(
+    input: &[u8],
+    nodes: &[Node],
+    name: Option<Value>,
+    kind: Option<Value>,
+    decided: Option<Value>,
+    required: Option<Value>,
+    types: Option<Vec<Member>>,
+) -> Option<Tool> {
+    let name = document::string(input, name?.node)?;
+    if !is_label(&name, MAX_NAME) {
+        return None;
+    }
+    let class = class(&document::string(input, kind?.node)?)?;
+    let decision = decision(&document::string(input, decided?.node)?)?;
+    let required = required_names(input, nodes, required?)?;
+    let types = typed_members(input, &types?)?;
+    Some(Tool { name, class, decision, required, types })
+}
+
+/// Whether a key comes twice.
+fn repeats(members: &[Member]) -> bool {
+    let mut at: usize = 0;
+    for member in members {
+        let mut before: usize = 0;
+        for other in members {
+            if before >= at {
+                break;
+            }
+            let key: &[u8] = &member.key;
+            if equal(key, &other.key) {
+                return true;
+            }
+            before = before.saturating_add(1);
+        }
+        at = at.saturating_add(1);
+    }
+    false
+}
+
+/// The request's `tool`, which is the value at `at`. `Ok(None)` is a descriptor that is not valid;
+/// a value that is not an object, or that repeats a key, is a bad request.
+pub fn descriptor(input: &[u8], nodes: &[Node], at: usize) -> Result<Option<Tool>, Bad> {
+    let fields = match document::members(input, nodes, at) {
+        Some(fields) => fields,
+        None => return Err(Bad::Request),
+    };
+    let name = document::only(&fields, b"name")?;
+    let class = document::only(&fields, b"class")?;
+    let decided = document::only(&fields, b"decision")?;
+    let required = document::only(&fields, b"required")?;
+    let types = match document::only(&fields, b"types")? {
+        Some(value) => document::members(input, nodes, value.at),
+        None => None,
+    };
+    if let Some(members) = &types {
+        // Too many members make the descriptor invalid, so their keys are not compared.
+        if members.len() <= MAX_ARGUMENTS && repeats(members) {
+            return Err(Bad::Request);
+        }
+    }
+    Ok(valid(input, nodes, name, class, decided, required, types))
+}
+
+/// `LOAD`: whether the descriptor is valid.
+pub fn load(tool: Option<&Tool>) -> Result<Option<usize>, Reason> {
+    if tool.is_none() {
+        return Err(Reason::Descriptor);
+    }
+    Ok(None)
+}
+
+/// The checks of the descriptor, the name and the approval.
+fn permit<'a>(tool: Option<&'a Tool>, name: &[u8], approved: bool) -> Result<&'a Tool, Reason> {
+    let tool = match tool {
+        Some(tool) => tool,
+        None => return Err(Reason::Descriptor),
+    };
+    if !equal(name, &tool.name) {
+        return Err(Reason::Name);
+    }
+    if matches!(tool.decision, Decision::Deny) || (matches!(tool.class, Class::External) && !approved) {
+        return Err(Reason::Approval);
+    }
+    Ok(tool)
+}
+
+/// Whether a value of valid JSON has this kind. `null` is accepted for every kind.
+fn accepts(expected: Expected, kind: Kind) -> bool {
+    if matches!(kind, Kind::Null) {
+        return true;
+    }
+    match expected {
+        Expected::String => matches!(kind, Kind::String),
+        Expected::Integer | Expected::Number => matches!(kind, Kind::Number),
+        Expected::Boolean => matches!(kind, Kind::Bool),
+        Expected::Object => matches!(kind, Kind::Object),
+        Expected::Array => matches!(kind, Kind::Array),
+        Expected::Null => false,
+        Expected::Any => true,
+    }
+}
+
+/// The checks of the arguments: before a call runs, and again once it has succeeded.
+fn arguments(tool: &Tool, executed: &[u8], members: &[Member]) -> Result<(), Reason> {
+    if !matches!(tool.class, Class::Read) {
+        for member in members {
+            let key: &[u8] = &member.key;
+            if equal(key, b"_truncated") && matches!(document::flag(executed, member.value.node), Some(true)) {
+                return Err(Reason::TruncatedArgs);
+            }
+        }
+    }
+    for name in &tool.required {
+        let mut present = false;
+        for member in members {
+            let key: &[u8] = &member.key;
+            if equal(key, name) {
+                if matches!(member.value.node.kind, Kind::Null) {
+                    return Err(Reason::MissingArgument);
+                }
+                present = true;
+            }
+        }
+        if !present {
+            return Err(Reason::MissingArgument);
+        }
+    }
+    for member in members {
+        for typed in &tool.types {
+            let key: &[u8] = &member.key;
+            if equal(key, &typed.name) && !accepts(typed.kind, member.value.node.kind) {
+                return Err(Reason::WrongType);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `GATE`: whether the call may run.
+pub fn gate(
+    tool: Option<&Tool>,
+    name: &[u8],
+    approved: bool,
+    decided: &[u8],
+    executed: &[u8],
+) -> Result<Option<usize>, Reason>
+    ensures same_args { result ≡ Ok None → decided.now ≡ executed.now }
+{
+    let tool = match permit(tool, name, approved) {
+        Ok(tool) => tool,
+        Err(reason) => return Err(reason),
+    };
+    if !equal(decided, executed) {
+        return Err(Reason::ArgsChanged);
+    }
+    let members = match document::object(executed) {
+        Some(members) => members,
+        None => return Err(Reason::Args),
+    };
+    if let Err(reason) = arguments(tool, executed, &members) {
+        return Err(reason);
+    }
+    Ok(None)
+}
+
+/// `CALL`: what became of a call that ran. `ok` says whether the tool succeeded.
+pub fn call(
+    tool: Option<&Tool>,
+    name: &[u8],
+    approved: bool,
+    ok: bool,
+    decided: &[u8],
+    executed: &[u8],
+    cap: u32,
+    marker: &[u8],
+    output_len: u32,
+    output: &[u8],
+    delivered: &[u8],
+) -> Result<Option<usize>, Reason>
+    ensures same_args { result ≡ Ok None → decided.now ≡ executed.now }
+    ensures whole { result ≡ Ok None → delivered.now ≡ output.now }
+    ensures cut { (k : ℕ) → result ≡ Ok (Some k) → delivered.now ≡ take k output.now ++ marker.now }
+{
+    let tool = match permit(tool, name, approved) {
+        Ok(tool) => tool,
+        Err(reason) => return Err(reason),
+    };
+    if !equal(decided, executed) {
+        return Err(Reason::ArgsChanged);
+    }
+    let members = match document::object(executed) {
+        Some(members) => members,
+        None => return Err(Reason::Args),
+    };
+    if ok {
+        if let Err(reason) = arguments(tool, executed, &members) {
+            return Err(reason);
+        }
+    }
+    delivery(cap, marker, output_len, output, delivered)
+}
+
+/// `EFFECT`: whether what was read back is what was meant to be written.
+pub fn effect(expected: &[u8], observed: &[u8]) -> Result<Option<usize>, Reason>
+    ensures same_bytes { result ≡ Ok None → expected.now ≡ observed.now }
+{
+    if !equal(expected, observed) {
+        return Err(Reason::EffectMismatch);
+    }
+    Ok(None)
+}
