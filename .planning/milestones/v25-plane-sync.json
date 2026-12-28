@@ -1,0 +1,124 @@
+{
+ "key": "cosmo-v25",
+ "project": "COSMO",
+ "issues": [
+  {
+   "key": "prog",
+   "title": "v25 Verified calls",
+   "column": "started",
+   "description": "```\nGoal\n  Every tool call and every skill load is checked byte for byte; the host acts on the verdict.\n\nRequirements\n- VER-01 (220) `cosmo_verify_port` speaks 4-byte big-endian length + one JSON object of at most 4,194,304 bytes, keeps no state, answers each request frame once, and exits 0, 2, 3 or 5 as the Port table of docs/verification.md says.\n- VER-02 (220) Requests are decoded strictly (lowercase even-length hex, uint32 numbers, unknown keys ignored, duplicated keys refused) and every malformed request answers its exact error reply; `RESET` answers accepted on both machines.\n- VER-03 (220) The delivery relation gives `verified`, `truncated` or `failed` (`output_length`, `output_changed`), cuts on a UTF-8 boundary, and `truncated` is proved to mean a prefix of the output followed by the marker.\n- VER-04 (220) Verdict replies carry `verdict`, `reason` and `sha256`; SHA-256 passes the published test vectors; building the Rattle crates proves no function panics or runs forever.\n- VER-05 (221) Tool `LOAD` fails with `descriptor` on any descriptor that is not valid per docs/verification.md, and its reply has no `sha256`.\n- VER-06 (221) Tool `GATE` checks `descriptor`, `name`, `approval`, `args_changed`, `args` in that order and reports the first failure.\n- VER-07 (221) Tool `CALL` runs the `GATE` checks, then (only when `call.ok`) `truncated_args`, `missing_argument`, `wrong_type`, then the delivery relation; `verified` is proved to mean decided equals executed and delivered equals output.\n- VER-08 (221) Tool `EFFECT` fails with `effect_mismatch` when the bytes read back differ from the bytes meant to be written.\n- VER-09 (222) Skill `LOAD` checks `descriptor`, `length`, `digest` against the manifest entry.\n- VER-10 (222) Skill `CALL` checks `descriptor`, `length`, `digest`, `output_length`, `wrong_skill`, `content`, then the delivery relation; `verified` is proved to mean delivered equals output, the unescaped content equals the file and the file has the manifest's length.\n- VER-11 (221) Every tool case in kernel/conformance/verify.jsonl gets the same reply from the Rattle port and the Rust twin.\n- VER-12 (222) Every skill case in kernel/conformance/verify.jsonl gets the same reply from the Rattle port and the Rust twin.\n- VER-13 (223) The host checks each seam: tool `LOAD` at tool list resolution, skill `LOAD` in `Skills.read` (agent, HTTP and connector), `GATE` before a call runs, `CALL` (tool, plus skill for `skill_read`) before a result is journalled, `EFFECT` for `workspace_write` and `workspace_edit`.\n- VER-14 (223) `:agent_verify_calls` is `:enforce` (default), `:record` or `:off`; under `:enforce` a failed verdict or a verifier that cannot answer fails the call (a `GATE` failure runs nothing); the journal outcome entry carries `verify: {verdict, reason, sha256}`.\n- VER-15 (223) A cut result carries the marker `\"\\n[... truncated ...]\"` within the 65,536-byte cap.\n- VER-16 (223) `mix verify.carried` loads every carried skill and every default tool descriptor through the verifier with no failure.\n- VER-17 (223) CI builds both ports and runs verify.jsonl on each; the release builds the Rust port; `:agent_verify_binary` selects which binary the host runs (default `priv/native/cosmo_verify_port`).\n\nFiles\n- docs/verification.md\n- kernel/core/{evidence,tool_call,skill_call,verify_port}\n- cosmo_host/native/cosmo_kernel/src/verify\n- cosmo_host/lib/cosmo_host\n- kernel/conformance/verify.jsonl\n\nAcceptance\n- VER-01..VER-17 hold\n- verify.jsonl passes on the Rattle port and the Rust twin\n- mix test and cargo test pass with :agent_verify :enforce\n\nSub-issues\n- Phase 220 — Verified evidence core and wire contract (wave A)\n- Phase 221 — Tool-call verifier (wave B)\n- Phase 222 — Skill-call verifier (wave B)\n- Phase 223 — Verified host integration (wave C)\n\nOut of scope\n- Trading code\n- Tool- or skill-specific rules inside the verifier\n- A SHA-256 proof against a specification (checked by vectors and twin agreement)\n```"
+  },
+  {
+   "key": "220",
+   "title": "Phase 220 — Verified evidence core and wire contract",
+   "column": "started",
+   "description": "```\nGoal\n  The shared evidence layer in Rattle: framing, strict request decoding, error replies, SHA-256 and the delivery relation that both verifiers stand on.\n\nRequirements\n- VER-01 `cosmo_verify_port` speaks 4-byte big-endian length + one JSON object of at most 4,194,304 bytes, keeps no state, answers each request frame once, and exits 0, 2, 3 or 5 as the Port table of docs/verification.md says.\n- VER-02 Requests are decoded strictly (lowercase even-length hex, uint32 numbers, unknown keys ignored, duplicated keys refused) and every malformed request answers its exact error reply; `RESET` answers accepted on both machines.\n- VER-03 The delivery relation gives `verified`, `truncated` or `failed` (`output_length`, `output_changed`), cuts on a UTF-8 boundary, and `truncated` is proved to mean a prefix of the output followed by the marker.\n- VER-04 Verdict replies carry `verdict`, `reason` and `sha256`; SHA-256 passes the published test vectors; building the Rattle crates proves no function panics or runs forever.\n\nFiles\n- kernel/core/evidence/**\n- kernel/core/verify_port/** (frame loop and dispatch)\n- cosmo_host/native/cosmo_kernel/src/verify/evidence.rs, mod.rs\n- cosmo_host/native/cosmo_kernel/src/bin/cosmo_verify_port.rs, src/frame.rs\n- kernel/conformance/verify.jsonl (port and error cases)\n- docs/verification.md (contract)\n\nAcceptance\n- 220.1: each row of the Port table behaves as written: clean EOF 0, EOF inside a frame 2, over 4 MiB replies `frame too large` and exits 3, unwritable output 5\n- 220.2: every row of the requests-and-errors table is a case in verify.jsonl with its exact reply\n- 220.3: published SHA-256 test vectors pass; a verdict reply carries verdict, reason and 64-hex sha256\n- 220.4: bazel build of //core/evidence with proofs succeeds; whole, cut at a UTF-8 boundary and altered results give verified, truncated and output_changed\n\nSub-issues\n- 220.1 Frame loop and exit codes of `cosmo_verify_port`\n- 220.2 Strict request decoding and error replies\n- 220.3 SHA-256 and verdict reply\n- 220.4 Delivery relation with proofs\n\nOut of scope\n- Trading code\n- Tool- or skill-specific rules inside the verifier\n- A SHA-256 proof against a specification (checked by vectors and twin agreement)\n- Work of other v25 phases (depends on: nothing)\n```",
+   "subIssues": [
+    {
+     "key": "220.1",
+     "title": "220.1 Frame loop and exit codes of cosmo_verify_port",
+     "description": "```\nAcceptance: each row of the Port table behaves as written: clean EOF 0, EOF inside a frame 2, over 4 MiB replies `frame too large` and exits 3, unwritable output 5\n```"
+    },
+    {
+     "key": "220.2",
+     "title": "220.2 Strict request decoding and error replies",
+     "description": "```\nAcceptance: every row of the requests-and-errors table is a case in verify.jsonl with its exact reply\n```"
+    },
+    {
+     "key": "220.3",
+     "title": "220.3 SHA-256 and verdict reply",
+     "description": "```\nAcceptance: published SHA-256 test vectors pass; a verdict reply carries verdict, reason and 64-hex sha256\n```"
+    },
+    {
+     "key": "220.4",
+     "title": "220.4 Delivery relation with proofs",
+     "description": "```\nAcceptance: bazel build of //core/evidence with proofs succeeds; whole, cut at a UTF-8 boundary and altered results give verified, truncated and output_changed\n```"
+    }
+   ]
+  },
+  {
+   "key": "221",
+   "title": "Phase 221 — Tool-call verifier",
+   "column": "started",
+   "description": "```\nGoal\n  Every tool event (`LOAD`, `GATE`, `CALL`, `EFFECT`) is decided byte for byte by the proved Rattle machine and by its Rust twin, identically.\n\nRequirements\n- VER-05 Tool `LOAD` fails with `descriptor` on any descriptor that is not valid per docs/verification.md, and its reply has no `sha256`.\n- VER-06 Tool `GATE` checks `descriptor`, `name`, `approval`, `args_changed`, `args` in that order and reports the first failure.\n- VER-07 Tool `CALL` runs the `GATE` checks, then (only when `call.ok`) `truncated_args`, `missing_argument`, `wrong_type`, then the delivery relation; `verified` is proved to mean decided equals executed and delivered equals output.\n- VER-08 Tool `EFFECT` fails with `effect_mismatch` when the bytes read back differ from the bytes meant to be written.\n- VER-11 Every tool case in kernel/conformance/verify.jsonl gets the same reply from the Rattle port and the Rust twin.\n\nFiles\n- kernel/core/tool_call/**\n- kernel/core/verify_port/** (tool machine)\n- cosmo_host/native/cosmo_kernel/src/verify/tool.rs\n- kernel/conformance/verify.jsonl (tool cases)\n\nAcceptance\n- 221.1: each invalid descriptor field (name, class, decision, required, types) fails with `descriptor`; no sha256 in the reply\n- 221.2: a case for each reason; a request breaking two checks reports the earlier; bazel build of //core/tool_call with proofs succeeds\n- 221.3: equal bytes verify; any difference fails with `effect_mismatch`\n- 221.4: cargo test and clippy -D warnings pass; kernel/conformance/run.exs passes verify.jsonl on both ports\n\nSub-issues\n- 221.1 Descriptor validity and `LOAD`\n- 221.2 `GATE` and `CALL` checks in the documented order, with proofs\n- 221.3 `EFFECT` read-back comparison\n- 221.4 Rust twin and conformance\n\nOut of scope\n- Trading code\n- Tool- or skill-specific rules inside the verifier\n- A SHA-256 proof against a specification (checked by vectors and twin agreement)\n- Work of other v25 phases (depends on: 220)\n```",
+   "subIssues": [
+    {
+     "key": "221.1",
+     "title": "221.1 Descriptor validity and LOAD",
+     "description": "```\nAcceptance: each invalid descriptor field (name, class, decision, required, types) fails with `descriptor`; no sha256 in the reply\n```"
+    },
+    {
+     "key": "221.2",
+     "title": "221.2 GATE and CALL checks in the documented order, with proofs",
+     "description": "```\nAcceptance: a case for each reason; a request breaking two checks reports the earlier; bazel build of //core/tool_call with proofs succeeds\n```"
+    },
+    {
+     "key": "221.3",
+     "title": "221.3 EFFECT read-back comparison",
+     "description": "```\nAcceptance: equal bytes verify; any difference fails with `effect_mismatch`\n```"
+    },
+    {
+     "key": "221.4",
+     "title": "221.4 Rust twin and conformance",
+     "description": "```\nAcceptance: cargo test and clippy -D warnings pass; kernel/conformance/run.exs passes verify.jsonl on both ports\n```"
+    }
+   ]
+  },
+  {
+   "key": "222",
+   "title": "Phase 222 — Skill-call verifier",
+   "column": "started",
+   "description": "```\nGoal\n  Every skill load and `skill_read` result is checked against the manifest entry, byte for byte, in Rattle and in the Rust twin.\n\nRequirements\n- VER-09 Skill `LOAD` checks `descriptor`, `length`, `digest` against the manifest entry.\n- VER-10 Skill `CALL` checks `descriptor`, `length`, `digest`, `output_length`, `wrong_skill`, `content`, then the delivery relation; `verified` is proved to mean delivered equals output, the unescaped content equals the file and the file has the manifest's length.\n- VER-12 Every skill case in kernel/conformance/verify.jsonl gets the same reply from the Rattle port and the Rust twin.\n\nFiles\n- kernel/core/skill_call/**\n- kernel/core/verify_port/** (skill machine)\n- cosmo_host/native/cosmo_kernel/src/verify/skill.rs\n- kernel/conformance/verify.jsonl (skill cases)\n\nAcceptance\n- 222.1: invalid id, path or sha256 fails `descriptor`; wrong size fails `length`; wrong bytes fail `digest`\n- 222.2: cases for output_length, wrong_skill, content and each delivery verdict; bazel build of //core/skill_call with proofs succeeds\n- 222.3: cargo test and clippy -D warnings pass; kernel/conformance/run.exs passes verify.jsonl on both ports\n\nSub-issues\n- 222.1 Skill descriptor and `LOAD`\n- 222.2 `CALL` checks and delivery, with proofs\n- 222.3 Rust twin and conformance\n\nOut of scope\n- Trading code\n- Tool- or skill-specific rules inside the verifier\n- A SHA-256 proof against a specification (checked by vectors and twin agreement)\n- Work of other v25 phases (depends on: 220)\n```",
+   "subIssues": [
+    {
+     "key": "222.1",
+     "title": "222.1 Skill descriptor and LOAD",
+     "description": "```\nAcceptance: invalid id, path or sha256 fails `descriptor`; wrong size fails `length`; wrong bytes fail `digest`\n```"
+    },
+    {
+     "key": "222.2",
+     "title": "222.2 CALL checks and delivery, with proofs",
+     "description": "```\nAcceptance: cases for output_length, wrong_skill, content and each delivery verdict; bazel build of //core/skill_call with proofs succeeds\n```"
+    },
+    {
+     "key": "222.3",
+     "title": "222.3 Rust twin and conformance",
+     "description": "```\nAcceptance: cargo test and clippy -D warnings pass; kernel/conformance/run.exs passes verify.jsonl on both ports\n```"
+    }
+   ]
+  },
+  {
+   "key": "223",
+   "title": "Phase 223 — Verified host integration",
+   "column": "started",
+   "description": "```\nGoal\n  The host runs no tool call and loads no skill without a verdict, records it in the journal, and ships the verifier through CI and release.\n\nRequirements\n- VER-13 The host checks each seam: tool `LOAD` at tool list resolution, skill `LOAD` in `Skills.read` (agent, HTTP and connector), `GATE` before a call runs, `CALL` (tool, plus skill for `skill_read`) before a result is journalled, `EFFECT` for `workspace_write` and `workspace_edit`.\n- VER-14 `:agent_verify_calls` is `:enforce` (default), `:record` or `:off`; under `:enforce` a failed verdict or a verifier that cannot answer fails the call (a `GATE` failure runs nothing); the journal outcome entry carries `verify: {verdict, reason, sha256}`.\n- VER-15 A cut result carries the marker `\"\\n[... truncated ...]\"` within the 65,536-byte cap.\n- VER-16 `mix verify.carried` loads every carried skill and every default tool descriptor through the verifier with no failure.\n- VER-17 CI builds both ports and runs verify.jsonl on each; the release builds the Rust port; `:agent_verify_binary` selects which binary the host runs (default `priv/native/cosmo_verify_port`).\n\nFiles\n- cosmo_host/lib/cosmo_host/agent/verifier.ex, session.ex, supervisor.ex, frame.ex, tools.ex, tools/builtin.ex, workspace.ex\n- cosmo_host/lib/cosmo_host/skills.ex\n- cosmo_host/lib/mix/tasks/verify.carried.ex\n- cosmo_host/test/agent/verifier_test.exs, session_verify_test.exs, test/skills_verify_test.exs\n- .github/workflows/host-ci.yml, kernel.yml\n- cosmo_host/deploy/release.sh\n- docs/kernel.md, kernel/README.md\n\nAcceptance\n- 223.1: framed requests and verdicts round trip; a dead or missing binary reports that it cannot answer, never a verdict\n- 223.2: each seam of VER-13 is covered by a test showing a failed check stops or replaces the call\n- 223.3: enforce, record and off behave as VER-14; the outcome entry carries verify; cut results carry the marker within the cap\n- 223.4: mix verify.carried passes on all carried skills and default tools; CI runs verify.jsonl on both ports; release.sh installs priv/native/cosmo_verify_port\n- 223.5: mix test, warnings-as-errors, format, credo, dialyzer and sobelow pass\n\nSub-issues\n- 223.1 `CosmoHost.Agent.Verifier` over the port\n- 223.2 Session, skills and workspace seams\n- 223.3 Modes and journal\n- 223.4 `mix verify.carried`, CI and release\n- 223.5 Host gates\n\nOut of scope\n- Trading code\n- Tool- or skill-specific rules inside the verifier\n- A SHA-256 proof against a specification (checked by vectors and twin agreement)\n- Work of other v25 phases (depends on: 221, 222)\n```",
+   "subIssues": [
+    {
+     "key": "223.1",
+     "title": "223.1 CosmoHost.Agent.Verifier over the port",
+     "description": "```\nAcceptance: framed requests and verdicts round trip; a dead or missing binary reports that it cannot answer, never a verdict\n```"
+    },
+    {
+     "key": "223.2",
+     "title": "223.2 Session, skills and workspace seams",
+     "description": "```\nAcceptance: each seam of VER-13 is covered by a test showing a failed check stops or replaces the call\n```"
+    },
+    {
+     "key": "223.3",
+     "title": "223.3 Modes and journal",
+     "description": "```\nAcceptance: enforce, record and off behave as VER-14; the outcome entry carries verify; cut results carry the marker within the cap\n```"
+    },
+    {
+     "key": "223.4",
+     "title": "223.4 mix verify.carried, CI and release",
+     "description": "```\nAcceptance: mix verify.carried passes on all carried skills and default tools; CI runs verify.jsonl on both ports; release.sh installs priv/native/cosmo_verify_port\n```"
+    },
+    {
+     "key": "223.5",
+     "title": "223.5 Host gates",
+     "description": "```\nAcceptance: mix test, warnings-as-errors, format, credo, dialyzer and sobelow pass\n```"
+    }
+   ]
+  }
+ ]
+}
