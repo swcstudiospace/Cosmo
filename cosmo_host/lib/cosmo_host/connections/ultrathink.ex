@@ -169,13 +169,21 @@ defmodule CosmoHost.Connections.Ultrathink do
     home = Connections.cfg(:ultrathink_home, @default_home)
     user = Connections.cfg(:ultrathink_user, @default_user)
 
-    if is_binary(bin) and bin != "" and is_binary(home) and is_binary(user) and
-         user != "" and Enum.all?(argv, &is_binary/1) do
+    if is_binary(bin) and bin != "" and is_binary(home) and user?(user) and
+         Enum.all?(argv, &is_binary/1) do
       Exec.shell(@cli_script, 120, args: [home, user, bin | argv])
     else
       {:error, %{exit: -1, output: "ultrathink CLI is not configured"}}
     end
   end
+
+  # The gateway user name is host config, but it still reaches
+  # sudo as a positional parameter, so its shape is pinned to a
+  # plain account name (review F-8).
+  defp user?(user) when is_binary(user),
+    do: Regex.match?(~r/\A[a-z_][a-z0-9_-]*\z/, user)
+
+  defp user?(_other), do: false
 
   defp invoke(name, arguments, parse) do
     payload =
