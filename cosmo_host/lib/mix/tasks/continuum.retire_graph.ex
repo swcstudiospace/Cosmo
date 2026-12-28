@@ -16,6 +16,11 @@ defmodule Mix.Tasks.Continuum.RetireGraph do
 
   Idempotent: a graph already retired is reported and left alone.
   Requires the ledger to be enabled; the application is not started.
+
+  Operator-plane surface: running this task requires a shell on the
+  host, where the ledger's credentials live -- that access is the
+  control. The authority string is the audit citation recorded for
+  the ruling, not an authentication factor.
   """
 
   use Mix.Task
@@ -68,15 +73,27 @@ defmodule Mix.Tasks.Continuum.RetireGraph do
 
     note = opts[:note] || ""
 
-    Enum.each(graph_ids, fn graph_id ->
+    Enum.reduce_while(graph_ids, [], fn graph_id, retired ->
       case Ledger.retire_graph(graph_id, authority, note) do
         {:ok, row} ->
           Mix.shell().info(
             "retired #{row["graph_id"]} at #{row["retired_at"]} - authority: #{row["authority"]}"
           )
 
+          {:cont, retired ++ [graph_id]}
+
         {:error, reason} ->
-          Mix.raise("retiring #{graph_id} failed: #{inspect(reason)}")
+          done =
+            case retired do
+              [] ->
+                "nothing was retired"
+
+              _ ->
+                "already retired in this run: #{Enum.join(retired, ", ")} " <>
+                  "(journaled; re-running is idempotent)"
+            end
+
+          Mix.raise("retiring #{graph_id} failed: #{inspect(reason)} -- #{done}")
       end
     end)
   end

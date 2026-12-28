@@ -197,4 +197,17 @@ defmodule CosmoHost.Continuum.ReconcilerTest do
     assert report["retired_graphs"] == []
     refute report["all_ok"]
   end
+
+  test "a retired graph with healthy nodes is reported retired, not held", context do
+    io =
+      Map.merge(healthy_io(["g/a"]), %{
+        retired: fn -> {:ok, ["g"]} end
+      })
+
+    report = Reconciler.reconcile_now("", start(context, io))
+
+    assert report["retired_graphs"] == ["g"]
+    assert report["held_graphs"] == []
+    assert report["all_ok"]
+  end
 end

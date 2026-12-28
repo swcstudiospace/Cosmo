@@ -730,18 +730,34 @@ defmodule CosmoHost.Continuum.Ledger do
   Record a graph's retirement: an append-only disposition row naming
   the authority (the ruling that ordered it). History is never deleted
   or rewritten — the graph's transitions and snapshots stay exactly as
-  they are; the row changes only the graph's disposition. Idempotent:
-  a graph already retired returns `{:ok, existing}` and no second row
-  is written.
+  they are; the row changes only the graph's disposition.
+
+  Idempotent in effect: an already-retired graph returns
+  `{:ok, existing}` and writes nothing. Databend gives this journal no
+  uniqueness constraint, so two writers racing the same graph could
+  journal two rows; readers take the earliest row per graph as the
+  disposition, so a duplicate row changes nothing (see
+  `graph_retirements/0`).
+
+  Trust boundary: the authority is an audit citation, not an
+  authentication factor. This write path is operator-plane only — it
+  runs where the ledger's own credentials live, the same trust domain
+  as every other ledger writer — and no tool surface exposes it.
   """
   @spec retire_graph(String.t(), String.t(), String.t()) ::
           {:ok, map()} | {:error, term()}
   def retire_graph(graph_id, authority, note \\ "") do
+    authority = if is_binary(authority), do: String.trim(authority), else: authority
+    note = if is_nil(note), do: "", else: note
+
     cond do
       not Continuum.valid_graph_id?(graph_id) ->
         {:error, :invalid_input}
 
       not (is_binary(authority) and authority != "") ->
+        {:error, :invalid_input}
+
+      not is_binary(note) ->
         {:error, :invalid_input}
 
       true ->
@@ -756,7 +772,7 @@ defmodule CosmoHost.Continuum.Ledger do
                 "graph_id" => graph_id,
                 "retired_at" => Continuum.iso_now(),
                 "authority" => authority,
-                "note" => note || ""
+                "note" => note
               }
 
               values = [row["graph_id"], row["retired_at"], row["authority"], row["note"]]
@@ -775,23 +791,29 @@ defmodule CosmoHost.Continuum.Ledger do
     end
   end
 
-  @doc "Every recorded graph retirement, in graph order (`{:ok, []}` until the first)."
+  @doc """
+  Every recorded graph retirement — one row per graph, the earliest
+  journaled (`{:ok, []}` until the first).
+  """
   @spec graph_retirements() :: {:ok, [map()]} | {:error, term()}
   def graph_retirements do
     if enabled?() do
       case query(
-             "SELECT graph_id, retired_at, authority, note FROM continuum_graph_retirements ORDER BY graph_id"
+             "SELECT graph_id, retired_at, authority, note FROM continuum_graph_retirements " <>
+               "ORDER BY graph_id, retired_at"
            ) do
         {:ok, rows} ->
           {:ok,
-           Enum.map(rows, fn [graph_id, retired_at, authority, note] ->
+           rows
+           |> Enum.map(fn [graph_id, retired_at, authority, note] ->
              %{
                "graph_id" => graph_id,
                "retired_at" => retired_at,
                "authority" => authority,
                "note" => note
              }
-           end)}
+           end)
+           |> Enum.uniq_by(& &1["graph_id"])}
 
         {:error, reason} ->
           if no_such_table?(reason), do: {:ok, []}, else: {:error, reason}
@@ -811,9 +833,13 @@ defmodule CosmoHost.Continuum.Ledger do
   end
 
   # Before the first retirement is recorded the journal table does not
-  # exist; that is "no retirements", not an outage.
+  # exist; that is "no retirements", not an outage. The match names
+  # this table specifically, so a missing database or schema — whose
+  # error names that instead — still surfaces as an error.
   defp no_such_table?(reason) when is_binary(reason),
-    do: String.contains?(reason, "does not exist")
+    do:
+      String.contains?(reason, "continuum_graph_retirements") and
+        String.contains?(reason, "does not exist")
 
   defp no_such_table?(_reason), do: false
 

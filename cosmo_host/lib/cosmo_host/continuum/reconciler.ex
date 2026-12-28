@@ -179,6 +179,16 @@ defmodule CosmoHost.Continuum.Reconciler do
   # ------------------------------------------------------------------
   # The reconciliation itself
 
+  # The retirement read is an io seam like the rest; a seam map
+  # without the key (or with a malformed one) degrades to "no
+  # retirements" — fail-closed, never a crash.
+  defp retired_fun(io) do
+    case Map.get(io, :retired) do
+      fun when is_function(fun, 0) -> fun
+      _ -> fn -> {:ok, []} end
+    end
+  end
+
   defp do_reconcile(prefix, io, dir) do
     {results, listing_error} =
       case io.nodes.(prefix) do
@@ -207,13 +217,16 @@ defmodule CosmoHost.Continuum.Reconciler do
       |> Enum.map(&Continuum.graph_of(&1["node_id"]))
       |> Enum.uniq()
 
-    # A divergent graph with a recorded retirement (an append-only
-    # owner disposition in the ledger) is reported as retired, not
-    # held: its per-node evidence stands untouched, and the
-    # retirement — never a rewrite of history — is what changes the
-    # verdict. A failed retirement read fails closed: graphs stay held.
+    # A graph with a recorded retirement (an append-only owner
+    # disposition in the ledger) is reported as retired, not held:
+    # its per-node evidence stands untouched, and the retirement —
+    # never a rewrite of history — is what changes the verdict.
+    # Retired graphs are reported for the whole run scope, divergent
+    # or not; only the divergent ones would otherwise be held.
+    # A failed or absent retirement read fails closed: graphs stay
+    # held.
     retired_ids =
-      case io.retired.() do
+      case retired_fun(io).() do
         {:ok, ids} ->
           ids
 
@@ -222,7 +235,12 @@ defmodule CosmoHost.Continuum.Reconciler do
           []
       end
 
-    retired_graphs = Enum.filter(divergent_graphs, &(&1 in retired_ids))
+    scope_graphs =
+      results
+      |> Enum.map(&Continuum.graph_of(&1["node_id"]))
+      |> Enum.uniq()
+
+    retired_graphs = Enum.filter(scope_graphs, &(&1 in retired_ids))
     held_graphs = divergent_graphs -- retired_graphs
 
     report = %{

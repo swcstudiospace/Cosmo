@@ -116,4 +116,33 @@ defmodule CosmoHost.Continuum.LedgerQueryTest do
     assert {:ok, []} = Ledger.graph_retirements()
     assert {:ok, []} = Ledger.retired_graph_ids()
   end
+
+  test "retire_graph refuses a whitespace-only authority and a non-binary note" do
+    assert {:error, :invalid_input} = Ledger.retire_graph("fine", "   ")
+    assert {:error, :invalid_input} = Ledger.retire_graph("fine", "ruling", 42)
+  end
+
+  test "duplicate journal rows for one graph read as a single disposition", %{tmp_dir: tmp} do
+    rows = [
+      ["legacy-graph", "2026-12-28T00:00:00.000Z", "Owner ruling", ""],
+      ["legacy-graph", "2026-12-28T00:05:00.000Z", "Owner ruling", ""]
+    ]
+
+    TestDatabend.start!(tmp, fn
+      "SELECT graph_id, retired_at" <> _ -> rows
+      _sql -> []
+    end)
+
+    assert {:ok, [row]} = Ledger.graph_retirements()
+    assert row["retired_at"] == "2026-12-28T00:00:00.000Z"
+    assert {:ok, ["legacy-graph"]} = Ledger.retired_graph_ids()
+  end
+
+  test "a missing database error is not read as an empty journal", %{tmp_dir: tmp} do
+    TestDatabend.start!(tmp, fn _sql ->
+      {:error, "Database 'kanbanos_bridge' does not exist"}
+    end)
+
+    assert {:error, _} = Ledger.graph_retirements()
+  end
 end
