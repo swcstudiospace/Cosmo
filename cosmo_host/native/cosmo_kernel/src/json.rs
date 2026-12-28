@@ -7,7 +7,7 @@
 use std::collections::HashSet;
 use std::fmt;
 
-use serde::de::{DeserializeSeed, Deserializer, MapAccess, Visitor};
+use serde::de::{DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
@@ -163,6 +163,33 @@ pub(crate) fn items(value: &RawValue, most: usize) -> Option<Vec<&RawValue>> {
     }
     let items: Vec<&RawValue> = serde_json::from_str(value.get()).ok()?;
     (items.len() <= most).then_some(items)
+}
+
+/// A list's first `most` values. The rest of the list is read past and not kept.
+pub(crate) fn first(value: &RawValue, most: usize) -> Option<Vec<&RawValue>> {
+    struct First(usize);
+    impl<'de> Visitor<'de> for First {
+        type Value = Vec<&'de RawValue>;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("a list")
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            let mut items = Vec::new();
+            while items.len() < self.0 {
+                match seq.next_element()? {
+                    Some(item) => items.push(item),
+                    None => return Ok(items),
+                }
+            }
+            while seq.next_element::<IgnoredAny>()?.is_some() {}
+            Ok(items)
+        }
+    }
+    serde_json::Deserializer::from_str(value.get())
+        .deserialize_seq(First(most))
+        .ok()
 }
 
 /// A string's content as written, without its quotes.

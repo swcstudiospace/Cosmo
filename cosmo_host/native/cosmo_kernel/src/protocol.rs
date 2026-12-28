@@ -504,9 +504,8 @@ fn read_body<'a>(kind: &str, body: &'a RawValue) -> Body<'a> {
 /// A list of `[start, end]` pairs, read no further than one past `most`: enough for
 /// [`edit::check`] to say that it is too long for an edit.
 fn spans(value: &RawValue, most: usize) -> Option<Vec<Span>> {
-    json::items(value, usize::MAX)?
+    json::first(value, most.saturating_add(1))?
         .into_iter()
-        .take(most.saturating_add(1))
         .map(|item| match json::items(item, 2)?.as_slice() {
             [start, end] => Some(Span {
                 start: json::unsigned(start)?,
