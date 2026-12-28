@@ -1,0 +1,463 @@
+{
+ "workspace": "swcstudiospace",
+ "project_id": "6c09dc45-e03b-4a27-9eef-e7304295d137",
+ "identifier": "COSMO",
+ "items": [
+  {
+   "key": "prog",
+   "title": "wanda-base \u2014 Wanda base migration into Cosmo",
+   "parent": null,
+   "state": "In Progress",
+   "labels": [
+    "programme:wanda-base",
+    "source:gsd-core"
+   ],
+   "description_html": "<pre><code># v24 Wanda base \u2014 requirements\n\nPort Wanda&#x27;s stronger base into Cosmo: verified policy core, durable crash-only sessions, edit safety, context compaction, a Rust guest executor and per-session microVM guests.\n\n## Owner decisions\n\n- Scope: kernel resync, approvals, durable journal and recovery, edit safety, Rust guest executor, Nomad/Kata guests (owner card, 2026-12-28).\n- Source: swcstudiospace/forge-bot main @ c5cae65, plus phase-12 context/compaction from commit fdaaa8c (uncommitted worktree edits are not used).\n- Durable journal is the default for new sessions once phase 216 acceptance passes; Databend keeps receiving receipts.\n- Ship: fix to 5/5; after 3 unscored review tries merge green PRs with admin override, recording &#x27;no score&#x27;; release the Cosmo host and roll back on a failed health check.\n- Tracker: PRDs live here; sync to Plane project COSMO when ~/.config/plane/api.env provides PLANE_API_KEY.\n\n## Guards\n\n- Never touch trading code: cosmo_host/native/trading_core, witness_program, lib/cosmo_host/trading, priv/trading, priv/skills/trading.\n- Preserve Continuum invariants (SPEC \u00a76 write order, evidence-guarded LAND), CognitiveOS exact arithmetic, generated Quantum Rainforest skills.\n- Do not port Wanda&#x27;s ICP mainnet, attestation or nexus-host code.\n- Ported files carry an &#x27;Origin: wanda&#x27; header. Gates are never weakened.\n\n## Requirements\n\n| ID | Phase | Requirement |\n| --- | --- | --- |\n| WND-01 | 212 | The core decides Allow/Ask/Deny from tool class, host declaration and mode (policy.rt); plan mode runs only reads; an external action is never allowed outright. |\n| WND-02 | 212 | Every Wanda conformance transcript passes on the Rattle ports and the Rust twin. |\n| WND-03 | 213 | CRC-32 framed, fsynced append-only log; a torn tail is truncated, damage elsewhere raises. |\n| WND-04 | 213 | One writer per journal: an epoch lease whose holder is pid + process start time + boot id. |\n| WND-05 | 214 | exec, kill, read, write with expect_hash compare-and-swap, stat, list, search and jobs behave as in Wanda docs/EXECUTOR.md; paths cannot escape the work tree. |\n| WND-06 | 215 | Operator rules file read with a 2 s timeout; deny all when it cannot be read. |\n| WND-07 | 215 | Pending approvals are listed and decided through a LiveView page and a JSON API behind operator auth, and survive a restart. |\n| WND-08 | 216 | Boot recovery resumes sessions with work pending in the last 24 h, one at a time. |\n| WND-09 | 216 | Backoff 250 ms to 30 s, give up after 5 failures, give-up is durable and revivable. Journal.File is the default for new sessions. |\n| WND-10 | 217 | Shown lines are derived from the journal and survive a session restart. |\n| WND-11 | 217 | The turn core runs as an OS process over a port (packet:4, empty environment, 1 MiB frames), with the NIF as configured fallback. |\n| WND-12 | 218 | history_search over the journal. |\n| WND-13 | 218 | Compaction keeps each call with its result and the prefix stable. |\n| WND-14 | 219 | One guest per session, no network, read-only root, capabilities dropped; opt-in by configuration, the bwrap jail stays the default. |\n\n## Waves\n\n```mermaid\ngraph LR\n  A212[212 core resync] --&gt; B215[215 approvals]\n  A213[213 journal] --&gt; B216[216 recovery]\n  B216 --&gt; C217[217 edit safety]\n  A212 --&gt; C217\n  B216 --&gt; C218[218 compaction]\n  A214[214 executor] --&gt; D219[219 guests]\n```\n</code></pre>"
+  },
+  {
+   "key": "212",
+   "title": "Phase 212 \u2014 Verified core resync: plan mode and approvals (Rattle + Rust)",
+   "parent": "prog",
+   "state": "Todo",
+   "labels": [
+    "programme:wanda-base",
+    "wave:wa",
+    "phase:212",
+    "source:gsd-core"
+   ],
+   "description_html": "<pre><code>Phase 212: Verified core resync: plan mode and approvals (Rattle + Rust)\nWave: A    Depends on: nothing\n\nGoal\n  Cosmo&#x27;s verified core matches Wanda main for turn, protocol, edit and main, in Rattle and in the Rust twin, with plan mode and approvals decided inside the core.\n\nRequirements\n  - WND-01 The core decides Allow/Ask/Deny from tool class, host declaration and mode (policy.rt); plan mode runs only reads; an external action is never allowed outright.\n  - WND-02 Every Wanda conformance transcript passes on the Rattle ports and the Rust twin.\n\nFiles\n  - kernel/**\n  - cosmo_host/native/cosmo_kernel/**\n  - cosmo_host/lib/cosmo_host/agent/session.ex (only what keeps the host green)\n\nSub-issues and acceptance\n  212.1 Port core .rt and proof deltas from 9a47dbbe to c5cae65; bump kernel/FORGE_COMMIT\n      accept: bazel build and test pass with the local Rattle compiler\n  212.2 Add transcripts 07b, 07c, 08b, 13b, 14d, 21-24 and update changed ones\n      accept: conformance run.exs passes every file on forge_core and cosmo_kernel_port\n  212.3 Port the same deltas to the Rust twin (policy, turn, protocol, edit)\n      accept: cargo test and clippy -D warnings pass; conformance passes on cosmo_turn_port\n  212.4 Keep the host green against the new protocol\n      accept: mix test passes; an Ask the host cannot yet put to an operator is refused, never run\n\nGuards\n  - Never touch trading code: cosmo_host/native/trading_core, witness_program, lib/cosmo_host/trading, priv/trading, priv/skills/trading.\n  - Preserve Continuum invariants (SPEC \u00a76 write order, evidence-guarded LAND), CognitiveOS exact arithmetic, generated Quantum Rainforest skills.\n  - Do not port Wanda&#x27;s ICP mainnet, attestation or nexus-host code.\n  - Ported files carry an &#x27;Origin: wanda&#x27; header. Gates are never weakened.</code></pre>"
+  },
+  {
+   "key": "212.1",
+   "title": "212.1 Port core .rt and proof deltas from 9a47dbbe to c5cae65; bump kernel/FORGE_COMMIT",
+   "parent": "212",
+   "state": "Todo",
+   "labels": [
+    "programme:wanda-base",
+    "phase:212"
+   ],
+   "description_html": "<pre><code>Acceptance: bazel build and test pass with the local Rattle compiler</code></pre>"
+  },
+  {
+   "key": "212.2",
+   "title": "212.2 Add transcripts 07b, 07c, 08b, 13b, 14d, 21-24 and update changed ones",
+   "parent": "212",
+   "state": "Todo",
+   "labels": [
+    "programme:wanda-base",
+    "phase:212"
+   ],
+   "description_html": "<pre><code>Acceptance: conformance run.exs passes every file on forge_core and cosmo_kernel_port</code></pre>"
+  },
+  {
+   "key": "212.3",
+   "title": "212.3 Port the same deltas to the Rust twin (policy, turn, protocol, edit)",
+   "parent": "212",
+   "state": "Todo",
+   "labels": [
+    "programme:wanda-base",
+    "phase:212"
+   ],
+   "description_html": "<pre><code>Acceptance: cargo test and clippy -D warnings pass; conformance passes on cosmo_turn_port</code></pre>"
+  },
+  {
+   "key": "212.4",
+   "title": "212.4 Keep the host green against the new protocol",
+   "parent": "212",
+   "state": "Todo",
+   "labels": [
+    "programme:wanda-base",
+    "phase:212"
+   ],
+   "description_html": "<pre><code>Acceptance: mix test passes; an Ask the host cannot yet put to an operator is refused, never run</code></pre>"
+  },
+  {
+   "key": "213",
+   "title": "Phase 213 \u2014 Durable journal: Rust WAL codec, file backend and writer lease",
+   "parent": "prog",
+   "state": "Todo",
+   "labels": [
+    "programme:wanda-base",
+    "wave:wa",
+    "phase:213",
+    "source:gsd-core"
+   ],
+   "description_html": "<pre><code>Phase 213: Durable journal: Rust WAL codec, file backend and writer lease\nWave: A    Depends on: nothing\n\nGoal\n  A session journal that survives kill -9 and has exactly one writer.\n\nRequirements\n  - WND-03 CRC-32 framed, fsynced append-only log; a torn tail is truncated, damage elsewhere raises.\n  - WND-04 One writer per journal: an epoch lease whose holder is pid + process start time + boot id.\n\nFiles\n  - cosmo_host/native/cosmo_native/**\n  - cosmo_host/lib/cosmo_host/native.ex\n  - cosmo_host/lib/cosmo_host/agent/journal/file.ex (new)\n  - cosmo_host/lib/cosmo_host/agent/journal/lease.ex (new)\n  - tests for the above\n\nSub-issues and acceptance\n  213.1 Rust frame codec and recovery scan NIF with a 16 MiB frame cap\n      accept: cargo test covers torn tail, mid-file damage, oversize frame\n  213.2 Journal.File behind the existing Agent.Journal behaviour, datasync per append\n      accept: replay equals the memory backend for the same entries\n  213.3 Writer lease with epoch fencing\n      accept: a second writer is refused; a dead holder&#x27;s lease is taken over\n  213.4 Leave the default backend unchanged in this phase\n      accept: mix test passes with no config change\n\nGuards\n  - Never touch trading code: cosmo_host/native/trading_core, witness_program, lib/cosmo_host/trading, priv/trading, priv/skills/trading.\n  - Preserve Continuum invariants (SPEC \u00a76 write order, evidence-guarded LAND), CognitiveOS exact arithmetic, generated Quantum Rainforest skills.\n  - Do not port Wanda&#x27;s ICP mainnet, attestation or nexus-host code.\n  - Ported files carry an &#x27;Origin: wanda&#x27; header. Gates are never weakened.</code></pre>"
+  },
+  {
+   "key": "213.1",
+   "title": "213.1 Rust frame codec and recovery scan NIF with a 16 MiB frame cap",
+   "parent": "213",
+   "state": "Todo",
+   "labels": [
+    "programme:wanda-base",
+    "phase:213"
+   ],
+   "description_html": "<pre><code>Acceptance: cargo test covers torn tail, mid-file damage, oversize frame</code></pre>"
+  },
+  {
+   "key": "213.2",
+   "title": "213.2 Journal.File behind the existing Agent.Journal behaviour, datasync per append",
+   "parent": "213",
+   "state": "Todo",
+   "labels": [
+    "programme:wanda-base",
+    "phase:213"
+   ],
+   "description_html": "<pre><code>Acceptance: replay equals the memory backend for the same entries</code></pre>"
+  },
+  {
+   "key": "213.3",
+   "title": "213.3 Writer lease with epoch fencing",
+   "parent": "213",
+   "state": "Todo",
+   "labels": [
+    "programme:wanda-base",
+    "phase:213"
+   ],
+   "description_html": "<pre><code>Acceptance: a second writer is refused; a dead holder&#x27;s lease is taken over</code></pre>"
+  },
+  {
+   "key": "213.4",
+   "title": "213.4 Leave the default backend unchanged in this phase",
+   "parent": "213",
+   "state": "Todo",
+   "labels": [
+    "programme:wanda-base",
+    "phase:213"
+   ],
+   "description_html": "<pre><code>Acceptance: mix test passes with no config change</code></pre>"
+  },
+  {
+   "key": "214",
+   "title": "Phase 214 \u2014 Guest executor protocol v1 in Rust",
+   "parent": "prog",
+   "state": "Todo",
+   "labels": [
+    "programme:wanda-base",
+    "wave:wa",
+    "phase:214",
+    "source:gsd-core"
+   ],
+   "description_html": "<pre><code>Phase 214: Guest executor protocol v1 in Rust\nWave: A    Depends on: nothing\n\nGoal\n  Wanda&#x27;s Go guest executor reimplemented as a static Rust binary with the same wire protocol.\n\nRequirements\n  - WND-05 exec, kill, read, write with expect_hash compare-and-swap, stat, list, search and jobs behave as in Wanda docs/EXECUTOR.md; paths cannot escape the work tree.\n\nFiles\n  - cosmo_host/native/cosmo_executor/** (new crate)\n  - .github/workflows/host-ci.yml (add the crate&#x27;s test and clippy)\n  - cosmo_host/lib/cosmo_host/kept_tools.ex (add the crate to the cargo gate)\n\nSub-issues and acceptance\n  214.1 Frame loop and request dispatch\n      accept: protocol round-trip tests\n  214.2 Confined file operations and CAS write\n      accept: symlink-escape and stale-hash tests\n  214.3 Commands, background jobs, kill, --sole\n      accept: process-group kill tests; output caps\n  214.4 Port the Go test cases\n      accept: each Go test has a named Rust counterpart or a written reason\n  214.5 Static build and CI wiring\n      accept: cargo test and clippy -D warnings in host CI\n\nGuards\n  - Never touch trading code: cosmo_host/native/trading_core, witness_program, lib/cosmo_host/trading, priv/trading, priv/skills/trading.\n  - Preserve Continuum invariants (SPEC \u00a76 write order, evidence-guarded LAND), CognitiveOS exact arithmetic, generated Quantum Rainforest skills.\n  - Do not port Wanda&#x27;s ICP mainnet, attestation or nexus-host code.\n  - Ported files carry an &#x27;Origin: wanda&#x27; header. Gates are never weakened.</code></pre>"
+  },
+  {
+   "key": "214.1",
+   "title": "214.1 Frame loop and request dispatch",
+   "parent": "214",
+   "state": "Todo",
+   "labels": [
+    "programme:wanda-base",
+    "phase:214"
+   ],
+   "description_html": "<pre><code>Acceptance: protocol round-trip tests</code></pre>"
+  },
+  {
+   "key": "214.2",
+   "title": "214.2 Confined file operations and CAS write",
+   "parent": "214",
+   "state": "Todo",
+   "labels": [
+    "programme:wanda-base",
+    "phase:214"
+   ],
+   "description_html": "<pre><code>Acceptance: symlink-escape and stale-hash tests</code></pre>"
+  },
+  {
+   "key": "214.3",
+   "title": "214.3 Commands, background jobs, kill, --sole",
+   "parent": "214",
+   "state": "Todo",
+   "labels": [
+    "programme:wanda-base",
+    "phase:214"
+   ],
+   "description_html": "<pre><code>Acceptance: process-group kill tests; output caps</code></pre>"
+  },
+  {
+   "key": "214.4",
+   "title": "214.4 Port the Go test cases",
+   "parent": "214",
+   "state": "Todo",
+   "labels": [
+    "programme:wanda-base",
+    "phase:214"
+   ],
+   "description_html": "<pre><code>Acceptance: each Go test has a named Rust counterpart or a written reason</code></pre>"
+  },
+  {
+   "key": "214.5",
+   "title": "214.5 Static build and CI wiring",
+   "parent": "214",
+   "state": "Todo",
+   "labels": [
+    "programme:wanda-base",
+    "phase:214"
+   ],
+   "description_html": "<pre><code>Acceptance: cargo test and clippy -D warnings in host CI</code></pre>"
+  },
+  {
+   "key": "215",
+   "title": "Phase 215 \u2014 Host approvals in Phoenix/OTP",
+   "parent": "prog",
+   "state": "Todo",
+   "labels": [
+    "programme:wanda-base",
+    "wave:wb",
+    "phase:215",
+    "source:gsd-core"
+   ],
+   "description_html": "<pre><code>Phase 215: Host approvals in Phoenix/OTP\nWave: B    Depends on: 212\n\nGoal\n  External actions ask an operator, plan mode runs only reads, and unreadable rules deny everything.\n\nRequirements\n  - WND-06 Operator rules file read with a 2 s timeout; deny all when it cannot be read.\n  - WND-07 Pending approvals are listed and decided through a LiveView page and a JSON API behind operator auth, and survive a restart.\n\nFiles\n  - cosmo_host/lib/cosmo_host/agent/policy.ex\n  - cosmo_host/lib/cosmo_host/agent/guards/plan_mode.ex\n  - cosmo_host/lib/cosmo_host/agent/session.ex\n  - cosmo_host/lib/cosmo_host_web/** (approvals LiveView, API, router)\n\nSub-issues and acceptance\n  215.1 Fail-closed rules loader\n      accept: unreadable, slow and malformed rules all deny\n  215.2 Approver behaviour wired to the core&#x27;s Ask\n      accept: approve runs the call once; deny records the refusal\n  215.3 LiveView approvals page and JSON API\n      accept: LiveView and controller tests; unauthenticated requests refused\n  215.4 One plan-mode switch\n      accept: guards and core agree; plan mode denies writes\n\nGuards\n  - Never touch trading code: cosmo_host/native/trading_core, witness_program, lib/cosmo_host/trading, priv/trading, priv/skills/trading.\n  - Preserve Continuum invariants (SPEC \u00a76 write order, evidence-guarded LAND), CognitiveOS exact arithmetic, generated Quantum Rainforest skills.\n  - Do not port Wanda&#x27;s ICP mainnet, attestation or nexus-host code.\n  - Ported files carry an &#x27;Origin: wanda&#x27; header. Gates are never weakened.</code></pre>"
+  },
+  {
+   "key": "215.1",
+   "title": "215.1 Fail-closed rules loader",
+   "parent": "215",
+   "state": "Todo",
+   "labels": [
+    "programme:wanda-base",
+    "phase:215"
+   ],
+   "description_html": "<pre><code>Acceptance: unreadable, slow and malformed rules all deny</code></pre>"
+  },
+  {
+   "key": "215.2",
+   "title": "215.2 Approver behaviour wired to the core's Ask",
+   "parent": "215",
+   "state": "Todo",
+   "labels": [
+    "programme:wanda-base",
+    "phase:215"
+   ],
+   "description_html": "<pre><code>Acceptance: approve runs the call once; deny records the refusal</code></pre>"
+  },
+  {
+   "key": "215.3",
+   "title": "215.3 LiveView approvals page and JSON API",
+   "parent": "215",
+   "state": "Todo",
+   "labels": [
+    "programme:wanda-base",
+    "phase:215"
+   ],
+   "description_html": "<pre><code>Acceptance: LiveView and controller tests; unauthenticated requests refused</code></pre>"
+  },
+  {
+   "key": "215.4",
+   "title": "215.4 One plan-mode switch",
+   "parent": "215",
+   "state": "Todo",
+   "labels": [
+    "programme:wanda-base",
+    "phase:215"
+   ],
+   "description_html": "<pre><code>Acceptance: guards and core agree; plan mode denies writes</code></pre>"
+  },
+  {
+   "key": "216",
+   "title": "Phase 216 \u2014 Crash recovery, warden and durable-by-default sessions",
+   "parent": "prog",
+   "state": "Todo",
+   "labels": [
+    "programme:wanda-base",
+    "wave:wb",
+    "phase:216",
+    "source:gsd-core"
+   ],
+   "description_html": "<pre><code>Phase 216: Crash recovery, warden and durable-by-default sessions\nWave: B    Depends on: 213\n\nGoal\n  After a crash, sessions with pending work resume, a call with an unknown outcome is never run again, and a crash loop stops.\n\nRequirements\n  - WND-08 Boot recovery resumes sessions with work pending in the last 24 h, one at a time.\n  - WND-09 Backoff 250 ms to 30 s, give up after 5 failures, give-up is durable and revivable. Journal.File is the default for new sessions.\n\nFiles\n  - cosmo_host/lib/cosmo_host/agent/reviver.ex\n  - cosmo_host/lib/cosmo_host/agent/supervisor.ex\n  - cosmo_host/lib/cosmo_host/agent/session.ex\n  - cosmo_host/config/**\n\nSub-issues and acceptance\n  216.1 Boot recovery\n      accept: only pending sessions start\n  216.2 Warden backoff and durable give-up\n      accept: crash-loop test gives up and revive works\n  216.3 Journal.File on by default\n      accept: existing sessions still load; ledger receipts unchanged\n  216.4 Kill -9 acceptance\n      accept: no lost input and no repeated tool at each journal boundary; live check after release\n\nGuards\n  - Never touch trading code: cosmo_host/native/trading_core, witness_program, lib/cosmo_host/trading, priv/trading, priv/skills/trading.\n  - Preserve Continuum invariants (SPEC \u00a76 write order, evidence-guarded LAND), CognitiveOS exact arithmetic, generated Quantum Rainforest skills.\n  - Do not port Wanda&#x27;s ICP mainnet, attestation or nexus-host code.\n  - Ported files carry an &#x27;Origin: wanda&#x27; header. Gates are never weakened.</code></pre>"
+  },
+  {
+   "key": "216.1",
+   "title": "216.1 Boot recovery",
+   "parent": "216",
+   "state": "Todo",
+   "labels": [
+    "programme:wanda-base",
+    "phase:216"
+   ],
+   "description_html": "<pre><code>Acceptance: only pending sessions start</code></pre>"
+  },
+  {
+   "key": "216.2",
+   "title": "216.2 Warden backoff and durable give-up",
+   "parent": "216",
+   "state": "Todo",
+   "labels": [
+    "programme:wanda-base",
+    "phase:216"
+   ],
+   "description_html": "<pre><code>Acceptance: crash-loop test gives up and revive works</code></pre>"
+  },
+  {
+   "key": "216.3",
+   "title": "216.3 Journal.File on by default",
+   "parent": "216",
+   "state": "Todo",
+   "labels": [
+    "programme:wanda-base",
+    "phase:216"
+   ],
+   "description_html": "<pre><code>Acceptance: existing sessions still load; ledger receipts unchanged</code></pre>"
+  },
+  {
+   "key": "216.4",
+   "title": "216.4 Kill -9 acceptance",
+   "parent": "216",
+   "state": "Todo",
+   "labels": [
+    "programme:wanda-base",
+    "phase:216"
+   ],
+   "description_html": "<pre><code>Acceptance: no lost input and no repeated tool at each journal boundary; live check after release</code></pre>"
+  },
+  {
+   "key": "217",
+   "title": "Phase 217 \u2014 Edit safety from the journal and a port-isolated core",
+   "parent": "prog",
+   "state": "Todo",
+   "labels": [
+    "programme:wanda-base",
+    "wave:wc",
+    "phase:217",
+    "source:gsd-core"
+   ],
+   "description_html": "<pre><code>Phase 217: Edit safety from the journal and a port-isolated core\nWave: C    Depends on: 212, 216\n\nGoal\n  Edits are checked against lines the journal says were shown, and a fault in the turn core cannot take down the BEAM.\n\nRequirements\n  - WND-10 Shown lines are derived from the journal and survive a session restart.\n  - WND-11 The turn core runs as an OS process over a port (packet:4, empty environment, 1 MiB frames), with the NIF as configured fallback.\n\nFiles\n  - cosmo_host/lib/cosmo_host/agent/workspace.ex\n  - cosmo_host/lib/cosmo_host/agent/session.ex\n  - cosmo_host/lib/cosmo_host/agent/core/** (new)\n  - cosmo_host/config/**\n\nSub-issues and acceptance\n  217.1 Journal-derived shown lines\n      accept: same accept/refuse before and after restart\n  217.2 Core port adapter\n      accept: all transcripts pass through the port\n  217.3 Fault injection\n      accept: killing the core process leaves the BEAM up and the session recovers\n\nGuards\n  - Never touch trading code: cosmo_host/native/trading_core, witness_program, lib/cosmo_host/trading, priv/trading, priv/skills/trading.\n  - Preserve Continuum invariants (SPEC \u00a76 write order, evidence-guarded LAND), CognitiveOS exact arithmetic, generated Quantum Rainforest skills.\n  - Do not port Wanda&#x27;s ICP mainnet, attestation or nexus-host code.\n  - Ported files carry an &#x27;Origin: wanda&#x27; header. Gates are never weakened.</code></pre>"
+  },
+  {
+   "key": "217.1",
+   "title": "217.1 Journal-derived shown lines",
+   "parent": "217",
+   "state": "Todo",
+   "labels": [
+    "programme:wanda-base",
+    "phase:217"
+   ],
+   "description_html": "<pre><code>Acceptance: same accept/refuse before and after restart</code></pre>"
+  },
+  {
+   "key": "217.2",
+   "title": "217.2 Core port adapter",
+   "parent": "217",
+   "state": "Todo",
+   "labels": [
+    "programme:wanda-base",
+    "phase:217"
+   ],
+   "description_html": "<pre><code>Acceptance: all transcripts pass through the port</code></pre>"
+  },
+  {
+   "key": "217.3",
+   "title": "217.3 Fault injection",
+   "parent": "217",
+   "state": "Todo",
+   "labels": [
+    "programme:wanda-base",
+    "phase:217"
+   ],
+   "description_html": "<pre><code>Acceptance: killing the core process leaves the BEAM up and the session recovers</code></pre>"
+  },
+  {
+   "key": "218",
+   "title": "Phase 218 \u2014 Context and compaction from Wanda phase 12",
+   "parent": "prog",
+   "state": "Todo",
+   "labels": [
+    "programme:wanda-base",
+    "wave:wc",
+    "phase:218",
+    "source:gsd-core"
+   ],
+   "description_html": "<pre><code>Phase 218: Context and compaction from Wanda phase 12\nWave: C    Depends on: 216\n\nGoal\n  A session past its window continues and can recover an early detail by search; compaction never splits a call from its result.\n\nRequirements\n  - WND-12 history_search over the journal.\n  - WND-13 Compaction keeps each call with its result and the prefix stable.\n\nFiles\n  - cosmo_host/lib/cosmo_host/agent/compaction.ex\n  - cosmo_host/lib/cosmo_host/agent/history.ex (new)\n  - cosmo_host/lib/cosmo_host/agent/session.ex\n\nSub-issues and acceptance\n  218.1 Compare Wanda compaction.ex/history.ex with Cosmo&#x27;s and port only what Cosmo lacks\n      accept: written delta in the SUMMARY\n  218.2 history_search tool\n      accept: finds a detail compacted away\n  218.3 Port Wanda&#x27;s compaction and history tests\n      accept: mix test passes them\n\nGuards\n  - Never touch trading code: cosmo_host/native/trading_core, witness_program, lib/cosmo_host/trading, priv/trading, priv/skills/trading.\n  - Preserve Continuum invariants (SPEC \u00a76 write order, evidence-guarded LAND), CognitiveOS exact arithmetic, generated Quantum Rainforest skills.\n  - Do not port Wanda&#x27;s ICP mainnet, attestation or nexus-host code.\n  - Ported files carry an &#x27;Origin: wanda&#x27; header. Gates are never weakened.</code></pre>"
+  },
+  {
+   "key": "218.1",
+   "title": "218.1 Compare Wanda compaction.ex/history.ex with Cosmo's and port only what Cosmo lacks",
+   "parent": "218",
+   "state": "Todo",
+   "labels": [
+    "programme:wanda-base",
+    "phase:218"
+   ],
+   "description_html": "<pre><code>Acceptance: written delta in the SUMMARY</code></pre>"
+  },
+  {
+   "key": "218.2",
+   "title": "218.2 history_search tool",
+   "parent": "218",
+   "state": "Todo",
+   "labels": [
+    "programme:wanda-base",
+    "phase:218"
+   ],
+   "description_html": "<pre><code>Acceptance: finds a detail compacted away</code></pre>"
+  },
+  {
+   "key": "218.3",
+   "title": "218.3 Port Wanda's compaction and history tests",
+   "parent": "218",
+   "state": "Todo",
+   "labels": [
+    "programme:wanda-base",
+    "phase:218"
+   ],
+   "description_html": "<pre><code>Acceptance: mix test passes them</code></pre>"
+  },
+  {
+   "key": "219",
+   "title": "Phase 219 \u2014 A Nomad/Kata guest for each session",
+   "parent": "prog",
+   "state": "Todo",
+   "labels": [
+    "programme:wanda-base",
+    "wave:wd",
+    "phase:219",
+    "source:gsd-core"
+   ],
+   "description_html": "<pre><code>Phase 219: A Nomad/Kata guest for each session\nWave: D    Depends on: 214\n\nGoal\n  A configured session&#x27;s tools run inside its own Kata microVM with no network.\n\nRequirements\n  - WND-14 One guest per session, no network, read-only root, capabilities dropped; opt-in by configuration, the bwrap jail stays the default.\n\nFiles\n  - cosmo_host/lib/cosmo_host/agent/guests/** (new)\n  - cosmo_host/lib/cosmo_host/agent/jobs.ex\n  - cosmo_host/deploy/guests/** (new)\n  - cosmo_host/config/**\n\nSub-issues and acceptance\n  219.1 Guest image with the Rust executor and a parameterized Nomad job\n      accept: job validates\n  219.2 Elixir Nomad client, guest keeper and discard at session end\n      accept: tests with a fake Nomad\n  219.3 Session seam behind configuration\n      accept: bwrap remains default\n  219.4 Live test on this server with its own namespace and token\n      accept: tagged live test passes; the token never appears in logs\n\nGuards\n  - Never touch trading code: cosmo_host/native/trading_core, witness_program, lib/cosmo_host/trading, priv/trading, priv/skills/trading.\n  - Preserve Continuum invariants (SPEC \u00a76 write order, evidence-guarded LAND), CognitiveOS exact arithmetic, generated Quantum Rainforest skills.\n  - Do not port Wanda&#x27;s ICP mainnet, attestation or nexus-host code.\n  - Ported files carry an &#x27;Origin: wanda&#x27; header. Gates are never weakened.</code></pre>"
+  },
+  {
+   "key": "219.1",
+   "title": "219.1 Guest image with the Rust executor and a parameterized Nomad job",
+   "parent": "219",
+   "state": "Todo",
+   "labels": [
+    "programme:wanda-base",
+    "phase:219"
+   ],
+   "description_html": "<pre><code>Acceptance: job validates</code></pre>"
+  },
+  {
+   "key": "219.2",
+   "title": "219.2 Elixir Nomad client, guest keeper and discard at session end",
+   "parent": "219",
+   "state": "Todo",
+   "labels": [
+    "programme:wanda-base",
+    "phase:219"
+   ],
+   "description_html": "<pre><code>Acceptance: tests with a fake Nomad</code></pre>"
+  },
+  {
+   "key": "219.3",
+   "title": "219.3 Session seam behind configuration",
+   "parent": "219",
+   "state": "Todo",
+   "labels": [
+    "programme:wanda-base",
+    "phase:219"
+   ],
+   "description_html": "<pre><code>Acceptance: bwrap remains default</code></pre>"
+  },
+  {
+   "key": "219.4",
+   "title": "219.4 Live test on this server with its own namespace and token",
+   "parent": "219",
+   "state": "Todo",
+   "labels": [
+    "programme:wanda-base",
+    "phase:219"
+   ],
+   "description_html": "<pre><code>Acceptance: tagged live test passes; the token never appears in logs</code></pre>"
+  }
+ ]
+}
