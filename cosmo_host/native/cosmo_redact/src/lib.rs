@@ -606,8 +606,15 @@ fn assignment(b: &[u8], at: usize, seen: &mut [Unquoted; 2]) -> Option<(usize, u
     let inside = quote(b, value);
     if inside > value {
         let mark = b[inside - 1];
+        // A passphrase has spaces. Each scan stops at the next `mark`, so the
+        // pass stays linear.
+        let phrase = matches!(word, None | Some(b"secret"));
         let mut end = inside;
-        while end < b.len() && b[end] != mark && !b[end].is_ascii_whitespace() {
+        while end < b.len()
+            && b[end] != mark
+            && !matches!(b[end], b'\n' | b'\r')
+            && (phrase || !b[end].is_ascii_whitespace())
+        {
             end += 1;
         }
         if b.get(end) != Some(&mark) {
@@ -617,7 +624,10 @@ fn assignment(b: &[u8], at: usize, seen: &mut [Unquoted; 2]) -> Option<(usize, u
             end -= 1;
         }
         let held = &b[inside..end];
+        // A blank at either end is code between two strings, not a passphrase.
         let secret = held.len() >= 12
+            && !held.first().copied().is_some_and(blank)
+            && !held.last().copied().is_some_and(blank)
             && !reference(held)
             && !env_name(held)
             && !word.is_some_and(|word| names_the_key(held, word));
@@ -752,7 +762,8 @@ mod tests {
     fn private_keys() {
         let line = "MIIEowIBAAKCAQEA0Z3VS5JJcds3".repeat(2);
         let tail = "q1w2";
-        let begin = "-----BEGIN RSA PRIVATE KEY-----";
+        // Split so that secret scanners do not read a key here.
+        let begin = concat!("-----BEGIN ", "RSA PRIVATE KEY-----");
         let end = "-----END RSA PRIVATE KEY-----";
         for text in [
             format!("{begin}\n{line}\n{tail}\n{end}\nafter\n"),
@@ -779,8 +790,14 @@ mod tests {
             "token = conn.assigns.session_token_v2\n",
             "token: \"#{state.token}\"\n",
             "url = \"https://user:${DB_PASSWORD}@host/db\"\n",
-            "header = \"-----BEGIN RSA PRIVATE KEY-----\"\ndo_something_with_it()\n",
-            "-----BEGIN RSA PRIVATE KEY-----\ndefp other(value) do\n",
+            concat!(
+                "header = \"-----BEGIN ",
+                "RSA PRIVATE KEY-----\"\ndo_something_with_it()\n"
+            ),
+            concat!(
+                "-----BEGIN ",
+                "RSA PRIVATE KEY-----\ndefp other(value) do\n"
+            ),
             "a task-list-of-things-that-is-long\n",
             "TOKEN=\"$GITHUB_TOKEN\"\n",
             "API_TOKEN=\"$CLOUDFLARE_API_TOKEN\"\n",
@@ -818,6 +835,26 @@ mod tests {
     }
 
     #[test]
+    fn quoted_passphrases_with_spaces() {
+        let phrase = "correct horse battery staple";
+        for text in [
+            format!("password: \"{phrase}\"\n"),
+            format!("{{\"client_secret\": \"{phrase}\"}}"),
+            format!("SMTP_PASS='{phrase}'\n"),
+        ] {
+            masked(&text, &[phrase, "horse"]);
+        }
+        for text in [
+            "url = \"password=\" <> value <> \"&next=1\"\n",
+            "log(\"wrong password: \", user, \"again\")\n",
+            "token: \"expired or revoked token\"\n",
+            "password: \"unterminated passphrase\n\"\n",
+        ] {
+            assert_eq!(redact(text.as_bytes()), None, "{text}");
+        }
+    }
+
+    #[test]
     fn passwords_with_punctuation() {
         for (text, secret) in [
             ("DB_PASSWORD=Xy7!kLm9@Qp2$Rt5vB8n\n", "Xy7!kLm9@Qp2$Rt5vB8n"),
@@ -844,8 +881,9 @@ mod tests {
     fn pgp_private_key_blocks() {
         let line = "lQOYBGZ0a1sBCADQ3k9s".repeat(3);
         let text = format!(
-            "-----BEGIN PGP PRIVATE KEY BLOCK-----\nVersion: GnuPG v2\nCharset: utf-8\n\n\
-             {line}\n=a1B2\n-----END PGP PRIVATE KEY BLOCK-----\n"
+            "-----BEGIN {}\nVersion: GnuPG v2\nCharset: utf-8\n\n\
+             {line}\n=a1B2\n-----END PGP PRIVATE KEY BLOCK-----\n",
+            "PGP PRIVATE KEY BLOCK-----"
         );
         let out = masked(&text, &[&line, "=a1B2"]);
         assert!(out.contains("Version: GnuPG v2"), "{out}");

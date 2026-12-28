@@ -163,6 +163,23 @@ defmodule CosmoHost.Agent.RedactWiringTest do
       assert File.read!(file) == "a = 3\n#{@key}\nb = 4\n"
     end
 
+    # Lines 3 and 4 are masked. Only the edited range tells these apart from an
+    # allowed edit: what replaces them leaves the rest of the key masked.
+    test "a range that ends on a masked line is refused", %{
+      session: session,
+      key_file: file,
+      data: data,
+      hash: hash
+    } do
+      shown = shown(session, "key.txt")
+
+      for edit <- [[4, 4, "#"], [3, 3, "#"], [3, 4, "#"], [2, 3, "#"]] do
+        assert {:error, message} = Workspace.edit(session, "key.txt", hash, [edit], shown)
+        assert message =~ "masked"
+        assert File.read!(file) == data
+      end
+    end
+
     test "no edit around a key may leave its body unmasked", %{
       session: session,
       key_file: file,

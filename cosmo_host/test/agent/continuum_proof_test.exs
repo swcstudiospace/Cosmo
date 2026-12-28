@@ -170,6 +170,37 @@ defmodule CosmoHost.Agent.ContinuumProofTest do
   end
 
   @tag :tmp_dir
+  test "a ledger that does not answer cannot hold the job runner's stop", %{tmp_dir: tmp_dir} do
+    CosmoHost.TestDatabend.start!(tmp_dir, fn sql ->
+      if sql =~ "'agent.job'", do: Process.sleep(6_000)
+      []
+    end)
+
+    session = "agt-proof-#{System.unique_integer([:positive])}"
+    root = Path.join(System.tmp_dir!(), "cosmo-proof-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(root)
+    on_exit(fn -> File.rm_rf!(root) end)
+    {:ok, _id} = Jobs.start(session, root, "sleep 30", 60_000)
+
+    started = System.monotonic_time(:millisecond)
+    :ok = Supervisor.terminate_child(CosmoHost.Agent.Supervisor, Jobs)
+    elapsed = System.monotonic_time(:millisecond) - started
+    {:ok, _pid} = Supervisor.restart_child(CosmoHost.Agent.Supervisor, Jobs)
+
+    assert elapsed < 4_000
+  end
+
+  test "a receipt with no task supervisor is dropped, not raised" do
+    :ok = Supervisor.terminate_child(CosmoHost.Agent.Supervisor, CosmoHost.Agent.TaskSupervisor)
+
+    on_exit(fn ->
+      Supervisor.restart_child(CosmoHost.Agent.Supervisor, CosmoHost.Agent.TaskSupervisor)
+    end)
+
+    assert CosmoHost.Telemetry.record_later("agent.job", "killed", "x", "agent/x") == :ok
+  end
+
+  @tag :tmp_dir
   test "a running job stopped with the job runner leaves a receipt", %{tmp_dir: tmp_dir} do
     test = self()
 

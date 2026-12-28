@@ -7,7 +7,7 @@ defmodule CosmoHost.Agent.RedactTest do
   @body String.duplicate("a1B2", 10)
   @line String.duplicate("MIIEowIBAAKCAQEA0Z3VS5JJcds3", 2)
   @tail "q1w2"
-  @begin_key "-----BEGIN RSA PRIVATE KEY-----"
+  @begin_key "-----BEGIN " <> "RSA PRIVATE KEY-----"
   @end_key "-----END RSA PRIVATE KEY-----"
 
   # Scrubs `text`, which must lose every secret, keep its shape and be stable.
@@ -104,9 +104,17 @@ defmodule CosmoHost.Agent.RedactTest do
     for {text, secret} <- [
           {"DB_PASSWORD=Xy7!kLm9@Qp2$Rt5vB8n\n", "Rt5vB8n"},
           {"password = SuperSecret2024Pass\n", "SuperSecret2024Pass"},
-          {"-----BEGIN PGP PRIVATE KEY BLOCK-----\nVersion: 2\n\n#{@line}\n", @line}
+          {"-----BEGIN " <> "PGP PRIVATE KEY BLOCK-----\nVersion: 2\n\n#{@line}\n", @line}
         ] do
       assert_masked(text, [secret])
+    end
+  end
+
+  test "masks a quoted passphrase with spaces" do
+    phrase = "correct horse battery staple"
+
+    for text <- [~s(password: "#{phrase}"\n), ~s({"client_secret": "#{phrase}"})] do
+      assert_masked(text, [phrase, "horse"])
     end
   end
 

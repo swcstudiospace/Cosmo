@@ -38,6 +38,8 @@ defmodule CosmoHost.Agent.Jobs do
   @probe_timeout_s 10
   # How long the error stream may be silent after the command has exited.
   @drain_ms 1_000
+  # How long a stop waits for its receipts, under the 5 s child shutdown.
+  @receipt_ms 2_000
   @submit_attempts 5
 
   @type stream :: %{
@@ -542,10 +544,15 @@ defmodule CosmoHost.Agent.Jobs do
     end)
 
     # After the kills: a slow ledger must not leave a command running.
-    Enum.each(running, fn job ->
-      detail = "#{job.id} stopped with the job runner"
-      Telemetry.record("agent.job", "killed", detail, "agent/" <> job.session_id)
+    # All at once and bounded, so the shutdown timeout is never reached.
+    running
+    |> Enum.map(fn job ->
+      Task.async(fn ->
+        detail = "#{job.id} stopped with the job runner"
+        Telemetry.record("agent.job", "killed", detail, "agent/" <> job.session_id)
+      end)
     end)
+    |> Task.yield_many(timeout: @receipt_ms, on_timeout: :kill_task)
   end
 
   # ------------------------------------------------------------------

@@ -21,6 +21,8 @@ defmodule CosmoHost.Telemetry do
 
   alias CosmoHost.Continuum.Ledger
 
+  require Logger
+
   @doc """
   Write one telemetry record. `tool` is the invoked operation/tool
   name (e.g. `"continuum.land"`, `"qua_gates_run"`), `outcome` its
@@ -41,14 +43,23 @@ defmodule CosmoHost.Telemetry do
     end
   end
 
-  @doc "`record/4` from a task, for a process that must not wait for the ledger."
+  @doc """
+  `record/4` from a task, for a process that must not wait for the ledger.
+  When no task can be started (a shutdown) the record is dropped and logged.
+  """
   def record_later(tool, outcome, detail, correlation) do
-    {:ok, _pid} =
-      Task.Supervisor.start_child(CosmoHost.Agent.TaskSupervisor, fn ->
-        record(tool, outcome, detail, correlation)
-      end)
+    case Task.Supervisor.start_child(CosmoHost.Agent.TaskSupervisor, fn ->
+           record(tool, outcome, detail, correlation)
+         end) do
+      {:ok, _pid} -> :ok
+      {:error, reason} -> dropped(tool, reason)
+    end
+  catch
+    :exit, reason -> dropped(tool, reason)
+  end
 
-    :ok
+  defp dropped(tool, reason) do
+    Logger.warning("#{tool} receipt dropped: #{inspect(reason)}")
   end
 
   @doc "The most recent telemetry records (newest first), read back from the ledger."
