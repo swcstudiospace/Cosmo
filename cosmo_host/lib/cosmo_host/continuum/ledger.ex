@@ -732,12 +732,10 @@ defmodule CosmoHost.Continuum.Ledger do
   or rewritten — the graph's transitions and snapshots stay exactly as
   they are; the row changes only the graph's disposition.
 
-  Idempotent in effect: an already-retired graph returns
-  `{:ok, existing}` and writes nothing. Databend gives this journal no
-  uniqueness constraint, so two writers racing the same graph could
-  journal two rows; readers take the earliest row per graph as the
-  disposition, so a duplicate row changes nothing (see
-  `graph_retirements/0`).
+  Idempotent: an already-retired graph returns `{:ok, existing}` and
+  writes nothing. The write itself uses the ledger's REPLACE idiom
+  (as `seed_receipt/5`), keyed on graph_id, so the journal holds
+  exactly one row per graph even if two writers race a first retire.
 
   Trust boundary: the authority is an audit citation, not an
   authentication factor. This write path is operator-plane only — it
@@ -779,8 +777,8 @@ defmodule CosmoHost.Continuum.Ledger do
 
               with {:ok, literals} <- lits(values) do
                 case exec(
-                       "INSERT INTO continuum_graph_retirements (graph_id, retired_at, authority, note) " <>
-                         "VALUES (#{Enum.join(literals, ", ")})"
+                       "REPLACE INTO continuum_graph_retirements (graph_id, retired_at, authority, note) " <>
+                         "ON (graph_id) VALUES (#{Enum.join(literals, ", ")})"
                      ) do
                   :ok -> {:ok, row}
                   {:error, _} = error -> error

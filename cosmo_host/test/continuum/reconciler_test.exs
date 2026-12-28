@@ -210,4 +210,20 @@ defmodule CosmoHost.Continuum.ReconcilerTest do
     assert report["held_graphs"] == []
     assert report["all_ok"]
   end
+
+  test "a retirement seam that raises fails closed: the graph stays held", context do
+    row = %{"from" => "proposed", "to" => "active", "event" => "ACTIVATE"}
+
+    io =
+      Map.merge(healthy_io(["g/a"]), %{
+        transitions: fn _ -> {:ok, [row]} end,
+        retired: fn -> raise "seam boom" end
+      })
+
+    report = Reconciler.reconcile_now("", start(context, io))
+
+    assert report["held_graphs"] == ["g"]
+    assert report["retired_graphs"] == []
+    refute report["all_ok"]
+  end
 end

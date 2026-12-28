@@ -182,6 +182,16 @@ defmodule CosmoHost.Continuum.Reconciler do
   # The retirement read is an io seam like the rest; a seam map
   # without the key (or with a malformed one) degrades to "no
   # retirements" — fail-closed, never a crash.
+  # A seam that raises or exits is an error like any other: the run
+  # fails closed (graphs stay held), never crashes.
+  defp safe_retired_ids(io) do
+    retired_fun(io).()
+  rescue
+    error -> {:error, {:retired_seam_raised, error}}
+  catch
+    :exit, reason -> {:error, {:retired_seam_exit, reason}}
+  end
+
   defp retired_fun(io) do
     case Map.get(io, :retired) do
       fun when is_function(fun, 0) -> fun
@@ -226,7 +236,7 @@ defmodule CosmoHost.Continuum.Reconciler do
     # A failed or absent retirement read fails closed: graphs stay
     # held.
     retired_ids =
-      case retired_fun(io).() do
+      case safe_retired_ids(io) do
         {:ok, ids} ->
           ids
 

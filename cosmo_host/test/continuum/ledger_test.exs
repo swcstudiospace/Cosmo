@@ -63,7 +63,7 @@ defmodule CosmoHost.Continuum.LedgerQueryTest do
       "SELECT graph_id, retired_at" <> _ ->
         []
 
-      "INSERT INTO continuum_graph_retirements" <> sql ->
+      "REPLACE INTO continuum_graph_retirements" <> sql ->
         send(test, {:sql, sql})
         []
 
