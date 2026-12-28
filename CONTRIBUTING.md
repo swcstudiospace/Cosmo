@@ -55,8 +55,9 @@ the PR, not assumed. Other trees keep their own gates
 - **Carried data stays honest.** Skills, prompts and commands under
   `cosmo_host/priv/skills/` carry a sha256 manifest; edit them as
   data and keep the manifest truthful.
-- **Canonical docs stay linked.** Each surviving `docs/` page is
-  listed in [docs/README.md](docs/README.md); add new pages there.
+- **Canonical docs.** The legacy documentation was removed in the
+  2026-12-29 docs reset; the rewritten documentation lands as a new
+  docs tree (with its SUMMARY.md index) in the same programme.
 
 ## Pull requests and planning
 
