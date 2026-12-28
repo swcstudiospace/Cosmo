@@ -99,3 +99,11 @@ Gate records, stated exactly:
 - A checkout without the port binary uses the NIF and warns each turn.
 - Guests are opt-in (`COSMO_GUESTS_ENV=/etc/cosmo-guest/guests.env`); the bwrap
   jail stays the default.
+
+## Phase 228 dispositions
+
+| Open entry | Disposition |
+|---|---|
+| No model bridge on the live host | Open, owner-gated (sudo) and needs `bridge.py` from the Muse VM, which the repo does not ship. Install steps: `phases/228-audit-open-items/228-01-PLAN.md`. |
+| Flaky tests | Fixed by phase 228 (v26 change). Executor: output already in the pipes is passed on when the copier is stopped. Jobs: the wait is 60 s against a 300 s sleep, so a leaked process still fails it. |
+| Accepted limit: ledger slower than 2 s after a rollback | Closed as accepted; out of v26 scope. |
