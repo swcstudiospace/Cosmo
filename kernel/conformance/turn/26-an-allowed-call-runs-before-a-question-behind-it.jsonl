@@ -1,0 +1,39 @@
+# A question waits for its turn in the batch: a call that was allowed runs and is answered first,
+# and reads that share a segment with a question start together once it is answered.
+{"in":{"type":"open","body":{"tools":[{"name":"run","class":"execute","decision":"allow"},{"name":"deploy","class":"execute","decision":"ask"},{"name":"peek","class":"read","decision":"allow"},{"name":"look","class":"read","decision":"ask"}],"max_model_calls":8}}}
+{"in":{"type":"input","body":{"id":"u1","lane":"steering","source":"operator","content":"text of u1"}}}
+{"out":{"type":"journal.append","body":{"n":0,"rows":[{"row":"input","id":"u1","lane":"steering","source":"operator"}]}}}
+{"in":{"type":"journal.ack","body":{"n":0}}}
+{"out":{"type":"model.request","body":{"call":1,"nudge":false}}}
+{"in":{"type":"model.done","body":{"stop":"tool_use","text":"","calls":[{"id":"x1","name":"run","args":{}},{"id":"x2","name":"deploy","args":{}}]}}}
+{"out":{"type":"journal.append","body":{"n":1,"rows":[{"row":"assistant","calls":[{"id":"x1","name":"run","args":{}},{"id":"x2","name":"deploy","args":{}}]}]}}}
+{"in":{"type":"journal.ack","body":{"n":1}}}
+{"out":{"type":"tool.execute","body":{"calls":[{"id":"x1","name":"run","args":{}}]}}}
+{"in":{"type":"tool.result","body":{"id":"x1","ok":true,"content":""}}}
+{"out":{"type":"approval.request","body":{"id":"x2","name":"deploy","args":{}}}}
+{"in":{"type":"input","body":{"id":"s1","lane":"steering","source":"operator","content":"text of s1"}}}
+{"in":{"type":"approval.answer","body":{"id":"x2","approved":true}}}
+{"out":{"type":"tool.execute","body":{"calls":[{"id":"x2","name":"deploy","args":{}}]}}}
+{"in":{"type":"tool.result","body":{"id":"x2","ok":true,"content":""}}}
+{"out":{"type":"journal.append","body":{"n":2,"rows":[{"row":"result","id":"x1","name":"run","status":"ok"},{"row":"result","id":"x2","name":"deploy","status":"ok"}]}}}
+{"in":{"type":"journal.ack","body":{"n":2}}}
+{"out":{"type":"journal.append","body":{"n":3,"rows":[{"row":"input","id":"s1","lane":"steering","source":"operator"}]}}}
+{"in":{"type":"journal.ack","body":{"n":3}}}
+{"out":{"type":"model.request","body":{"call":2,"nudge":false}}}
+{"in":{"type":"model.done","body":{"stop":"tool_use","text":"","calls":[{"id":"p1","name":"peek","args":{}},{"id":"k1","name":"look","args":{}},{"id":"x3","name":"run","args":{}}]}}}
+{"out":{"type":"journal.append","body":{"n":4,"rows":[{"row":"assistant","calls":[{"id":"p1","name":"peek","args":{}},{"id":"k1","name":"look","args":{}},{"id":"x3","name":"run","args":{}}]}]}}}
+{"in":{"type":"journal.ack","body":{"n":4}}}
+{"out":{"type":"approval.request","body":{"id":"k1","name":"look","args":{}}}}
+{"in":{"type":"approval.answer","body":{"id":"k1","approved":true}}}
+{"out":{"type":"tool.execute","body":{"calls":[{"id":"p1","name":"peek","args":{}},{"id":"k1","name":"look","args":{}}]}}}
+{"in":{"type":"tool.result","body":{"id":"p1","ok":true,"content":""}}}
+{"in":{"type":"tool.result","body":{"id":"k1","ok":true,"content":""}}}
+{"out":{"type":"tool.execute","body":{"calls":[{"id":"x3","name":"run","args":{}}]}}}
+{"in":{"type":"tool.result","body":{"id":"x3","ok":true,"content":""}}}
+{"out":{"type":"journal.append","body":{"n":5,"rows":[{"row":"result","id":"p1","name":"peek","status":"ok"},{"row":"result","id":"k1","name":"look","status":"ok"},{"row":"result","id":"x3","name":"run","status":"ok"}]}}}
+{"in":{"type":"journal.ack","body":{"n":5}}}
+{"out":{"type":"model.request","body":{"call":3,"nudge":false}}}
+{"in":{"type":"model.done","body":{"stop":"end","text":"Done.","calls":[]}}}
+{"out":{"type":"journal.append","body":{"n":6,"rows":[{"row":"assistant","calls":[]}]}}}
+{"in":{"type":"journal.ack","body":{"n":6}}}
+{"out":{"type":"turn.end","body":{"reason":"text_response","completed":true,"unadmitted":[]}}}
