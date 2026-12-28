@@ -114,6 +114,24 @@ pub fn scan(bytes: &[u8]) -> Scan {
     }
 }
 
+/// Whether a whole, sound frame starts anywhere behind `at`. A reader asks this of a journal that
+/// is being written: the one frame in flight has nothing behind it, damage in the middle does.
+pub fn followed(bytes: &[u8], at: usize) -> bool {
+    let intact = |tail: &[u8]| {
+        let Some((header, rest)) = tail.split_first_chunk::<HEADER>() else {
+            return false;
+        };
+        let word = |at: usize| u32::from_be_bytes(std::array::from_fn(|i| header[at + i]));
+        let size = word(0) as usize;
+        crc32fast::hash(&header[..4]) == word(4)
+            && size <= MAX_FRAME
+            && rest
+                .get(..size)
+                .is_some_and(|payload| crc32fast::hash(payload) == word(8))
+    };
+    (at.saturating_add(1)..bytes.len()).any(|start| intact(&bytes[start..]))
+}
+
 /// The header to write before `payload`.
 #[rustler::nif(schedule = "DirtyCpu")]
 fn journal_header<'a>(env: Env<'a>, payload: Binary<'a>) -> Result<Binary<'a>, Atom> {
@@ -134,6 +152,12 @@ fn journal_scan<'a>(bytes: Binary<'a>) -> (Vec<Binary<'a>>, u64, Status) {
         .filter_map(|&(start, size)| bytes.make_subbinary(start, size).ok())
         .collect();
     (payloads, found.valid as u64, found.status)
+}
+
+/// `followed/2`: whether an intact frame starts behind the offset `at`.
+#[rustler::nif(schedule = "DirtyCpu")]
+fn journal_followed(bytes: Binary<'_>, at: u64) -> bool {
+    followed(bytes.as_slice(), at as usize)
 }
 
 #[cfg(test)]
@@ -221,6 +245,17 @@ mod tests {
                 "byte {offset} bit {bit:#x}"
             );
         }
+    }
+
+    #[test]
+    fn only_damage_is_followed_by_an_intact_frame() {
+        let (mut bytes, second, third) = journal();
+        assert!(followed(&bytes, second));
+        assert!(!followed(&bytes, third));
+        // A frame in flight whose header has not arrived.
+        bytes[third..third + HEADER].fill(0);
+        assert!(!followed(&bytes, third));
+        assert!(followed(&bytes, 0));
     }
 
     #[test]

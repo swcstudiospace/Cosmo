@@ -143,19 +143,54 @@ defmodule CosmoHost.Agent.Journal.LeaseTest do
     refute Lease.held?(lease)
   end
 
-  test "a lease stays lost after later holders have removed its file", %{dir: dir} do
+  test "no epoch is ever free again, and an old lease stays lost", %{dir: dir} do
     {:ok, first} = Lease.acquire(dir)
 
-    # Each gives its lease up, so that the next may claim. The files of the first are pruned.
+    # Each gives its lease up, so that the next may claim.
     Enum.reduce(1..3, first, fn _later, previous ->
       Lease.release(previous)
       {:ok, next} = Lease.acquire(dir)
       next
     end)
 
-    refute File.exists?(Path.join(dir, "lease.#{first.epoch}"))
+    # A claimant that read an epoch long ago cannot be given one that was held.
+    for epoch <- 1..4 do
+      draft = Path.join(dir, "draft")
+      File.write!(draft, "")
+      assert File.ln(draft, Path.join(dir, "lease.#{epoch}")) == {:error, :eexist}
+    end
 
     refute Lease.held?(first)
+  end
+
+  test "a release is synced to the directory", %{dir: dir} do
+    {:ok, lease} = Lease.acquire(dir)
+    test = self()
+    tracer = spawn(fn -> forward(test) end)
+    session = :trace.session_create(:lease_release, tracer, [])
+    on_exit(fn -> Process.exit(tracer, :kill) end)
+
+    :trace.process(session, self(), true, [:call])
+    :trace.function(session, {:file, :open, 2}, true, [])
+    :trace.function(session, {:file, :sync, 1}, true, [])
+    :ok = Lease.release(lease)
+    :trace.session_destroy(session)
+
+    assert_receive {:trace, ^test, :call, {:file, :open, [^dir, modes]}}, 5_000
+    assert :directory in modes
+    assert_receive {:trace, ^test, :call, {:file, :sync, [_fd]}}, 5_000
+  end
+
+  test "a release that cannot be written says so", %{dir: dir} do
+    {:ok, lease} = Lease.acquire(Path.join(dir, "gone"))
+    File.rm_rf!(dir)
+
+    assert Lease.release(lease) == {:error, :enoent}
+  end
+
+  defp forward(test) do
+    receive do: (message -> send(test, message))
+    forward(test)
   end
 
   test "only one of many claimants gets it", %{dir: dir} do

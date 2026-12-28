@@ -13,9 +13,9 @@
 - Default backend, `journal.ex` and `session.ex` unchanged.
 
 ## Verification
-- `cargo test` (cosmo_native): 4 passed. `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check`: clean.
+- `cargo test` (cosmo_native): 5 passed. `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check`: clean.
 - `mix compile --warnings-as-errors`: clean.
-- `mix test` of the journal file, lease and ledger tests: 22 passed.
+- `mix test` of the journal file, lease and ledger tests: 31 passed.
 - `mix sobelow --threshold medium --skip --exit medium`: exit 0.
 - Full `mix test` not run (orchestrator).
 
@@ -26,6 +26,20 @@
 - Corruption raises `RuntimeError` ("journal ... is corrupt at byte N") from `load` and `append`;
   `search` logs and skips that session.
 - Wanda's projection was not ported: nothing in this phase's scope or acceptance needs it.
+
+## PR #294 review fixes
+- F-1: under a live lease a reader takes a bad last frame for one not yet written (`journal_followed/2` tells
+  it from mid-file damage); readers never write.
+- F-2: lease epoch files are never pruned, so no epoch is issued twice (one small file pair per writer open).
+- F-3: the `.released` marker is written with sync and the directory synced.
+- F-4: corrupt payload offsets are counted from the frames. F-5: `journal.log.torn` is at most 32 MiB.
+- F-6: a missing or stale NIF gives `{:error, :native_unavailable}` (`:agent_journal_native` is the test seam).
+- F-7: `sessions/0` lists only validly named real directories with a regular `journal.log`.
+
+## PR #295 review fixes
+- A CRC-valid payload that is not a list of maps with integer `seq` is corruption.
+- Journal directories are 0700 and journal, lease and torn files 0600, whatever the umask.
+- `Lease.release/1` (and `Journal.File.close/1`) returns the write error.
 
 ## For phase 216
 - The lease belongs to the calling process from its first append until it ends or calls

@@ -5,11 +5,14 @@ defmodule CosmoHost.Agent.Journal.Lease do
 
   Each holder has an epoch, one higher than the last, and a file `lease.<epoch>`
   that names it. The file is made with a hard link, which fails if it exists, so
-  two claimants cannot both get an epoch. A holder is superseded as soon as a
-  higher epoch exists. A dead holder is told from a live one by its OS process id
+  two claimants cannot both get an epoch, and it is never removed, so no epoch is
+  given twice. A holder is superseded as soon as a higher epoch exists. A dead holder is told from a live one by its OS process id
   together with that process's start time and the boot it ran in, and within
   this node by its Erlang process. A process that dies without releasing the
   lease loses it for that reason alone.
+
+  The directory is made private to its owner (0700) and the files in it too
+  (0600), whatever the umask.
 
   All of this is read from `/proc`, and a process id means something only in its
   own PID namespace. Every process that may claim a lease of a directory has to
@@ -29,33 +32,44 @@ defmodule CosmoHost.Agent.Journal.Lease do
   @spec acquire(Path.t(), Path.t()) :: {:ok, t()} | {:error, :locked | :no_proc | term()}
   def acquire(dir, proc \\ "/proc") do
     with {:ok, self} <- identity(proc),
-         :ok <- mkdir_durable(dir) do
+         :ok <- mkdir_durable(dir),
+         :ok <- File.chmod(dir, 0o700) do
       current = highest(dir)
 
-      if current > 0 and not released?(dir, current) and
-           alive?(holder(dir, current), proc, self["boot"]) do
-        {:error, :locked}
-      else
-        claim(dir, current + 1, self)
-      end
+      if held_by_live?(dir, current, proc, self["boot"]),
+        do: {:error, :locked},
+        else: claim(dir, current + 1, self)
     end
+  end
+
+  @doc "Whether a live process holds the lease of an existing directory."
+  @spec live?(Path.t(), Path.t()) :: boolean()
+  def live?(dir, proc \\ "/proc") do
+    boot = boot_id(proc)
+    boot != nil and held_by_live?(dir, highest(dir), proc, boot)
   end
 
   @doc "Whether the lease was not given up and no one has taken a later one."
   @spec held?(t()) :: boolean()
-  # Asked before every append, so the directory is not listed. The next holder
-  # takes the next epoch, and a holder after that one removes this file.
+  # Asked before every append, so the directory is not listed: the next holder
+  # takes the next epoch.
   def held?(%__MODULE__{dir: dir, epoch: epoch, claim: claim}) do
     File.read(file(dir, epoch)) == {:ok, claim} and
       not File.exists?(file(dir, epoch + 1)) and
       not released?(dir, epoch)
   end
 
-  @doc "Gives the lease up. The file stays, so that the epoch is never used again."
-  @spec release(t()) :: :ok
+  @doc """
+  Gives the lease up. The file stays, so that the epoch is never used again. An
+  error means the release is not durable and the lease may still be held.
+  """
+  @spec release(t()) :: :ok | {:error, File.posix()}
   def release(%__MODULE__{dir: dir, epoch: epoch}) do
-    _ = File.write(released(dir, epoch), "")
-    :ok
+    marker = released(dir, epoch)
+
+    with :ok <- File.write(marker, "", [:sync]),
+         :ok <- File.chmod(marker, 0o600),
+         do: sync_dir(dir)
   end
 
   @doc false
@@ -69,7 +83,7 @@ defmodule CosmoHost.Agent.Journal.Lease do
     end
   end
 
-  # A new directory is durable only once its parent is. The parent is synced
+  # A directory made here is private. A new one is durable only once its parent is. The parent is synced
   # even when `dir` was there already, as whoever made it may have died before
   # doing so.
   defp mkdir_durable(dir) do
@@ -81,10 +95,14 @@ defmodule CosmoHost.Agent.Journal.Lease do
            do: File.mkdir(dir)
 
     case made do
-      :ok -> sync_dir(parent)
+      :ok -> with :ok <- File.chmod(dir, 0o700), do: sync_dir(parent)
       {:error, :eexist} -> if File.dir?(dir), do: sync_dir(parent), else: {:error, :enotdir}
       {:error, reason} -> {:error, reason}
     end
+  end
+
+  defp held_by_live?(dir, epoch, proc, boot) do
+    epoch > 0 and not released?(dir, epoch) and alive?(holder(dir, epoch), proc, boot)
   end
 
   # What a claim says of the calling process, which others need to tell whether
@@ -111,7 +129,9 @@ defmodule CosmoHost.Agent.Journal.Lease do
     draft = Path.join(dir, "lease.draft.#{System.pid()}.#{System.unique_integer([:positive])}")
     claim = Jason.encode!(self)
 
-    with :ok <- File.write(draft, claim, [:sync]) do
+    # The lease file is a link to the draft, so it has the draft's mode.
+    with :ok <- File.write(draft, claim, [:sync]),
+         :ok <- File.chmod(draft, 0o600) do
       result = File.ln(draft, file(dir, epoch))
       _ = File.rm(draft)
 
@@ -123,14 +143,14 @@ defmodule CosmoHost.Agent.Journal.Lease do
     end
   end
 
-  # A claimant that was slow may be given an epoch whose file was pruned. It is
-  # not the holder.
+  # The file of a granted epoch is never removed. Should one be gone all the
+  # same, a slow claimant may be given its number while a later holder exists:
+  # it is not the holder.
   defp taken(dir, %__MODULE__{epoch: epoch} = lease) do
     # The link is durable only once the directory is. A lease that is not is
     # given back.
     with true <- highest(dir) == epoch,
          :ok <- sync_dir(dir) do
-      prune(dir, epoch)
       {:ok, lease}
     else
       failed ->
@@ -142,16 +162,6 @@ defmodule CosmoHost.Agent.Journal.Lease do
   # `false` is a later holder.
   defp lost(false), do: {:error, :locked}
   defp lost({:error, reason}), do: {:error, reason}
-
-  # The newest file is enough to number the next one.
-  defp prune(dir, epoch) do
-    for old <- epochs(dir), old < epoch - 1 do
-      _ = File.rm(file(dir, old))
-      _ = File.rm(released(dir, old))
-    end
-
-    :ok
-  end
 
   defp released(dir, epoch), do: file(dir, epoch) <> ".released"
   defp released?(dir, epoch), do: File.exists?(released(dir, epoch))

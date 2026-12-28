@@ -3,6 +3,7 @@ defmodule CosmoHost.Agent.Journal.File do
   @moduledoc """
   The journal on local disk: one append-only `journal.log` per session, under
   `config :cosmo_host, :agent_journal_dir` (default `~/.omega-host/journal`).
+  Its directories are 0700 and its files 0600.
 
   One append is one CRC-32 framed JSON array of entries, so its entries are all
   there after a crash or none of them is, and it returns only once they are
@@ -13,8 +14,13 @@ defmodule CosmoHost.Agent.Journal.File do
   `CosmoHost.Agent.Journal.Lease` and keeps the file open until the process ends
   or calls `close/1`; another live process is refused with `{:error, :locked}`.
   Opening cuts off a last frame that a crash cut short, keeping its bytes in
-  `journal.log.torn`. A frame damaged in any other way raises, and nothing is
-  changed. Reading needs no lease and changes nothing.
+  `journal.log.torn`, which is started over rather than grow past 32 MiB. A frame
+  damaged in any other way raises, and nothing is changed.
+
+  Reading needs no lease and changes nothing. While a live process holds the
+  lease, a last frame that does not read is taken for one not yet written. Without
+  the native library every operation on a journal is
+  `{:error, :native_unavailable}`.
   """
 
   @behaviour CosmoHost.Agent.Journal
@@ -26,6 +32,8 @@ defmodule CosmoHost.Agent.Journal.File do
   require Logger
 
   @file_name "journal.log"
+  # The most bytes that `journal.log.torn` holds.
+  @torn_max 32 * 1_048_576
   # A session id names a directory, so it may not lead anywhere else.
   @session_id ~r/\A[A-Za-z0-9_-][A-Za-z0-9._-]{0,200}\z/
 
@@ -52,7 +60,7 @@ defmodule CosmoHost.Agent.Journal.File do
 
     case File.ls(root) do
       {:ok, names} ->
-        {:ok, Enum.filter(names, &File.regular?(Path.join([root, &1, @file_name])))}
+        {:ok, Enum.filter(names, &journal?/1)}
 
       {:error, :enoent} ->
         {:ok, []}
@@ -67,21 +75,14 @@ defmodule CosmoHost.Agent.Journal.File do
   def search(query, limit) do
     needle = String.downcase(query)
 
-    with {:ok, ids} <- sessions() do
-      hits =
-        for session_id <- ids,
-            entry <- searchable(session_id),
-            hit <- [Journal.hit(session_id, entry, needle)],
-            hit != nil do
-          hit
-        end
-
+    with {:ok, ids} <- sessions(),
+         {:ok, hits} <- hits(ids, needle) do
       {:ok, hits |> Enum.sort_by(&{&1["at"], &1["seq"]}, :desc) |> Enum.take(limit)}
     end
   end
 
   @doc "Gives up the calling process's writer of the session, if it has one."
-  @spec close(String.t()) :: :ok
+  @spec close(String.t()) :: :ok | {:error, File.posix()}
   def close(session_id) do
     with {:ok, dir} <- dir(session_id),
          %{} = writer <- Process.get({__MODULE__, dir}) do
@@ -102,9 +103,51 @@ defmodule CosmoHost.Agent.Journal.File do
       else: {:error, :invalid_session}
   end
 
+  # A session's directory and its log, neither of them a link to somewhere else.
+  defp journal?(name) do
+    with {:ok, dir} <- dir(name),
+         {:ok, %{type: :directory}} <- File.lstat(dir),
+         {:ok, %{type: :regular}} <- File.lstat(Path.join(dir, @file_name)) do
+      true
+    else
+      _ -> false
+    end
+  end
+
+  defp hits(ids, needle) do
+    Enum.reduce_while(ids, {:ok, []}, fn session_id, {:ok, hits} ->
+      case read(Path.join(root(), session_id)) do
+        {:ok, entries} ->
+          found =
+            for entry <- entries,
+                hit <- [Journal.hit(session_id, entry, needle)],
+                hit != nil,
+                do: hit
+
+          {:cont, {:ok, found ++ hits}}
+
+        {:error, :native_unavailable} = error ->
+          {:halt, error}
+
+        {:error, reason} ->
+          Logger.error("journal of #{session_id} is not searched: #{inspect(reason)}")
+          {:cont, {:ok, hits}}
+      end
+    end)
+  end
+
+  # A library that is missing or older than this code is an error, not a crash.
+  defp native(function, args) do
+    apply(Application.get_env(:cosmo_host, :agent_journal_native, Native), function, args)
+  rescue
+    _ -> {:error, :native_unavailable}
+  catch
+    _, _ -> {:error, :native_unavailable}
+  end
+
   defp append_frame(dir, entries) do
     with {:ok, payload} <- encode(entries),
-         {:ok, header} <- Native.journal_header(payload),
+         {:ok, header} <- native(:journal_header, [payload]),
          {:ok, writer} <- writer(dir) do
       write(dir, writer, [header, payload])
     else
@@ -113,8 +156,11 @@ defmodule CosmoHost.Agent.Journal.File do
     end
   end
 
+  defp entry?(%{"seq" => seq}), do: is_integer(seq)
+  defp entry?(_other), do: false
+
   defp encode(entries) do
-    with true <- Enum.all?(entries, &(is_map(&1) and is_integer(&1["seq"]))),
+    with true <- Enum.all?(entries, &entry?/1),
          {:ok, payload} <- Jason.encode(entries) do
       {:ok, payload}
     else
@@ -132,7 +178,8 @@ defmodule CosmoHost.Agent.Journal.File do
   end
 
   defp open(dir) do
-    with {:ok, lease} <- Lease.acquire(dir) do
+    with {:ok, lease} <- Lease.acquire(dir),
+         :ok <- private(root(), 0o700, lease) do
       case recover(dir) do
         {:ok, fd, size} ->
           writer = %{fd: fd, lease: lease, size: size}
@@ -140,7 +187,7 @@ defmodule CosmoHost.Agent.Journal.File do
           {:ok, writer}
 
         {:error, reason} ->
-          Lease.release(lease)
+          _ = Lease.release(lease)
 
           case reason do
             {:corrupt, at} -> corrupt!(dir, at)
@@ -150,12 +197,19 @@ defmodule CosmoHost.Agent.Journal.File do
     end
   end
 
+  defp private(path, mode, lease) do
+    with {:error, _} = error <- File.chmod(path, mode) do
+      _ = Lease.release(lease)
+      error
+    end
+  end
+
   # Opens the log for writing, cut to its whole frames.
   defp recover(dir) do
     file = Path.join(dir, @file_name)
 
     with {:ok, bytes} <- contents(file),
-         {_frames, size, :ok} <- Native.journal_scan(bytes),
+         {_frames, size, :ok} <- native(:journal_scan, [bytes]),
          {:ok, fd} <- :file.open(file, [:read, :write, :raw, :binary]) do
       case ready(fd, dir, file, size, bytes) do
         :ok ->
@@ -174,7 +228,8 @@ defmodule CosmoHost.Agent.Journal.File do
   # An empty log may be new, or left by a process that died before its
   # directory was durable.
   defp ready(fd, dir, file, size, bytes) do
-    with :ok <- cut(fd, dir, file, size, bytes),
+    with :ok <- File.chmod(file, 0o600),
+         :ok <- cut(fd, dir, file, size, bytes),
          do: if(size == 0, do: Lease.sync_dir(dir), else: :ok)
   end
 
@@ -195,9 +250,23 @@ defmodule CosmoHost.Agent.Journal.File do
          do: :file.datasync(fd)
   end
 
+  # What no longer fits beside the earlier tails replaces them.
   defp keep(file, bytes) do
-    with {:ok, fd} <- :file.open(file, [:append, :raw, :binary]) do
-      result = with :ok <- :file.write(fd, bytes), do: :file.datasync(fd)
+    held =
+      case File.stat(file) do
+        {:ok, %{size: size}} -> size
+        {:error, _} -> 0
+      end
+
+    mode = if held + byte_size(bytes) > @torn_max, do: :write, else: :append
+    bytes = binary_part(bytes, 0, min(byte_size(bytes), @torn_max))
+
+    with {:ok, fd} <- :file.open(file, [mode, :raw, :binary]) do
+      result =
+        with :ok <- File.chmod(file, 0o600),
+             :ok <- :file.write(fd, bytes),
+             do: :file.datasync(fd)
+
       _ = :file.close(fd)
       result
     end
@@ -257,48 +326,54 @@ defmodule CosmoHost.Agent.Journal.File do
 
   # A last frame that is not all there may be an append in progress: it is left
   # out, and left alone.
-  defp read(dir) do
-    with {:ok, bytes} <- contents(Path.join(dir, @file_name)) do
-      case Native.journal_scan(bytes) do
-        {frames, _size, :ok} -> replay(frames, bytes)
-        {_frames, _size, {:corrupt, _at} = corrupt} -> {:error, corrupt}
+  defp read(dir, again? \\ true) do
+    with {:ok, bytes} <- contents(Path.join(dir, @file_name)),
+         {frames, _size, status} <- native(:journal_scan, [bytes]) do
+      case status do
+        :ok -> replay(frames)
+        {:corrupt, at} -> unreadable(dir, bytes, frames, at, again?)
       end
+    end
+  end
+
+  # Under a live lease, bytes that do not read and have no frame behind them are
+  # not yet written. With no live holder they are read once more, as the writer
+  # may have finished and left since.
+  defp unreadable(dir, bytes, frames, at, again?) do
+    cond do
+      Lease.live?(dir) ->
+        case native(:journal_followed, [bytes, at]) do
+          false -> replay(frames)
+          true -> {:error, {:corrupt, at}}
+          {:error, _} = error -> error
+        end
+
+      again? ->
+        read(dir, false)
+
+      true ->
+        {:error, {:corrupt, at}}
     end
   end
 
   # A payload that passes its checksum was written whole, so one that is not a
-  # list of entries is damage too.
-  defp replay(frames, bytes) do
+  # list of entries is damage too. The frames lie end to end from the start,
+  # each behind its 12-byte header.
+  defp replay(frames) do
     frames
-    |> Enum.reduce_while(%{}, fn payload, by_seq ->
-      case Jason.decode(payload) do
-        {:ok, entries} when is_list(entries) ->
-          {:cont, Enum.reduce(entries, by_seq, &Map.put(&2, &1["seq"], &1))}
-
+    |> Enum.reduce_while({%{}, 0}, fn payload, {by_seq, at} ->
+      with {:ok, entries} when is_list(entries) <- Jason.decode(payload),
+           true <- Enum.all?(entries, &entry?/1) do
+        by_seq = Enum.reduce(entries, by_seq, &Map.put(&2, &1["seq"], &1))
+        {:cont, {by_seq, at + 12 + byte_size(payload)}}
+      else
         _ ->
-          {:halt, {:error, {:corrupt, offset(payload, bytes)}}}
+          {:halt, {:error, {:corrupt, at}}}
       end
     end)
     |> case do
       {:error, _} = error -> error
-      by_seq -> {:ok, by_seq |> Map.values() |> Enum.sort_by(& &1["seq"])}
-    end
-  end
-
-  # Where the frame of a payload starts.
-  defp offset(payload, bytes) do
-    {at, _length} = :binary.match(bytes, payload)
-    at - 12
-  end
-
-  defp searchable(session_id) do
-    with {:ok, dir} <- dir(session_id),
-         {:ok, entries} <- read(dir) do
-      entries
-    else
-      {:error, reason} ->
-        Logger.error("journal of #{session_id} is not searched: #{inspect(reason)}")
-        []
+      {by_seq, _end} -> {:ok, by_seq |> Map.values() |> Enum.sort_by(& &1["seq"])}
     end
   end
 

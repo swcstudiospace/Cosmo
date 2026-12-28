@@ -185,11 +185,108 @@ defmodule CosmoHost.Agent.Journal.FileTest do
     end
   end
 
+  test "a frame still being written under a live lease is not damage", %{id: id, log: log} do
+    :ok = Journal.File.append(id, [entry(1)])
+    whole = File.read!(log)
+    # The payload has arrived and its header has not.
+    flight = whole <> <<0::96>> <> ~s([{"seq":2)
+    File.write!(log, flight)
+
+    assert seqs(id) == [1]
+    assert {:ok, [_]} = Journal.File.search("n1", 10)
+    second = Task.async(fn -> Journal.File.append(id, [entry(2)]) end)
+    assert Task.await(second) == {:error, :locked}
+    assert File.read!(log) == flight
+
+    # With its writer gone, the same bytes are damage.
+    Journal.File.close(id)
+    assert_raise RuntimeError, ~r/is corrupt/, fn -> Journal.File.load(id) end
+    assert File.read!(log) == flight
+  end
+
+  test "damage with frames behind it raises under a live lease too", %{id: id, log: log} do
+    for seq <- 1..3, do: :ok = Journal.File.append(id, [entry(seq)])
+    <<head::binary-size(14), byte, rest::binary>> = File.read!(log)
+    File.write!(log, head <> <<Bitwise.bxor(byte, 1)>> <> rest)
+
+    assert_raise RuntimeError, ~r/is corrupt at byte 0/, fn -> Journal.File.load(id) end
+  end
+
+  test "the offset of a bad payload is its own frame's", %{id: id, log: log} do
+    # The first frame holds the bytes of the second one's payload.
+    :ok = Journal.File.append(id, [entry(1, "nope")])
+    Journal.File.close(id)
+    first = File.stat!(log).size
+    {:ok, header} = CosmoHost.Native.journal_header("nope")
+    File.write!(log, [header, "nope"], [:append])
+
+    assert_raise RuntimeError, ~r/is corrupt at byte #{first}$/, fn -> Journal.File.load(id) end
+  end
+
+  test "the kept torn tails do not grow without bound", %{id: id, log: log} do
+    written(id, [1])
+    cap = 32 * 1_048_576
+    {:ok, fd} = :file.open(log <> ".torn", [:write, :raw])
+    :ok = :file.pwrite(fd, cap - 1, "x")
+    :ok = :file.close(fd)
+    File.write!(log, "torn", [:append])
+
+    written(id, [2])
+
+    assert File.read!(log <> ".torn") == "torn"
+    assert seqs(id) == [1, 2]
+  end
+
+  test "without the native library operations are errors, not crashes", %{id: id} do
+    written(id, [1])
+    Application.put_env(:cosmo_host, :agent_journal_native, CosmoHost.NoSuchNative)
+    on_exit(fn -> Application.delete_env(:cosmo_host, :agent_journal_native) end)
+
+    assert Journal.File.load(id) == {:error, :native_unavailable}
+    assert Journal.File.search("n1", 10) == {:error, :native_unavailable}
+    assert Journal.File.append(id, [entry(2)]) == {:error, :native_unavailable}
+  end
+
+  test "sessions are only the directories of this root", %{id: id, tmp_dir: tmp} do
+    written(id, [1])
+    outside = Path.join(tmp, ".outside")
+    File.mkdir_p!(outside)
+    File.write!(Path.join(outside, "journal.log"), "")
+    File.ln_s!(outside, Path.join(tmp, "linked"))
+    File.mkdir_p!(Path.join(tmp, "linked-log"))
+    File.ln_s!(Path.join(outside, "journal.log"), Path.join([tmp, "linked-log", "journal.log"]))
+
+    assert Journal.File.sessions() == {:ok, [id]}
+  end
+
   test "a whole frame that does not hold entries raises", %{id: id, log: log} do
     written(id, [1])
-    {:ok, header} = CosmoHost.Native.journal_header("not json")
-    File.write!(log, [header, "not json"], [:append])
+    whole = File.read!(log)
 
-    assert_raise RuntimeError, ~r/is corrupt at byte/, fn -> Journal.File.load(id) end
+    for payload <- ["not json", "{}", "[1]", ~s([{"kind":"note"}]), ~s([{"seq":"2"}])] do
+      {:ok, header} = CosmoHost.Native.journal_header(payload)
+      File.write!(log, [whole, header, payload])
+
+      assert_raise RuntimeError, ~r/is corrupt at byte/, fn -> Journal.File.load(id) end
+      assert Journal.File.search("n1", 10) == {:ok, []}
+    end
+  end
+
+  test "directories and files are private to their owner", %{id: id, log: log, tmp_dir: tmp} do
+    File.chmod!(tmp, 0o775)
+    written(id, [1])
+    File.write!(log, "torn", [:append])
+    written(id, [2])
+    dir = Path.dirname(log)
+
+    mode = &Bitwise.band(File.stat!(&1).mode, 0o777)
+    assert mode.(tmp) == 0o700
+    assert mode.(dir) == 0o700
+    files = File.ls!(dir)
+    assert "journal.log.torn" in files and "lease.1.released" in files
+
+    for name <- files do
+      assert {name, mode.(Path.join(dir, name))} == {name, 0o600}
+    end
   end
 end

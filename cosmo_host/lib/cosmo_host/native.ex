@@ -125,6 +125,14 @@ defmodule CosmoHost.Native do
           {[binary()], non_neg_integer(), :ok | {:corrupt, non_neg_integer()}}
   def journal_scan(_bytes), do: :erlang.nif_error(:nif_not_loaded)
 
+  @doc """
+  Whether an intact journal frame starts anywhere behind the offset `at`, which
+  tells damage from a frame that is still being written. Runs on a dirty CPU
+  scheduler.
+  """
+  @spec journal_followed(binary(), non_neg_integer()) :: boolean()
+  def journal_followed(_bytes, _at), do: :erlang.nif_error(:nif_not_loaded)
+
   @typedoc "One turn of the proved turn kernel, held and locked by the native side."
   @opaque turn :: reference()
 
