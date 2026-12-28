@@ -198,8 +198,6 @@ defmodule CosmoHost.Agent.Policy.Rules do
        ),
        do: {:error, :not_regular}
 
-  defp opened_info(_other), do: {:error, :not_regular}
-
   defp opened_confined(%{major: major, minor: minor, inode: inode} = info, _raw, path) do
     case opened_path(major, minor, inode) do
       {:ok, opened} ->
