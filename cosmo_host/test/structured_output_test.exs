@@ -190,6 +190,7 @@ defmodule CosmoHost.StructuredOutputTest do
       "size_tier" => "standard_parcel"
     },
     "store_status" => %{},
+    "mcp_call" => %{},
     "web_fetch" => %{},
     "web_extract" => %{},
     "web_search" => %{"query" => "cosmo"},
