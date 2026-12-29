@@ -40,6 +40,10 @@ bytes = { version = "1", optional = true }
 typetag = { version = "0.2", optional = true }
 
 [[bin]]
+name = "dia_series_ingest"
+path = "src/bin/dia_series_ingest.rs"
+
+[[bin]]
 name = "paper_session"
 path = "src/bin/paper_session.rs"
 
