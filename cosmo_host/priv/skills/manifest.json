@@ -4,12 +4,12 @@
   "count": 365,
   "entries": [
     {
-      "bytes": 3298,
+      "bytes": 5018,
       "id": "books/books",
       "name": "books",
       "pack": "books",
       "path": "books/books/SKILL.json",
-      "sha256": "43f9d5dd32e9c5005412db73d1d061a7a2ed60351fe0c14e2000977842c3c7ab"
+      "sha256": "9895d43ba0ee858f891a25e3b0de42cb6b5fd497ca253fbfe62bb6baafbbcf9c"
     },
     {
       "bytes": 1028,

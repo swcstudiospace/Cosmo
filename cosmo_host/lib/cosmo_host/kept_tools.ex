@@ -136,6 +136,19 @@ defmodule CosmoHost.KeptTools do
       `CosmoHost.Web` (public addresses only; sensitive). `web_search`
       refuses by name until a provider is configured.
 
+    * **The tool-pack machinery (Cosmo tool re-port Wave 4,
+      2026-12-30):** `app_tools_load` — the dynamic tool registry
+      in `CosmoHost.ToolPacks`: pack mounting per ticket under
+      `MAX_LIVE_TOOLS = 20`, at most 5 tools per pack, mount /
+      unmount lifecycle, approval-required (the catalogue's
+      ruling). Mounted packs' tools join the served surface
+      while mounted and leave it on unmount. The three
+      historical packs (DeskLanes, KanbanOS, ClippyOS) are
+      registered with their Wave 0(b) backend verdicts — DEAD /
+      DEAD / effectively dead (ND-1) — and are never mounted as
+      if live; the machinery is proven on fixture packs, and
+      Wave 8 (the backends) stays gated off.
+
     * **`mcp_call`:** one tool call on an MCP server the operator names
       (`CosmoHost.McpCall`); approval-required. A caller never passes a
       command.
@@ -143,6 +156,16 @@ defmodule CosmoHost.KeptTools do
     * **`dap_stop`:** one workspace program run under an operator-named debug
       adapter to one breakpoint, with the stack there (`CosmoHost.DapStop`);
       approval-required.
+    * **The estate tools:** `web_vercel_deployments`/`promote`/`rollback`
+      (`CosmoHost.Vercel`), `infra_railway_status`/`logs`/`variable_names`/
+      `redeploy` (`CosmoHost.Railway`), `infra_tailscale_status` and
+      `infra_vps_units` (`CosmoHost.EstateOps`) and `web_preview_check`
+      (`CosmoHost.Web`). Vercel and Railway answer only for the projects the
+      operator names; promote, rollback and redeploy are approval-required.
+    * **Skill writing and harness entries:** `skill_manage`, `manage_skill`,
+      `skill_view` (`CosmoHost.ManagedSkills`) and the six `harness_*`
+      (`CosmoHost.HarnessState`). Writes are approval-required; carried skills
+      stay read-only; harness entries are not added to the system prompt.
 
   Every invocation writes invocation telemetry (K13) before it
   returns — the census defect (no usage evidence) is not repeated.
@@ -334,6 +357,29 @@ defmodule CosmoHost.KeptTools do
   # breakpoint (CosmoHost.DapStop). It executes the program: approval-required.
   @dap ["dap_stop"]
 
+  # The estate tools: Vercel (CosmoHost.Vercel), Railway (CosmoHost.Railway),
+  # the tailnet and systemd units (CosmoHost.EstateOps) and a single-address
+  # check (CosmoHost.Web). They disclose estate state, so every read is
+  # sensitive; the three that move production are approval-required.
+  @ops_writes ~w(web_vercel_promote web_vercel_rollback infra_railway_redeploy)
+  @ops_reads ~w(web_preview_check web_vercel_deployments infra_railway_status
+                infra_railway_logs infra_railway_variable_names infra_tailscale_status
+                infra_vps_units)
+  @ops @ops_reads ++ @ops_writes
+
+  # Skill writing (CosmoHost.ManagedSkills) and harness entries
+  # (CosmoHost.HarnessState). Every write is approval-required.
+  @authoring_reads ~w(skill_view harness_get harness_list)
+  @authoring_writes ~w(skill_manage manage_skill harness_upsert harness_delete
+                       harness_refine harness_rollback)
+  @authoring @authoring_reads ++ @authoring_writes
+
+  # The Wave 4 tool-pack machinery (Cosmo tool re-port): the one
+  # roster tool `app_tools_load`, implemented in
+  # CosmoHost.ToolPacks. Mounted packs' tools are served
+  # dynamically on top of this static roster (see served_tools/0).
+  @pack_machinery ["app_tools_load"]
+
   @tools @gate_trio ++
            @desk_reads ++
            @ult_reads ++
@@ -341,7 +387,10 @@ defmodule CosmoHost.KeptTools do
            @desk_core ++
            @state_writes ++
            @bounded_compute ++
-           @lsp_tools ++ @books ++ @storefront ++ @agentos ++ @web ++ @mcp ++ @dap
+           @lsp_tools ++
+           @books ++
+           @storefront ++
+           @agentos ++ @web ++ @mcp ++ @dap ++ @ops ++ @authoring ++ @pack_machinery
 
   # Approval-required in the Python originals (catalogue, tag
   # python-build-final-2026-12-23): these refuse without an
@@ -355,7 +404,10 @@ defmodule CosmoHost.KeptTools do
                        ~w(book_fulfil_submit) ++
                        ~w(store_listing_submit) ++
                        ~w(agentos_fs_write agentos_fs_move agentos_fs_remove agentos_exec) ++
-                       ~w(mcp_call dap_stop)
+                       ~w(mcp_call dap_stop) ++
+                       @ops_writes ++
+                       @authoring_writes ++
+                       ~w(app_tools_load)
 
   @doc "The restored desk-core tools that require approval before they run."
   def approval_required_tools, do: @approval_required
@@ -371,6 +423,34 @@ defmodule CosmoHost.KeptTools do
   @doc "The kept tool surface, enumerable live (parity P14's shape)."
   def tools, do: @tools
 
+  @doc """
+  The live served surface: the static roster plus the tools of
+  any packs currently mounted through `app_tools_load` (Wave 4).
+  With nothing mounted this is exactly `tools/0`.
+  """
+  def served_tools do
+    @tools ++ packs_mounted_tool_names()
+  end
+
+  # Race-safe ToolPacks probes: the registry is supervised, but a
+  # restart window must degrade to "nothing mounted", never crash
+  # a served call.
+  defp packs_mounted_tool_names do
+    CosmoHost.ToolPacks.mounted_tool_names()
+  rescue
+    _ -> []
+  catch
+    :exit, _ -> []
+  end
+
+  defp packs_mounted?(tool) do
+    CosmoHost.ToolPacks.mounted?(tool)
+  rescue
+    _ -> false
+  catch
+    :exit, _ -> false
+  end
+
   # Reads that disclose findings, session contents or host state: the agent
   # asks first and serves them to primary sessions only, and a scoped principal
   # holds them only when granted. `lead_brief` and `ult_ship_assess` compose
@@ -378,7 +458,9 @@ defmodule CosmoHost.KeptTools do
   # which includes memory notes and agent journals.
   @sensitive ~w(qua_secret_scan lead_doctor ult_session_get ult_sessions_list ult_status
                 lead_roster_status durable_status lead_brief ult_ship_assess lead_receipt_check) ++
-               @desk_core_sensitive ++ ["infra_db_health"] ++ @lsp_tools ++ @agentos_reads ++ @web
+               @desk_core_sensitive ++
+               ["infra_db_health"] ++
+               @lsp_tools ++ @agentos_reads ++ @web ++ @ops_reads ++ @authoring_reads
 
   # The Wave 3 bounded-compute reads: the pure transforms, the
   # anchor pair and the mob compute four. `checkpoint` is a write
@@ -442,8 +524,10 @@ defmodule CosmoHost.KeptTools do
 
   defp served?(tool) when tool in @tools, do: true
 
-  defp served?(tool) when is_binary(tool),
-    do: CosmoHost.Forge.Registry.production_state(tool) == :promoted
+  defp served?(tool) when is_binary(tool) do
+    packs_mounted?(tool) or
+      CosmoHost.Forge.Registry.production_state(tool) == :promoted
+  end
 
   defp served?(_tool), do: false
 
@@ -525,32 +609,19 @@ defmodule CosmoHost.KeptTools do
   def run(tool, args \\ %{})
 
   def run(tool, args) when tool in @tools do
-    # Non-map args are a caller bug: refuse explicitly (enveloped)
-    # instead of silently coercing to %{} (F-5).
-    original_args = args
+    run_served(tool, args)
+  end
 
-    {result0, args} =
-      if is_map(args) do
-        {nil, args}
-      else
-        {{:error, "tool arguments must be a map"}, %{}}
-      end
-
-    started = System.monotonic_time(:millisecond)
-    result = result0 || safe_invoke(fn -> dispatch(tool, args) end)
-    elapsed = System.monotonic_time(:millisecond) - started
-
-    outcome = outcome_name(result)
-
-    # Correlation from the caller's original args (F-16), not the
-    # coerced %{} used for a non-map refusal short-circuit.
-    correlation = safe_correlation(original_args)
-
-    if Ledger.enabled?() do
-      Telemetry.record(safe_tool_text(tool), outcome, "elapsed_ms=#{elapsed}", correlation)
+  # A pack tool mounted through app_tools_load (Wave 4) is served
+  # dynamically while mounted; an unmounted pack tool name falls
+  # through to the closed-surface refusal in the clauses below.
+  def run(tool, args)
+      when is_binary(tool) do
+    if packs_mounted?(tool) do
+      run_served(tool, args)
+    else
+      run_forge_or_refuse(tool, args)
     end
-
-    envelope(tool, result)
   end
 
   # Non-binary tool names never reach the registry (F-16): a
@@ -570,7 +641,46 @@ defmodule CosmoHost.KeptTools do
     {:error, "unknown or archived tool: #{safe_tool_text(tool)} — the kept surface is closed"}
   end
 
-  def run(tool, args) do
+  defp run_served(tool, args) do
+    # Non-map args are a caller bug: refuse explicitly (enveloped)
+    # instead of silently coercing to %{} (F-5).
+    original_args = args
+
+    {result0, args} =
+      if is_map(args) do
+        {nil, args}
+      else
+        {{:error, "tool arguments must be a map"}, %{}}
+      end
+
+    started = System.monotonic_time(:millisecond)
+
+    result =
+      result0 ||
+        safe_invoke(fn ->
+          if tool in @tools do
+            dispatch(tool, args)
+          else
+            CosmoHost.ToolPacks.call_tool(tool, args)
+          end
+        end)
+
+    elapsed = System.monotonic_time(:millisecond) - started
+
+    outcome = outcome_name(result)
+
+    # Correlation from the caller's original args (F-16), not the
+    # coerced %{} used for a non-map refusal short-circuit.
+    correlation = safe_correlation(original_args)
+
+    if Ledger.enabled?() do
+      Telemetry.record(safe_tool_text(tool), outcome, "elapsed_ms=#{elapsed}", correlation)
+    end
+
+    envelope(tool, result)
+  end
+
+  defp run_forge_or_refuse(tool, args) do
     # Do not coerce before the promoted branch: is_map(args) must
     # still see the original so non-map args refuse enveloped.
     # Forged artefacts (Learning Continuum W4, design §5.1): a
@@ -1710,6 +1820,18 @@ defmodule CosmoHost.KeptTools do
   end
 
   # ------------------------------------------------------------------
+  # The tool-pack machinery (Wave 4) — work in CosmoHost.ToolPacks
+
+  defp dispatch("app_tools_load", args) do
+    if args["approved"] == true do
+      CosmoHost.ToolPacks.load(args)
+    else
+      {:error,
+       "approval_required: app_tools_load requires approval — re-run with \"approved\" => true once the operator has approved; nothing was done"}
+    end
+  end
+
+  # ------------------------------------------------------------------
   # The desk core (Wave 1) — work in CosmoHost.DeskCore
 
   defp dispatch(tool, args) when tool in @desk_core do
@@ -1759,6 +1881,28 @@ defmodule CosmoHost.KeptTools do
     else
       {:error,
        "approval_required: dap_stop requires approval — re-run with \"approved\" => true once the operator has approved; nothing was done"}
+    end
+  end
+
+  # The estate tools
+
+  defp dispatch(tool, args) when tool in @ops do
+    if tool in @approval_required and args["approved"] != true do
+      {:error,
+       "approval_required: #{tool} requires approval — re-run with \"approved\" => true once the operator has approved; nothing was done"}
+    else
+      dispatch_ops(tool, args)
+    end
+  end
+
+  # Skill writing and harness entries
+
+  defp dispatch(tool, args) when tool in @authoring do
+    if tool in @approval_required and args["approved"] != true do
+      {:error,
+       "approval_required: #{tool} requires approval — re-run with \"approved\" => true once the operator has approved; nothing was done"}
+    else
+      dispatch_authoring(tool, args)
     end
   end
 
@@ -1849,6 +1993,56 @@ defmodule CosmoHost.KeptTools do
 
   defp dispatch_desk("qua_contract_ack_status", args),
     do: CosmoHost.DeskCore.contract_ack_status(args)
+
+  # Hermes's create/edit/patch and Omp's create/update/delete, over one store.
+  defp dispatch_authoring("skill_manage", %{"action" => "create"} = args),
+    do: CosmoHost.ManagedSkills.create(args)
+
+  defp dispatch_authoring("skill_manage", %{"action" => "edit"} = args),
+    do: CosmoHost.ManagedSkills.edit(args)
+
+  defp dispatch_authoring("skill_manage", %{"action" => "patch"} = args),
+    do: CosmoHost.ManagedSkills.patch(args)
+
+  defp dispatch_authoring("skill_manage", _args),
+    do: {:error, "action must be create, edit or patch"}
+
+  defp dispatch_authoring("manage_skill", %{"action" => "create"} = args),
+    do: CosmoHost.ManagedSkills.create(args)
+
+  defp dispatch_authoring("manage_skill", %{"action" => "update"} = args),
+    do: CosmoHost.ManagedSkills.edit(args)
+
+  defp dispatch_authoring("manage_skill", %{"action" => "delete"} = args),
+    do: CosmoHost.ManagedSkills.delete(args)
+
+  defp dispatch_authoring("manage_skill", _args),
+    do: {:error, "action must be create, update or delete"}
+
+  defp dispatch_authoring("skill_view", args), do: CosmoHost.ManagedSkills.view(args)
+  defp dispatch_authoring("harness_upsert", args), do: CosmoHost.HarnessState.upsert(args)
+  defp dispatch_authoring("harness_get", args), do: CosmoHost.HarnessState.get(args)
+  defp dispatch_authoring("harness_list", args), do: CosmoHost.HarnessState.list(args)
+  defp dispatch_authoring("harness_delete", args), do: CosmoHost.HarnessState.delete(args)
+  defp dispatch_authoring("harness_refine", args), do: CosmoHost.HarnessState.refine(args)
+  defp dispatch_authoring("harness_rollback", args), do: CosmoHost.HarnessState.rollback(args)
+
+  defp dispatch_ops("web_preview_check", args), do: CosmoHost.Web.preview_check(args)
+  defp dispatch_ops("web_vercel_deployments", args), do: CosmoHost.Vercel.deployments(args)
+  defp dispatch_ops("web_vercel_promote", args), do: CosmoHost.Vercel.promote(args)
+  defp dispatch_ops("web_vercel_rollback", args), do: CosmoHost.Vercel.rollback(args)
+  defp dispatch_ops("infra_railway_status", args), do: CosmoHost.Railway.status(args)
+  defp dispatch_ops("infra_railway_logs", args), do: CosmoHost.Railway.logs(args)
+
+  defp dispatch_ops("infra_railway_variable_names", args),
+    do: CosmoHost.Railway.variable_names(args)
+
+  defp dispatch_ops("infra_railway_redeploy", args), do: CosmoHost.Railway.redeploy(args)
+
+  defp dispatch_ops("infra_tailscale_status", args),
+    do: CosmoHost.EstateOps.tailscale_status(args)
+
+  defp dispatch_ops("infra_vps_units", args), do: CosmoHost.EstateOps.vps_units(args)
 
   # ------------------------------------------------------------------
   # The state writes (Wave 2) — work in CosmoHost.StateWrites
@@ -2276,7 +2470,11 @@ defmodule CosmoHost.KeptTools do
   # only, so assertion text stays out. Otherwise (a compile error, a
   # timeout) it is the short output tail.
   defp gate_leg(cmd, args, timeout_s, parse, opts) do
-    case Exec.cmd(cmd, args, timeout_s, [tail_bytes: @gate_output_bytes] ++ opts) do
+    # A test run opens more files than a service's default soft limit of 1024
+    # allows, which fails suites that are sound.
+    opts = [tail_bytes: @gate_output_bytes, open_files: :max] ++ opts
+
+    case Exec.cmd(cmd, args, timeout_s, opts) do
       {:ok, out} ->
         gate_receipt(0, last_lines(out, 3), [])
 

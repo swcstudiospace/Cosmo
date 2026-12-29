@@ -27,7 +27,7 @@ defmodule CosmoHost.Agent.BuiltinToolsTest do
       assert class in ["read", "write", "execute", "external"]
 
       sensitive =
-        ~w(qua_secret_scan lead_doctor ult_session_get ult_sessions_list ult_status lead_roster_status durable_status lead_brief ult_ship_assess lead_receipt_check)
+        ~w(qua_secret_scan lead_doctor ult_session_get ult_sessions_list ult_status lead_roster_status durable_status lead_brief ult_ship_assess lead_receipt_check web_fetch web_extract web_search agentos_fs_list agentos_fs_read agentos_fs_stat skill_view harness_get harness_list)
 
       assert decision == if(class == "read" and name not in sensitive, do: "allow", else: "ask")
       assert is_boolean(interruptible) and is_boolean(ends_turn)
@@ -35,6 +35,21 @@ defmodule CosmoHost.Agent.BuiltinToolsTest do
       assert is_integer(timeout_ms) and timeout_ms > 0
       assert is_function(run, 2)
     end
+  end
+
+  test "an asked call carries its approval and the model cannot supply one" do
+    for name <- ~w(agentos_fs_write agentos_fs_move agentos_fs_remove agentos_exec) do
+      tool = Enum.find(Builtin.tools(), &(&1.name == name))
+      assert tool.decision == "ask"
+      refute Map.has_key?(tool.schema["properties"], "approved")
+    end
+
+    exec = Enum.find(Builtin.tools(), &(&1.name == "agentos_exec"))
+    # With no side machine configured it fails downstream, past the approval gate.
+    assert {:error, why} = exec.run.(%{"command" => "true"}, @ctx)
+    refute why =~ "approval_required"
+
+    assert {:error, _} = exec.run.(%{"command" => "true"}, %{@ctx | principal: "model"})
   end
 
   test "non-operator and non-primary sensitive calls are refused" do

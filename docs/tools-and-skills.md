@@ -41,6 +41,24 @@ are served by the host but are not in the connector allowlist. Tool names
 are host-native and predate the Cosmo naming — `omega_capacity` is a served
 name, kept because renaming a wire identifier breaks its consumers.
 
+### Skill writing, harness entries and deferred tools
+
+`skill_manage`, `manage_skill` and `skill_view` keep skills written at run
+time under `~/.omega-host/skills`. Carried skills stay read-only and their
+names cannot be reused. `harness_upsert`, `harness_get`, `harness_list`,
+`harness_delete`, `harness_refine` and `harness_rollback` keep supplemental
+entries under `~/.omega-host/harness-state`: per session by default, shared
+with `global_`. A refinement needs evidence quoted from its trajectory and can
+be rolled back. Every write is approval-required. Nothing here is added to the
+system prompt.
+
+The agent does not load every served tool. `tool_search` and `tool_describe`
+look through the rest (`CosmoHost.ToolCatalogue`), and `tool_call` runs one.
+Every `tool_call` asks the operator and works only in the operator's primary
+session. It takes only catalogued arguments and none that says who acted.
+`qua_receipt_approve`, `qua_contract_ack` and `store_tags_set` are not
+callable that way, because their records say a person approved or confirmed.
+
 ## Skills
 
 Cosmo's skills are **data**: `SKILL.json` files under

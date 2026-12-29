@@ -3,7 +3,9 @@ defmodule CosmoHost.Agent.Tools.Builtin do
   The default agent tools: the served kept tools as tool maps, run
   through `CosmoHost.KeptTools.run/2` so invocation telemetry is kept.
   Reads are allowed; everything that writes, executes or reaches
-  outside asks first.
+  outside asks first. A kept tool that wants `"approved" => true` gets it here:
+  it only runs once the operator has answered this call's ask, and the model
+  cannot pass the flag itself.
 
   `omega_capacity` and `cron_jobs_list` are left out: both answer with
   fixed data rather than a reading of anything.
@@ -15,6 +17,7 @@ defmodule CosmoHost.Agent.Tools.Builtin do
 
   # These reads ask first and run only for a primary session.
   @sensitive KeptTools.sensitive_tools()
+  @approval_required KeptTools.approval_required_tools()
 
   @doc "The default tool list."
   @spec tools() :: [map()]
@@ -141,6 +144,212 @@ defmodule CosmoHost.Agent.Tools.Builtin do
         ["seat", "task", "idempotency_key"],
         60_000
       )
+    ] ++ web_tools() ++ agentos_tools() ++ authoring_tools()
+  end
+
+  # Skill writing and harness entries. Local entries are the calling session's.
+  defp authoring_tools do
+    name = %{"name" => string("Lower-case letters, digits and dashes.")}
+
+    skill = %{
+      "action" => string("What to do."),
+      "name" => name["name"],
+      "description" => string("One line on when to use the skill."),
+      "content" => string("The skill's instructions, in Markdown."),
+      "old_string" => string("patch only: the exact text to replace; it must appear once."),
+      "new_string" => string("patch only: the replacement.")
+    }
+
+    scope = %{"global_" => boolean("Shared entries instead of this session's own.")}
+
+    entry =
+      Map.merge(scope, %{
+        "kind" => string("prompt, memory, skill, subagent or factory."),
+        "id" => string("Entry id."),
+        "title" => string("Short title."),
+        "body" => string("The entry's text."),
+        "tags" => array("Optional tags.")
+      })
+
+    [
+      tool(
+        "skill_view",
+        "read",
+        "Read one skill written at run time, or list them.",
+        name,
+        [],
+        30_000
+      ),
+      tool(
+        "skill_manage",
+        "write",
+        "Write a skill: action create, edit (replace content) or patch (replace one string).",
+        skill,
+        ["action", "name"],
+        30_000
+      ),
+      tool(
+        "manage_skill",
+        "write",
+        "Write a skill: action create, update or delete.",
+        Map.drop(skill, ["old_string", "new_string"]),
+        ["action", "name"],
+        30_000
+      ),
+      tool("harness_get", "read", "Read one harness entry.", entry_key(), ["kind", "id"], 30_000),
+      tool(
+        "harness_list",
+        "read",
+        "List harness entries, of one kind or all.",
+        Map.merge(scope, %{"kind" => string("Optional kind.")}),
+        [],
+        30_000
+      ),
+      tool(
+        "harness_upsert",
+        "write",
+        "Create or replace a harness entry. Entries are records, not part of the prompt.",
+        entry,
+        ["kind", "id", "title", "body"],
+        30_000
+      ),
+      tool(
+        "harness_delete",
+        "write",
+        "Delete a harness entry.",
+        entry_key(),
+        ["kind", "id"],
+        30_000
+      ),
+      tool(
+        "harness_refine",
+        "write",
+        "Apply proposed entries whose evidence strings appear in the trajectory. " <>
+          "Each proposal has kind, id, title, body, optional tags and an evidence list.",
+        Map.merge(scope, %{
+          "trigger" => string("Why this review runs."),
+          "proposals" => array("The proposed entries."),
+          "trajectory" => string("What happened, as text the evidence is quoted from.")
+        }),
+        ["trigger", "proposals", "trajectory"],
+        30_000
+      ),
+      tool(
+        "harness_rollback",
+        "write",
+        "Restore the entries from before the last refinement.",
+        scope,
+        [],
+        30_000
+      )
+    ]
+  end
+
+  defp entry_key do
+    %{
+      "global_" => boolean("Shared entries instead of this session's own."),
+      "kind" => string("prompt, memory, skill, subagent or factory."),
+      "id" => string("Entry id.")
+    }
+  end
+
+  # Each sends a request off the host, so each is a sensitive read.
+  defp web_tools do
+    url = %{"url" => string("A public http or https address.")}
+
+    [
+      tool("web_fetch", "read", "Fetch the body of a public page or file.", url, ["url"], 30_000),
+      tool(
+        "web_extract",
+        "read",
+        "Fetch a public page's readable text and links.",
+        url,
+        ["url"],
+        30_000
+      ),
+      tool(
+        "web_search",
+        "read",
+        "Search the web with the configured provider.",
+        %{"query" => string("Search words."), "limit" => integer("1 to 20, default 5.")},
+        ["query"],
+        30_000
+      )
+    ]
+  end
+
+  # The AgentOS side machine: a separate filesystem and shell with no network,
+  # and the folder the bots share.
+  defp agentos_tools do
+    path = %{"path" => string("Path in the shared folder.")}
+
+    [
+      tool(
+        "agentos_fs_list",
+        "read",
+        "List a folder of the AgentOS shared folder.",
+        path,
+        ["path"],
+        160_000
+      ),
+      tool(
+        "agentos_fs_read",
+        "read",
+        "Read a file of the AgentOS shared folder.",
+        path,
+        ["path"],
+        160_000
+      ),
+      tool(
+        "agentos_fs_stat",
+        "read",
+        "Size and kind of a path in the AgentOS shared folder.",
+        path,
+        ["path"],
+        160_000
+      ),
+      tool(
+        "agentos_fs_write",
+        "write",
+        "Write a file in the AgentOS shared folder.",
+        %{
+          "path" => string("Path in the shared folder."),
+          "content" => string("The file's content."),
+          "encoding" => string("utf8 (default) or base64.")
+        },
+        ["path", "content"],
+        160_000
+      ),
+      tool(
+        "agentos_fs_move",
+        "write",
+        "Move or rename within the AgentOS shared folder.",
+        %{"from" => string("Current path."), "to" => string("New path.")},
+        ["from", "to"],
+        160_000
+      ),
+      tool(
+        "agentos_fs_remove",
+        "write",
+        "Remove a path from the AgentOS shared folder.",
+        %{
+          "path" => string("Path in the shared folder."),
+          "recursive" => boolean("Remove a folder and what is in it.")
+        },
+        ["path"],
+        160_000
+      ),
+      tool(
+        "agentos_exec",
+        "execute",
+        "Run a shell command on the AgentOS side machine.",
+        %{
+          "command" => string("Shell command line."),
+          "timeout_ms" => integer("Time limit for the command, in milliseconds.")
+        },
+        ["command"],
+        160_000
+      )
     ]
   end
 
@@ -150,7 +359,11 @@ defmodule CosmoHost.Agent.Tools.Builtin do
     %{
       name: name,
       class: class,
-      decision: if(read? and name not in @sensitive, do: "allow", else: "ask"),
+      decision:
+        if(read? and name not in @sensitive and name not in @approval_required,
+          do: "allow",
+          else: "ask"
+        ),
       interruptible: read?,
       ends_turn: false,
       required: required,
@@ -164,6 +377,8 @@ defmodule CosmoHost.Agent.Tools.Builtin do
   defp string(description), do: %{"type" => "string", "description" => description}
   defp integer(description), do: %{"type" => "integer", "description" => description}
   defp object(description), do: %{"type" => "object", "description" => description}
+  defp boolean(description), do: %{"type" => "boolean", "description" => description}
+  defp array(description), do: %{"type" => "array", "description" => description}
 
   # Only declared arguments reach the kept tool, each of its declared type.
   defp invoke(name, properties, required, args, ctx) do
@@ -194,16 +409,22 @@ defmodule CosmoHost.Agent.Tools.Builtin do
 
       true ->
         args = args |> clamp_deadline() |> Map.put("correlation", "agent:" <> ctx.session_id)
+        args = if name in @approval_required, do: Map.put(args, "approved", true), else: args
 
-        case KeptTools.run(name, args) do
-          {:ok, value} -> {:ok, output(unwrap_ok(value))}
-          {:error, reason} -> {:error, output(unwrap_error(reason))}
-        end
+        name |> KeptTools.run(args) |> answer()
     end
   end
 
+  @doc "A `KeptTools.run/2` result as an agent tool's answer."
+  @spec answer({:ok, term()} | {:error, term()}) :: {:ok, binary()} | {:error, binary()}
+  def answer({:ok, value}), do: {:ok, output(unwrap_ok(value))}
+  def answer({:error, reason}), do: {:error, output(unwrap_error(reason))}
+
   defp type?("string", value), do: is_binary(value)
   defp type?("integer", value), do: is_integer(value)
+  defp type?("boolean", value), do: is_boolean(value)
+  defp type?("array", value) when is_list(value), do: json_value?(value)
+  defp type?("array", _value), do: false
   # Any JSON object: values may nest maps/lists arbitrarily; KeptTools
   # performs its own validation of the contents.
   defp type?("object", value) when is_map(value) do
