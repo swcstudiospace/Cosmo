@@ -3,7 +3,7 @@ defmodule CosmoHost.StructuredOutputTest do
   Superlean-deepening W4 — the structured-output hook conformance
   proof (design D4, Option A).
 
-  Every one of the 44 served tools is exercised through
+  Every one of the 53 served tools is exercised through
   `KeptTools.run/2`, the single choke point, and every outcome —
   success or served error — must arrive in the envelope:
   structured JSON (`Jason.encode!/1` must not raise) carrying its
@@ -112,7 +112,51 @@ defmodule CosmoHost.StructuredOutputTest do
       "node_id" => "n-none",
       "lease_id" => "l-none"
     },
-    "infra_db_health" => %{}
+    "infra_db_health" => %{},
+    # Wave 3 bounded compute: checkpoint is exercised unapproved
+    # here — the refusal is itself an enveloped outcome. The mob
+    # git tools run against the fixture's parent directory, where
+    # their git reads fail into structured outcomes (a missing
+    # baseline reads as empty; a failed diff is an error).
+    "ast_grep" => %{"source" => "x = 1\n", "pattern" => "$A = 1", "language" => "python"},
+    "ast_edit" => %{
+      "source" => "print(1)\n",
+      "pattern" => "print($A)",
+      "replacement" => "echo($A)",
+      "language" => "python"
+    },
+    "checkpoint" => %{"action" => "list"},
+    "substrate_solana_anchor_construct" => %{
+      "content_hash" => String.duplicate("a", 64),
+      "timestamp" => "2026-12-29T00:00:00Z",
+      "correlation_id" => "corr-w4",
+      "task_id" => "task-w4",
+      "programme_id" => "prog-w4"
+    },
+    "substrate_solana_anchor_verify" => %{
+      "record" => %{
+        "payload" => %{
+          "payload_version" => 1,
+          "content_hash" => String.duplicate("a", 64),
+          "timestamp" => "2026-12-29T00:00:00Z",
+          "correlation_id" => "corr-w4",
+          "task_id" => "task-w4",
+          "programme_id" => "prog-w4"
+        },
+        "anchor_hash" => String.duplicate("b", 64)
+      }
+    },
+    "mob_artifact_size_delta" => %{
+      "before_path" => "no-such.apk",
+      "after_path" => "no-such-2.apk"
+    },
+    "mob_lint_baseline_diff" => %{
+      "baseline_path" => "lint.xml",
+      "base_ref" => "HEAD",
+      "head_ref" => "HEAD"
+    },
+    "mob_entitlements_diff" => %{"base_ref" => "HEAD", "head_ref" => "HEAD"},
+    "mob_review_risk_check" => %{"base_ref" => "HEAD", "head_ref" => "HEAD"}
   }
 
   setup do
