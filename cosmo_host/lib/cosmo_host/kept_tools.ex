@@ -390,7 +390,8 @@ defmodule CosmoHost.KeptTools do
            @bounded_compute ++
            @lsp_tools ++
            @books ++
-           @storefront ++ @agentos ++ @web ++ @mcp ++ @dap ++ @ops ++ @authoring ++ @pack_machinery
+           @storefront ++
+           @agentos ++ @web ++ @mcp ++ @dap ++ @ops ++ @authoring ++ @pack_machinery
 
   # Approval-required in the Python originals (catalogue, tag
   # python-build-final-2026-12-23): these refuse without an
@@ -404,7 +405,9 @@ defmodule CosmoHost.KeptTools do
                        ~w(book_fulfil_submit) ++
                        ~w(store_listing_submit) ++
                        ~w(agentos_fs_write agentos_fs_move agentos_fs_remove agentos_exec) ++
-                       ~w(mcp_call dap_stop) ++ @ops_writes ++ @authoring_writes ++
+                       ~w(mcp_call dap_stop) ++
+                       @ops_writes ++
+                       @authoring_writes ++
                        ~w(app_tools_load)
 
   @doc "The restored desk-core tools that require approval before they run."
@@ -609,7 +612,7 @@ defmodule CosmoHost.KeptTools do
     end
   end
 
-# Non-binary tool names never reach the registry (F-16): a
+  # Non-binary tool names never reach the registry (F-16): a
   # pid/tuple tool is refused here, before any production_state/1 lookup.
   def run(tool, args) when not is_binary(tool) do
     correlation = safe_correlation(args)
@@ -639,6 +642,7 @@ defmodule CosmoHost.KeptTools do
       end
 
     started = System.monotonic_time(:millisecond)
+
     result =
       result0 ||
         safe_invoke(fn ->
@@ -648,6 +652,7 @@ defmodule CosmoHost.KeptTools do
             CosmoHost.ToolPacks.call_tool(tool, args)
           end
         end)
+
     elapsed = System.monotonic_time(:millisecond) - started
 
     outcome = outcome_name(result)
@@ -662,7 +667,6 @@ defmodule CosmoHost.KeptTools do
 
     envelope(tool, result)
   end
-
 
   defp run_forge_or_refuse(tool, args) do
     # Do not coerce before the promoted branch: is_map(args) must

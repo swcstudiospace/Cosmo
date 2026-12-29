@@ -250,9 +250,14 @@ defmodule CosmoHost.ToolPacks do
             {mod, fun} ->
               try do
                 case apply(mod, fun, [args]) do
-                  {:ok, result} when is_map(result) -> {:ok, result}
-                  {:error, reason} when is_binary(reason) -> {:error, reason}
-                  other -> {:error, "pack tool #{name} returned an invalid result: #{inspect(other)}"}
+                  {:ok, result} when is_map(result) ->
+                    {:ok, result}
+
+                  {:error, reason} when is_binary(reason) ->
+                    {:error, reason}
+
+                  other ->
+                    {:error, "pack tool #{name} returned an invalid result: #{inspect(other)}"}
                 end
               rescue
                 e -> {:error, "pack tool #{name} failed: #{Exception.message(e)}"}
@@ -282,12 +287,15 @@ defmodule CosmoHost.ToolPacks do
         {{:error, "invalid_args: app_tools_load requires \"app\" (the pack name)"}, state}
 
       not (is_binary(task_id) and task_id != "") ->
-        {{:error, "invalid_args: app_tools_load requires \"task_id\" (the ticket the pack is mounted for)"},
+        {{:error,
+          "invalid_args: app_tools_load requires \"task_id\" (the ticket the pack is mounted for)"},
          state}
 
       not Map.has_key?(state.packs, app) ->
         available = state.packs |> Map.keys() |> Enum.sort()
-        {{:error, "not_found: no pack named #{app} (available: #{Enum.join(available, ", ")})"}, state}
+
+        {{:error, "not_found: no pack named #{app} (available: #{Enum.join(available, ", ")})"},
+         state}
 
       unload ->
         state = %{state | mounts: Map.delete(state.mounts, app)}
@@ -302,7 +310,8 @@ defmodule CosmoHost.ToolPacks do
       state.packs[app].backend == "dead" ->
         {{:error,
           "backend_dead: pack #{app}'s backend was recorded DEAD at Wave 0(b) (ND-1) — " <>
-            "the pack is not mounted as if live; Wave 8 (the app backends) stays gated off"}, state}
+            "the pack is not mounted as if live; Wave 8 (the app backends) stays gated off"},
+         state}
 
       true ->
         pack = state.packs[app]
@@ -355,7 +364,8 @@ defmodule CosmoHost.ToolPacks do
         {:error, "invalid_pack: a pack named #{app} is already registered"}
 
       backend not in ["live", "fixture", "dead"] ->
-        {:error, "invalid_pack: pack #{app}'s \"backend\" must be \"live\", \"fixture\" or \"dead\""}
+        {:error,
+         "invalid_pack: pack #{app}'s \"backend\" must be \"live\", \"fixture\" or \"dead\""}
 
       not (is_list(tools) and tools != []) ->
         {:error, "invalid_pack: pack #{app} declares no tools"}

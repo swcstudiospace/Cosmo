@@ -33,7 +33,8 @@ defmodule CosmoHost.ToolPacks.FixtureTools do
   def reverse(args) do
     case args["text"] do
       text when is_binary(text) ->
-        {:ok, %{"ok" => true, "reversed" => String.reverse(text), "tool" => "fixture_notes_reverse"}}
+        {:ok,
+         %{"ok" => true, "reversed" => String.reverse(text), "tool" => "fixture_notes_reverse"}}
 
       _ ->
         {:error, "invalid_args: fixture_notes_reverse requires \"text\""}
@@ -44,7 +45,8 @@ defmodule CosmoHost.ToolPacks.FixtureTools do
   def shout(args) do
     case args["text"] do
       text when is_binary(text) ->
-        {:ok, %{"ok" => true, "shouted" => String.upcase(text) <> "!", "tool" => "fixture_notes_shout"}}
+        {:ok,
+         %{"ok" => true, "shouted" => String.upcase(text) <> "!", "tool" => "fixture_notes_shout"}}
 
       _ ->
         {:error, "invalid_args: fixture_notes_shout requires \"text\""}

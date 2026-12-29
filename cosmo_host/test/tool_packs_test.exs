@@ -42,8 +42,10 @@ defmodule CosmoHost.ToolPacksTest do
   test "app_tools_load is on the roster, exactly +1, and approval-required" do
     assert "app_tools_load" in KeptTools.tools()
     assert "app_tools_load" in KeptTools.approval_required_tools()
+
     assert run_error("app_tools_load", %{"app" => "fixture_echo", "task_id" => "t-1"}) =~
              "approval_required"
+
     # Nothing was mounted by the refused call.
     assert ToolPacks.live_tools() == 0
   end
@@ -90,7 +92,11 @@ defmodule CosmoHost.ToolPacksTest do
     tools = for i <- 1..6, do: %{"name" => "big_tool_#{i}", "handler" => {FixtureTools, :ping}}
 
     assert {:error, why} =
-             ToolPacks.register_pack(%{"app" => "big_pack", "backend" => "fixture", "tools" => tools})
+             ToolPacks.register_pack(%{
+               "app" => "big_pack",
+               "backend" => "fixture",
+               "tools" => tools
+             })
 
     assert why =~ "pack_too_large"
   end
