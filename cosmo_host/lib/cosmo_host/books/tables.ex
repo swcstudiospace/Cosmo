@@ -1,0 +1,192 @@
+defmodule CosmoHost.Books.Tables do
+  @moduledoc """
+  The durable form of the Books ledger (DESIGN §9): the eight
+  `books_*` Databend tables in the host's DDL style —
+  `CREATE TABLE IF NOT EXISTS` with `VARCHAR` columns (Databend
+  enforces no primary keys; key discipline is the writer's, as with
+  the continuum ledger). Event tables are append-only; snapshot
+  tables are derived. `ensure_tables/0` is idempotent and a no-op
+  returning `:ledger_disabled` when the ledger plane is off — the
+  operational store (`CosmoHost.Books.Store`) mirrors into these
+  tables whenever the plane is enabled.
+  """
+
+  alias CosmoHost.Continuum.Ledger
+
+  @ddl [
+    """
+    CREATE TABLE IF NOT EXISTS books_titles (
+        title_id VARCHAR NOT NULL, node_id VARCHAR, format_class VARCHAR,
+        age_band VARCHAR, story_source_version BIGINT, catalogue_sku VARCHAR,
+        state VARCHAR, updated_at VARCHAR
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS books_title_events (
+        event_id VARCHAR NOT NULL, title_id VARCHAR, seq BIGINT, kind VARCHAR,
+        payload VARCHAR, at VARCHAR, actor VARCHAR
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS books_assets (
+        asset_id VARCHAR NOT NULL, title_id VARCHAR, kind VARCHAR, origin VARCHAR,
+        rights_basis VARCHAR, disclosure_flag BOOLEAN, qa_state VARCHAR,
+        file_ref VARCHAR, supersedes_id VARCHAR
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS books_print_profiles (
+        profile_version BIGINT, profile_id VARCHAR, channel VARCHAR, trim VARCHAR,
+        bleed_in DOUBLE, margin_table VARCHAR, page_min BIGINT, page_max BIGINT,
+        colour_model VARCHAR, dpi_floor BIGINT, verified_against VARCHAR,
+        retired_at VARCHAR
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS books_renders (
+        render_id VARCHAR NOT NULL, title_id VARCHAR, edition_class VARCHAR,
+        order_id VARCHAR, profile_id VARCHAR, profile_version BIGINT,
+        variation_fingerprint VARCHAR, pdf_ref VARCHAR, preflight_verdict VARCHAR,
+        at VARCHAR
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS books_colouring_sets (
+        set_id VARCHAR NOT NULL, title_id VARCHAR, version BIGINT,
+        design_count BIGINT, niche VARCHAR, state VARCHAR
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS books_orders (
+        order_id VARCHAR NOT NULL, node_id VARCHAR, title_id VARCHAR, channel VARCHAR,
+        personalisation VARCHAR, render_id VARCHAR, fulfil_state VARCHAR,
+        partner VARCHAR, partner_ref VARCHAR, updated_at VARCHAR
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS books_order_events (
+        event_id VARCHAR NOT NULL, order_id VARCHAR, seq BIGINT, kind VARCHAR,
+        payload VARCHAR, at VARCHAR, actor VARCHAR
+    )
+    """
+  ]
+
+  @tables ~w(books_titles books_title_events books_assets books_print_profiles
+             books_renders books_colouring_sets books_orders books_order_events)
+
+  def ddl, do: @ddl
+
+  @doc "Create the books_* tables if the ledger plane is enabled."
+  @spec ensure_tables() :: :ok | :ledger_disabled | {:error, term()}
+  def ensure_tables do
+    if Ledger.enabled?() do
+      Enum.reduce_while(@ddl, :ok, fn sql, :ok ->
+        case Ledger.exec(sql) do
+          :ok -> {:cont, :ok}
+          {:error, reason} -> {:halt, {:error, reason}}
+        end
+      end)
+    else
+      :ledger_disabled
+    end
+  end
+
+  @doc """
+  Append one row (a column => value map of binaries/integers) to a
+  books_* table when the ledger plane is enabled. Returns `:ok`,
+  `:ledger_disabled`, or `{:error, reason}` — the caller decides how
+  to surface a mirror failure; it is never silently swallowed by
+  this module.
+  """
+  @spec append(String.t(), map()) :: :ok | :ledger_disabled | {:error, term()}
+  def append(table, row) when table in @tables do
+    if Ledger.enabled?() do
+      case ensure_once() do
+        :ok ->
+          cols = Map.keys(row)
+          values = Enum.map(cols, fn col -> sql_value(Map.fetch!(row, col)) end)
+
+          sql =
+            "INSERT INTO #{table} (#{Enum.join(cols, ", ")}) VALUES (#{Enum.join(values, ", ")})"
+
+          Ledger.exec(sql)
+
+        other ->
+          other
+      end
+    else
+      :ledger_disabled
+    end
+  end
+
+  def append(table, _row), do: {:error, "not a books table: #{table}"}
+
+  # DDL is issued once per VM, not per row: CREATE TABLE IF NOT
+  # EXISTS is idempotent, and re-issuing eight statements inside
+  # every Store call only serialised the store on DDL round trips.
+  defp ensure_once do
+    if :persistent_term.get({__MODULE__, :ensured}, false) do
+      :ok
+    else
+      case ensure_tables() do
+        :ok ->
+          :persistent_term.put({__MODULE__, :ensured}, true)
+          :ok
+
+        other ->
+          other
+      end
+    end
+  end
+
+  @doc """
+  Mirror the seeded print profiles (§3) to `books_print_profiles`,
+  once per VM. Profiles are static seed data; their durable form is
+  this ledger table.
+  """
+  @spec seed_profiles() :: :ok | :ledger_disabled | {:error, term()}
+  def seed_profiles do
+    if :persistent_term.get({__MODULE__, :profiles_seeded}, false) do
+      :ok
+    else
+      results =
+        Enum.map(CosmoHost.Books.Profiles.list(), fn p ->
+          append("books_print_profiles", %{
+            "profile_id" => p["profile_id"],
+            "profile_version" => p["profile_version"],
+            "channel" => p["channel"],
+            "trim" => p["trim"],
+            "bleed_in" => p["bleed_in"],
+            "margin_table" => p["margin_table"],
+            "page_min" => p["page_min"],
+            "page_max" => p["page_max"],
+            "colour_model" => p["colour_model"],
+            "dpi_floor" => p["dpi_floor"],
+            "verified_against" => p["verified_against"],
+            "retired_at" => nil
+          })
+        end)
+
+      cond do
+        Enum.all?(results, &(&1 == :ok)) ->
+          :persistent_term.put({__MODULE__, :profiles_seeded}, true)
+          :ok
+
+        Enum.all?(results, &(&1 == :ledger_disabled)) ->
+          :ledger_disabled
+
+        true ->
+          {:error, "profile seeding incomplete: #{inspect(results)}"}
+      end
+    end
+  end
+
+  defp sql_value(v) when is_integer(v), do: Integer.to_string(v)
+  defp sql_value(v) when is_float(v), do: Float.to_string(v)
+  defp sql_value(v) when is_boolean(v), do: if(v, do: "true", else: "false")
+  defp sql_value(v) when is_binary(v), do: "'" <> Ledger.esc(v) <> "'"
+  defp sql_value(nil), do: "NULL"
+
+  defp sql_value(v) when is_map(v) or is_list(v),
+    do: "'" <> (v |> Jason.encode!() |> Ledger.esc()) <> "'"
+end
