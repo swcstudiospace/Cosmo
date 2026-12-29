@@ -94,12 +94,15 @@ fn fetch_chunk(from: u64, to: u64, attempts_log: &mut Vec<String>) -> Result<Str
     .to_string();
     for attempt in 1..=12u32 {
         // The URL goes last, behind `--`, so it can never be parsed
-        // as curl options (the witness_anchor F-22 discipline).
+        // as curl options (the witness_anchor F-22 discipline). The
+        // HTTP status is captured via `-w` and split off the body.
         let output = Command::new("curl")
             .args([
                 "-s",
                 "-m",
                 "60",
+                "-w",
+                "\n%{http_code}",
                 "-X",
                 "POST",
                 "-H",
@@ -111,13 +114,27 @@ fn fetch_chunk(from: u64, to: u64, attempts_log: &mut Vec<String>) -> Result<Str
             ])
             .output()
             .map_err(|e| format!("curl spawn: {e}"))?;
-        let resp = String::from_utf8_lossy(&output.stdout).to_string();
-        if resp.contains("\"header\"") && !resp.contains("rate_limit_error") {
-            attempts_log.push(format!("chunk {from}..={to}: attempt {attempt}: ok"));
+        let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+        let (resp, http) = match stdout.rsplit_once('\n') {
+            Some((body, code)) => (body.to_string(), code.trim().parse::<u32>().ok()),
+            None => (stdout, None),
+        };
+        // Success is *validated*, not substring-guessed (review
+        // F-5/F-12): HTTP 200, and every non-empty line parses as a
+        // JSON object carrying a `header` and no `error` key. A
+        // truncated or error body that merely mentions "header"
+        // fails validation and is retried, never written to the raw
+        // stream.
+        if http == Some(200) && chunk_body_valid(&resp) {
+            attempts_log.push(format!(
+                "chunk {from}..={to}: attempt {attempt}: ok (http 200, {} bytes)",
+                resp.len()
+            ));
             return Ok(resp);
         }
         attempts_log.push(format!(
-            "chunk {from}..={to}: attempt {attempt}: no header / rate-limited ({} bytes)",
+            "chunk {from}..={to}: attempt {attempt}: http={http:?} invalid/rate-limited \
+             ({} bytes)",
             resp.len()
         ));
         std::thread::sleep(Duration::from_secs(3));
@@ -125,6 +142,29 @@ fn fetch_chunk(from: u64, to: u64, attempts_log: &mut Vec<String>) -> Result<Str
     Err(format!(
         "sqd stream chunk {from}..={to}: no successful attempt in 12 tries"
     ))
+}
+
+/// A stream chunk body is valid only if every non-empty line is a
+/// JSON object with a `header` object and no top-level `error` key.
+fn chunk_body_valid(body: &str) -> bool {
+    let mut lines = 0usize;
+    for line in body.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        lines += 1;
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
+            return false;
+        };
+        let Some(obj) = v.as_object() else {
+            return false;
+        };
+        if obj.contains_key("error") || !obj.get("header").map(|h| h.is_object()).unwrap_or(false) {
+            return false;
+        }
+    }
+    lines > 0
 }
 
 fn fetch_materialise(dir: &Path, blocks_back: u64) -> Result<String, String> {
@@ -147,7 +187,10 @@ fn fetch_materialise(dir: &Path, blocks_back: u64) -> Result<String, String> {
         if !resp.ends_with('\n') {
             stream.push('\n');
         }
-        chunk_start = chunk_end + 1;
+        match chunk_end.checked_add(1) {
+            Some(next) => chunk_start = next,
+            None => break,
+        }
         std::thread::sleep(Duration::from_millis(500));
     }
     std::fs::write(raw_dir.join("sqd_stream.jsonl"), &stream)
@@ -168,6 +211,29 @@ fn fetch_materialise(dir: &Path, blocks_back: u64) -> Result<String, String> {
     )
     .map_err(|e| format!("write fetch record: {e}"))?;
 
+    // The health-check step runs FIRST, over the raw yield (review
+    // F-1/F-10): a zero-event yield halts here — receipt written to
+    // <series-dir>/portal-halt.json, HALT line on stderr from the
+    // step, exit 2 via the returned error — before any series is
+    // built. (Every chunk was validated HTTP 200 by fetch_chunk, so
+    // Some(200) is the measured status, not an assumption.)
+    let observation = observe_stream_payload(
+        &stream,
+        fetched_at,
+        Some(200),
+        format!("fetch-materialise range {from_block}..={to_block}"),
+    );
+    let pass = match portal_health_check_step(&observation) {
+        Ok(pass) => pass,
+        Err(halt) => {
+            let halt_json =
+                serde_json::to_string_pretty(&halt).map_err(|e| format!("halt serialise: {e}"))?;
+            std::fs::write(dir.join("portal-halt.json"), halt_json)
+                .map_err(|e| format!("write halt receipt: {e}"))?;
+            return Err(format!("{halt}"));
+        }
+    };
+
     let series = build_series(
         &stream,
         fetched_at,
@@ -177,31 +243,11 @@ fn fetch_materialise(dir: &Path, blocks_back: u64) -> Result<String, String> {
         Some(head),
     )?;
     let receipt = write_series(dir, &series)?;
-
-    // The health-check step runs over the materialised yield: a
-    // zero-event yield would already have failed build_series, so a
-    // halt here means the yield and the series disagree — either way
-    // it halts loudly, with the receipt on disk.
-    let observation = observe_stream_payload(
-        &stream,
-        fetched_at,
-        Some(200),
-        format!("fetch-materialise range {from_block}..={to_block}"),
-    );
-    match portal_health_check_step(&observation) {
-        Ok(pass) => Ok(serde_json::json!({
-            "series_receipt": receipt,
-            "portal_health": pass,
-        })
-        .to_string()),
-        Err(halt) => {
-            let halt_json =
-                serde_json::to_string_pretty(&halt).map_err(|e| format!("halt serialise: {e}"))?;
-            std::fs::write(dir.join("portal-halt.json"), halt_json)
-                .map_err(|e| format!("write halt receipt: {e}"))?;
-            Err(format!("{halt}"))
-        }
-    }
+    Ok(serde_json::json!({
+        "series_receipt": receipt,
+        "portal_health": pass,
+    })
+    .to_string())
 }
 
 fn materialise(

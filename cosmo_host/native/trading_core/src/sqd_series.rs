@@ -63,13 +63,18 @@ pub struct GapRange {
 }
 
 impl GapRange {
-    /// Number of missing blocks in this gap.
+    /// Number of missing blocks in this gap. An inverted range
+    /// (`from_block > to_block`) is empty and reports 0 — checked
+    /// arithmetic, never a wrap or a panic (review F-3/F-13).
     pub fn len(&self) -> u64 {
-        self.to_block - self.from_block + 1
+        self.to_block
+            .checked_sub(self.from_block)
+            .map(|d| d.saturating_add(1))
+            .unwrap_or(0)
     }
 
     pub fn is_empty(&self) -> bool {
-        false
+        self.len() == 0
     }
 }
 
@@ -136,26 +141,50 @@ pub fn continuity_report(
         .count();
     let duplicate_blocks = in_range_block_events.saturating_sub(present.len());
 
+    // Gaps are derived from the sorted present set, never by
+    // iterating every block number in the range: the cost is
+    // O(present), so an extreme requested range cannot hang the
+    // report (review F-4/F-14). An inverted range contains no
+    // blocks, so `present` is empty and there is nothing to walk.
     let mut gaps = Vec::new();
-    let mut gap_start: Option<u64> = None;
-    for n in requested_from_block..=requested_to_block {
-        if present.contains(&n) {
-            if let Some(start) = gap_start.take() {
+    if requested_from_block <= requested_to_block {
+        let mut cursor = requested_from_block;
+        for &n in &present {
+            if n > cursor {
                 gaps.push(GapRange {
-                    from_block: start,
+                    from_block: cursor,
                     to_block: n - 1,
                 });
             }
-        } else if gap_start.is_none() {
-            gap_start = Some(n);
+            match n.checked_add(1) {
+                Some(next) => cursor = next,
+                None => {
+                    cursor = n;
+                    break;
+                }
+            }
+        }
+        if cursor <= requested_to_block
+            && present
+                .iter()
+                .next_back()
+                .map(|&last| last < requested_to_block)
+                .unwrap_or(true)
+        {
+            gaps.push(GapRange {
+                from_block: cursor,
+                to_block: requested_to_block,
+            });
         }
     }
-    if let Some(start) = gap_start {
-        gaps.push(GapRange {
-            from_block: start,
-            to_block: requested_to_block,
-        });
-    }
+    // Block count of the requested range, computed in u128 so a
+    // range ending at u64::MAX cannot overflow (review F-4).
+    let blocks_expected = if requested_to_block < requested_from_block {
+        0
+    } else {
+        let n = requested_to_block as u128 - requested_from_block as u128 + 1;
+        n.min(usize::MAX as u128) as usize
+    };
 
     let block_ts: Vec<i64> = blocks
         .iter()
@@ -172,7 +201,7 @@ pub fn continuity_report(
         chain: SQD_DATASET.to_string(),
         requested_from_block,
         requested_to_block,
-        blocks_expected: (requested_to_block - requested_from_block + 1) as usize,
+        blocks_expected,
         blocks_present: present.len(),
         duplicate_blocks,
         events: events.len(),
@@ -247,6 +276,16 @@ pub fn build_series(
     if requested_to_block < requested_from_block {
         return Err(format!(
             "sqd series: requested range {requested_from_block}..={requested_to_block} is inverted"
+        ));
+    }
+    // Bound the materialisation: a series is an archive range a
+    // session or backtest will actually replay, and an unbounded
+    // range is a caller error, not a fetch plan (review F-4).
+    const MAX_SERIES_BLOCKS: u128 = 10_000_000;
+    if requested_to_block as u128 - requested_from_block as u128 + 1 > MAX_SERIES_BLOCKS {
+        return Err(format!(
+            "sqd series: requested range {requested_from_block}..={requested_to_block} exceeds \
+             the {MAX_SERIES_BLOCKS}-block materialisation bound"
         ));
     }
     let events = SqdPortalAdapter.parse(raw_stream, ingest_ts)?;
@@ -405,13 +444,33 @@ pub struct PortalHealthPass {
 /// event yield is zero by construction; this function exists so that
 /// fact is *measured from the payload*, not assumed.
 pub fn observe_head_payload(body: &str, http_status: Option<u32>) -> PortalYieldObservation {
-    let detail = match serde_json::from_str::<serde_json::Value>(body) {
+    let parsed = serde_json::from_str::<serde_json::Value>(body);
+    let keys: Vec<String> = match &parsed {
+        Ok(v) => v
+            .as_object()
+            .map(|o| o.keys().cloned().collect())
+            .unwrap_or_default(),
+        Err(_) => Vec::new(),
+    };
+    // Measured, not assumed (review F-2): if the body actually
+    // carries batch keys, it is not a pure head body — count what it
+    // really yields by parsing it as a stream payload, and say so.
+    if keys
+        .iter()
+        .any(|k| matches!(k.as_str(), "header" | "transactions" | "logs"))
+    {
+        let mut obs = observe_stream_payload(body, 0, http_status, String::new());
+        obs.shape = PortalYieldShape::HeadOnly;
+        obs.detail = format!(
+            "head-classified payload keys={keys:?}: batch keys present, so this is not a \
+             pure head body; counted {} events by parsing it as a stream payload",
+            obs.events_received
+        );
+        return obs;
+    }
+    let detail = match &parsed {
         Ok(v) => {
             let number = v.get("number").and_then(serde_json::Value::as_u64);
-            let keys: Vec<&str> = v
-                .as_object()
-                .map(|o| o.keys().map(|k| k.as_str()).collect())
-                .unwrap_or_default();
             format!(
                 "head payload keys={keys:?} number={number:?}: no header/transactions/logs \
                  batches in a head body, so the event yield is 0 by construction"
@@ -473,9 +532,13 @@ pub fn observe_stream_payload(
 ///   `Err(PortalHaltReceipt)` and prints a `HALT` line to stderr.
 ///   This is the P3 failure mode being killed: sessions 1–2 recorded
 ///   "present warm-up (http 200, 0 events)" and continued silently.
-/// - A non-200 HTTP status with events is impossible from a real
-///   Portal response (error bodies parse to zero events), but is
-///   halted on explicitly so the rule does not depend on that.
+/// - A *known* non-200 HTTP status (`Some(code)`, code ≠ 200) with
+///   events is impossible from a real Portal response (error bodies
+///   parse to zero events), but is halted on explicitly so the rule
+///   does not depend on that. An *unknown* status (`None` — a
+///   recorded payload classified offline, e.g. the fixture drill
+///   invoked without a status) is not a non-200 response and does
+///   not halt a yield that produced events (review F-6/F-11).
 /// - Otherwise the yield passes, with its counts receipted.
 // The halt receipt IS the error payload by design (a halt is a
 // report, carried whole to the caller), so the large-Err lint does
@@ -511,7 +574,7 @@ pub fn portal_health_check_step(
         eprintln!("{receipt}");
         return Err(receipt);
     }
-    if observation.http_status != Some(200) {
+    if matches!(observation.http_status, Some(code) if code != 200) {
         let receipt = halt(format!(
             "portal_http_not_200: http={:?} with {} events — refusing to treat a \
              non-200 Portal response as a healthy yield",
@@ -674,6 +737,78 @@ mod tests {
         let pass = portal_health_check_step(&obs).unwrap();
         assert_eq!(pass.events_received, obs.events_received);
         assert_eq!(pass.blocks_received, 3);
+    }
+
+    #[test]
+    fn gap_range_inverted_is_empty_not_wrapped() {
+        let gap = GapRange {
+            from_block: 12,
+            to_block: 11,
+        };
+        assert_eq!(gap.len(), 0);
+        assert!(gap.is_empty());
+        let one = GapRange {
+            from_block: 12,
+            to_block: 12,
+        };
+        assert_eq!(one.len(), 1);
+        assert!(!one.is_empty());
+    }
+
+    #[test]
+    fn continuity_over_a_huge_range_is_derived_not_iterated() {
+        let raw = stream_payload(&[10, 12]);
+        let events = SqdPortalAdapter.parse(&raw, INGEST).unwrap();
+        let report = continuity_report(&events, 0, u64::MAX);
+        assert_eq!(report.blocks_expected, usize::MAX);
+        assert_eq!(report.blocks_present, 2);
+        assert_eq!(
+            report.gaps,
+            vec![
+                GapRange {
+                    from_block: 0,
+                    to_block: 9
+                },
+                GapRange {
+                    from_block: 11,
+                    to_block: 11
+                },
+                GapRange {
+                    from_block: 13,
+                    to_block: u64::MAX
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn build_series_rejects_an_unbounded_range() {
+        let raw = stream_payload(&[10]);
+        let err = build_series(&raw, INGEST, 0, 20_000_000, INGEST, None).unwrap_err();
+        assert!(err.contains("materialisation bound"), "{err}");
+    }
+
+    #[test]
+    fn head_observation_counts_a_body_that_actually_carries_batches() {
+        // Review F-2: a head-classified payload with batch keys is
+        // measured by parsing, not asserted to be zero.
+        let raw = stream_payload(&[10, 11]);
+        let first_line = raw.lines().next().unwrap();
+        let obs = observe_head_payload(first_line, Some(200));
+        assert_eq!(obs.events_received, 1);
+        assert_eq!(obs.blocks_received, 1);
+        assert!(obs.detail.contains("batch keys present"), "{}", obs.detail);
+    }
+
+    #[test]
+    fn health_check_passes_a_stream_yield_with_unknown_http_status() {
+        // Review F-6/F-11: None means "recorded payload, status not
+        // captured" — not a non-200 response.
+        let raw = include_str!("../fixtures/sqd_batch.jsonl");
+        let obs = observe_stream_payload(raw, INGEST, None, "drill, no status".to_string());
+        let pass = portal_health_check_step(&obs).unwrap();
+        assert_eq!(pass.http_status, None);
+        assert!(pass.events_received > 0);
     }
 
     #[test]
