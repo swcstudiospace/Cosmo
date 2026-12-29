@@ -573,6 +573,15 @@ defmodule CosmoHost.StorefrontTest do
     assert :ok = Tags.ensure_vocabulary()
     assert Tags.in_vocabulary?("offer", "coupon_candidate")
     refute Tags.in_vocabulary?("format", "picture_book")
+
+    # Completion (review F-1): a row lost mid-seed is restored by
+    # the next ensure — :ok is never answered for a partial
+    # vocabulary.
+    [row | _] = Storefront.Ledger.all("storefront_tag_vocabulary")
+    :ets.delete(:storefront_tag_vocabulary, row["row_id"])
+    assert Storefront.Ledger.get("storefront_tag_vocabulary", row["row_id"]) == nil
+    assert :ok = Tags.ensure_vocabulary()
+    assert Storefront.Ledger.get("storefront_tag_vocabulary", row["row_id"])["tag"] == row["tag"]
   end
 
   test "risk:receipt_only_stock is auto-applied and not human-removable while the tier stands (W4.5)" do
