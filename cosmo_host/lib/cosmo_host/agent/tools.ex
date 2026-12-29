@@ -51,7 +51,8 @@ defmodule CosmoHost.Agent.Tools do
         CosmoHost.Agent.Tools.Plan.tools() ++
         CosmoHost.Agent.Tools.Ask.tools() ++
         CosmoHost.Agent.Tools.Workspace.tools() ++
-        CosmoHost.Agent.Tools.Shell.tools()
+        CosmoHost.Agent.Tools.Shell.tools() ++
+        CosmoHost.Agent.Tools.Bridge.tools()
   end
 
   @doc """

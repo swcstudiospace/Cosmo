@@ -1,17 +1,19 @@
 #!/usr/bin/env bash
 # Build a release copy of Cosmo under /data/opt/cosmo-host, point cosmo-host at it, restart, and roll back if it
-# does not answer /health. The source checkout is never read, so branch work there cannot reach the live host.
-# Usage: deploy/release.sh [ref]   (default: main)
+# does not answer /health. The copy is cloned from the project folder on this host, not from GitHub. Only
+# committed history is copied, so uncommitted edits there cannot reach the live host.
+# Usage: deploy/release.sh [ref]   (default: the folder's main)
 set -euo pipefail
 
 root=${COSMO_HOST_ROOT:-/data/opt/cosmo-host}
-repo=${COSMO_HOST_REPO:-swcstudiospace/Cosmo}
+source_dir=${COSMO_HOST_SOURCE:-/data/administrator/src/repos/Cosmo}
 health=${HEALTH_URL:-http://127.0.0.1:4000/health}
 
-sha=$(gh api "repos/$repo/commits/${1:-main}" --jq .sha)
+sha=$(git -C "$source_dir" rev-parse --verify "${1:-main}^{commit}")
 dir=$root/releases/${sha:0:12}
 mkdir -p "$root/releases"
-[[ -d $dir/.git ]] || gh repo clone "$repo" "$dir" -- --quiet
+echo "releasing $(git -C "$source_dir" log -1 --format='%h %s' "$sha") from $source_dir"
+[[ -d $dir/.git ]] || git clone --quiet "$source_dir" "$dir"
 git -C "$dir" checkout --quiet --detach "$sha"
 (
 	cd "$dir/cosmo_host"
