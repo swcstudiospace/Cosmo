@@ -101,9 +101,32 @@ defmodule CosmoHost.ToolPacks do
   @doc """
   Call one mounted pack tool by name. Returns the handler's
   `{:ok, map}` / `{:error, binary}`; a name that is not mounted
-  is a structured `not_mounted` error.
+  is a structured `not_mounted` error. The handler runs in the
+  caller's process, not in the registry: the registry only
+  resolves the handler, so a slow handler can never stall
+  mounts, unmounts or roster reads.
   """
-  def call_tool(name, args), do: GenServer.call(__MODULE__, {:call_tool, name, args})
+  def call_tool(name, args) do
+    case GenServer.call(__MODULE__, {:handler_for, name}) do
+      nil ->
+        {:error,
+         "not_mounted: #{name} is not a tool of any mounted pack — mount its pack with app_tools_load first"}
+
+      {_pack_app, nil} ->
+        {:error, "not_callable: #{name} has no handler in its mounted pack"}
+
+      {_pack_app, {mod, fun}} ->
+        try do
+          case apply(mod, fun, [args]) do
+            {:ok, result} when is_map(result) -> {:ok, result}
+            {:error, reason} when is_binary(reason) -> {:error, reason}
+            other -> {:error, "pack tool #{name} returned an invalid result: #{inspect(other)}"}
+          end
+        rescue
+          e -> {:error, "pack tool #{name} failed: #{Exception.message(e)}"}
+        end
+    end
+  end
 
   @doc "Drop all mounts and restore the built-in pack set (test support)."
   def reset, do: GenServer.call(__MODULE__, :reset)
@@ -236,37 +259,11 @@ defmodule CosmoHost.ToolPacks do
     {:reply, mounted_pack_for(state, name) != nil, state}
   end
 
-  def handle_call({:call_tool, name, args}, _from, state) do
+  def handle_call({:handler_for, name}, _from, state) do
     reply =
       case mounted_pack_for(state, name) do
-        nil ->
-          {:error,
-           "not_mounted: #{name} is not a tool of any mounted pack — mount its pack with app_tools_load first"}
-
-        pack ->
-          tool = Enum.find(pack.tools, &(&1.name == name))
-
-          case tool.handler do
-            {mod, fun} ->
-              try do
-                case apply(mod, fun, [args]) do
-                  {:ok, result} when is_map(result) ->
-                    {:ok, result}
-
-                  {:error, reason} when is_binary(reason) ->
-                    {:error, reason}
-
-                  other ->
-                    {:error, "pack tool #{name} returned an invalid result: #{inspect(other)}"}
-                end
-              rescue
-                e -> {:error, "pack tool #{name} failed: #{Exception.message(e)}"}
-              end
-
-            _ ->
-              {:error,
-               "not_callable: #{name} has no handler in pack #{pack.app} (backend #{pack.backend})"}
-          end
+        nil -> nil
+        pack -> {pack.app, Enum.find(pack.tools, &(&1.name == name)).handler}
       end
 
     {:reply, reply, state}
@@ -298,7 +295,21 @@ defmodule CosmoHost.ToolPacks do
          state}
 
       unload ->
-        state = %{state | mounts: Map.delete(state.mounts, app)}
+        # Unload is ticket-scoped: it drops this ticket's mount
+        # records for the pack; the pack stays mounted while any
+        # other ticket still holds it, and unmounts when the last
+        # record goes.
+        remaining =
+          state.mounts
+          |> Map.get(app, [])
+          |> Enum.reject(&(&1["task_id"] == task_id))
+
+        mounts =
+          if remaining == [],
+            do: Map.delete(state.mounts, app),
+            else: Map.put(state.mounts, app, remaining)
+
+        state = %{state | mounts: mounts}
 
         {{:ok,
           %{
@@ -330,7 +341,12 @@ defmodule CosmoHost.ToolPacks do
               "#{@max_live_tools}. Unload a pack first"}, state}
         else
           record = %{"app" => app, "task_id" => task_id}
-          mounts = Map.update(state.mounts, app, [record], fn recs -> recs ++ [record] end)
+
+          mounts =
+            Map.update(state.mounts, app, [record], fn recs ->
+              if record in recs, do: recs, else: recs ++ [record]
+            end)
+
           state = %{state | mounts: mounts}
 
           {{:ok,
@@ -376,9 +392,12 @@ defmodule CosmoHost.ToolPacks do
            "#{@max_tools_per_pack} tools per pack are allowed"}
 
       true ->
-        names = Enum.map(tools, & &1["name"])
+        names = Enum.map(tools, &tool_name/1)
 
         cond do
+          Enum.any?(tools, &(not is_map(&1))) ->
+            {:error, "invalid_pack: every tool in pack #{app} must be a map"}
+
           Enum.any?(names, &(not (is_binary(&1) and &1 != ""))) ->
             {:error, "invalid_pack: every tool in pack #{app} requires a \"name\""}
 
@@ -392,11 +411,29 @@ defmodule CosmoHost.ToolPacks do
           end) ->
             {:error, "invalid_pack: a tool in pack #{app} is already owned by another pack"}
 
+          Enum.any?(names, &(&1 in CosmoHost.KeptTools.tools())) ->
+            {:error, "invalid_pack: a tool in pack #{app} collides with the static kept roster"}
+
+          backend != "dead" and
+              Enum.any?(tools, &(not valid_handler?(&1["handler"]))) ->
+            {:error,
+             "invalid_pack: every tool in a #{backend} pack #{app} requires a \"handler\" " <>
+               "naming an exported arity-1 function"}
+
           true ->
             {:ok, normalise_pack(spec)}
         end
     end
   end
+
+  defp tool_name(tool) when is_map(tool), do: tool["name"]
+  defp tool_name(_tool), do: nil
+
+  defp valid_handler?({mod, fun}) when is_atom(mod) and is_atom(fun) do
+    Code.ensure_loaded?(mod) and function_exported?(mod, fun, 1)
+  end
+
+  defp valid_handler?(_other), do: false
 
   defp validate_pack(_spec, _state), do: {:error, "invalid_pack: a pack spec must be a map"}
 

@@ -354,7 +354,6 @@ defmodule CosmoHost.KeptTools do
   @mcp ["mcp_call"]
 
   # Run a workspace program under an operator-named debug adapter to one
-  # Run a workspace program under an operator-named debug adapter to one
   # breakpoint (CosmoHost.DapStop). It executes the program: approval-required.
   @dap ["dap_stop"]
 
@@ -430,11 +429,26 @@ defmodule CosmoHost.KeptTools do
   With nothing mounted this is exactly `tools/0`.
   """
   def served_tools do
-    if Process.whereis(CosmoHost.ToolPacks) do
-      @tools ++ CosmoHost.ToolPacks.mounted_tool_names()
-    else
-      @tools
-    end
+    @tools ++ packs_mounted_tool_names()
+  end
+
+  # Race-safe ToolPacks probes: the registry is supervised, but a
+  # restart window must degrade to "nothing mounted", never crash
+  # a served call.
+  defp packs_mounted_tool_names do
+    CosmoHost.ToolPacks.mounted_tool_names()
+  rescue
+    _ -> []
+  catch
+    :exit, _ -> []
+  end
+
+  defp packs_mounted?(tool) do
+    CosmoHost.ToolPacks.mounted?(tool)
+  rescue
+    _ -> false
+  catch
+    :exit, _ -> false
   end
 
   # Reads that disclose findings, session contents or host state: the agent
@@ -511,8 +525,7 @@ defmodule CosmoHost.KeptTools do
   defp served?(tool) when tool in @tools, do: true
 
   defp served?(tool) when is_binary(tool) do
-    (Process.whereis(CosmoHost.ToolPacks) != nil and
-       CosmoHost.ToolPacks.mounted?(tool)) or
+    packs_mounted?(tool) or
       CosmoHost.Forge.Registry.production_state(tool) == :promoted
   end
 
@@ -604,8 +617,7 @@ defmodule CosmoHost.KeptTools do
   # through to the closed-surface refusal in the clauses below.
   def run(tool, args)
       when is_binary(tool) do
-    if Process.whereis(CosmoHost.ToolPacks) != nil and
-         CosmoHost.ToolPacks.mounted?(tool) do
+    if packs_mounted?(tool) do
       run_served(tool, args)
     else
       run_forge_or_refuse(tool, args)

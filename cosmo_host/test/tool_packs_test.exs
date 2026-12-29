@@ -126,6 +126,35 @@ defmodule CosmoHost.ToolPacksTest do
     assert "kanbanos_supabase_query" in packs["kanbanos"]["tools"]
   end
 
+  test "unload is ticket-scoped: the pack stays mounted while another ticket holds it" do
+    assert {:ok, _} = load_pack("fixture_echo", "ticket-1")
+    assert {:ok, _} = load_pack("fixture_echo", "ticket-2")
+    assert {:ok, _} = load_pack("fixture_echo", "ticket-1", %{"unload" => true})
+    assert ToolPacks.mounted?("fixture_echo_ping")
+    assert {:ok, _} = load_pack("fixture_echo", "ticket-2", %{"unload" => true})
+    refute ToolPacks.mounted?("fixture_echo_ping")
+  end
+
+  test "registration refuses a roster-colliding name and a missing handler" do
+    assert {:error, why} =
+             ToolPacks.register_pack(%{
+               "app" => "collide_pack",
+               "backend" => "fixture",
+               "tools" => [%{"name" => "skill_read", "handler" => {FixtureTools, :ping}}]
+             })
+
+    assert why =~ "static kept roster"
+
+    assert {:error, why} =
+             ToolPacks.register_pack(%{
+               "app" => "handlerless_pack",
+               "backend" => "fixture",
+               "tools" => [%{"name" => "handlerless_tool"}]
+             })
+
+    assert why =~ "handler"
+  end
+
   test "a mounted pack tool with bad args returns a structured error, not a crash" do
     assert {:ok, _} = load_pack("fixture_echo", "ticket-1")
     assert run_error("fixture_echo_add", %{"a" => "nope"}) =~ "invalid_args"
