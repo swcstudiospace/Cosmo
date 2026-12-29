@@ -27,33 +27,59 @@ defmodule CosmoHost.Storefront.Tags do
     end
   end
 
-  @doc "Seed the v1 vocabulary from the tags crate if the table is empty."
+  @doc """
+  Seed the v1 vocabulary from the tags crate, completing any rows
+  that are missing.
+
+  Returns `:ok` when the vocabulary is in place (already complete,
+  or completed by this call) and `{:error, reason}` when a seed
+  insert fails — e.g. the ledger table is absent because the
+  boot-time DDL did not land in this environment. Seeding is
+  completion-based: a call interrupted mid-seed leaves a partial
+  vocabulary that the next call completes, so `:ok` is never
+  answered for a vocabulary that is not fully in place (a retired
+  row keeps its row_id and is never resurrected). Availability
+  probes must treat the error as "vocabulary unavailable", never
+  raise on it: a probe that raises defeats the honest pending
+  projections built on it (Books F-3).
+  """
+  @spec ensure_vocabulary() :: :ok | {:error, term()}
   def ensure_vocabulary do
-    if Ledger.all("storefront_tag_vocabulary") == [] do
-      case Native.decode(Native.Tags.vocabulary()) do
-        {:ok, %{"vocab_version" => version, "facets" => facets}} ->
-          Enum.each(facets, fn {facet, tags} ->
-            Enum.each(tags, fn tag ->
-              {:ok, _} =
-                Ledger.insert("storefront_tag_vocabulary", %{
-                  "row_id" => "#{version}/#{facet}/#{tag}",
-                  "vocab_version" => version,
-                  "facet" => facet,
-                  "tag" => tag,
-                  "definition" => definition(facet, tag),
-                  "auto_rule" => auto_rule(facet, tag),
-                  "added_at" => now(),
-                  "retired_at" => nil
-                })
-            end)
-          end)
+    case Native.decode(Native.Tags.vocabulary()) do
+      {:ok, %{"vocab_version" => version, "facets" => facets}} ->
+        seed_missing(version, facets)
 
-        _ ->
-          :ok
-      end
+      _ ->
+        :ok
     end
+  end
 
-    :ok
+  defp seed_missing(version, facets) do
+    present =
+      MapSet.new(Ledger.all("storefront_tag_vocabulary"), fn row -> row["row_id"] end)
+
+    rows =
+      for {facet, tags} <- facets, tag <- tags do
+        %{
+          "row_id" => "#{version}/#{facet}/#{tag}",
+          "vocab_version" => version,
+          "facet" => facet,
+          "tag" => tag,
+          "definition" => definition(facet, tag),
+          "auto_rule" => auto_rule(facet, tag),
+          "added_at" => now(),
+          "retired_at" => nil
+        }
+      end
+
+    rows
+    |> Enum.reject(fn row -> MapSet.member?(present, row["row_id"]) end)
+    |> Enum.reduce_while(:ok, fn row, :ok ->
+      case Ledger.insert("storefront_tag_vocabulary", row) do
+        {:ok, _} -> {:cont, :ok}
+        {:error, _} = error -> {:halt, error}
+      end
+    end)
   end
 
   defp definition(facet, tag) do
@@ -148,14 +174,21 @@ defmodule CosmoHost.Storefront.Tags do
 
   @doc "Whether a (facet, tag) pair is in the vocabulary (parameterised prefixes included)."
   def in_vocabulary?(facet, tag) do
-    ensure_vocabulary()
+    case ensure_vocabulary() do
+      :ok ->
+        Ledger.filter("storefront_tag_vocabulary", fn row -> row["facet"] == facet end)
+        |> Enum.any?(fn row ->
+          row["tag"] == tag or
+            (String.ends_with?(row["tag"], ":") and String.starts_with?(tag, row["tag"]) and
+               String.length(tag) > String.length(row["tag"]))
+        end)
 
-    Ledger.filter("storefront_tag_vocabulary", fn row -> row["facet"] == facet end)
-    |> Enum.any?(fn row ->
-      row["tag"] == tag or
-        (String.ends_with?(row["tag"], ":") and String.starts_with?(tag, row["tag"]) and
-           String.length(tag) > String.length(row["tag"]))
-    end)
+      {:error, _} ->
+        # The vocabulary could not be seeded (e.g. its ledger table
+        # is absent): the honest answer is "not in the vocabulary",
+        # so callers degrade instead of crashing (Books F-3).
+        false
+    end
   end
 
   @doc """
