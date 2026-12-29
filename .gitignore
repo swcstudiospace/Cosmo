@@ -6,8 +6,8 @@
 /prime-agent/target/
 
 # Non-v10 scratch
-openhands
-openhands-stable.tgz
+/openhands
+/openhands-stable.tgz
 
 # Review-bot verdict artifacts. Run output, bound to one head SHA; never PR content.
 /.muse-review-artifacts/

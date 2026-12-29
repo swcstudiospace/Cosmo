@@ -1,0 +1,24 @@
+{
+  "body": {
+    "content": "<content>\nCarried from https://github.com/NousResearch/hermes-agent (MIT). Tool and command names in it are that project's: use this host's own, and its approval rules.\n\n# Decision Questionnaire\n\nTurns something the user can't answer alone into a **questionnaire**: a\nMarkdown document they hand to one person to fill in async, or fill out\ntogether in a meeting. The recipient holds knowledge the user lacks; the\nquestionnaire pulls it out of them.\n\nPorted from mattpocock/skills' MIT-licensed `to-questionnaire` skill.\n\n## When to Use\n\n- A decision blocks on facts or judgment held by someone else (a domain\n  expert, a stakeholder, a vendor contact, ops)\n- The user says \"I need to ask X about this\" or keeps deferring a decision\n  pending someone else's input\n- Preparing for a meeting where specific answers must come back\n\nDo NOT use when the answer is discoverable from the environment (codebase,\ndocs, web) — find it yourself first.\n\n## Core Principle: Interview the Send, Not the Subject\n\nThe user cannot answer the subject-matter questions (that's the point), but\nthey can ALWAYS answer questions about the send. Interview them only about\nthat, in two short exchanges:\n\n1. **Who is it going to?** Role, expertise, relationship to the user. This\n   fixes the questionnaire's tone and how much context it must carry. Done\n   when you know who the recipient is and what they know that the user\n   doesn't.\n2. **What do you need back?** The specific decisions or facts the user\n   can't resolve alone. Done when you have a concrete list of what the user\n   must walk away able to do or decide.\n\nThen **write the questionnaire**: draft questions aimed at the gap between\nwhat the recipient knows and what the user needs, following the structure\nbelow. Write it to `decision-questionnaire-<slug>.md` in the current\ndirectory (slug from the topic) and report the absolute path. Done when the\nfile exists and every item from step 2 is covered by a question.\n\n## Document Structure\n\nFrame it as a **discovery questionnaire**: the user lacks context, the\nrecipient holds it. Order questions most-important-first (async means you\nmay only get one pass). Group under `##` headings by theme once there are\nmore than a handful.\n\nTemplate:\n\n```markdown\n# <Questionnaire title>\n\n**Purpose:** why this questionnaire exists and the decision riding on it.\n\n**From:** <the user> · **To:** <the recipient> ·\n**How your answers will be used:** <where they go>\n\n## Context\n\nOne paragraph orienting a recipient who wasn't in the user's head. Enough\nto answer well, not a page.\n\n## How to answer\n\nDeadline and rough effort. Partial answers and \"I don't know\" are useful:\nflag anything you're unsure of rather than skipping it.\n\n## <Theme heading>\n\n### <One question — a single idea, never compound>\n\n_Why this matters: <one line, only where the question could be misread or\ninvite a throwaway answer>._\n\n>\n\n## Anything else?\n\nA closing catch-all: anything we didn't ask that we should know?\n```\n\nEvery question gets an answer stub (`>`) directly beneath it.\n\n## Pitfalls\n\n1. **Grilling the user about the subject.** They can't answer it — that's\n   why the document exists. Only interview the send.\n2. **Compound questions.** One idea per question; split \"and/or\" questions.\n3. **Burying the critical question.** Most-important-first; async\n   recipients fade.\n4. **Context dump.** One orienting paragraph, not the whole history.\n5. **Skipping the \"why this matters\" line on ambiguous questions.** It's\n   what turns a throwaway answer into a useful one — but don't add it to\n   questions that are already unambiguous.\n\n## Verification\n\n- [ ] Recipient's role/knowledge and the needed outcomes captured in two\n      exchanges before drafting\n- [ ] Every step-2 item covered by at least one question\n- [ ] Questions single-idea, most-important-first, answer stubs present\n- [ ] File written and absolute path reported to the user\n</content>"
+  },
+  "bots": [],
+  "description": "Turn an unanswerable decision into a questionnaire doc.",
+  "gates": [],
+  "id": "hermes/decision-questionnaire",
+  "links": [],
+  "name": "decision-questionnaire",
+  "pack": "hermes",
+  "provenance": {
+    "converted_from": "hermes/decision-questionnaire/SKILL.md",
+    "license": "MIT",
+    "source_bytes": 4171,
+    "source_commit": "110042b2e12d77f5cc069a0c19311c8105ae614d",
+    "source_format": "Markdown with YAML frontmatter",
+    "source_repo": "https://github.com/NousResearch/hermes-agent",
+    "source_sha256": "84a781708b86a797e41d4a0b9234d4da48f95d14fc9cee23a0eb2cf8574e8ca2",
+    "uncarried_files": []
+  },
+  "referenced_files": [],
+  "schema_version": "1.0.0"
+}

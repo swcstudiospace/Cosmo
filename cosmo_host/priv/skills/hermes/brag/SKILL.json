@@ -1,0 +1,24 @@
+{
+  "body": {
+    "content": "<content>\nCarried from https://github.com/NousResearch/hermes-agent (MIT). Tool and command names in it are that project's: use this host's own, and its approval rules.\n\n# Brag (upstream-maintained)\n\n> **Catalog stub.** This entry is maintained upstream at\n> [latent-spaces/brag](https://github.com/latent-spaces/brag): the project\n> ships the skill directory (`skills/brag/`) with its step references, tone\n> presets, bundled music and SFX library, and cue-analysis script. `hermes\n> skills install official/creative/brag` pulls the current tree live from that\n> repo (quarantined and scanned like any hub install) — this directory holds\n> only the catalog metadata, so the vendored copy can never go stale.\n\n`/brag` reads the project in the current directory, commits to an angle and a\ntone (`default`, `polished`, `yc-parody`, `chaotic`, `deadpan`, `cinematic`,\n`app-store`, or freeform direction), storyboards a 15–25 second video, hands a\ncomposition brief to Hyperframes, and renders `brag-output/brag.mp4` with a\nbest-frame poster and share copy. Options: `--tone`, `--format\nlandscape|vertical|square`, `--duration`, `--title`, `--no-music`, `--no-sfx`,\nand `--voice` (Kokoro narration, off by default).\n\nOn Claude Opus 5.5 it hands off to its bundled copy of `brag-slim` unless the\ninvocation asks for `--full` or `--voice`.\n\n## Prerequisites\n\n- Node.js 22+, FFmpeg on `PATH`, and the Hyperframes CLI (`npx hyperframes\n  doctor` confirms the environment).\n- The Hyperframes path (`--full`, `--voice`, or any model other than Opus 5.5)\n  loads HeyGen's domain skills by name: `hyperframes-core`,\n  `hyperframes-animation`, `hyperframes-creative`, `hyperframes-keyframes` and\n  `hyperframes-cli`, installed with `hermes skills install\n  heygen-com/hyperframes/skills/<name>`. The skills guard currently blocks four\n  of the five on HTML comments and credential docs in their examples\n  (`hyperframes-creative` scores dangerous, which `--force` cannot override),\n  so that path is not fully installable yet. `brag-slim` has no such\n  dependency. The optional `hyperframes` skill in this catalog is a\n  single-file port and does not provide those names.\n- `uv` runs `scripts/analyze_music_cues.py` when a custom track needs beat-sync\n  cues; the bundled tracks ship precomputed cues.\n- Installs pull ~290 files (~16 MB, mostly the bundled music and SFX) through\n  the GitHub contents API. Set `GITHUB_TOKEN` or sign in with the `gh` CLI\n  first; the anonymous limit of 60 requests an hour is too low for this bundle.\n\nFull documentation: https://github.com/latent-spaces/brag#readme\n</content>"
+  },
+  "bots": [],
+  "description": "Project launch video via Hyperframes, upstream-maintained.",
+  "gates": [],
+  "id": "hermes/brag",
+  "links": [],
+  "name": "brag",
+  "pack": "hermes",
+  "provenance": {
+    "converted_from": "hermes/brag/SKILL.md",
+    "license": "MIT",
+    "source_bytes": 2861,
+    "source_commit": "110042b2e12d77f5cc069a0c19311c8105ae614d",
+    "source_format": "Markdown with YAML frontmatter",
+    "source_repo": "https://github.com/NousResearch/hermes-agent",
+    "source_sha256": "4dffb3e3d053bb8ab0abcd0973731adf259e2a1ba2cd07d4ad7b28ab19d166d8",
+    "uncarried_files": []
+  },
+  "referenced_files": [],
+  "schema_version": "1.0.0"
+}

@@ -1,0 +1,29 @@
+{
+  "body": {
+    "content": "<content>\nCarried from https://github.com/PrimeIntellect-ai/prime-agent (MIT). Tool and command names in it are that project's: use this host's own, and its approval rules.\n\n# Artifacts\n\nAn artifact is a shareable deliverable: an interactive HTML report, a\nmulti-file web app or dashboard, an image or SVG chart, or a document or\nfile bundle. `artifact.publish` stages it safely and hosts it as a private\nHugging Face Static Space, returning a link that renders in any browser.\nThe only external tool is the `hf` CLI; no extra Python packages and no\nother hosting service are involved.\n\n## Setup\n\n1. Install the Hugging Face CLI if missing:\n   `pip install --user \"huggingface_hub[cli]\"`\n   (or `uv tool install huggingface_hub`).\n2. Sign in: `hf auth login`.\n\n`await artifact.whoami()` reports the account, organizations, and the\ndefault namespace publishes will use. Every call that reaches the Hub\nfails with `Sign in to Hugging Face first (`hf auth login`).` when the\nCLI is missing or not logged in.\n\n## Usage\n\n```python\nresult = await artifact.publish(\"report.html\", title=\"Weekly report\")\nprint(result[\"url\"])\n\nawait artifact.publish(\"dashboard/\", title=\"Launch dashboard\")\nresult = await artifact.publish(\"chart.png\")\nawait artifact.list()\nawait artifact.delete(\"milkkarten/weekly-report-9f2a1c\")\n```\n\nShell form (same operations, JSON output):\n\n```bash\nartifact publish report.html --title \"Weekly report\"\nartifact publish dashboard/ --update --slug launch-dashboard\nartifact list --namespace PrimeIntellect\nartifact delete milkkarten/weekly-report-9f2a1c\nartifact whoami\n```\n\n## publish\n\n```python\nawait artifact.publish(\n    path,                # single file or directory\n    title=None,          # Space title; defaults to the file/dir name\n    slug=None,           # Space slug; see suffix rule below\n    namespace=None,      # user/org; see resolution order below\n    private=True,        # private unless private=False\n    update=False,        # with slug, update that Space in place\n) -> dict\n```\n\nReturns `{\"ok\": True, \"url\", \"repo_id\", \"namespace\", \"slug\", \"title\",\n\"private\", \"provider\": \"hf-spaces\"}`.\n\nWhat gets staged:\n\n- A single `.html`/`.htm` file becomes the Space's `index.html`.\n- A single image (`.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.svg`) or\n  `.md`/`.txt`/`.json` document is copied next to a self-contained dark\n  viewer page (no external CDNs, all content escaped).\n- A directory is copied as a bundle; without a root `index.html` a dark\n  directory viewer linking every file is generated.\n- Every publish writes a Hugging Face `README.md` with Static Space\n  frontmatter unless the bundle already carries one declaring\n  `sdk: static`.\n\nStaging rules:\n\n- Symlinks that escape the artifact root are refused, and symlinks that\n  resolve to an excluded secret or VCS path are excluded too.\n- Secret and VCS files are excluded (names match case-insensitively):\n  `.env`, `.env.*`, `.secrets*`, `.git`, `__pycache__`, `*.pem`,\n  `*.key`, `.DS_Store`. Publishing such a file by name is refused.\n- The requested visibility is always enforced: an existing Space is\n  switched to private (or public) before any file is uploaded.\n- Total staged size is capped at 100 MiB across all nested\n  subdirectories; `PRIME_ARTIFACT_MAX_MB` overrides the cap.\n- Fresh publishes append a `-<6-hex>` suffix to the sanitized slug\n  (`[a-z0-9-]`, max 64 chars) so they never silently overwrite another\n  artifact. `update=True` with `slug` keeps the exact sanitized slug and\n  replaces the Space's contents in place.\n\n## Namespace resolution\n\nExplicit `namespace` argument, then `PRIME_ARTIFACT_NAMESPACE`, then\n`artifact.namespace` in `~/.prime/agent/settings.json`, then the\n`hf auth whoami` username.\n\n## list / delete / whoami\n\n- `await artifact.list(namespace=None, limit=20)` returns\n  `{\"ok\", \"namespace\", \"artifacts\": [{\"repo_id\", \"url\", \"private\",\n  \"created_at\", \"likes\"}]}` and keeps static Spaces only;\n  `limit` applies after that filter.\n- `await artifact.delete(repo_id)` permanently deletes `namespace/slug`.\n- `await artifact.whoami()` returns `{\"ok\", \"user\", \"orgs\",\n  \"default_namespace\"}`.\n</content>"
+  },
+  "bots": [],
+  "description": "Publish artifacts to private Hugging Face Spaces and manage them from the Python REPL. Use when the user asks to publish, share, or host an artifact - an interactive report, dashboard, multi-file web app, chart, image, or file bundle - at a link, or to list or delete published artifacts.",
+  "gates": [],
+  "id": "prime-agent/artifact",
+  "links": [],
+  "name": "artifact",
+  "pack": "prime-agent",
+  "provenance": {
+    "converted_from": "prime-agent/artifact/SKILL.md",
+    "license": "MIT",
+    "source_bytes": 4279,
+    "source_commit": "1e2bfc6b204c0e788a5d029886ce68ce9935b8fa",
+    "source_format": "Markdown with YAML frontmatter",
+    "source_repo": "https://github.com/PrimeIntellect-ai/prime-agent",
+    "source_sha256": "1507d28476f59ba76bd99a9688eb924847901e0bb03e87e5ffe44d8af0f86513",
+    "uncarried_files": [
+      "pyproject.toml",
+      "src/artifact/__init__.py",
+      "src/artifact/artifact.py",
+      "src/artifact/cli.py"
+    ]
+  },
+  "referenced_files": [],
+  "schema_version": "1.0.0"
+}

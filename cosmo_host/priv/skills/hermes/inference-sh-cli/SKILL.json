@@ -1,0 +1,29 @@
+{
+  "body": {
+    "content": "<content>\nCarried from https://github.com/NousResearch/hermes-agent (MIT). Tool and command names in it are that project's: use this host's own, and its approval rules.\n\n# inference.sh CLI\n\nRun 150+ AI apps in the cloud with a simple CLI. No GPU required.\n\nAll commands use the **terminal tool** to run `infsh` commands.\n\n## When to Use\n\n- User asks to generate images (FLUX, Reve, Seedream, Grok, Gemini image)\n- User asks to generate video (Veo, Wan, Seedance, OmniHuman)\n- User asks about inference.sh or infsh\n- User wants to run AI apps without managing individual provider APIs\n- User asks for AI-powered search (Tavily, Exa)\n- User needs avatar/lipsync generation\n\n## Prerequisites\n\nThe `infsh` CLI must be installed and authenticated. Check with:\n\n```bash\ninfsh me\n```\n\nIf not installed:\n\n```bash\ncurl -fsSL https://cli.inference.sh | sh\ninfsh login\n```\n\nSee `references/authentication.md` for full setup details.\n\n## Workflow\n\n### 1. Always Search First\n\nNever guess app names — always search to find the correct app ID:\n\n```bash\ninfsh app list --search flux\ninfsh app list --search video\ninfsh app list --search image\n```\n\n### 2. Run an App\n\nUse the exact app ID from the search results. Always use `--json` for machine-readable output:\n\n```bash\ninfsh app run <app-id> --input '{\"prompt\": \"your prompt here\"}' --json\n```\n\n### 3. Parse the Output\n\nThe JSON output contains URLs to generated media. Present these to the user with `MEDIA:<url>` for inline display.\n\n## Common Commands\n\n### Image Generation\n\n```bash\n# Search for image apps\ninfsh app list --search image\n\n# FLUX Dev with LoRA\ninfsh app run falai/flux-dev-lora --input '{\"prompt\": \"sunset over mountains\", \"num_images\": 1}' --json\n\n# Gemini image generation\ninfsh app run google/gemini-2-5-flash-image --input '{\"prompt\": \"futuristic city\", \"num_images\": 1}' --json\n\n# Seedream (ByteDance)\ninfsh app run bytedance/seedream-5-lite --input '{\"prompt\": \"nature scene\"}' --json\n\n# Grok Imagine (xAI)\ninfsh app run xai/grok-imagine-image --input '{\"prompt\": \"abstract art\"}' --json\n```\n\n### Video Generation\n\n```bash\n# Search for video apps\ninfsh app list --search video\n\n# Veo 3.1 (Google)\ninfsh app run google/veo-3-1-fast --input '{\"prompt\": \"drone shot of coastline\"}' --json\n\n# Seedance (ByteDance)\ninfsh app run bytedance/seedance-1-5-pro --input '{\"prompt\": \"dancing figure\", \"resolution\": \"1080p\"}' --json\n\n# Wan 2.5\ninfsh app run falai/wan-2-5 --input '{\"prompt\": \"person walking through city\"}' --json\n```\n\n### Local File Uploads\n\nThe CLI automatically uploads local files when you provide a path:\n\n```bash\n# Upscale a local image\ninfsh app run falai/topaz-image-upscaler --input '{\"image\": \"/path/to/photo.jpg\", \"upscale_factor\": 2}' --json\n\n# Image-to-video from local file\ninfsh app run falai/wan-2-5-i2v --input '{\"image\": \"/path/to/image.png\", \"prompt\": \"make it move\"}' --json\n\n# Avatar with audio\ninfsh app run bytedance/omnihuman-1-5 --input '{\"audio\": \"/path/to/audio.mp3\", \"image\": \"/path/to/face.jpg\"}' --json\n```\n\n### Search & Research\n\n```bash\ninfsh app list --search search\ninfsh app run tavily/tavily-search --input '{\"query\": \"latest AI news\"}' --json\ninfsh app run exa/exa-search --input '{\"query\": \"machine learning papers\"}' --json\n```\n\n### Other Categories\n\n```bash\n# 3D generation\ninfsh app list --search 3d\n\n# Audio / TTS\ninfsh app list --search tts\n\n# Twitter/X automation\ninfsh app list --search twitter\n```\n\n## Pitfalls\n\n1. **Never guess app IDs** — always run `infsh app list --search <term>` first. App IDs change and new apps are added frequently.\n2. **Always use `--json`** — raw output is hard to parse. The `--json` flag gives structured output with URLs.\n3. **Check authentication** — if commands fail with auth errors, run `infsh login` or verify `INFSH_API_KEY` is set.\n4. **Long-running apps** — video generation can take 30-120 seconds. The terminal tool timeout should be sufficient, but warn the user it may take a moment.\n5. **Input format** — the `--input` flag takes a JSON string. Make sure to properly escape quotes.\n\n## Reference Docs\n\n- `references/authentication.md` — Setup, login, API keys\n- `references/app-discovery.md` — Searching and browsing the app catalog\n- `references/running-apps.md` — Running apps, input formats, output handling\n- `references/cli-reference.md` — Complete CLI command reference\n</content>"
+  },
+  "bots": [],
+  "description": "Run 150+ AI apps (image, video, LLM) via inference.sh CLI.",
+  "gates": [],
+  "id": "hermes/inference-sh-cli",
+  "links": [],
+  "name": "inference-sh-cli",
+  "pack": "hermes",
+  "provenance": {
+    "converted_from": "hermes/inference-sh-cli/SKILL.md",
+    "license": "MIT",
+    "source_bytes": 4489,
+    "source_commit": "110042b2e12d77f5cc069a0c19311c8105ae614d",
+    "source_format": "Markdown with YAML frontmatter",
+    "source_repo": "https://github.com/NousResearch/hermes-agent",
+    "source_sha256": "85fba85372930c17ce35d87e1d07fc4b7758078725ff649add1cebb61a6ca39e",
+    "uncarried_files": [
+      "references/app-discovery.md",
+      "references/authentication.md",
+      "references/cli-reference.md",
+      "references/running-apps.md"
+    ]
+  },
+  "referenced_files": [],
+  "schema_version": "1.0.0"
+}

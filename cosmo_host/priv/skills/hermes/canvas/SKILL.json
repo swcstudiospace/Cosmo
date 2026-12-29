@@ -1,0 +1,26 @@
+{
+  "body": {
+    "content": "<content>\nCarried from https://github.com/NousResearch/hermes-agent (MIT). Tool and command names in it are that project's: use this host's own, and its approval rules.\n\n# Canvas LMS — Course & Assignment Access\n\nRead-only access to Canvas LMS for listing courses and assignments.\n\n## Scripts\n\n- `scripts/canvas_api.py` — Python CLI for Canvas API calls\n\n## Setup\n\n1. Log in to your Canvas instance in a browser\n2. Go to **Account → Settings** (click your profile icon, then Settings)\n3. Scroll to **Approved Integrations** and click **+ New Access Token**\n4. Name the token (e.g., \"Hermes Agent\"), set an optional expiry, and click **Generate Token**\n5. Copy the token and add to `${HERMES_HOME:-~/.hermes}/.env`:\n\n```\nCANVAS_API_TOKEN=your_token_here\nCANVAS_BASE_URL=https://yourschool.instructure.com\n```\n\nThe base URL is whatever appears in your browser when you're logged into Canvas (no trailing slash).\n\n## Usage\n\n```bash\nCANVAS=\"python $HERMES_HOME/skills/productivity/canvas/scripts/canvas_api.py\"\n\n# List all active courses\n$CANVAS list_courses --enrollment-state active\n\n# List all courses (any state)\n$CANVAS list_courses\n\n# List assignments for a specific course\n$CANVAS list_assignments 12345\n\n# List assignments ordered by due date\n$CANVAS list_assignments 12345 --order-by due_at\n```\n\n## Output Format\n\n**list_courses** returns:\n```json\n[{\"id\": 12345, \"name\": \"Intro to CS\", \"course_code\": \"CS101\", \"workflow_state\": \"available\", \"start_at\": \"...\", \"end_at\": \"...\"}]\n```\n\n**list_assignments** returns:\n```json\n[{\"id\": 67890, \"name\": \"Homework 1\", \"due_at\": \"2025-02-15T23:59:00Z\", \"points_possible\": 100, \"submission_types\": [\"online_upload\"], \"html_url\": \"...\", \"description\": \"...\", \"course_id\": 12345}]\n```\n\nNote: Assignment descriptions are truncated to 500 characters. The `html_url` field links to the full assignment page in Canvas.\n\n## API Reference (curl)\n\n```bash\n# List courses\ncurl -s -H \"Authorization: Bearer $CANVAS_API_TOKEN\" \\\n  \"$CANVAS_BASE_URL/api/v1/courses?enrollment_state=active&per_page=10\"\n\n# List assignments for a course\ncurl -s -H \"Authorization: Bearer $CANVAS_API_TOKEN\" \\\n  \"$CANVAS_BASE_URL/api/v1/courses/COURSE_ID/assignments?per_page=10&order_by=due_at\"\n```\n\nCanvas uses `Link` headers for pagination. The Python script handles pagination automatically.\n\n## Rules\n\n- This skill is **read-only** — it only fetches data, never modifies courses or assignments\n- On first use, verify auth by running `$CANVAS list_courses` — if it fails with 401, guide the user through setup\n- Canvas rate-limits to ~700 requests per 10 minutes; check `X-Rate-Limit-Remaining` header if hitting limits\n\n## Troubleshooting\n\n| Problem | Fix |\n|---------|-----|\n| 401 Unauthorized | Token invalid or expired — regenerate in Canvas Settings |\n| 403 Forbidden | Token lacks permission for this course |\n| Empty course list | Try `--enrollment-state active` or omit the flag to see all states |\n| Wrong institution | Verify `CANVAS_BASE_URL` matches the URL in your browser |\n| Timeout errors | Check network connectivity to your Canvas instance |\n</content>"
+  },
+  "bots": [],
+  "description": "Fetch Canvas LMS courses and assignments via API token.",
+  "gates": [],
+  "id": "hermes/canvas",
+  "links": [],
+  "name": "canvas",
+  "pack": "hermes",
+  "provenance": {
+    "converted_from": "hermes/canvas/SKILL.md",
+    "license": "MIT",
+    "source_bytes": 3228,
+    "source_commit": "110042b2e12d77f5cc069a0c19311c8105ae614d",
+    "source_format": "Markdown with YAML frontmatter",
+    "source_repo": "https://github.com/NousResearch/hermes-agent",
+    "source_sha256": "e2335a4e635a018dab2918eb3ad9dd3450203e885b4582aa2670d46607c56130",
+    "uncarried_files": [
+      "scripts/canvas_api.py"
+    ]
+  },
+  "referenced_files": [],
+  "schema_version": "1.0.0"
+}

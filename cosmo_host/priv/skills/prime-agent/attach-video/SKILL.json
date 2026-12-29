@@ -1,0 +1,29 @@
+{
+  "body": {
+    "content": "<content>\nCarried from https://github.com/PrimeIntellect-ai/prime-agent (MIT). Tool and command names in it are that project's: use this host's own, and its approval rules.\n\n# Attach Video\n\nLoad short on-disk video clips into the model's context as multimodal attachments. The clip is sent to the model as a `video_url` content part, so a video-capable model can actually watch it.\n\n## When to use this\n\n- The user points at a video file and wants you to describe what happens in it.\n- You need to follow motion, actions, or changes over time in a recording.\n- A single frame is not enough (for one frame, extract it and use `attach_image`).\n\n## When NOT to use this\n\nFor *programmatic* work on a video — reading metadata, cutting, re-encoding, extracting frames — use a tool such as `ffmpeg` through `bash()` instead. That path does not put the video in the model's context; it only lets you compute over it. Use `attach_video` when you need to *see* the video.\n\n## Usage\n\nCall the prepared `attach_video` import directly in the Python kernel:\n\n```python\nprint(await attach_video(\"clip.mp4\"))\nprint(await attach_video(\"a.mp4\", \"b.webm\"))\n```\n\nThe file is attached as-is: it is not transcoded, trimmed, or resized, and the original file is left untouched. Each file must be at most 7.5 MB (prime-agent's limit for one attachment); trim or downscale longer recordings first (for example `ffmpeg -i in.mp4 -t 10 -vf scale=640:-2 -an out.mp4`). The attachment is replayed to the model on every later turn, so prefer short, low-resolution clips.\n\nSupported formats: MP4, WebM. Before attaching, the skill checks MP4 box boundaries and requires `ftyp`, `moov`, and a video track handler. For WebM it checks EBML element boundaries, the `webm` DocType, and a video track in the Segment's Tracks metadata. Truncated declared lengths and missing video tracks produce a local error.\n\nThese are structural checks, not a full decode. The skill does not inspect compressed frames, MP4 sample tables, or WebM Cluster contents. Unknown-length WebM Segments and Clusters are allowed; an unknown-length Cluster consumes the remaining bytes, so Tracks must appear before it. The provider can still reject an unsupported codec, missing media data, or damaged frames. No transcoder or external media probe is required.\n\nThe skill errors if a file is not a supported video, is too large, or if the current model does not declare video input (`\"input\": [\"text\", \"image\", \"video\"]` in `models.json`). Only OpenAI-compatible chat-completions providers receive the video itself; other providers, and models without declared video input, see a placeholder saying the video was omitted.\n</content>"
+  },
+  "bots": [],
+  "description": "Load an on-disk video clip (MP4, WebM) into the model's context as a viewable attachment so the model can directly WATCH it — for screen recordings, gameplay captures, or short camera clips. Use this when you need to perceive what happens over time in a video. Requires a model that declares video input (`\"video\"` in its model `input`). Only OpenAI-compatible chat-completions providers receive the video; other providers receive an omission placeholder.",
+  "gates": [],
+  "id": "prime-agent/attach-video",
+  "links": [],
+  "name": "attach-video",
+  "pack": "prime-agent",
+  "provenance": {
+    "converted_from": "prime-agent/attach-video/SKILL.md",
+    "license": "MIT",
+    "source_bytes": 2990,
+    "source_commit": "1e2bfc6b204c0e788a5d029886ce68ce9935b8fa",
+    "source_format": "Markdown with YAML frontmatter",
+    "source_repo": "https://github.com/PrimeIntellect-ai/prime-agent",
+    "source_sha256": "c5f1a7d61ddd076a37daf710b593c3c6e6c41b31c5af0b38fea535b0a1777ece",
+    "uncarried_files": [
+      "pyproject.toml",
+      "src/attach_video/__init__.py",
+      "src/attach_video/attach_video.py",
+      "tests/test_containers.py"
+    ]
+  },
+  "referenced_files": [],
+  "schema_version": "1.0.0"
+}

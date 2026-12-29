@@ -1107,6 +1107,20 @@ defmodule CosmoHost.StorefrontTest do
     assert {"risk", "receipt_only_stock"} in tags
   end
 
+  test "records made back to back are ordered, so the newest is the latest" do
+    for lot <- 1..50 do
+      {:ok, _} =
+        Provenance.record(%{
+          "asin" => "B0ORDER001",
+          "lot_ref" => "lot-#{lot}",
+          "doc_kind" => "receipt",
+          "doc_date" => "2026-12-21"
+        })
+
+      assert Provenance.latest_for("B0ORDER001")["lot_ref"] == "lot-#{lot}"
+    end
+  end
+
   test "a repeat tag assignment supersedes the previous one (F-76)" do
     {:ok, first} =
       Tags.set(%{"subject" => "lst-sup", "facet" => "offer", "tag" => "sns_eligible"})
