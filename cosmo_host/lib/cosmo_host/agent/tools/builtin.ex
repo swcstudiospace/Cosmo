@@ -19,6 +19,10 @@ defmodule CosmoHost.Agent.Tools.Builtin do
   @sensitive KeptTools.sensitive_tools()
   @approval_required KeptTools.approval_required_tools()
 
+  # Their local scope is the calling session.
+  @session_scoped ~w(skill_manage manage_skill harness_upsert harness_get harness_list
+                     harness_delete harness_refine harness_rollback)
+
   @doc "The default tool list."
   @spec tools() :: [map()]
   def tools do
@@ -144,7 +148,113 @@ defmodule CosmoHost.Agent.Tools.Builtin do
         ["seat", "task", "idempotency_key"],
         60_000
       )
-    ] ++ web_tools() ++ agentos_tools()
+    ] ++ web_tools() ++ agentos_tools() ++ authoring_tools()
+  end
+
+  # Skill writing and harness entries. Local entries are the calling session's.
+  defp authoring_tools do
+    name = %{"name" => string("Lower-case letters, digits and dashes.")}
+
+    skill = %{
+      "action" => string("What to do."),
+      "name" => name["name"],
+      "description" => string("One line on when to use the skill."),
+      "content" => string("The skill's instructions, in Markdown."),
+      "old_string" => string("patch only: the exact text to replace; it must appear once."),
+      "new_string" => string("patch only: the replacement.")
+    }
+
+    scope = %{"global_" => boolean("Shared entries instead of this session's own.")}
+
+    entry =
+      Map.merge(scope, %{
+        "kind" => string("prompt, memory, skill, subagent or factory."),
+        "id" => string("Entry id."),
+        "title" => string("Short title."),
+        "body" => string("The entry's text."),
+        "tags" => array("Optional tags.")
+      })
+
+    [
+      tool(
+        "skill_view",
+        "read",
+        "Read one skill written at run time, or list them.",
+        name,
+        [],
+        30_000
+      ),
+      tool(
+        "skill_manage",
+        "write",
+        "Write a skill: action create, edit (replace content) or patch (replace one string).",
+        skill,
+        ["action", "name"],
+        30_000
+      ),
+      tool(
+        "manage_skill",
+        "write",
+        "Write a skill: action create, update or delete.",
+        Map.drop(skill, ["old_string", "new_string"]),
+        ["action", "name"],
+        30_000
+      ),
+      tool("harness_get", "read", "Read one harness entry.", entry_key(), ["kind", "id"], 30_000),
+      tool(
+        "harness_list",
+        "read",
+        "List harness entries, of one kind or all.",
+        Map.merge(scope, %{"kind" => string("Optional kind.")}),
+        [],
+        30_000
+      ),
+      tool(
+        "harness_upsert",
+        "write",
+        "Create or replace a harness entry. Entries are records, not part of the prompt.",
+        entry,
+        ["kind", "id", "title", "body"],
+        30_000
+      ),
+      tool(
+        "harness_delete",
+        "write",
+        "Delete a harness entry.",
+        entry_key(),
+        ["kind", "id"],
+        30_000
+      ),
+      tool(
+        "harness_refine",
+        "write",
+        "Apply proposed entries whose evidence strings appear in the trajectory. " <>
+          "Each proposal has kind, id, title, body, optional tags and an evidence list.",
+        Map.merge(scope, %{
+          "trigger" => string("Why this review runs."),
+          "proposals" => array("The proposed entries."),
+          "trajectory" => string("What happened, as text the evidence is quoted from.")
+        }),
+        ["trigger", "proposals", "trajectory"],
+        30_000
+      ),
+      tool(
+        "harness_rollback",
+        "write",
+        "Restore the entries from before the last refinement.",
+        scope,
+        [],
+        30_000
+      )
+    ]
+  end
+
+  defp entry_key do
+    %{
+      "global_" => boolean("Shared entries instead of this session's own."),
+      "kind" => string("prompt, memory, skill, subagent or factory."),
+      "id" => string("Entry id.")
+    }
   end
 
   # Each sends a request off the host, so each is a sensitive read.
@@ -272,6 +382,7 @@ defmodule CosmoHost.Agent.Tools.Builtin do
   defp integer(description), do: %{"type" => "integer", "description" => description}
   defp object(description), do: %{"type" => "object", "description" => description}
   defp boolean(description), do: %{"type" => "boolean", "description" => description}
+  defp array(description), do: %{"type" => "array", "description" => description}
 
   # Only declared arguments reach the kept tool, each of its declared type.
   defp invoke(name, properties, required, args, ctx) do
@@ -304,16 +415,25 @@ defmodule CosmoHost.Agent.Tools.Builtin do
         args = args |> clamp_deadline() |> Map.put("correlation", "agent:" <> ctx.session_id)
         args = if name in @approval_required, do: Map.put(args, "approved", true), else: args
 
-        case KeptTools.run(name, args) do
-          {:ok, value} -> {:ok, output(unwrap_ok(value))}
-          {:error, reason} -> {:error, output(unwrap_error(reason))}
-        end
+        args =
+          if name in @session_scoped,
+            do: Map.put(args, "correlation", "agent:#{ctx[:session_id]}"),
+            else: args
+
+        name |> KeptTools.run(args) |> answer()
     end
   end
+
+  @doc "A `KeptTools.run/2` result as an agent tool's answer."
+  @spec answer({:ok, term()} | {:error, term()}) :: {:ok, binary()} | {:error, binary()}
+  def answer({:ok, value}), do: {:ok, output(unwrap_ok(value))}
+  def answer({:error, reason}), do: {:error, output(unwrap_error(reason))}
 
   defp type?("string", value), do: is_binary(value)
   defp type?("integer", value), do: is_integer(value)
   defp type?("boolean", value), do: is_boolean(value)
+  defp type?("array", value) when is_list(value), do: json_value?(value)
+  defp type?("array", _value), do: false
   # Any JSON object: values may nest maps/lists arbitrarily; KeptTools
   # performs its own validation of the contents.
   defp type?("object", value) when is_map(value) do

@@ -149,6 +149,10 @@ defmodule CosmoHost.KeptTools do
       `infra_vps_units` (`CosmoHost.EstateOps`) and `web_preview_check`
       (`CosmoHost.Web`). Vercel and Railway answer only for the projects the
       operator names; promote, rollback and redeploy are approval-required.
+    * **Skill writing and harness entries:** `skill_manage`, `manage_skill`,
+      `skill_view` (`CosmoHost.ManagedSkills`) and the six `harness_*`
+      (`CosmoHost.HarnessState`). Writes are approval-required; carried skills
+      stay read-only; harness entries are not added to the system prompt.
 
   Every invocation writes invocation telemetry (K13) before it
   returns — the census defect (no usage evidence) is not repeated.
@@ -350,6 +354,13 @@ defmodule CosmoHost.KeptTools do
                 infra_vps_units)
   @ops @ops_reads ++ @ops_writes
 
+  # Skill writing (CosmoHost.ManagedSkills) and harness entries
+  # (CosmoHost.HarnessState). Every write is approval-required.
+  @authoring_reads ~w(skill_view harness_get harness_list)
+  @authoring_writes ~w(skill_manage manage_skill harness_upsert harness_delete
+                       harness_refine harness_rollback)
+  @authoring @authoring_reads ++ @authoring_writes
+
   @tools @gate_trio ++
            @desk_reads ++
            @ult_reads ++
@@ -357,7 +368,8 @@ defmodule CosmoHost.KeptTools do
            @desk_core ++
            @state_writes ++
            @bounded_compute ++
-           @lsp_tools ++ @books ++ @storefront ++ @agentos ++ @web ++ @mcp ++ @dap ++ @ops
+           @lsp_tools ++
+           @books ++ @storefront ++ @agentos ++ @web ++ @mcp ++ @dap ++ @ops ++ @authoring
 
   # Approval-required in the Python originals (catalogue, tag
   # python-build-final-2026-12-23): these refuse without an
@@ -371,7 +383,7 @@ defmodule CosmoHost.KeptTools do
                        ~w(book_fulfil_submit) ++
                        ~w(store_listing_submit) ++
                        ~w(agentos_fs_write agentos_fs_move agentos_fs_remove agentos_exec) ++
-                       ~w(mcp_call dap_stop) ++ @ops_writes
+                       ~w(mcp_call dap_stop) ++ @ops_writes ++ @authoring_writes
 
   @doc "The restored desk-core tools that require approval before they run."
   def approval_required_tools, do: @approval_required
@@ -395,7 +407,8 @@ defmodule CosmoHost.KeptTools do
   @sensitive ~w(qua_secret_scan lead_doctor ult_session_get ult_sessions_list ult_status
                 lead_roster_status durable_status lead_brief ult_ship_assess lead_receipt_check) ++
                @desk_core_sensitive ++
-               ["infra_db_health"] ++ @lsp_tools ++ @agentos_reads ++ @web ++ @ops_reads
+               ["infra_db_health"] ++
+               @lsp_tools ++ @agentos_reads ++ @web ++ @ops_reads ++ @authoring_reads
 
   # The Wave 3 bounded-compute reads: the pure transforms, the
   # anchor pair and the mob compute four. `checkpoint` is a write
@@ -1790,6 +1803,17 @@ defmodule CosmoHost.KeptTools do
     end
   end
 
+  # Skill writing and harness entries
+
+  defp dispatch(tool, args) when tool in @authoring do
+    if tool in @approval_required and args["approved"] != true do
+      {:error,
+       "approval_required: #{tool} requires approval — re-run with \"approved\" => true once the operator has approved; nothing was done"}
+    else
+      dispatch_authoring(tool, args)
+    end
+  end
+
   # The web tools — work in CosmoHost.Web
 
   defp dispatch("web_fetch", args), do: CosmoHost.Web.fetch(args)
@@ -1877,6 +1901,39 @@ defmodule CosmoHost.KeptTools do
 
   defp dispatch_desk("qua_contract_ack_status", args),
     do: CosmoHost.DeskCore.contract_ack_status(args)
+
+  # Hermes's create/edit/patch and Omp's create/update/delete, over one store.
+  defp dispatch_authoring("skill_manage", %{"action" => "create"} = args),
+    do: CosmoHost.ManagedSkills.create(args)
+
+  defp dispatch_authoring("skill_manage", %{"action" => "edit"} = args),
+    do: CosmoHost.ManagedSkills.edit(args)
+
+  defp dispatch_authoring("skill_manage", %{"action" => "patch"} = args),
+    do: CosmoHost.ManagedSkills.patch(args)
+
+  defp dispatch_authoring("skill_manage", _args),
+    do: {:error, "action must be create, edit or patch"}
+
+  defp dispatch_authoring("manage_skill", %{"action" => "create"} = args),
+    do: CosmoHost.ManagedSkills.create(args)
+
+  defp dispatch_authoring("manage_skill", %{"action" => "update"} = args),
+    do: CosmoHost.ManagedSkills.edit(args)
+
+  defp dispatch_authoring("manage_skill", %{"action" => "delete"} = args),
+    do: CosmoHost.ManagedSkills.delete(args)
+
+  defp dispatch_authoring("manage_skill", _args),
+    do: {:error, "action must be create, update or delete"}
+
+  defp dispatch_authoring("skill_view", args), do: CosmoHost.ManagedSkills.view(args)
+  defp dispatch_authoring("harness_upsert", args), do: CosmoHost.HarnessState.upsert(args)
+  defp dispatch_authoring("harness_get", args), do: CosmoHost.HarnessState.get(args)
+  defp dispatch_authoring("harness_list", args), do: CosmoHost.HarnessState.list(args)
+  defp dispatch_authoring("harness_delete", args), do: CosmoHost.HarnessState.delete(args)
+  defp dispatch_authoring("harness_refine", args), do: CosmoHost.HarnessState.refine(args)
+  defp dispatch_authoring("harness_rollback", args), do: CosmoHost.HarnessState.rollback(args)
 
   defp dispatch_ops("web_preview_check", args), do: CosmoHost.Web.preview_check(args)
   defp dispatch_ops("web_vercel_deployments", args), do: CosmoHost.Vercel.deployments(args)

@@ -119,12 +119,21 @@ defmodule CosmoHost.KeptToolsTest do
              "infra_vps_units",
              "web_vercel_promote",
              "web_vercel_rollback",
-             "infra_railway_redeploy"
+             "infra_railway_redeploy",
+             "skill_view",
+             "harness_get",
+             "harness_list",
+             "skill_manage",
+             "manage_skill",
+             "harness_upsert",
+             "harness_delete",
+             "harness_refine",
+             "harness_rollback"
            ]
 
     assert {:error, why} = KeptTools.run("mob_device_list")
     assert why =~ "archived"
-    assert {:error, _} = KeptTools.run("harness_upsert")
+    assert {:error, _} = KeptTools.run("harness_promote")
     assert {:error, _} = KeptTools.run("qua_greptile_review")
   end
 
