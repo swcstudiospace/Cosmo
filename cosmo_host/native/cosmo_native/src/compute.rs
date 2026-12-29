@@ -352,7 +352,7 @@ fn captures_out(caps: &Captures) -> Vec<(String, bool, String)> {
 fn prepare_pattern(
     pattern: &str,
     lang: &tree_sitter::Language,
-) -> Result<(tree_sitter::Tree, HashMap<String, (String, bool)>), String> {
+) -> Result<(tree_sitter::Tree, HashMap<String, (String, bool)>, String), String> {
     if pattern.len() > MAX_PATTERN_BYTES {
         return Err("pattern exceeds the 64 KiB bound".to_string());
     }
@@ -361,7 +361,23 @@ fn prepare_pattern(
     if tree.root_node().has_error() {
         return Err("pattern does not parse in the named language".to_string());
     }
-    Ok((tree, placeholders))
+    Ok((tree, placeholders, translated))
+}
+
+/// The pattern reduced to its effective node — or a refusal when the
+/// pattern is not a single expression or statement. A multi-statement
+/// pattern leaves the effective node at the grammar's program root,
+/// which could only ever "match" a whole file; the Python port parsed
+/// one snippet, so refuse rather than silently match nothing
+/// (review F-3).
+fn single_pattern_node<'a>(
+    tree: &'a tree_sitter::Tree,
+) -> Result<tree_sitter::Node<'a>, String> {
+    let node = effective_pattern_node(tree);
+    if matches!(node.kind(), "module" | "source" | "program" | "source_file") {
+        return Err("the pattern must be a single expression or statement".to_string());
+    }
+    Ok(node)
 }
 
 /// Structural search: every node of `source` matching `pattern`.
@@ -375,9 +391,8 @@ fn ast_search(
         return Err("source exceeds the 4 MiB bound".to_string());
     }
     let lang = language(&language_name)?;
-    let (pattern_tree, placeholders) = prepare_pattern(&pattern, &lang)?;
-    let pattern_source = translate(&pattern).0;
-    let pattern_node = effective_pattern_node(&pattern_tree);
+    let (pattern_tree, placeholders, pattern_source) = prepare_pattern(&pattern, &lang)?;
+    let pattern_node = single_pattern_node(&pattern_tree)?;
     let tree = parse(&source, &lang)?;
     if tree.root_node().has_error() {
         return Err("source does not parse in the named language".to_string());
@@ -474,9 +489,8 @@ fn ast_rewrite(
         return Err("replacement exceeds the 64 KiB bound".to_string());
     }
     let lang = language(&language_name)?;
-    let (pattern_tree, placeholders) = prepare_pattern(&pattern, &lang)?;
-    let pattern_source = translate(&pattern).0;
-    let pattern_node = effective_pattern_node(&pattern_tree);
+    let (pattern_tree, placeholders, pattern_source) = prepare_pattern(&pattern, &lang)?;
+    let pattern_node = single_pattern_node(&pattern_tree)?;
     // The template must parse too (the Python port parsed it as a snippet).
     let (translated_template, _) = translate(&replacement);
     let template_tree = parse(&translated_template, &lang)?;
@@ -548,6 +562,12 @@ fn ast_rewrite(
 // ---------------------------------------------------------------------------
 // Solana anchor: canonical payload + SHA-256 (construct / verify only)
 
+/// Escape exactly as the Python build's `json.dumps(...,
+/// ensure_ascii=True)` did (review F-9): the short escapes, `\uXXXX`
+/// for every other control character and for DEL, and `\uXXXX` (with
+/// a surrogate pair past the BMP) for all non-ASCII. Anything looser
+/// diverges from the Python canonical form, and with it the hash, for
+/// non-ASCII field values.
 fn json_escape(value: &str) -> String {
     let mut out = String::with_capacity(value.len() + 2);
     for ch in value.chars() {
@@ -557,7 +577,21 @@ fn json_escape(value: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            ch if (ch as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", ch as u32)),
+            '\u{8}' => out.push_str("\\b"),
+            '\u{c}' => out.push_str("\\f"),
+            ch if (ch as u32) < 0x20 || (ch as u32) >= 0x7f => {
+                let code = ch as u32;
+                if code <= 0xffff {
+                    out.push_str(&format!("\\u{code:04x}"));
+                } else {
+                    let v = code - 0x1_0000;
+                    out.push_str(&format!(
+                        "\\u{:04x}\\u{:04x}",
+                        0xd800 + (v >> 10),
+                        0xdc00 + (v & 0x3ff)
+                    ));
+                }
+            }
             ch => out.push(ch),
         }
     }
@@ -664,7 +698,15 @@ fn anchor_verify(
         &programme_id,
     );
     let derived = sha256_hex(canonical.as_bytes());
-    Ok((derived == expected, derived, canonical))
+    // Constant-time comparison (review F-9): the expected hash is
+    // caller-supplied, but prefix agreement is not leaked either.
+    let verified = derived.len() == expected.len()
+        && derived
+            .bytes()
+            .zip(expected.bytes())
+            .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+            == 0;
+    Ok((verified, derived, canonical))
 }
 
 // ---------------------------------------------------------------------------
@@ -744,6 +786,35 @@ fn refuse_symlink_components(root: &Path, path: &Path) -> Result<(), String> {
                     "refusing to follow a symlink: {}",
                     current.display()
                 ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Refuse if any *existing* component of `path` below the root is a
+/// symlink; a missing component ends the walk (nothing below it can
+/// exist yet). Restore uses this where the stricter
+/// `refuse_symlink_components` cannot: a restore target may not
+/// exist yet.
+fn refuse_existing_symlink_components(root: &Path, path: &Path) -> Result<(), String> {
+    let mut current = root.to_path_buf();
+    let relative = path
+        .strip_prefix(root)
+        .map_err(|_| "path outside the root".to_string())?;
+    for component in relative.components() {
+        if let Component::Normal(name) = component {
+            current.push(name);
+            match fs::symlink_metadata(&current) {
+                Ok(metadata) => {
+                    if metadata.file_type().is_symlink() {
+                        return Err(format!(
+                            "refusing to follow a symlink: {}",
+                            current.display()
+                        ));
+                    }
+                }
+                Err(_) => break,
             }
         }
     }
@@ -1029,20 +1100,38 @@ fn ckpt_restore(
     let store = Path::new(&store);
     let manifest = read_manifest(store, &label)?;
     let blob_dir = store.join(&label).join("blobs");
-    // Verify every blob before touching the tree: a restore never lands
-    // half-way because a blob went missing.
-    for (rel, (hash, _)) in &manifest.files {
-        if !blob_dir.join(hash).is_file() {
-            return Err(format!("snapshot blob missing for {rel}; nothing was restored"));
+    // Verify every blob — present, and true to the manifest's hash
+    // and size — before touching the tree: the store is
+    // content-addressed, so a restore that did not check would land
+    // corrupt bytes silently (review F-10). Nothing is restored on
+    // a bad blob.
+    for (rel, (hash, size)) in &manifest.files {
+        let bytes = fs::read(blob_dir.join(hash))
+            .map_err(|_| format!("snapshot blob missing for {rel}; nothing was restored"))?;
+        if bytes.len() as u64 != *size || sha256_hex(&bytes) != *hash {
+            return Err(format!(
+                "snapshot blob for {rel} fails its integrity check; nothing was restored"
+            ));
         }
     }
     let (_same, _changed, _missing, added) = diff_against(root, &manifest)?;
     let mut restored = 0;
     for (rel, (hash, _)) in &manifest.files {
         let path = join_rel(root, rel)?;
+        // Never write through a symlink: a linked component in the
+        // target's chain would land the bytes outside the root
+        // (review F-10). Missing components are fine — they are
+        // created as real directories below.
+        refuse_existing_symlink_components(root, &path)?;
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)
                 .map_err(|error| format!("cannot create directory for {rel}: {error}"))?;
+            refuse_symlink_components(root, parent)?;
+        }
+        if let Ok(metadata) = fs::symlink_metadata(&path) {
+            if metadata.file_type().is_symlink() {
+                return Err(format!("refusing to overwrite a symlink: {rel}"));
+            }
         }
         let bytes = fs::read(blob_dir.join(hash))
             .map_err(|error| format!("cannot read blob for {rel}: {error}"))?;
@@ -1052,6 +1141,11 @@ fn ckpt_restore(
     let mut removed = 0;
     for rel in &added {
         let path = join_rel(root, rel)?;
+        // Unlinking never follows the leaf itself, but a linked
+        // ancestor would resolve the deletion outside the root.
+        if let Some(parent) = path.parent() {
+            refuse_existing_symlink_components(root, parent)?;
+        }
         fs::remove_file(&path).map_err(|error| format!("cannot remove {rel}: {error}"))?;
         removed += 1;
     }

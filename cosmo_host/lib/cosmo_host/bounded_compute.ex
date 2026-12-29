@@ -72,7 +72,11 @@ defmodule CosmoHost.BoundedCompute do
 
   @store_dir ".cosmo-checkpoints"
   @max_matches 100
+  # The NIF core's own match cap (compute.rs MAX_MATCHES).
+  @core_match_cap 10_000
   @max_list 200
+  # The NIF source bound (compute.rs MAX_SOURCE_BYTES).
+  @max_source_bytes 4 * 1024 * 1024
   # The NIF diff bound (compute.rs MAX_DIFF_BYTES): texts past it
   # are a structured error here, not a NIF badarg.
   @max_diff_bytes 16 * 1024 * 1024
@@ -95,8 +99,10 @@ defmodule CosmoHost.BoundedCompute do
   `elixir`, `javascript`, `rust`), and `source` (inline text) or
   `path` (a repo-relative file under the workspace root). Matches
   carry 1-based `row` (the Python `AstMatch.lineno` convention),
-  0-based `column`, byte span, node kind, text and captures; the
-  returned list is capped and `count` reports the true total.
+  0-based `column`, byte span, node kind, text and captures.
+  `count` reports the matches the core returned; `truncated` is
+  true when either this page size or the core's own 10,000-match
+  cap cut the result (review F-2).
   """
   def ast_search(args) do
     with {:ok, pattern} <- req_string("ast_grep", args, "pattern"),
@@ -109,7 +115,7 @@ defmodule CosmoHost.BoundedCompute do
              "language" => language,
              "pattern" => pattern,
              "count" => length(matches),
-             "truncated" => length(matches) > @max_matches,
+             "truncated" => length(matches) > @max_matches or length(matches) >= @core_match_cap,
              "matches" => matches |> Enum.take(@max_matches) |> Enum.map(&shape_match/1)
            }}
 
@@ -148,7 +154,8 @@ defmodule CosmoHost.BoundedCompute do
          {:ok, replacement} <- req_string("ast_edit", args, "replacement", allow_empty: true),
          {:ok, language} <- req_string("ast_edit", args, "language"),
          {:ok, source} <- take_source("ast_edit", args),
-         :ok <- edit_policy(args, source) do
+         :ok <- edit_policy(args, source),
+         :ok <- edit_replacement_policy(replacement) do
       case Native.ast_rewrite(source, pattern, replacement, language) do
         {:ok, {new_source, count}} ->
           {:ok,
@@ -165,11 +172,22 @@ defmodule CosmoHost.BoundedCompute do
     end
   end
 
-  # The Python AstEdit rejections: with a path, the path's own
-  # classification (plus the state-store content rule on the bytes
-  # being edited); without one, content alone (enforcement markers,
-  # a skill tag, JSON content).
+  # The Python AstEdit rejections, hardened per review F-14: with a
+  # path, the path's own classification (plus the state-store
+  # content rule on the bytes being edited); the content check
+  # (enforcement markers, a skill tag, JSON content) now runs in
+  # both branches — an innocent path must not launder enforcement
+  # content past the rejection the path-less form applies.
   defp edit_policy(args, source) do
+    with :ok <- edit_path_policy(args, source) do
+      case CheckpointPolicy.edit_content_check(source) do
+        :ok -> :ok
+        {:error, reason} -> {:error, "ast_edit: " <> reason}
+      end
+    end
+  end
+
+  defp edit_path_policy(args, source) do
     case args["path"] do
       path when is_binary(path) ->
         case CheckpointPolicy.protection(path, source) do
@@ -178,10 +196,16 @@ defmodule CosmoHost.BoundedCompute do
         end
 
       _ ->
-        case CheckpointPolicy.edit_content_check(source) do
-          :ok -> :ok
-          {:error, reason} -> {:error, "ast_edit: " <> reason}
-        end
+        :ok
+    end
+  end
+
+  # The replacement is judged too (review F-14): it must not carry
+  # protected content into the output.
+  defp edit_replacement_policy(replacement) do
+    case CheckpointPolicy.edit_replacement_check(replacement) do
+      :ok -> :ok
+      {:error, reason} -> {:error, "ast_edit: " <> reason}
     end
   end
 
@@ -219,7 +243,7 @@ defmodule CosmoHost.BoundedCompute do
     with {:ok, label} <- take_label(args),
          {:ok, paths} <- take_paths(args),
          {:ok, expanded} <- nif_expand(paths),
-         :ok <- check_capture_paths(expanded) do
+         :ok <- check_live_paths(expanded) do
       case Native.ckpt_capture(repo_root(), store_root(), label, paths) do
         {:ok, {count, total}} ->
           {:ok,
@@ -276,9 +300,10 @@ defmodule CosmoHost.BoundedCompute do
 
   defp checkpoint_rewind(args) do
     with {:ok, label} <- take_label(args),
-         {:ok, {files, _same, _changed, _missing, _added}} <-
+         {:ok, {files, _same, _changed, _missing, added}} <-
            nif_status(label),
-         :ok <- check_restore_paths(label, files) do
+         :ok <- check_restore_paths(label, files),
+         :ok <- check_live_paths(added) do
       case Native.ckpt_restore(repo_root(), store_root(), label) do
         {:ok, {restored, removed}} ->
           {:ok,
@@ -309,12 +334,17 @@ defmodule CosmoHost.BoundedCompute do
     end
   end
 
-  # Capture: the Python checkpoint() checks each tracked file's
-  # classification with its current content as the last input.
-  defp check_capture_paths(expanded) do
+  # Capture checks each tracked file's classification with its
+  # current content as the last input (the Python checkpoint()).
+  # The same live-path check judges a rewind's *added* files — the
+  # ones the rewind is about to delete: an added file at a
+  # protected path (a state store created inside a tracked
+  # directory after the snapshot) refuses the whole rewind before
+  # anything is removed (review F-1/F-12).
+  defp check_live_paths(paths) do
     root = repo_root()
 
-    case CheckpointPolicy.check_paths(expanded, fn rel ->
+    case CheckpointPolicy.check_paths(paths, fn rel ->
            CheckpointPolicy.read_content(Path.join(root, rel))
          end) do
       :ok ->
@@ -831,9 +861,12 @@ defmodule CosmoHost.BoundedCompute do
 
   defp read_repo_file(tool, path) do
     if repo_relative?(path) do
-      case File.read(Path.join(repo_root(), path)) do
+      # The confined read refuses symlink components on the way
+      # (review F-6): the lexical check alone would follow a
+      # linked directory out of the root.
+      case CheckpointPolicy.confined_read(repo_root(), path, @max_source_bytes) do
         {:ok, content} -> {:ok, content}
-        {:error, _} -> {:error, "#{tool}: cannot read #{path} under this root"}
+        {:error, message} -> {:error, "#{tool}: #{message}"}
       end
     else
       {:error, "#{tool}: path must be repo-relative"}

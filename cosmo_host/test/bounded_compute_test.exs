@@ -600,4 +600,170 @@ defmodule CosmoHost.BoundedComputeTest do
 
     assert why =~ "git diff failed"
   end
+
+  # ------------------------------------------------------------------
+  # Review round 1 fix-ups (PR #349)
+
+  test "checkpoint: an added protected file refuses the rewind before anything is removed",
+       %{workspace: workspace} do
+    write(workspace, "sub/b.txt", "two\n")
+
+    assert {:ok, _} =
+             BoundedCompute.checkpoint(%{
+               "action" => "capture",
+               "label" => "snap1",
+               "paths" => ["sub"]
+             })
+
+    # A state store appears inside the tracked directory after the
+    # capture; the rewind would delete it as an "added" file.
+    write(workspace, "sub/state.json", "{}\n")
+    File.write!(Path.join(workspace, "sub/b.txt"), "changed\n")
+
+    assert {:error, why} = BoundedCompute.checkpoint(%{"action" => "rewind", "label" => "snap1"})
+    assert why =~ "protected state store"
+    # Nothing moved: the addition survives and the drift is untouched.
+    assert File.exists?(Path.join(workspace, "sub/state.json"))
+    assert File.read!(Path.join(workspace, "sub/b.txt")) == "changed\n"
+  end
+
+  test "checkpoint: a corrupted snapshot blob refuses the rewind (integrity)",
+       %{workspace: workspace} do
+    write(workspace, "a.txt", "one\n")
+
+    assert {:ok, _} =
+             BoundedCompute.checkpoint(%{
+               "action" => "capture",
+               "label" => "snap1",
+               "paths" => ["a.txt"]
+             })
+
+    blob_dir = Path.join([workspace, ".cosmo-checkpoints", "snap1", "blobs"])
+    [blob] = File.ls!(blob_dir)
+    File.write!(Path.join(blob_dir, blob), "tampered-bytes")
+    File.write!(Path.join(workspace, "a.txt"), "changed\n")
+
+    assert {:error, why} = BoundedCompute.checkpoint(%{"action" => "rewind", "label" => "snap1"})
+    assert why =~ "integrity"
+    assert File.read!(Path.join(workspace, "a.txt")) == "changed\n"
+  end
+
+  test "checkpoint: a symlinked parent refuses the rewind", %{workspace: workspace} do
+    outside =
+      Path.join(System.tmp_dir!(), "cosmo-w3-outside-#{System.unique_integer([:positive])}")
+
+    File.mkdir_p!(outside)
+    on_exit(fn -> File.rm_rf!(outside) end)
+    write(workspace, "sub/b.txt", "two\n")
+
+    assert {:ok, _} =
+             BoundedCompute.checkpoint(%{
+               "action" => "capture",
+               "label" => "snap1",
+               "paths" => ["sub"]
+             })
+
+    File.rm_rf!(Path.join(workspace, "sub"))
+    File.ln_s!(outside, Path.join(workspace, "sub"))
+
+    assert {:error, why} = BoundedCompute.checkpoint(%{"action" => "rewind", "label" => "snap1"})
+    assert why =~ "symlink"
+    refute File.exists?(Path.join(outside, "b.txt"))
+  end
+
+  test "checkpoint policy: the Python classification table holds" do
+    alias CosmoHost.CheckpointPolicy
+
+    assert CheckpointPolicy.protection("state.json.lock") == :state_store
+    assert CheckpointPolicy.protection("state.json.bak") == :state_store
+    assert CheckpointPolicy.protection("x.authkey.lock") == nil
+    assert CheckpointPolicy.protection("notes.bak") == nil
+    assert CheckpointPolicy.protection("secrets") == :state_store
+    assert CheckpointPolicy.protection("skills-jobs.json") == :state_store
+    assert CheckpointPolicy.protection("session-state.txt") == :state_store
+    assert CheckpointPolicy.protection("plain.ex") == nil
+  end
+
+  test "ast_grep: a multi-statement pattern is refused, not silently empty" do
+    assert {:error, why} =
+             BoundedCompute.ast_search(%{
+               "source" => "x = 1\ny = 2\n",
+               "pattern" => "x = 1\ny = 2",
+               "language" => "python"
+             })
+
+    assert why =~ "single expression or statement"
+  end
+
+  test "ast_grep: hitting the core match cap reports truncated" do
+    source = String.duplicate("x = 1\n", 10_001)
+
+    assert {:ok, result} =
+             BoundedCompute.ast_search(%{
+               "source" => source,
+               "pattern" => "$A = 1",
+               "language" => "python"
+             })
+
+    assert result["count"] == 10_000
+    assert result["truncated"] == true
+    assert length(result["matches"]) == 100
+  end
+
+  test "ast_grep: a symlinked path out of the root is refused", %{workspace: workspace} do
+    outside =
+      Path.join(
+        System.tmp_dir!(),
+        "cosmo-w3-secret-#{System.unique_integer([:positive])}.py"
+      )
+
+    File.write!(outside, "value = compute(41)\n")
+    on_exit(fn -> File.rm(outside) end)
+    File.ln_s!(outside, Path.join(workspace, "linked.py"))
+
+    assert {:error, why} =
+             BoundedCompute.ast_search(%{
+               "path" => "linked.py",
+               "pattern" => "compute($A)",
+               "language" => "python"
+             })
+
+    assert why =~ "symlink"
+  end
+
+  test "ast_edit: an innocent path does not launder enforcement content; the replacement is judged" do
+    assert {:error, why} =
+             BoundedCompute.ast_edit(%{
+               "source" => "class ApprovalGate:\n    pass\n",
+               "path" => "innocent.py",
+               "pattern" => "pass",
+               "replacement" => "raise SystemExit",
+               "language" => "python"
+             })
+
+    assert why =~ "enforcement-module content"
+
+    assert {:error, why} =
+             BoundedCompute.ast_edit(%{
+               "source" => "print(1)\n",
+               "pattern" => "print($A)",
+               "replacement" => "class ApprovalGate",
+               "language" => "python"
+             })
+
+    assert why =~ "replacement carries enforcement-module content"
+  end
+
+  test "anchor construct: non-ASCII fields canonicalise exactly as the Python build did" do
+    args = %{@anchor_args | "correlation_id" => "corr-☃"}
+
+    assert {:ok, result} = BoundedCompute.anchor_construct(args)
+    assert result["canonical_json"] =~ "\"correlation_id\":\"corr-\\u2603\""
+
+    assert result["anchor_hash"] ==
+             "dec9d8c3e0a55a5a069441fd11d178e40a0522337be9e402d6741ff05f9db55f"
+
+    assert {:ok, verified} = BoundedCompute.anchor_verify(%{"record" => result})
+    assert verified["verified"] == true
+  end
 end

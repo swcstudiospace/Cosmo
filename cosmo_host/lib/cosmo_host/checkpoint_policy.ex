@@ -189,13 +189,111 @@ defmodule CosmoHost.CheckpointPolicy do
   end
 
   @doc """
+  The injection half of the edit policy (review F-14): a
+  replacement carrying an enforcement content marker or a skill
+  tag is refused — the rewrite must not be the vector that lands
+  protected content. The JSON rule is not applied here: JSON text
+  is ordinary replacement content; it is the state-store *source*
+  rule.
+  """
+  @spec edit_replacement_check(binary()) :: :ok | {:error, String.t()}
+  def edit_replacement_check(replacement) when is_binary(replacement) do
+    cond do
+      Enum.any?(@enforcement_markers, &String.contains?(replacement, &1)) ->
+        {:error,
+         "refusing AST edit whose replacement carries enforcement-module content; " <>
+           "approval-gated surfaces must not rewrite their own checks"}
+
+      Regex.match?(~r/<skill[\s>]/, replacement) ->
+        {:error,
+         "refusing AST edit whose replacement carries a skill document; " <>
+           "use the approval-gated skill surface"}
+
+      true ->
+        :ok
+    end
+  end
+
+  @doc """
+  Read a root-relative path under `root`, refusing any symlink
+  component on the way (the checkpoint core's rule, for the
+  Elixir-side reads — review F-6): `{:ok, content}` for a regular
+  file of at most `max_bytes`, else `{:error, message}`.
+  """
+  @spec confined_read(Path.t(), String.t(), non_neg_integer()) ::
+          {:ok, binary()} | {:error, String.t()}
+  def confined_read(root, rel, max_bytes \\ @content_cap) do
+    parts = String.split(rel, "/", trim: true)
+    path = Path.join([root | parts])
+
+    with :ok <- refuse_symlink_chain(root, parts),
+         {:ok, size} <- regular_size(path, rel),
+         :ok <- require_within(size, max_bytes, rel),
+         {:ok, content} <- read_file(path, rel) do
+      {:ok, content}
+    end
+  end
+
+  defp refuse_symlink_chain(root, parts) do
+    parts
+    |> Enum.reduce_while({:ok, root}, fn part, {:ok, current} ->
+      path = Path.join(current, part)
+
+      case File.lstat(path) do
+        {:ok, %File.Stat{type: :symlink}} ->
+          {:halt, {:error, "refusing to follow a symlink: #{path}"}}
+
+        {:ok, _stat} ->
+          {:cont, {:ok, path}}
+
+        {:error, reason} ->
+          {:halt, {:error, "cannot stat #{path}: #{:file.format_error(reason)}"}}
+      end
+    end)
+    |> case do
+      {:ok, _path} -> :ok
+      {:error, _message} = error -> error
+    end
+  end
+
+  defp regular_size(path, rel) do
+    case File.lstat(path) do
+      {:ok, %File.Stat{type: :regular, size: size}} ->
+        {:ok, size}
+
+      {:ok, _stat} ->
+        {:error, "not a regular file: #{rel}"}
+
+      {:error, reason} ->
+        {:error, "cannot stat #{rel}: #{:file.format_error(reason)}"}
+    end
+  end
+
+  defp require_within(size, max_bytes, rel) do
+    if size <= max_bytes do
+      :ok
+    else
+      {:error, "file exceeds the #{max_bytes} byte bound: #{rel}"}
+    end
+  end
+
+  defp read_file(path, rel) do
+    case File.read(path) do
+      {:ok, content} -> {:ok, content}
+      {:error, reason} -> {:error, "cannot read #{rel}: #{:file.format_error(reason)}"}
+    end
+  end
+
+  @doc """
   Read a file's content for the JSON-content rule: the bytes when
   the file is a regular file of at most the content cap, else
-  `nil` (name rules alone judge it). Never raises.
+  `nil` (name rules alone judge it). Judged by `lstat`: a symlink
+  is not a regular file, so a linked file's content never feeds
+  the classification. Never raises.
   """
   @spec read_content(Path.t()) :: binary() | nil
   def read_content(path) do
-    case File.stat(path) do
+    case File.lstat(path) do
       {:ok, %File.Stat{type: :regular, size: size}} when size <= @content_cap ->
         case File.read(path) do
           {:ok, bytes} -> bytes
@@ -210,40 +308,45 @@ defmodule CosmoHost.CheckpointPolicy do
   # ----------------------------------------------------------------
   # The categories (the Python rules, in its order)
 
-  # _is_state_store, name rules: the named stores, a `cron`
-  # component anywhere, `.authkey`, every `.json`, state suffixes,
-  # state directories, and a stripped base name that is a store,
-  # ends `.json`, or names state.
-  defp state_store?(base, dirs, parts) do
+  # _is_state_store: a state component anywhere in the path (the
+  # Python checks every part, the basename included), or the
+  # basename's own rules.
+  defp state_store?(base, _dirs, parts) do
+    Enum.any?(parts, &(&1 in @state_dirs)) or state_store_name?(base)
+  end
+
+  # The Python _is_state_store basename rules, in its order: the
+  # named stores, `.authkey`, every `.json`; then the name with
+  # state suffixes stripped, judged by the same rules (its
+  # recursion — `x.authkey.lock` is a store because `x.authkey`
+  # is); then the name with a skills-/session- prefix stripped,
+  # judged against the store names, `.json` and naming state.
+  defp state_store_name?(base) do
     cond do
       base in @state_store_names -> true
-      "cron" in parts -> true
       String.ends_with?(base, ".authkey") -> true
       String.ends_with?(base, ".json") -> true
-      Enum.any?(@state_suffixes, &String.ends_with?(base, &1)) -> true
-      Enum.any?(dirs, &(&1 in @state_dirs)) -> true
-      true -> stripped_state_name?(base)
+      true -> suffix_stripped_store?(base) or prefix_stripped_store?(base)
     end
   end
 
-  defp stripped_state_name?(base) do
+  defp suffix_stripped_store?(base) do
     stripped =
       Enum.reduce(@state_suffixes, base, fn suffix, acc ->
-        if String.ends_with?(acc, suffix),
-          do: String.slice(acc, 0, byte_size(acc) - byte_size(suffix)),
-          else: acc
+        String.replace_suffix(acc, suffix, "")
       end)
 
-    # The Python strips repeatedly until no suffix remains; one
-    # pass per suffix in sequence differs only for stacked
-    # suffixes in another order (e.g. `.bak.lock`), so repeat
-    # until stable, bounded by the suffix count.
-    if stripped != base and byte_size(stripped) > 0 do
-      stripped_state_name?(stripped)
-    else
-      base in @state_store_names or String.ends_with?(base, ".json") or
-        String.contains?(base, "state")
-    end
+    stripped != base and stripped != "" and state_store_name?(stripped)
+  end
+
+  defp prefix_stripped_store?(base) do
+    stripped =
+      Enum.reduce(["skills-", "skills_", "session-", "session_"], base, fn prefix, acc ->
+        String.replace_prefix(acc, prefix, "")
+      end)
+
+    stripped in @state_store_names or String.ends_with?(stripped, ".json") or
+      String.contains?(stripped, "state")
   end
 
   # Skill paths: the skill document basenames (the host's format
