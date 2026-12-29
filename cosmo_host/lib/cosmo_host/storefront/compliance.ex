@@ -14,9 +14,7 @@ defmodule CosmoHost.Storefront.Compliance do
   alias CosmoHost.Continuum
   alias CosmoHost.Storefront.{Ledger, Native, Nodes, Scope}
 
-  defp unique_id(prefix),
-    do: prefix <> "-" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
-
+  defp unique_id(prefix), do: prefix <> "-" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
   defp now, do: Continuum.iso_now()
   defp actor(args), do: args["actor"] || "storefront"
 
@@ -48,7 +46,11 @@ defmodule CosmoHost.Storefront.Compliance do
   def check(args) do
     with {:ok, candidate_id} <- req_string(args, "candidate_id"),
          {:ok, candidate} <- fetch_candidate(candidate_id) do
-      classes = args["classes"] || candidate["classes"] || []
+      # The verdict is computed over the UNION of the candidate's
+      # recorded classes and any caller-supplied classes — a
+      # caller-supplied subset must never narrow the checklist
+      # (the candidate record carries the authoritative classes).
+      classes = Enum.uniq((candidate["classes"] || []) ++ (args["classes"] || []))
       checker = args["checker"] || actor(args)
 
       recorded =
@@ -112,6 +114,23 @@ defmodule CosmoHost.Storefront.Compliance do
   def verdict_for(candidate_id, classes) do
     template = template()
 
+    # Fail closed on unknown classes: a class with no template
+    # yields an empty item list, which the crate would evaluate as
+    # a pass — a misspelled mandatory class must be `incomplete`,
+    # never a silent pass.
+    unknown = Enum.reject(classes, fn class -> Map.has_key?(template, class) end)
+
+    if unknown != [] do
+      {"incomplete", [],
+       Enum.map(unknown, fn class ->
+         "unknown mandatory class #{class} — no checklist template; fail closed"
+       end)}
+    else
+      verdict_over_template(candidate_id, classes, template)
+    end
+  end
+
+  defp verdict_over_template(candidate_id, classes, template) do
     recorded =
       Ledger.filter("storefront_compliance_checks", fn row ->
         row["candidate_id"] == candidate_id

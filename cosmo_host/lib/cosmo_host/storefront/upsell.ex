@@ -17,9 +17,7 @@ defmodule CosmoHost.Storefront.Upsell do
   alias CosmoHost.Continuum
   alias CosmoHost.Storefront.{Config, Ledger, Native, Nodes, Tags}
 
-  defp unique_id(prefix),
-    do: prefix <> "-" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
-
+  defp unique_id(prefix), do: prefix <> "-" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
   defp now, do: Continuum.iso_now()
   defp actor(args), do: args["actor"] || "storefront"
 
@@ -68,10 +66,7 @@ defmodule CosmoHost.Storefront.Upsell do
          "ok" => true,
          "listing_id" => listing_id,
          "plans" => plans,
-         "skipped" =>
-           Enum.map(skipped, fn {:skip, mechanic, reason} ->
-             %{"mechanic" => mechanic, "reason" => reason}
-           end),
+         "skipped" => Enum.map(skipped, fn {:skip, mechanic, reason} -> %{"mechanic" => mechanic, "reason" => reason} end),
          "note" => "the planner plans; it never applies a plan (DESIGN §10)"
        }}
     end
@@ -132,9 +127,7 @@ defmodule CosmoHost.Storefront.Upsell do
   end
 
   defp need_economics(nil, mechanic),
-    do:
-      {:skip, mechanic,
-       "no margin evaluation for the listing's candidate — forecasts need evaluated economics"}
+    do: {:skip, mechanic, "no margin evaluation for the listing's candidate — forecasts need evaluated economics"}
 
   defp need_economics(economics, _mechanic), do: {:ok, economics}
 
@@ -142,21 +135,20 @@ defmodule CosmoHost.Storefront.Upsell do
     mechanic = "subscribe_and_save"
 
     cond do
+      # The §9 S&S set is replenishable AND sns_eligible AND NOT
+      # receipt-only stock — receipt-only listings are excluded
+      # outright, however they are tagged.
+      has_tag?(tags, "risk", "receipt_only_stock") ->
+        acc ++ [{:skip, mechanic, "receipt-only stock is excluded from Subscribe & Save (DESIGN §9)"}]
+
       not has_tag?(tags, "replenishment", "replenishable") ->
         acc ++ [{:skip, mechanic, "listing is not tagged replenishment:replenishable"}]
 
       not has_tag?(tags, "offer", "sns_eligible") ->
         acc ++ [{:skip, mechanic, "listing is not tagged offer:sns_eligible"}]
 
-      not String.starts_with?(
-        tag_provenance(tags, "replenishment", "replenishable") || "",
-        "human:"
-      ) ->
-        acc ++
-          [
-            {:skip, mechanic,
-             "replenishable tag is not human-confirmed — the planner may not act on an inferred replenishment tag (DESIGN §9)"}
-          ]
+      not String.starts_with?(tag_provenance(tags, "replenishment", "replenishable") || "", "human:") ->
+        acc ++ [{:skip, mechanic, "replenishable tag is not human-confirmed — the planner may not act on an inferred replenishment tag (DESIGN §9)"}]
 
       not has_tag?(tags, "channel", "fba") ->
         acc ++ [{:skip, mechanic, "S&S requires FBA (DESIGN §10)"}]
@@ -182,22 +174,11 @@ defmodule CosmoHost.Storefront.Upsell do
 
             case Native.call(&Native.Upsell.sns_forecast/1, request) do
               {:ok, forecast} ->
-                acc ++
-                  [
-                    {:ok,
-                     plan_candidate(
-                       listing,
-                       mechanic,
-                       forecast,
-                       %{
-                         "replenishable_human_confirmed" => true,
-                         "in_stock_rate_bp" => args["in_stock_rate_bp"],
-                         "funding_bp" => funding_bp
-                       },
-                       %{"kind" => "sns", "discount_bp" => funding_bp},
-                       sns_checklist()
-                     )}
-                  ]
+                acc ++ [{:ok, plan_candidate(listing, mechanic, forecast, %{
+                  "replenishable_human_confirmed" => true,
+                  "in_stock_rate_bp" => args["in_stock_rate_bp"],
+                  "funding_bp" => funding_bp
+                }, %{"kind" => "sns", "discount_bp" => funding_bp}, sns_checklist())}]
 
               {:error, error} ->
                 acc ++ [{:skip, mechanic, error}]
@@ -212,11 +193,7 @@ defmodule CosmoHost.Storefront.Upsell do
 
     cond do
       listing["brand_registry"] != true ->
-        acc ++
-          [
-            {:skip, mechanic,
-             "A+ Content requires Brand Registry (own brand); for resold brands this mechanic is unavailable and the planner says so (DESIGN §10)"}
-          ]
+        acc ++ [{:skip, mechanic, "A+ Content requires Brand Registry (own brand); for resold brands this mechanic is unavailable and the planner says so (DESIGN §10)"}]
 
       true ->
         case need_economics(economics, mechanic) do
@@ -233,18 +210,7 @@ defmodule CosmoHost.Storefront.Upsell do
 
             case Native.call(&Native.Upsell.aplus_forecast/1, request) do
               {:ok, forecast} ->
-                acc ++
-                  [
-                    {:ok,
-                     plan_candidate(
-                       listing,
-                       mechanic,
-                       forecast,
-                       %{"brand_registry" => true},
-                       %{"kind" => "aplus", "discount_bp" => 0},
-                       aplus_checklist()
-                     )}
-                  ]
+                acc ++ [{:ok, plan_candidate(listing, mechanic, forecast, %{"brand_registry" => true}, %{"kind" => "aplus", "discount_bp" => 0}, aplus_checklist())}]
 
               {:error, error} ->
                 acc ++ [{:skip, mechanic, error}]
@@ -264,11 +230,7 @@ defmodule CosmoHost.Storefront.Upsell do
         pairs = bundle_pairs_involving(listing["listing_id"])
 
         if pairs == [] do
-          acc ++
-            [
-              {:skip, mechanic,
-               "no bundle pair involves this listing (tag-gated discovery: bundle_anchor × complementary_pair, DESIGN §9)"}
-            ]
+          acc ++ [{:skip, mechanic, "no bundle pair involves this listing (tag-gated discovery: bundle_anchor × complementary_pair, DESIGN §9)"}]
         else
           Enum.reduce(pairs, acc, fn pair, acc2 ->
             other_id = if pair["a"] == listing["listing_id"], do: pair["b"], else: pair["a"]
@@ -294,18 +256,7 @@ defmodule CosmoHost.Storefront.Upsell do
 
                   case Native.call(&Native.Upsell.bundle_forecast/1, request) do
                     {:ok, forecast} ->
-                      acc2 ++
-                        [
-                          {:ok,
-                           plan_candidate(
-                             listing,
-                             mechanic,
-                             forecast,
-                             %{"pair" => pair},
-                             %{"kind" => "bundle", "discount_bp" => request["discount_bp"]},
-                             bundle_checklist()
-                           )}
-                        ]
+                      acc2 ++ [{:ok, plan_candidate(listing, mechanic, forecast, %{"pair" => pair}, %{"kind" => "bundle", "discount_bp" => request["discount_bp"]}, bundle_checklist())}]
 
                     {:error, error} ->
                       acc2 ++ [{:skip, mechanic, error}]
@@ -320,9 +271,7 @@ defmodule CosmoHost.Storefront.Upsell do
   defp bundle_pairs_involving(listing_id) do
     assignments =
       Tags.current_assignments()
-      |> Enum.map(fn row ->
-        %{"subject" => row["subject"], "facet" => row["facet"], "tag" => row["tag"]}
-      end)
+      |> Enum.map(fn row -> %{"subject" => row["subject"], "facet" => row["facet"], "tag" => row["tag"]} end)
 
     case Native.call(&Native.Tags.bundle_pairs/1, %{"assignments" => assignments}) do
       {:ok, %{"pairs" => pairs}} ->
@@ -357,18 +306,7 @@ defmodule CosmoHost.Storefront.Upsell do
 
             case Native.call(&Native.Upsell.coupon_forecast/1, request) do
               {:ok, forecast} ->
-                acc ++
-                  [
-                    {:ok,
-                     plan_candidate(
-                       listing,
-                       mechanic,
-                       forecast,
-                       %{"fee_label" => forecast["fee_label"]},
-                       %{"kind" => "coupon", "discount_bp" => args["coupon_discount_bp"] || 0},
-                       coupon_checklist()
-                     )}
-                  ]
+                acc ++ [{:ok, plan_candidate(listing, mechanic, forecast, %{"fee_label" => forecast["fee_label"]}, %{"kind" => "coupon", "discount_bp" => args["coupon_discount_bp"] || 0}, coupon_checklist())}]
 
               {:error, error} ->
                 acc ++ [{:skip, mechanic, error}]
@@ -404,11 +342,8 @@ defmodule CosmoHost.Storefront.Upsell do
              "margin_floor_bp" => Config.get("kill_thresholds")["margin_floor_bp"],
              "current_margin_bp" => (econ && econ["margin_bp"]) || 0
            }) do
-        {:ok, result} ->
-          result
-
-        {:error, _} ->
-          %{"overlap_guard" => "blocked", "detail" => "overlap guard could not be computed"}
+        {:ok, result} -> result
+        {:error, _} -> %{"overlap_guard" => "blocked", "detail" => "overlap guard could not be computed"}
       end
 
     record = %{
@@ -426,30 +361,20 @@ defmodule CosmoHost.Storefront.Upsell do
     }
 
     {:ok, _} = Ledger.insert("storefront_upsell_plans", record)
-
-    {:ok, _} =
-      Nodes.ensure(node_id, "#{plan["mechanic"]} plan for #{listing["listing_id"]}", actor(args))
-
+    {:ok, _} = Nodes.ensure(node_id, "#{plan["mechanic"]} plan for #{listing["listing_id"]}", actor(args))
     {:ok, _} = Nodes.transition(node_id, %{"type" => "ACTIVATE"})
 
     cond do
       plan["forecast"]["refused"] == true ->
-        Nodes.transition(node_id, %{
-          "type" => "HOLD",
-          "reason" => plan["forecast"]["refusal_reason"]
-        })
+        Nodes.transition(node_id, %{"type" => "HOLD", "reason" => plan["forecast"]["refusal_reason"]})
 
       overlap["overlap_guard"] == "blocked" ->
-        Nodes.transition(node_id, %{
-          "type" => "HOLD",
-          "reason" => "promotion-overlap guard: #{overlap["detail"]}"
-        })
+        Nodes.transition(node_id, %{"type" => "HOLD", "reason" => "promotion-overlap guard: #{overlap["detail"]}"})
 
       true ->
         Nodes.transition(node_id, %{
           "type" => "GATE",
-          "question" =>
-            "human execution of the #{plan["mechanic"]} plan in Seller Central (plans are never auto-applied)"
+          "question" => "human execution of the #{plan["mechanic"]} plan in Seller Central (plans are never auto-applied)"
         })
     end
 

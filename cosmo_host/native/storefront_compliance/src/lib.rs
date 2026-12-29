@@ -89,7 +89,16 @@ mod engine {
         }
         let units_on_doc = req_i64(&req, "units_on_doc", "provenance")?;
         let units_needed = req_i64(&req, "units_needed", "provenance")?;
-        if units_on_doc < units_needed {
+        if units_needed <= 0 || units_on_doc <= 0 {
+            // No stated lot size (or no units on the document) is
+            // not full coverage: 0 < 0 is false, so without this
+            // guard an invoice carrying no quantities at all would
+            // grade invoice_grade with zero documented coverage.
+            failures.push(
+                "no unit quantities stated — unit coverage of the lot cannot be established"
+                    .to_string(),
+            );
+        } else if units_on_doc < units_needed {
             failures.push(format!(
                 "document covers {units_on_doc} units, fewer than the {units_needed} in the lot"
             ));
@@ -384,6 +393,20 @@ mod tests {
     fn complete_invoice_is_invoice_grade() {
         let v: serde_json::Value = serde_json::from_str(&invoice(json!({}))).unwrap();
         assert_eq!(v["tier"], json!("invoice_grade"));
+    }
+
+    #[test]
+    fn invoice_without_unit_quantities_is_not_invoice_grade() {
+        // F-2: 0 < 0 is false — without an explicit guard, an
+        // invoice carrying no quantities graded invoice_grade
+        // with zero documented lot coverage.
+        let v: serde_json::Value = serde_json::from_str(
+            &invoice(json!({"units_on_doc": 0, "units_needed": 0})),
+        )
+        .unwrap();
+        assert_eq!(v["tier"], json!("receipt_only"));
+        let reasons = v["reasons"].to_string();
+        assert!(reasons.contains("unit coverage"), "{reasons}");
     }
 
     #[test]

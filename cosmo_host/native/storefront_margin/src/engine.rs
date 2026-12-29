@@ -87,11 +87,39 @@ fn convert(src_cents: i64, rate_micros: i64) -> i64 {
 /// Chargeable weight per unit in grams: max(actual, volumetric) for
 /// air (÷6,000) and courier (÷5,000) when dims are known (F2);
 /// otherwise the actual weight.
+/// The dims product, validated: every entry must be an integer.
+/// Silently dropping a non-integer entry (a string, a float)
+/// would understate the volumetric weight and the freight charge
+/// — malformed dims are an invalid-input error, not a smaller box.
+fn dims_product(dims: &[Value]) -> Result<i64, String> {
+    let mut product: i64 = 1;
+    for d in dims {
+        match d.as_i64() {
+            Some(v) if v > 0 => product *= v,
+            _ => {
+                return Err(
+                    "invalid input: request.dims_cm (array of 3 positive integers expected)"
+                        .to_string(),
+                )
+            }
+        }
+    }
+    Ok(product)
+}
+
 fn chargeable_grams(req: &Map<String, Value>, mode: &str) -> Result<i64, String> {
     let actual = req_i64(req, "weight_grams_per_unit", "request")?;
+    if actual <= 0 {
+        // A zero or negative chargeable weight would divide by
+        // zero in the per-kg figures — a named refusal, not a
+        // NIF panic.
+        return Err(
+            "invalid input: request.weight_grams_per_unit (positive integer expected)".to_string(),
+        );
+    }
     let volumetric = match req.get("dims_cm") {
         Some(Value::Array(dims)) if dims.len() == 3 => {
-            let vol: i64 = dims.iter().filter_map(|d| d.as_i64()).product();
+            let vol = dims_product(dims)?;
             match mode {
                 "air" => Some(vol / 6),
                 "courier" => Some(vol / 5),
@@ -314,7 +342,7 @@ fn sell_side(
             // weight (L×W×H ÷ 4,000) [S3].
             let shipping_g = match req.get("dims_cm") {
                 Some(Value::Array(dims)) if dims.len() == 3 && tier == "parcel" => {
-                    let vol: i64 = dims.iter().filter_map(|d| d.as_i64()).product();
+                    let vol = dims_product(dims)?;
                     actual_g.max(vol * 1_000 / 4_000)
                 }
                 _ => actual_g,

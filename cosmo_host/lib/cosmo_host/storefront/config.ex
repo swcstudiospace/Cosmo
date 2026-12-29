@@ -40,7 +40,8 @@ defmodule CosmoHost.Storefront.Config do
 
   @default_source %{
     "kill_thresholds" => "DESIGN §2.4 shipped defaults",
-    "gate_defaults" => "secondary-sourced (DESIGN §3.2/§7.1) — verify in Seller Central at W4.2",
+    "gate_defaults" =>
+      "secondary-sourced (DESIGN §3.2/§7.1) — verify in Seller Central at W4.2",
     "gate_ttl_hours" => "DESIGN §3.2 default TTL 24h",
     "keepa_freshness_hours" => "DESIGN §7 freshness windows",
     "keepa_tokens_per_minute" => "Keepa API Starter plan, 20 tokens/min (DESIGN §7)"
@@ -65,11 +66,8 @@ defmodule CosmoHost.Storefront.Config do
   @doc "The provenance note for a key's current value."
   def source_note(key) do
     case Ledger.filter("storefront_config", fn row -> row["key"] == key end) do
-      [] ->
-        @default_source[key]
-
-      rows ->
-        rows |> Enum.max_by(fn row -> row["config_version"] || 0 end) |> Map.get("source_note")
+      [] -> @default_source[key]
+      rows -> rows |> Enum.max_by(fn row -> row["config_version"] || 0 end) |> Map.get("source_note")
     end
   end
 

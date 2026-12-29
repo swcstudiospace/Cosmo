@@ -25,9 +25,7 @@ defmodule CosmoHost.Storefront.Provenance do
     "template"
   ]
 
-  defp unique_id(prefix),
-    do: prefix <> "-" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
-
+  defp unique_id(prefix), do: prefix <> "-" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
   defp now, do: Continuum.iso_now()
   defp actor(args), do: args["actor"] || "storefront"
 
@@ -232,30 +230,37 @@ defmodule CosmoHost.Storefront.Provenance do
     end
   end
 
+  # Receipt-only sufficiency is per-gate complete (DESIGN §3.1):
+  # EVERY relevant gate — the ASIN gate, the brand gate and the
+  # category gate, for each subject the candidate carries — must
+  # have its own fresh `approved` check. A subset, however clean,
+  # is not sufficiency: an unchecked gate is an unproven gate
+  # (§3.2: gate state is only ever a live query result).
   defp receipt_only_sufficiency(candidate) do
-    subjects =
-      [candidate["asin"], candidate["brand"], candidate["category"]]
-      |> Enum.filter(fn s -> is_binary(s) and s != "" end)
+    required =
+      [
+        {candidate["asin"], "asin"},
+        {candidate["brand"], "brand"},
+        {candidate["category"], "category"}
+      ]
+      |> Enum.filter(fn {subject, _kind} -> is_binary(subject) and subject != "" end)
 
-    checks =
-      CosmoHost.Storefront.Gates.fresh_checks(subjects)
+    outcomes =
+      Enum.map(required, fn {subject, kind} ->
+        {subject, kind, CosmoHost.Storefront.Gates.fresh_state(subject, kind)}
+      end)
 
-    cond do
-      checks == [] ->
-        {false,
-         "receipt_only provenance and no gate checks recorded — gate sufficiency is unproven (DESIGN §3.2: gate state is only ever a live query result)"}
+    unproven = Enum.filter(outcomes, fn {_s, _k, state} -> state != "approved" end)
 
-      Enum.all?(checks, fn c -> c["state"] == "approved" end) ->
-        {true, "receipt_only provenance over ASIN/brand/category gates all freshly approved"}
+    if unproven == [] do
+      {true, "receipt_only provenance over ASIN/brand/category gates all freshly approved"}
+    else
+      named =
+        Enum.map_join(unproven, ", ", fn {subject, kind, state} ->
+          "#{subject}/#{kind}=#{state || "unchecked"}"
+        end)
 
-      true ->
-        blocking =
-          checks
-          |> Enum.reject(fn c -> c["state"] == "approved" end)
-          |> Enum.map(fn c -> "#{c["subject"]}/#{c["gate_kind"]}=#{c["state"]}" end)
-          |> Enum.join(", ")
-
-        {false, "receipt_only provenance cannot satisfy gates: #{blocking}"}
+      {false, "receipt_only provenance cannot satisfy gates: #{named}"}
     end
   end
 end

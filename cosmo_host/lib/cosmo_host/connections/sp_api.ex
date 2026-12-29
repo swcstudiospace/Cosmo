@@ -34,17 +34,21 @@ defmodule CosmoHost.Connections.SpApi do
   @doc "The five SP-API roles this app requests — minimum-role as a compliance feature."
   def roles, do: @roles
 
-  @doc "The configured placeholder state (presence only — values never leave this module)."
-  def config do
+  # The raw configuration NEVER leaves this module (it carries the
+  # credential placeholders); the public surface is presence
+  # booleans and the marketplace only.
+  defp config do
     Application.get_env(:cosmo_host, __MODULE__, [])
   end
 
-  @doc "True when every credential placeholder value is present."
+  # Presence means a non-empty value: an env var set to "" is an
+  # absent credential, not a configured one.
+  defp present?(value), do: is_binary(value) and value != ""
+
+  @doc "True when every credential placeholder value is present (non-empty)."
   def configured? do
     cfg = config()
-
-    not is_nil(cfg[:client_id]) and not is_nil(cfg[:client_secret]) and
-      not is_nil(cfg[:refresh_token])
+    present?(cfg[:client_id]) and present?(cfg[:client_secret]) and present?(cfg[:refresh_token])
   end
 
   @doc "Credential presence by key (booleans only, for `store_status`)."
@@ -52,9 +56,9 @@ defmodule CosmoHost.Connections.SpApi do
     cfg = config()
 
     %{
-      "client_id" => not is_nil(cfg[:client_id]),
-      "client_secret" => not is_nil(cfg[:client_secret]),
-      "refresh_token" => not is_nil(cfg[:refresh_token])
+      "client_id" => present?(cfg[:client_id]),
+      "client_secret" => present?(cfg[:client_secret]),
+      "refresh_token" => present?(cfg[:refresh_token])
     }
   end
 

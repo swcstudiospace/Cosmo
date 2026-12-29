@@ -224,7 +224,7 @@ defmodule CosmoHost.KeptTools do
   @tools @gate_trio ++
            @desk_reads ++
            @ult_reads ++
-           @bounded_actions ++ @desk_core ++ @state_writes ++ @bounded_compute ++ @storefront
+             @bounded_actions ++ @desk_core ++ @state_writes ++ @bounded_compute ++ @storefront
 
   # Approval-required in the Python originals (catalogue, tag
   # python-build-final-2026-12-23): these refuse without an

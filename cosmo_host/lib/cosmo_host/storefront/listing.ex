@@ -32,9 +32,7 @@ defmodule CosmoHost.Storefront.Listing do
     "electronics" => ["colour", "configuration", "storage"]
   }
 
-  defp unique_id(prefix),
-    do: prefix <> "-" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
-
+  defp unique_id(prefix), do: prefix <> "-" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
   defp now, do: Continuum.iso_now()
   defp actor(args), do: args["actor"] || "storefront"
 
@@ -145,7 +143,7 @@ defmodule CosmoHost.Storefront.Listing do
 
   defp screen_content(args) do
     text =
-      ([args["title"] || ""] ++ (args["bullets"] || []))
+      [args["title"] || ""] ++ (args["bullets"] || [])
       |> Enum.join("\n")
 
     case Native.call(&Native.Compliance.screen_text/1, %{"text" => text}) do
@@ -154,9 +152,7 @@ defmodule CosmoHost.Storefront.Listing do
 
       {:ok, %{"findings" => findings}} ->
         matched = Enum.map_join(findings, ", ", fn f -> "#{f["kind"]}:#{f["matched"]}" end)
-
-        {:error,
-         "refused: draft content trips the §3.4 screens (#{matched}) — hard lines are refusals, not warnings"}
+        {:error, "refused: draft content trips the §3.4 screens (#{matched}) — hard lines are refusals, not warnings"}
 
       {:error, error} ->
         {:error, error}
@@ -172,14 +168,9 @@ defmodule CosmoHost.Storefront.Listing do
       }
 
       case Native.call(&Native.Compliance.condition_guard/1, guard_args) do
-        {:ok, %{"may_assert_new" => true}} ->
-          :ok
-
-        {:ok, %{"reason" => reason}} ->
-          {:error, "refused: condition New cannot be asserted — #{reason}"}
-
-        {:error, error} ->
-          {:error, error}
+        {:ok, %{"may_assert_new" => true}} -> :ok
+        {:ok, %{"reason" => reason}} -> {:error, "refused: condition New cannot be asserted — #{reason}"}
+        {:error, error} -> {:error, error}
       end
     else
       :ok
@@ -215,8 +206,7 @@ defmodule CosmoHost.Storefront.Listing do
       if checks["restriction_requery"]["result"] == "fail" do
         Nodes.transition(listing["node_id"], %{
           "type" => "HOLD",
-          "reason" =>
-            "restriction appeared on re-query: #{checks["restriction_requery"]["detail"]}"
+          "reason" => "restriction appeared on re-query: #{checks["restriction_requery"]["detail"]}"
         })
       end
 
@@ -280,10 +270,7 @@ defmodule CosmoHost.Storefront.Listing do
 
           {:ok, valid_themes} ->
             if theme in valid_themes do
-              %{
-                "result" => "pass",
-                "detail" => "theme #{theme} is valid for #{category} under the current definition"
-              }
+              %{"result" => "pass", "detail" => "theme #{theme} is valid for #{category} under the current definition"}
             else
               %{
                 "result" => "fail",
@@ -313,30 +300,19 @@ defmodule CosmoHost.Storefront.Listing do
 
       problems =
         []
+        |> Kernel.++(if String.contains?(title, "Bundle"), do: [], else: ["title does not contain \"Bundle\""])
         |> Kernel.++(
-          if String.contains?(title, "Bundle"),
-            do: [],
-            else: ["title does not contain \"Bundle\""]
-        )
-        |> Kernel.++(
-          if(
-            match?(first when is_binary(first) and first != "", hd(bullets ++ [""])) and
-              String.contains?(String.downcase(hd(bullets ++ [""])), "includes"),
-            do: [],
-            else: ["first bullet does not name the bundle contents"]
+          if(match?(first when is_binary(first) and first != "", hd(bullets ++ [""])) and
+               String.contains?(String.downcase(hd(bullets ++ [""])), "includes"),
+             do: [],
+             else: ["first bullet does not name the bundle contents"]
           )
         )
         |> Kernel.++(
-          if(brief["shows_all_components"] == true,
-            do: [],
-            else: ["main image brief does not show every component"]
-          )
+          if(brief["shows_all_components"] == true, do: [], else: ["main image brief does not show every component"])
         )
         |> Kernel.++(
-          if(brief["shows_only_components"] == true,
-            do: [],
-            else: ["main image brief shows more than the components"]
-          )
+          if(brief["shows_only_components"] == true, do: [], else: ["main image brief shows more than the components"])
         )
 
       if problems == [] do
@@ -356,10 +332,7 @@ defmodule CosmoHost.Storefront.Listing do
     }
 
     if Enum.any?(estimate_args, fn {_k, v} -> is_nil(v) end) do
-      %{
-        "result" => "not_applicable",
-        "detail" => "fee re-estimate needs category, price, weight and size tier"
-      }
+      %{"result" => "not_applicable", "detail" => "fee re-estimate needs category, price, weight and size tier"}
     else
       case Fees.estimate(estimate_args) do
         {:ok, result} ->
@@ -387,8 +360,7 @@ defmodule CosmoHost.Storefront.Listing do
           nil ->
             %{
               "result" => "fail",
-              "detail" =>
-                "no fresh restriction check for ASIN #{asin} — gates are re-queried, never assumed (§3.2)"
+              "detail" => "no fresh restriction check for ASIN #{asin} — gates are re-queried, never assumed (§3.2)"
             }
 
           "approved" ->
@@ -405,9 +377,12 @@ defmodule CosmoHost.Storefront.Listing do
   one approval-write. KeptTools has already required
   `"approved" => true`; here the mode gate applies: in paper mode
   the submission refuses naming the W4 Decision, whatever the
-  approval. Post-Decision, a successful SP-API response is still
-  not landing evidence on its own: the restriction re-query must
-  also be clear (§1.7).
+  approval. Post-Decision, the order is: a passing validate
+  verdict on record, then a fresh approved restriction re-query —
+  both BEFORE the external submission, so a restricted or invalid
+  draft never reaches Amazon — then the submission, then the
+  LAND transition, whose result is honoured: a refused LAND is
+  not a live listing (§1.7).
   """
   def submit(args) do
     with {:ok, listing_id} <- req_string(args, "listing_id"),
@@ -421,7 +396,42 @@ defmodule CosmoHost.Storefront.Listing do
     end
   end
 
+  # The latest validation event decides: a `validated` event newer
+  # than any `restricted` event is a passing verdict on record.
+  defp passing_validation?(listing) do
+    Ledger.filter("storefront_listing_events", fn event ->
+      event["listing_id"] == listing["listing_id"] and
+        event["kind"] in ["validated", "restricted"]
+    end)
+    |> Enum.max_by(fn event -> event["seq"] || 0 end, fn -> nil end)
+    |> case do
+      %{"kind" => "validated"} -> true
+      _ -> false
+    end
+  end
+
   defp do_submit(listing, args) do
+    # Preconditions BEFORE any external call: a passing
+    # store_listing_validate verdict on record, and a fresh
+    # approved restriction state for the ASIN. A restricted or
+    # invalid draft must never reach Amazon — the re-query is a
+    # precondition of submission, not a post-hoc check on a
+    # submission that already happened.
+    cond do
+      not passing_validation?(listing) ->
+        {:error,
+         "no passing store_listing_validate verdict on record for this listing — validate before submit"}
+
+      Gates.fresh_state(listing["asin"], "asin") != "approved" ->
+        {:error,
+         "the restriction re-query for #{listing["asin"]} is not freshly approved — refusing to submit (DESIGN §1.7: the listing does not land on an API response alone)"}
+
+      true ->
+        submit_live(listing, args)
+    end
+  end
+
+  defp submit_live(listing, args) do
     payload = %{
       "asin" => listing["asin"],
       "sku" => listing["sku"],
@@ -432,10 +442,24 @@ defmodule CosmoHost.Storefront.Listing do
 
     case SpApi.submit_listing(payload) do
       {:ok, %{"submission_ref" => ref}} ->
-        # A successful API call alone is never the landing evidence:
-        # the restriction re-query must still be clear.
-        case Gates.fresh_state(listing["asin"], "asin") do
-          "approved" ->
+        # The LAND transition is the landing: its result is
+        # honoured. A refused LAND means the listing is NOT live,
+        # whatever the API returned — the submission is recorded
+        # as unlanded evidence, never as a live listing. (The
+        # draft node is still `proposed` — validate never
+        # activates it — so the landing sequence activates first.)
+        if Nodes.state(listing["node_id"]) == {:ok, "proposed"} do
+          Nodes.transition(listing["node_id"], %{"type" => "ACTIVATE"})
+        end
+
+        land_result =
+          Nodes.transition(listing["node_id"], %{
+            "type" => "LAND",
+            "evidenceRef" => "spapi://submissions/#{ref}"
+          })
+
+        case land_result do
+          {:ok, _landed} ->
             updated =
               Map.merge(listing, %{
                 "spapi_submission_ref" => ref,
@@ -445,8 +469,7 @@ defmodule CosmoHost.Storefront.Listing do
 
             {:ok, _} = Ledger.put("storefront_listings", updated)
 
-            seq =
-              Ledger.next_seq("storefront_listing_events", "listing_id", listing["listing_id"])
+            seq = Ledger.next_seq("storefront_listing_events", "listing_id", listing["listing_id"])
 
             {:ok, _} =
               Ledger.insert("storefront_listing_events", %{
@@ -459,11 +482,6 @@ defmodule CosmoHost.Storefront.Listing do
                 "actor" => actor(args)
               })
 
-            Nodes.transition(listing["node_id"], %{
-              "type" => "LAND",
-              "evidenceRef" => "spapi://submissions/#{ref}"
-            })
-
             {:ok,
              %{
                "tool" => "store_listing_submit",
@@ -473,9 +491,29 @@ defmodule CosmoHost.Storefront.Listing do
                "landed" => true
              }}
 
-          state ->
+          refused ->
+            reason =
+              case refused do
+                {:refused, why} -> why
+                {:error, why} -> inspect(why)
+                other -> inspect(other)
+              end
+
+            seq = Ledger.next_seq("storefront_listing_events", "listing_id", listing["listing_id"])
+
+            {:ok, _} =
+              Ledger.insert("storefront_listing_events", %{
+                "event_id" => unique_id("evt"),
+                "listing_id" => listing["listing_id"],
+                "seq" => seq,
+                "kind" => "submission_unlanded",
+                "payload" => %{"submission_ref" => ref, "land_refusal" => reason},
+                "at" => now(),
+                "actor" => actor(args)
+              })
+
             {:error,
-             "submission accepted (#{ref}) but the restriction re-query is #{inspect(state)} — the listing does not land on an API response alone (DESIGN §1.7)"}
+             "submission accepted (#{ref}) but LAND was refused (#{reason}) — the listing is NOT live"}
         end
 
       {:ok, _other} ->

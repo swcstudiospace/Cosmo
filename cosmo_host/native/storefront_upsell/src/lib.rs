@@ -169,9 +169,15 @@ mod engine {
         let mut bundle_costs = bundle_referral;
         let mut separate_contribution = 0i64;
         for c in components {
-            // FBA per component, landed per component.
+            // FBA per component, landed per component, and the
+            // other per-unit deductions per component — the bundle
+            // contribution must be computed on the same basis as
+            // the separate contribution (which subtracts them via
+            // contribution()); omitting them inflated the bundle
+            // profit and the cannibalisation delta.
             bundle_costs += gi(c, "fba_cents", "bundle.components")?
-                + gi(c, "economic_landed_cents", "bundle.components")?;
+                + gi(c, "economic_landed_cents", "bundle.components")?
+                + gi(c, "other_deductions_cents", "bundle.components")?;
             separate_contribution += contribution(c, "bundle.components")?;
         }
         let bundle_revenue_ex_gst = round_div(bundle_price as i128 * 10, 11);
@@ -410,6 +416,32 @@ mod tests {
         assert_eq!(v["refused"], json!(true), "bundle output: {v}");
         assert!(v["naive_net_ignoring_cannibalisation_cents"].as_i64().unwrap() > 0);
         assert!(v["forecast_net_cents"].as_i64().unwrap() <= 0);
+    }
+
+    #[test]
+    fn bundle_contribution_carries_the_other_deductions() {
+        // F-10: the bundle contribution omitted other_deductions
+        // while the separate contribution subtracted them,
+        // inflating bundle profit by the components' deductions.
+        let mut component = econ(3000, 1200, 390, 600);
+        component["other_deductions_cents"] = json!(100);
+        let out = engine::bundle_forecast(
+            &json!({
+                "components": [component.clone(), component],
+                "discount_bp": 100,
+                "bundle_referral_bp": 1300,
+                "attach_share_bp": 5000,
+                "cannibalised_share_bp": 5000,
+                "bundle_buyers": 10
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        // price 5940 after the 1% bundle discount; revenue ex-GST
+        // 5400; costs 772 referral + 2 x (600 + 1200 + 100).
+        assert_eq!(v["bundle_contribution_cents"], json!(828), "bundle output: {v}");
+        assert_eq!(v["separate_contribution_cents"], json!(874), "bundle output: {v}");
     }
 
     #[test]

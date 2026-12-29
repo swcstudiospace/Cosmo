@@ -52,11 +52,8 @@ defmodule CosmoHost.Storefront.Nodes do
   def ensure(node_id, title, owner) do
     if Ledger.enabled?() do
       case Ledger.register_graph(@graph, "Storefront", owner) do
-        :ok ->
-          :ok
-
-        {:error, reason} ->
-          Logger.warning("storefront: graph register failed: #{inspect(reason)}")
+        :ok -> :ok
+        {:error, reason} -> Logger.warning("storefront: graph register failed: #{inspect(reason)}")
       end
     end
 

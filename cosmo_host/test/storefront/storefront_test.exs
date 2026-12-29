@@ -19,7 +19,7 @@ defmodule CosmoHost.StorefrontTest do
   alias CosmoHost.Connections.Keepa.TokenBucket
   alias CosmoHost.KeptTools
   alias CosmoHost.Storefront
-  alias CosmoHost.Storefront.{Gates, Listing, Margin, Provenance, Scope, Tags}
+  alias CosmoHost.Storefront.{Compliance, Gates, Listing, Margin, Provenance, Scope, Tags}
 
   @store_tools ~w(store_candidate_add store_candidate_list store_candidate_get
                   store_margin_evaluate store_margin_get store_provenance_record
@@ -585,7 +585,7 @@ defmodule CosmoHost.StorefrontTest do
                "remove" => true
              })
 
-    assert error =~ "cannot be human-removed"
+    assert error =~ "cannot be removed while the tier stands"
   end
 
   # ------------------------------------------------------------------
@@ -698,5 +698,334 @@ defmodule CosmoHost.StorefrontTest do
     assert plan, "expected an S&S plan"
     assert plan["overlap_guard"] == "blocked"
     assert plan["node_phase"] == "held"
+  end
+
+  # ------------------------------------------------------------------
+  # Review round 1 regressions (PR #354, F-1..F-17)
+
+  test "receipt-only sufficiency requires EVERY relevant gate freshly approved (F-1/F-15)" do
+    candidate_id =
+      add_candidate(%{
+        "asin" => "B0SUBSET01",
+        "brand" => "Acme",
+        "category" => "home_and_kitchen"
+      })
+
+    {:ok, receipt} =
+      Provenance.record(%{
+        "asin" => "B0SUBSET01",
+        "lot_ref" => "lot-sub",
+        "doc_kind" => "receipt",
+        "doc_date" => "2026-12-20"
+      })
+
+    assert receipt["tier"] == "receipt_only"
+
+    # Only the ASIN gate approved: brand and category unchecked.
+    {:ok, _} =
+      Gates.check(%{"subject" => "B0SUBSET01", "gate_kind" => "asin", "state" => "approved"})
+
+    {:ok, result} = Margin.evaluate(%{"candidate_id" => candidate_id, "params" => pass_params()})
+    assert result["evaluation"]["params"]["provenance_sufficient"] == false
+    assert result["verdict"] == "kill"
+    assert result["kill_rule"] == 1
+
+    {false, reason} = Provenance.sufficient_for?(Scope.candidate_record(candidate_id))
+    assert reason =~ "brand"
+    assert reason =~ "category"
+
+    # Approve the remaining gates: now the set is complete.
+    {:ok, _} = Gates.check(%{"subject" => "Acme", "gate_kind" => "brand", "state" => "approved"})
+
+    {:ok, _} =
+      Gates.check(%{
+        "subject" => "home_and_kitchen",
+        "gate_kind" => "category",
+        "state" => "approved"
+      })
+
+    changed =
+      put_in(pass_params(), ["freight_quote", "quoted_at"], "2026-12-28")
+
+    {:ok, result2} =
+      Margin.evaluate(%{"candidate_id" => candidate_id, "params" => changed, "repropose" => true})
+
+    assert result2["evaluation"]["params"]["provenance_sufficient"] == true
+    assert result2["verdict"] == "pass"
+  end
+
+  test "an invoice with no unit quantities does not grade invoice_grade (F-2)" do
+    {:ok, result} =
+      Provenance.record(%{
+        "asin" => "B0NOUNITS1",
+        "lot_ref" => "lot-nu",
+        "doc_kind" => "invoice",
+        "supplier_identity_visible" => true,
+        "buyer_name_exact_match" => true,
+        "dated" => true,
+        "product_identifiable" => true,
+        "pricing_only_redaction" => true,
+        "units_on_doc" => 0,
+        "units_needed" => 0,
+        "doc_date" => "2026-12-20"
+      })
+
+    assert result["tier"] == "receipt_only"
+    assert Enum.any?(result["tier_reasons"], fn r -> r =~ "unit coverage" end)
+  end
+
+  test "an unknown compliance class fails closed as incomplete (F-3)" do
+    candidate_id = add_candidate(%{"classes" => ["hoverboard"]})
+
+    {:ok, result} = Compliance.check(%{"candidate_id" => candidate_id})
+    assert result["verdict"] == "incomplete"
+    assert Enum.any?(result["missing"], fn m -> m =~ "unknown mandatory class hoverboard" end)
+  end
+
+  test "a caller-supplied class subset cannot narrow the verdict (F-4)" do
+    candidate_id = add_candidate(%{"classes" => ["button_coin_batteries"]})
+    item = Compliance.template()["button_coin_batteries"] |> hd()
+
+    {:ok, failed} =
+      Compliance.check(%{
+        "candidate_id" => candidate_id,
+        "items" => [
+          %{
+            "class" => "button_coin_batteries",
+            "item" => item,
+            "result" => "fail",
+            "evidence_ref" => "lab://x"
+          }
+        ]
+      })
+
+    assert failed["verdict"] == "fail"
+
+    # A later call passing NO classes must still see the failure:
+    # the candidate's own classes govern.
+    {:ok, again} = Compliance.check(%{"candidate_id" => candidate_id, "classes" => []})
+    assert again["verdict"] == "fail"
+  end
+
+  test "gate checks record their checker (F-5)" do
+    {:ok, result} =
+      Gates.check(%{
+        "subject" => "B0CHECKER1",
+        "gate_kind" => "asin",
+        "state" => "approved",
+        "checker" => "sam"
+      })
+
+    assert result["gate_check"]["checker"] == "sam"
+  end
+
+  test "empty-string SP-API credentials count as absent (F-6)" do
+    previous = Application.get_env(:cosmo_host, CosmoHost.Connections.SpApi)
+
+    Application.put_env(:cosmo_host, CosmoHost.Connections.SpApi,
+      client_id: "",
+      client_secret: "",
+      refresh_token: ""
+    )
+
+    on_exit(fn ->
+      if previous,
+        do: Application.put_env(:cosmo_host, CosmoHost.Connections.SpApi, previous),
+        else: Application.delete_env(:cosmo_host, CosmoHost.Connections.SpApi)
+    end)
+
+    assert CosmoHost.Connections.SpApi.configured?() == false
+
+    assert CosmoHost.Connections.SpApi.credential_presence() ==
+             %{"client_id" => false, "client_secret" => false, "refresh_token" => false}
+  end
+
+  test "Keepa spends no token when no transport exists (F-13)" do
+    previous_key = Application.get_env(:cosmo_host, CosmoHost.Connections.Keepa)
+    previous_transport = Application.get_env(:cosmo_host, :keepa_transport)
+    Application.put_env(:cosmo_host, CosmoHost.Connections.Keepa, api_key: "fixture-key")
+    Application.delete_env(:cosmo_host, :keepa_transport)
+
+    on_exit(fn ->
+      if previous_key,
+        do: Application.put_env(:cosmo_host, CosmoHost.Connections.Keepa, previous_key),
+        else: Application.delete_env(:cosmo_host, CosmoHost.Connections.Keepa)
+
+      if previous_transport,
+        do: Application.put_env(:cosmo_host, :keepa_transport, previous_transport)
+    end)
+
+    before = CosmoHost.Connections.Keepa.TokenBucket.balance()
+    assert {:error, :absent} = CosmoHost.Connections.Keepa.get_product("B0NOTRANS1")
+    assert CosmoHost.Connections.Keepa.TokenBucket.balance() == before
+  end
+
+  test "tag provenance is derived and the protected tag refuses forged removal (F-17)" do
+    candidate_id = add_candidate(%{"asin" => "B0FORGE001"})
+
+    {:ok, _} =
+      Provenance.record(%{
+        "asin" => "B0FORGE001",
+        "lot_ref" => "lot-fg",
+        "doc_kind" => "receipt",
+        "doc_date" => "2026-12-20"
+      })
+
+    # The risk tag sits on the candidate subject; a caller-supplied
+    # auto: provenance must NOT strip it.
+    assert {:error, refused} =
+             Tags.set(%{
+               "subject" => candidate_id,
+               "facet" => "risk",
+               "tag" => "receipt_only_stock",
+               "remove" => true,
+               "provenance" => "auto:provenance-tier"
+             })
+
+    assert refused =~ "cannot be removed while the tier stands"
+
+    # And an assignment claiming auto: provenance is stored as the
+    # derived human provenance instead.
+    {:ok, set} =
+      Tags.set(%{
+        "subject" => candidate_id,
+        "facet" => "offer",
+        "tag" => "sns_eligible",
+        "provenance" => "auto:evil"
+      })
+
+    assert set["assignment"]["provenance"] == "human:storefront"
+  end
+
+  test "S&S skips receipt-only stock outright (F-9)" do
+    listing_id = listed_with_tags()
+
+    {:ok, _} =
+      Tags.set(%{"subject" => listing_id, "facet" => "risk", "tag" => "receipt_only_stock"})
+
+    {:ok, result} =
+      Storefront.Upsell.plan(%{
+        "listing_id" => listing_id,
+        "retention_curve" => [100, 80, 60, 45],
+        "in_stock_rate_bp" => 9500
+      })
+
+    skipped = Enum.find(result["skipped"], fn s -> s["mechanic"] == "subscribe_and_save" end)
+    assert skipped, "expected S&S to be skipped"
+    assert skipped["reason"] =~ "receipt-only stock is excluded"
+    refute Enum.any?(result["plans"], fn p -> p["mechanic"] == "subscribe_and_save" end)
+  end
+
+  # Live-mode submit discipline (F-16 preconditions, F-8 LAND).
+
+  defp with_live_spapi(fun) do
+    transport = fn
+      :submit_listing, _params -> {:ok, %{"submission_ref" => "sub-fixture-1"}}
+      _operation, _params -> {:error, :unexpected_operation}
+    end
+
+    previous_transport = Application.get_env(:cosmo_host, :spapi_transport)
+    previous_config = Application.get_env(:cosmo_host, CosmoHost.Connections.SpApi)
+    Application.put_env(:cosmo_host, :spapi_transport, transport)
+
+    Application.put_env(:cosmo_host, CosmoHost.Connections.SpApi,
+      client_id: "fixture",
+      client_secret: "fixture",
+      refresh_token: "fixture",
+      marketplace: "amazon.com.au"
+    )
+
+    try do
+      fun.()
+    after
+      if previous_transport,
+        do: Application.put_env(:cosmo_host, :spapi_transport, previous_transport),
+        else: Application.delete_env(:cosmo_host, :spapi_transport)
+
+      if previous_config,
+        do: Application.put_env(:cosmo_host, CosmoHost.Connections.SpApi, previous_config),
+        else: Application.delete_env(:cosmo_host, CosmoHost.Connections.SpApi)
+    end
+  end
+
+  test "live submit requires a passing validate verdict before any external call (F-16)" do
+    with_live_spapi(fn ->
+      candidate_id = landed_candidate()
+
+      {:ok, drafted} =
+        Listing.draft(%{
+          "candidate_id" => candidate_id,
+          "kind" => "offer_existing",
+          "title" => "Fixture offer",
+          "price_cents" => 7900
+        })
+
+      listing_id = drafted["listing"]["listing_id"]
+
+      # No validation on record: refused before submission.
+      assert {:error, error} = Listing.submit(%{"listing_id" => listing_id})
+      assert error =~ "no passing store_listing_validate verdict"
+
+      # Fresh restriction + a passing validation: now it lands,
+      # and the LAND result is what makes it live (F-8).
+      {:ok, _} =
+        Gates.check(%{"subject" => "B0PASS0001", "gate_kind" => "asin", "state" => "approved"})
+
+      {:ok, validation} = Listing.validate(%{"listing_id" => listing_id})
+      assert validation["verdict"] == "pass"
+
+      assert {:ok, submitted} = Listing.submit(%{"listing_id" => listing_id})
+      assert submitted["landed"] == true
+
+      row = CosmoHost.Storefront.Ledger.get("storefront_listings", listing_id)
+      assert row["spapi_submission_ref"] == "sub-fixture-1"
+      assert row["mode"] == "live"
+    end)
+  end
+
+  test "a refused LAND is not reported as a live listing (F-8)" do
+    with_live_spapi(fn ->
+      candidate_id = landed_candidate()
+
+      {:ok, drafted} =
+        Listing.draft(%{
+          "candidate_id" => candidate_id,
+          "kind" => "offer_existing",
+          "title" => "Fixture offer",
+          "price_cents" => 7900
+        })
+
+      listing = drafted["listing"]
+
+      {:ok, _} =
+        Gates.check(%{"subject" => "B0PASS0001", "gate_kind" => "asin", "state" => "approved"})
+
+      {:ok, _} = Listing.validate(%{"listing_id" => listing["listing_id"]})
+
+      # Activate, then hold the listing node: LAND from held is
+      # refused (a held node resumes, it does not land).
+      {:ok, _} =
+        CosmoHost.Storefront.Nodes.transition(listing["node_id"], %{"type" => "ACTIVATE"})
+
+      {:ok, _} =
+        CosmoHost.Storefront.Nodes.transition(listing["node_id"], %{
+          "type" => "HOLD",
+          "reason" => "review regression hold"
+        })
+
+      assert {:error, error} = Listing.submit(%{"listing_id" => listing["listing_id"]})
+      assert error =~ "NOT live"
+
+      row = CosmoHost.Storefront.Ledger.get("storefront_listings", listing["listing_id"])
+      assert row["spapi_submission_ref"] == nil
+
+      events =
+        CosmoHost.Storefront.Ledger.filter("storefront_listing_events", fn e ->
+          e["listing_id"] == listing["listing_id"]
+        end)
+
+      assert Enum.any?(events, fn e -> e["kind"] == "submission_unlanded" end)
+      refute Enum.any?(events, fn e -> e["kind"] == "accepted" end)
+    end)
   end
 end

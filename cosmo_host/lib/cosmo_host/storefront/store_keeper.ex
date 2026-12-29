@@ -53,6 +53,15 @@ defmodule CosmoHost.Storefront.StoreKeeper do
       :ets.new(table, [:named_table, :public, :set, read_concurrency: true])
     end)
 
+    # With the Databend backend selected, create the §8 tables at
+    # boot (idempotent DDL) — without this, ensure_tables/0 was
+    # dead code and SQL-backed reads/writes had no tables to land
+    # in. Best-effort: a ledger outage must not take the host down
+    # with it; the SQL paths surface their own errors.
+    if CosmoHost.Storefront.Ledger.sql_backend?() do
+      _ = CosmoHost.Storefront.Ledger.ensure_tables()
+    end
+
     {:ok, :ok}
   end
 end

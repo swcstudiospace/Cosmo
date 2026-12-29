@@ -56,11 +56,7 @@ defmodule CosmoHost.Connections.Keepa do
 
   defp fresh_snapshot(asin, marketplace) do
     freshness_hours = Config.get("keepa_freshness_hours")["price_rank"] || 24
-
-    cutoff =
-      DateTime.utc_now()
-      |> DateTime.add(-freshness_hours * 3600, :second)
-      |> DateTime.to_iso8601()
+    cutoff = DateTime.utc_now() |> DateTime.add(-freshness_hours * 3600, :second) |> DateTime.to_iso8601()
 
     Ledger.filter("storefront_keepa_snapshots", fn s ->
       s["asin"] == asin and s["marketplace"] == marketplace and s["fetched_at"] > cutoff
@@ -70,7 +66,11 @@ defmodule CosmoHost.Connections.Keepa do
 
   defp fetch(asin, marketplace) do
     cond do
-      not available?() ->
+      # No transport means no fetch is possible in this build —
+      # answer :absent BEFORE spending a bucket token (a key alone
+      # cannot fetch; spending for an impossible fetch drains the
+      # bucket and eventually misreports :rate_limited).
+      not is_function(transport(), 2) ->
         {:error, :absent}
 
       true ->
@@ -87,8 +87,7 @@ defmodule CosmoHost.Connections.Keepa do
         case fun.(asin, marketplace) do
           {:ok, payload} when is_map(payload) ->
             snapshot = %{
-              "snapshot_id" =>
-                "keepa-" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower),
+              "snapshot_id" => "keepa-" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower),
               "asin" => asin,
               "marketplace" => marketplace,
               "fetched_at" => Continuum.iso_now(),
@@ -96,8 +95,7 @@ defmodule CosmoHost.Connections.Keepa do
               "request_fingerprint" =>
                 :crypto.hash(:sha256, asin <> "|" <> marketplace) |> Base.encode16(case: :lower),
               "payload_ref" =>
-                "sha256:" <>
-                  (:crypto.hash(:sha256, Jason.encode!(payload)) |> Base.encode16(case: :lower)),
+                "sha256:" <> (:crypto.hash(:sha256, Jason.encode!(payload)) |> Base.encode16(case: :lower)),
               "summary" => summarise(payload)
             }
 

@@ -255,3 +255,23 @@ fn gst_unregistered_moves_import_gst_into_economic_cost() {
         .collect();
     assert!(codes.contains(&"gst_unregistered_import_gst_in_cost"));
 }
+
+#[test]
+fn zero_weight_is_a_named_error_not_a_panic() {
+    // F-11: a zero chargeable weight divided by zero in the
+    // per-kg figures; it must refuse by name.
+    let mut req = example_a();
+    req["weight_grams_per_unit"] = json!(0);
+    let err = engine::evaluate(&req.to_string()).unwrap_err();
+    assert!(err.contains("weight_grams_per_unit"), "{err}");
+}
+
+#[test]
+fn non_integer_dims_are_rejected_not_dropped() {
+    // F-12: a string dim silently dropped by filter_map would
+    // understate the volumetric weight; it must refuse by name.
+    let mut req = example_a();
+    req["dims_cm"] = json!(["30", 20, 10]);
+    let err = engine::evaluate(&req.to_string()).unwrap_err();
+    assert!(err.contains("dims_cm"), "{err}");
+}
