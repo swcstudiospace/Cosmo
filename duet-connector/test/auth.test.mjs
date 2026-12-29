@@ -248,7 +248,7 @@ test('many wrong addresses do not free a locked one', async (t) => {
 });
 
 test('parallel guesses cannot slip past the lock', async (t) => {
-  const c = await startConnector(t);
+  const c = await startConnector(t, { maxChecks: 100 }) /* the lock alone, without the concurrency cap */;
   const { requestId } = await c.startSignIn(c.client.client_id);
   const answers = await Promise.all(Array.from({ length: 12 }, () => c.consent(requestId, { password: 'guess' })));
   assert.equal(answers.filter((a) => a.status === 200).length, 5);
@@ -256,7 +256,7 @@ test('parallel guesses cannot slip past the lock', async (t) => {
 });
 
 test('a parallel burst with a leaked password stays under the shared cap', async (t) => {
-  const c = await startConnector(t);
+  const c = await startConnector(t, { maxChecks: 100 }) /* the lock alone, without the concurrency cap */;
   const { requestId } = await c.startSignIn(c.client.client_id);
   const from = (i) =>
     fetch(`${c.base}/consent`, {
@@ -281,4 +281,19 @@ test('a replay long after the spent token expired still ends the session', async
   }
   assert.equal((await refresh(tokens.refresh_token)).status, 400);
   assert.equal((await refresh(current.refresh_token)).status, 400, 'the whole session ended');
+});
+
+test('only a few password checks run at once, however many addresses ask', async (t) => {
+  const c = await startConnector(t);
+  const { requestId } = await c.startSignIn(c.client.client_id);
+  const tries = Array.from({ length: 8 }, (_, i) =>
+    fetch(`${c.base}/consent`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded', 'x-forwarded-for': `203.0.113.${i + 1}` },
+      body: new URLSearchParams({ request_id: requestId, password: 'guess', totp: '000000', action: 'approve' }).toString(),
+    }),
+  );
+  const answers = await Promise.all(tries);
+  assert.ok(answers.filter((response) => response.status === 429).length >= 4);
+  assert.ok(answers.some((response) => response.status === 200));
 });

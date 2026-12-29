@@ -174,23 +174,19 @@ export function createQueue({ file, now = Date.now, limits = {} }) {
       return change((list) => find(list, orderId).events.filter((e) => e.seq > after).slice(0, limit));
     },
 
-    /**
-     * Claims the oldest queued order, or the one named. A named order that is
-     * waiting on the owner can be taken over, so an answer is never stranded.
-     */
+    /** Claims the oldest queued order, or the one named. */
     claim(orderId) {
       return change((list) => {
         const order = orderId ? find(list, orderId) : list.find((o) => o.status === 'queued');
         if (!order) return null;
-        const takeover = Boolean(orderId) && order.status === 'waiting_hitl';
-        if (order.status !== 'queued' && !takeover) throw new QueueError(`this work order is ${order.status}`);
+        if (order.status !== 'queued') throw new QueueError(`this work order is ${order.status}`);
         if (list.filter((o) => LEASED.has(o.status)).length >= max.active) {
           throw new QueueError(`${max.active} work orders are already being worked`, 429);
         }
         order.claim = crypto.randomBytes(24).toString('base64url');
         order.lease_until = now() + max.leaseMs;
-        if (!takeover) order.attempts += 1;
-        setStatus(order, 'claimed', takeover ? 'taken over to continue' : 'claimed by a session');
+        order.attempts += 1;
+        setStatus(order, 'claimed', 'claimed by a session');
         return order;
       });
     },
@@ -220,6 +216,27 @@ export function createQueue({ file, now = Date.now, limits = {} }) {
         order.evidence = evidence.slice(0, max.evidence).map((e) => String(e).slice(0, 500));
         delete order.question;
         setStatus(order, ok ? 'completed' : 'failed', ok ? 'completed' : 'failed');
+        return summary(order);
+      });
+    },
+
+    /**
+     * The owner's answer to a waiting order. Only the queue door offers this,
+     * so no session can answer for the owner. The order goes back in line.
+     */
+    answer(orderId, text) {
+      if (!String(text ?? '').trim()) throw new QueueError('an answer is required', 400);
+      return change((list) => {
+        const order = find(list, orderId);
+        if (order.status !== 'waiting_hitl') throw new QueueError(`this work order is ${order.status}, not waiting on the owner`);
+        addEvent(order, 'owner.answer', text);
+        delete order.claim;
+        delete order.lease_until;
+        delete order.question;
+        delete order.woken_at;
+        order.wakes = 0;
+        order.attempts = 0;
+        setStatus(order, 'queued', 'answered by the owner');
         return summary(order);
       });
     },

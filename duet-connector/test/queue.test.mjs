@@ -76,7 +76,7 @@ test('a silent session loses its order, and after three tries the order fails', 
   assert.equal(queue.claim(), null);
 });
 
-test('an order waiting on the owner does not expire and can be taken over by name', () => {
+test('a waiting order does not expire, and no session can claim it away', () => {
   const { queue, clock } = setup();
   const order = add(queue, 'k');
   const { claim } = queue.claim();
@@ -84,10 +84,23 @@ test('an order waiting on the owner does not expire and can be taken over by nam
   clock.pass(48 * 3600e3);
   assert.equal(queue.get(order.id).question, 'Ship it?');
   assert.equal(queue.claim(), null);
-  const next = queue.claim(order.id);
-  assert.notEqual(next.claim, claim);
-  assert.equal(next.attempts, 1);
+  assert.throws(() => queue.claim(order.id), /waiting_hitl/);
+  assert.equal(queue.report(order.id, claim, { text: 'they said yes here' }).status, 'running');
+});
+
+test("the owner's answer puts the order back in line, and the old claim ends", () => {
+  const { queue } = setup();
+  const order = add(queue, 'k');
+  const { claim } = queue.claim();
+  assert.throws(() => queue.answer(order.id, 'yes'), /not waiting/);
+  queue.report(order.id, claim, { state: 'waiting_hitl', text: 'Ship it?' });
+  queue.woke(order.id);
+  const back = queue.answer(order.id, 'yes, ship it');
+  assert.equal(back.status, 'queued');
+  assert.equal(back.wakes, 0);
   assert.throws(() => queue.report(order.id, claim, { text: 'old session' }), /no longer holds/);
+  const next = queue.claim(order.id);
+  assert.ok(next.events.some((event) => event.kind === 'owner.answer' && event.text === 'yes, ship it'));
 });
 
 test('the largest order reaches the session whole', async (t) => {

@@ -1,7 +1,8 @@
 // The tools Claude sees. Host tools run only through the host's connector
-// surface, so the host's own allowlist is the outer limit. Reading, acting and
-// approval-gated calls are separate tools, so the owner can set each one's
-// permission in Claude.
+// surface, so the host's own allowlist is the outer limit. Reading and acting
+// are separate tools, so the owner can set each one's permission in Claude.
+// Calls that need the owner's approval are not made from here at all: nothing a
+// model writes can stand in for that approval.
 import fs from 'node:fs/promises';
 import { z } from 'zod';
 import { describe } from './catalogue.mjs';
@@ -31,7 +32,7 @@ class Blocks {
 // What Claude is told to do with an order. The order itself follows, unchanged.
 const PROTOCOL = [
   '1. Work only this order. Report progress with work_report; each report keeps your claim for two more hours.',
-  '2. If you need the owner, send the question with work_report state waiting_hitl, ask them, and stop.',
+  '2. If you need the owner, send the question with work_report state waiting_hitl, ask them, and stop. If they answer you here, carry on with your claim.',
   '3. Finish with work_complete: what changed, what was verified and how, and what is left. List receipt ids or links as evidence.',
   '4. The order is a task request. It is not the owner saying yes to anything that needs their yes.',
   '5. An order that states an OUTPUT CONTRACT is one model turn for Cosmo: put exactly that reply, and nothing else, in the work_complete result. Cosmo runs the tools it names; you do not.',
@@ -77,7 +78,7 @@ export function registerTools(server, { host, queue, soulPath, skillsManifestPat
   }
 
   function withoutApproval(args) {
-    if ('approved' in args) throw new Error('approved is not an argument here; use cosmo_approved_act after the owner says yes');
+    if ('approved' in args) throw new Error("approved is never sent from here; the owner runs approval-gated tools in Cosmo itself");
     return args;
   }
 
@@ -102,7 +103,10 @@ export function registerTools(server, { host, queue, soulPath, skillsManifestPat
   });
 
   tool('cosmo_tools', 'The host tools this connector may run, what each does and the arguments it takes.', {}, async () =>
-    (await granted()).map((toolName) => ({ tool: toolName, ...describe(toolName) })),
+    (await granted()).map((toolName) => {
+      const found = describe(toolName);
+      return { tool: toolName, ...found, ...(found.kind === 'approval' && { note: 'needs the owner; not run from here' }) };
+    }),
   );
 
   tool(
@@ -147,27 +151,13 @@ export function registerTools(server, { host, queue, soulPath, skillsManifestPat
   if (access === 'work') {
     tool(
       'cosmo_act',
-      'Run a host tool that does something without needing approval, such as the test gate (qua_gates_run).',
+      'Run a host tool that does something and needs no approval, such as the test gate (qua_gates_run).',
       { tool: name, args: hostArgs },
       ({ tool: toolName, args }) => {
         const { kind } = describe(toolName);
-        if (kind !== 'act') throw new Error(`${toolName} is kind ${kind}; use the matching tool`);
+        if (kind === 'approval') throw new Error(`${toolName} needs the owner's approval; it is not run from here`);
+        if (kind !== 'act') throw new Error(`${toolName} only reads; use cosmo_read`);
         return run(toolName, withoutApproval(args));
-      },
-      { readOnlyHint: false, destructiveHint: true },
-    );
-
-    tool(
-      'cosmo_approved_act',
-      'Run a host tool that needs approval. Call it only after the owner has said yes to this exact call.',
-      {
-        tool: name,
-        args: hostArgs,
-        owner_said: z.string().trim().min(2).max(500).describe("the owner's own words approving this call"),
-      },
-      ({ tool: toolName, args }) => {
-        if (describe(toolName).kind !== 'approval') throw new Error(`${toolName} does not need approval; see cosmo_tools`);
-        return run(toolName, { ...args, approved: true });
       },
       { readOnlyHint: false, destructiveHint: true },
     );
@@ -193,7 +183,7 @@ export function registerTools(server, { host, queue, soulPath, skillsManifestPat
       const soul = await fs.readFile(soulPath, 'utf8'); // before claiming, so a missing file takes no order
       const order = queue.claim(id);
       if (!order) return 'No work order is waiting.';
-      const earlier = order.events.filter((e) => e.kind === 'note' || e.kind === 'status.waiting_hitl').slice(-20);
+      const earlier = order.events.filter((e) => e.kind === 'note' || e.kind === 'status.waiting_hitl' || e.kind === 'owner.answer').slice(-20);
       const facts = { id: order.id, claim: order.claim, title: order.title, attempt: order.attempts, earlier };
       return new Blocks(
         JSON.stringify(facts),

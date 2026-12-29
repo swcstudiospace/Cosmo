@@ -5,7 +5,7 @@
 
 const entry = (kind, args = '') => ({ kind, args });
 
-/** kind: 'read' changes nothing, 'act' does something, 'approval' needs the owner's yes first. */
+/** kind: 'read' changes nothing, 'act' does something, 'approval' needs the owner and is not run from here. */
 export const CATALOGUE = Object.freeze({
   qua_gates_run: entry('act', 'correlation? (runs the test suites, up to 15 minutes)'),
   qua_secret_scan: entry('read'),

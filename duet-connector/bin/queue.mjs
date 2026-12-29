@@ -3,6 +3,7 @@
 //   node bin/queue.mjs add "the task" [title]
 //   node bin/queue.mjs list
 //   node bin/queue.mjs show <id>
+//   node bin/queue.mjs answer <id> "your answer"
 //   node bin/queue.mjs cancel <id>
 import crypto from 'node:crypto';
 import os from 'node:os';
@@ -26,12 +27,13 @@ const requests = {
     ],
   list: () => ['GET', '/dispatch'],
   show: () => first && ['GET', `/dispatch/${encodeURIComponent(first)}`],
+  answer: () => first && second && ['POST', `/dispatch/${encodeURIComponent(first)}/answer`, { text: second }],
   cancel: () => first && ['POST', `/dispatch/${encodeURIComponent(first)}/cancel`],
 };
 
 const request = requests[command]?.();
 if (!request) {
-  console.error('usage: node bin/queue.mjs add "task" [title] | list | show <id> | cancel <id>');
+  console.error('usage: node bin/queue.mjs add "task" [title] | list | show <id> | answer <id> "text" | cancel <id>');
   process.exit(2);
 }
 const [method, pathname, body] = request;

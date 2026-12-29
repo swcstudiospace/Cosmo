@@ -18,6 +18,7 @@ import {
 import { randomToken, sha256, verifyPassword, verifyTotp } from './secrets.mjs';
 
 export const SCOPE = 'cosmo';
+const MAX_PASSWORD_CHECKS = 2;
 const MAX_TRACKED_ADDRESSES = 1000;
 const PENDING_TTL = 10 * 60_000;
 const CODE_TTL = 5 * 60_000;
@@ -50,7 +51,7 @@ function loadState(file, passwordHash) {
   return state;
 }
 
-export function createAuth(config, { now = Date.now, log = console.log, maxAddresses = MAX_TRACKED_ADDRESSES } = {}) {
+export function createAuth(config, { now = Date.now, log = console.log, maxChecks = MAX_PASSWORD_CHECKS, maxAddresses = MAX_TRACKED_ADDRESSES } = {}) {
   fs.mkdirSync(config.stateDir, { recursive: true, mode: 0o700 });
   const file = path.join(config.stateDir, 'oauth-state.json');
   const state = loadState(file, config.passwordHash);
@@ -154,8 +155,8 @@ export function createAuth(config, { now = Date.now, log = console.log, maxAddre
     const destination = new URL(request.redirectUri);
     const reach =
       config.access === 'work'
-        ? 'read Cosmo, move continuum nodes and run its test gate'
-        : 'read Cosmo (rules, continuum, skills and status) without changing it';
+        ? 'use Cosmo: read it, run its tools and test gate, and work its queued orders'
+        : 'read Cosmo (rules, tools and skills) and work its queued orders';
     page(
       res,
       200,
@@ -195,6 +196,7 @@ export function createAuth(config, { now = Date.now, log = console.log, maxAddre
     res.redirect(302, url.href);
   }
 
+  let checking = 0;
   const consentRouter = express.Router();
   consentRouter.post('/consent', express.urlencoded({ extended: false, limit: '16kb' }), async (req, res) => {
     const body = req.body ?? {};
@@ -210,10 +212,21 @@ export function createAuth(config, { now = Date.now, log = console.log, maxAddre
       audit('locked out', req.ip);
       return page(res, 429, '<h1>Too many attempts</h1><p>Wait, then start again from Claude.</p>');
     }
+    // The password check is slow on purpose, so only a few run at once: a flood
+    // from many addresses cannot take over the server's CPU.
+    if (checking >= maxChecks) {
+      return page(res, 429, '<h1>Busy</h1><p>Wait a few seconds, then start again from Claude.</p>');
+    }
     // Counted before the slow password check, so parallel tries cannot all slip
     // past the lock. A right answer takes its own count back.
     recordFailure(req.ip);
-    const passwordOk = await verifyPassword(String(body.password ?? ''), config.passwordHash);
+    checking += 1;
+    let passwordOk;
+    try {
+      passwordOk = await verifyPassword(String(body.password ?? ''), config.passwordHash);
+    } finally {
+      checking -= 1;
+    }
     // Checked again after the wait, so a parallel burst cannot pass the shared cap.
     if (codeFailures.length >= 10) {
       audit('locked out', req.ip);

@@ -88,6 +88,17 @@ test('another host name is turned away', async (t) => {
   assert.equal(status, 421);
 });
 
+test('the owner answers a waiting order through this door', async (t) => {
+  const s = await start(t);
+  const made = await s.request('POST', '/dispatch', dispatch());
+  const { id, claim } = s.queue.claim();
+  s.queue.report(id, claim, { state: 'waiting_hitl', text: 'Which branch?' });
+  assert.equal((await s.request('POST', `/dispatch/${id}/answer`, {})).status, 400);
+  const answered = await s.request('POST', `/dispatch/${id}/answer`, { text: 'main' });
+  assert.equal(answered.body.status, 'queued');
+  assert.deepEqual(s.queued, [made.body.dispatch_id, made.body.dispatch_id]);
+});
+
 test('bad bodies and unknown ids are answered plainly', async (t) => {
   const s = await start(t);
   assert.equal((await s.request('POST', '/dispatch', { ...dispatch(), tool: 'shell' })).status, 400);

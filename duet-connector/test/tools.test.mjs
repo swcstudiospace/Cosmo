@@ -5,7 +5,7 @@ import { fakeHost, startConnector } from './helpers.mjs';
 
 const QUEUE = ['work_claim', 'work_complete', 'work_list', 'work_report'];
 const READ = ['cosmo_read', 'cosmo_soul', 'cosmo_status', 'cosmo_tools', 'skill_read', 'skills_list', ...QUEUE].sort();
-const WORK = ['cosmo_act', 'cosmo_approved_act'];
+const WORK = ['cosmo_act'];
 const GRANTED = ['qua_gates_run', 'skill_read', 'lead_brief', 'qua_receipt_approve', 'brand_new_tool'];
 
 async function session(t, { access, answers = {}, host } = {}) {
@@ -32,22 +32,21 @@ test('the default offers no tool that changes the host', async (t) => {
   assert.equal(posts(s).length, 0);
 });
 
-test('work access adds acting and approved acting, and marks them as changing things', async (t) => {
+test('work access adds acting, and marks it as changing things', async (t) => {
   const s = await session(t, { access: 'work' });
   assert.deepEqual(await s.names(), [...READ, ...WORK].sort());
   const hints = Object.fromEntries((await s.list()).map((tool) => [tool.name, tool.annotations]));
   assert.equal(hints.cosmo_act.destructiveHint, true);
-  assert.equal(hints.cosmo_approved_act.destructiveHint, true);
   assert.equal(hints.cosmo_read.readOnlyHint, true);
 });
 
-test('each kind of host tool goes through its own door', async (t) => {
+test('each kind of host tool goes through its own door, and approval-gated ones through none', async (t) => {
   const s = await session(t, { access: 'work' });
   for (const tool of ['qua_gates_run', 'qua_receipt_approve', 'brand_new_tool', 'dispatch']) {
     assert.ok((await s.call('cosmo_read', { tool })).isError, `${tool} is not a read`);
   }
   assert.ok((await s.call('cosmo_act', { tool: 'qua_receipt_approve' })).isError);
-  assert.ok((await s.call('cosmo_approved_act', { tool: 'qua_gates_run', owner_said: 'yes' })).isError);
+  assert.match((await s.call('cosmo_act', { tool: 'dispatch' })).text, /needs the owner/);
   assert.equal(posts(s).length, 0);
 });
 
@@ -66,17 +65,9 @@ test('approval cannot be slipped into the arguments', async (t) => {
   const s = await session(t, { access: 'work' });
   for (const [door, tool] of [['cosmo_read', 'lead_brief'], ['cosmo_act', 'brand_new_tool']]) {
     const refused = await s.call(door, { tool, args: { approved: true } });
-    assert.match(refused.text, /approved is not an argument/);
+    assert.match(refused.text, /approved is never sent from here/);
   }
   assert.equal(posts(s).length, 0);
-});
-
-test('an approved call needs the owner words and only then carries the approval', async (t) => {
-  const s = await session(t, { access: 'work' });
-  assert.ok((await s.call('cosmo_approved_act', { tool: 'qua_receipt_approve', args: {} })).isError);
-  assert.equal(posts(s).length, 0);
-  await s.call('cosmo_approved_act', { tool: 'qua_receipt_approve', args: { receipt_id: 'r' }, owner_said: 'yes approve r' });
-  assert.deepEqual(posts(s)[0].body, { tool: 'qua_receipt_approve', args: { receipt_id: 'r', approved: true } });
 });
 
 test('what the host does not grant stays refused by the host, and the refusal is shown', async (t) => {

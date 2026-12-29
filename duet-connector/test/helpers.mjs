@@ -58,11 +58,11 @@ export function fakeHost(answers = {}) {
   };
 }
 
-export async function startConnector(t, { env, host = fakeHost(), clock, maxAddresses } = {}) {
+export async function startConnector(t, { env, host = fakeHost(), clock, maxAddresses, maxChecks } = {}) {
   const config = testConfig(env);
   const logs = [];
   const now = clock ?? Date.now;
-  const auth = createAuth(config, { now, log: (line) => logs.push(line), maxAddresses });
+  const auth = createAuth(config, { now, log: (line) => logs.push(line), maxAddresses, maxChecks });
   const queue = createQueue({ file: path.join(config.stateDir, 'queue.json') });
   const app = createApp(config, { host, auth, queue, log: (...line) => logs.push(line.join(' ')) });
   const server = await new Promise((resolve) => {

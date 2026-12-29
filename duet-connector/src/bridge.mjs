@@ -54,6 +54,11 @@ export function createBridge({ queue, tokenPath, onQueued = () => {}, log = cons
     const limit = Math.min(Number(req.query.limit) || 500, 500);
     res.json({ events: queue.events(req.params.id, { after, limit }) });
   });
+  app.post('/dispatch/:id/answer', (req, res) => {
+    const order = queue.answer(req.params.id, req.body?.text);
+    onQueued(order);
+    res.json(view(order));
+  });
   app.post('/dispatch/:id/cancel', (req, res) => res.json(view(queue.cancel(req.params.id))));
 
   app.use((_req, res) => res.status(404).json({ error: 'not_found' }));

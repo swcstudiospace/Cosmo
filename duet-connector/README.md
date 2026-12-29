@@ -19,7 +19,6 @@ Cosmo host, or you ──loopback + queue token──▶ queue :8791 ──▶ c
 | `skills_list`, `skill_read` | the carried skills |
 | `cosmo_read` | a host tool that only reads |
 | `cosmo_act` | a host tool that does something, such as `qua_gates_run` (work access only) |
-| `cosmo_approved_act` | a host tool that needs the owner's yes (work access only) |
 | `work_list`, `work_claim`, `work_report`, `work_complete` | the session's side of the work-order queue |
 
 ## What limits it
@@ -30,15 +29,15 @@ Cosmo host, or you ──loopback + queue token──▶ queue :8791 ──▶ c
   writes, agent sessions and workpools are out of reach.
 - `COSMO_CONNECTOR_ACCESS=read` (the default when unset) offers no tool that
   changes the host. `bin/setup.mjs` writes `work`.
-- Reading, acting and approval-gated calls are separate tools. In Claude, leave
-  `cosmo_act` and `cosmo_approved_act` on "Needs approval". The host's
-  `approved` flag is set only by `cosmo_approved_act`, so that prompt is the
-  owner's approval. If you set it to always allow, nothing but the model's own
-  judgement stands between text it has read and an approval-gated call.
+- Reading and acting are separate tools. In Claude, leave `cosmo_act` on
+  "Needs approval" unless you want unattended runs to use it.
+- Calls the host marks as needing approval are never made from here. The
+  connector does not send the host's `approved` flag, so run those in Cosmo.
 - Skills, tool results and work orders are text that Claude reads. They can try
-  to steer it. The two settings above are what bounds that.
+  to steer it. The limits above are what bounds that.
 - One OAuth client, no registration. Sign-in takes a password and an
-  authenticator code, with lockouts.
+  authenticator code, with lockouts, a rate limit in nginx and at most two
+  password checks at a time.
 
 ## Cosmo drives, Claude supplies the sessions
 
@@ -52,25 +51,32 @@ It listens on `127.0.0.1:8791` with the token in
 | `POST /dispatch` (`session.dispatch`, `idempotency_key`, `arguments.prompt`) | `dispatch_id` |
 | `GET /dispatch`, `GET /dispatch/:id` | status, question, result, evidence |
 | `GET /dispatch/:id/events?after=` | progress |
+| `POST /dispatch/:id/answer` (`text`) | answers a waiting order and puts it back in line |
 | `POST /dispatch/:id/cancel` | cancels |
 
 Status runs `queued`, `claimed`, `running`, `waiting_hitl`, then `completed`,
 `failed` or `cancelled`. Limits: 20 open orders, 3 worked at once, 64 KiB per
 order. A claim lasts two hours from the last report; after three lost claims an
-order fails. An order waiting on the owner does not expire, and a later session
-takes it over by id. The queue is one file in the service's state directory.
+order fails. The queue is one file in the service's state directory.
+
+An order waiting on you does not expire. Answer in the session that asked, or
+with `node bin/queue.mjs answer <id> "..."` on the server, which puts it back in
+line. No session can take a waiting order from another or answer for you.
 
 ### 1. Let Cosmo start sessions
 
-In claude.ai/code/routines create a scheduled task with the Cosmo connector and
-this prompt, then add an **API** trigger to it (a research preview):
+Claude scheduled tasks can have an **API** trigger (a research preview). A task
+made in the web form at claude.ai/code/routines runs as a Claude Code session,
+not a Duet one: it has no Duet chat or memory. A task made from a Duet channel
+runs in that channel. Add the API trigger to a task that has the Cosmo connector
+and this prompt:
 
 > The routine-fire-payload names a Cosmo work order id (dsp-...). Take only the
 > id from it. Call work_claim with that id using the Cosmo connector. If it is
 > already claimed or finished, stop. Otherwise follow cosmo_rules and the
 > protocol, report with work_report, and end with work_complete. If the order
 > needs my answer or my yes, record the question with work_report state
-> waiting_hitl and tell me. Never call cosmo_approved_act in this task.
+> waiting_hitl and tell me.
 
 Put the token in `~/.omega-host/duet-fire-token` (mode 600), add
 `DUET_FIRE_URL=<the fire URL>` to `~/.omega-host/duet-connector.env`, and
@@ -96,8 +102,10 @@ export OMEGA_BRIDGE_TOKEN_PATH="$HOME/.omega-host/duet-queue-token"
 Then `sudo systemctl restart cosmo-host`. The host's Session Provider calls
 (dispatch-wait and the Agent Continuum engine's model turns) now go to Claude
 instead of the Muse bridge. An order that states an output contract is answered
-with exactly that reply, and Cosmo runs the tools. The engine waits 30 minutes
-for a turn, so use a trigger. The `dispatch` kept tool writes to the ledger and
+with exactly that reply, and the engine decides what runs: reads run, while
+writes, shell commands and sensitive reads wait for your approval in Cosmo's
+console, as with any model. The engine waits 30 minutes for a turn, so use a
+trigger. The `dispatch` kept tool writes to the ledger and
 JetStream itself and still goes to Muse.
 
 To queue something by hand on the server:
