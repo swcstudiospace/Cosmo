@@ -31,23 +31,43 @@ defmodule CosmoHost.Spacetime.AssemblyTest do
   defp params(budget \\ 4096) do
     %{
       "token_budget" => budget,
-      "component_priorities" => %{"constraint" => 60, "evidence" => 40, "flow" => 30, "ledger" => 50, "skill" => 20},
+      "component_priorities" => %{
+        "constraint" => 60,
+        "evidence" => 40,
+        "flow" => 30,
+        "ledger" => 50,
+        "skill" => 20
+      },
       "assembly_version" => "1.0.0"
     }
   end
 
   defp view(candidates, mandatory_ids, overrides \\ %{}) do
     Map.merge(
-      %{candidates: candidates, mandatory_ids: mandatory_ids, reconciliation: "reconciled", reconciliation_detail: nil},
+      %{
+        candidates: candidates,
+        mandatory_ids: mandatory_ids,
+        reconciliation: "reconciled",
+        reconciliation_detail: nil
+      },
       overrides
     )
   end
 
   test "§4.2 normative vector: the fixture assembles to the SPEC's field, byte for byte" do
     history_ref =
-      ref("ledger_row", "continuum_transitions/g/n@1", "eb09360b525035d88ab9f044784e82fc94347b5af73a509de7c4707a6b618079")
+      ref(
+        "ledger_row",
+        "continuum_transitions/g/n@1",
+        "eb09360b525035d88ab9f044784e82fc94347b5af73a509de7c4707a6b618079"
+      )
 
-    task_ref = ref("artefact", "task:g/n", "f4dc35d02d9c2d26f202e7460d125e2e816b0b7a90e9f1e40921bba48f1c6d12")
+    task_ref =
+      ref(
+        "artefact",
+        "task:g/n",
+        "f4dc35d02d9c2d26f202e7460d125e2e816b0b7a90e9f1e40921bba48f1c6d12"
+      )
 
     # Token estimates are view-side admission facts (§5.1); the SPEC
     # does not publish the fixture's, and they never enter the field.
@@ -62,22 +82,34 @@ defmodule CosmoHost.Spacetime.AssemblyTest do
       })
 
     assert {:ok, field} = Assembly.assemble("g/n", "g", [["g/n", 1]], params(), view)
-    assert field["assembly_id"] == "sha256:863d9c685953ee3f037dc2f4c97db556fc5ba89d85ff551c0fbbb16f63f6f9eb"
-    assert field["cut_hash"] == "sha256:a1d49a24532c1b191c550ee84f51d122068063a1c60694fef89dd3791b8e7b57"
-    assert field["params_hash"] == "sha256:07df840a1326ddd60b04d945d0ffc3e901d64c7fedb165e02221ecfe47123ea5"
+
+    assert field["assembly_id"] ==
+             "sha256:863d9c685953ee3f037dc2f4c97db556fc5ba89d85ff551c0fbbb16f63f6f9eb"
+
+    assert field["cut_hash"] ==
+             "sha256:a1d49a24532c1b191c550ee84f51d122068063a1c60694fef89dd3791b8e7b57"
+
+    assert field["params_hash"] ==
+             "sha256:07df840a1326ddd60b04d945d0ffc3e901d64c7fedb165e02221ecfe47123ea5"
+
     assert field["status"] == "provisional"
     assert field["decision_trace"] == []
     assert Canonical.encode(Map.drop(field, ["assembly_id", "status"])) == @vector_field_json
   end
 
   test "canonical cut and params hashes match the SPEC's worked values" do
-    assert Canonical.cut_hash([["g/n", 1]]) == "sha256:a1d49a24532c1b191c550ee84f51d122068063a1c60694fef89dd3791b8e7b57"
-    assert Canonical.params_hash(params()) == "sha256:07df840a1326ddd60b04d945d0ffc3e901d64c7fedb165e02221ecfe47123ea5"
+    assert Canonical.cut_hash([["g/n", 1]]) ==
+             "sha256:a1d49a24532c1b191c550ee84f51d122068063a1c60694fef89dd3791b8e7b57"
+
+    assert Canonical.params_hash(params()) ==
+             "sha256:07df840a1326ddd60b04d945d0ffc3e901d64c7fedb165e02221ecfe47123ea5"
+
     # The fixture's artefact hashes are sha256 of the id strings (§4.2).
     assert Canonical.hash_raw("continuum_transitions/g/n@1") ==
              "sha256:eb09360b525035d88ab9f044784e82fc94347b5af73a509de7c4707a6b618079"
 
-    assert Canonical.hash_raw("task:g/n") == "sha256:f4dc35d02d9c2d26f202e7460d125e2e816b0b7a90e9f1e40921bba48f1c6d12"
+    assert Canonical.hash_raw("task:g/n") ==
+             "sha256:f4dc35d02d9c2d26f202e7460d125e2e816b0b7a90e9f1e40921bba48f1c6d12"
   end
 
   test "a missing mandatory component refuses the assembly outright" do
@@ -85,86 +117,225 @@ defmodule CosmoHost.Spacetime.AssemblyTest do
     candidates = [candidate("constraint/task", "constraint", "task", artefact, 0, 10)]
 
     assert {:refusal, "missing_mandatory"} =
-             Assembly.assemble("g/n", "g", [["g/n", 1]], params(), view(candidates, ["ledger/g/n/history"]))
+             Assembly.assemble(
+               "g/n",
+               "g",
+               [["g/n", 1]],
+               params(),
+               view(candidates, ["ledger/g/n/history"])
+             )
   end
 
   test "a superseded or unresolving mandatory component is missing for admissibility" do
     artefact = ref("ledger_row", "continuum_transitions/g/n@1", String.duplicate("b", 64))
 
     superseded = [
-      candidate("ledger/g/n/history", "ledger", "g/n", artefact, 1, 10, mandatory: true, superseded: true)
+      candidate("ledger/g/n/history", "ledger", "g/n", artefact, 1, 10,
+        mandatory: true,
+        superseded: true
+      )
     ]
 
     assert {:refusal, "missing_mandatory"} =
-             Assembly.assemble("g/n", "g", [["g/n", 1]], params(), view(superseded, ["ledger/g/n/history"]))
+             Assembly.assemble(
+               "g/n",
+               "g",
+               [["g/n", 1]],
+               params(),
+               view(superseded, ["ledger/g/n/history"])
+             )
 
     unresolving = [
-      candidate("ledger/g/n/history", "ledger", "g/n", artefact, 1, 10, mandatory: true, resolves: false)
+      candidate("ledger/g/n/history", "ledger", "g/n", artefact, 1, 10,
+        mandatory: true,
+        resolves: false
+      )
     ]
 
     assert {:refusal, "missing_mandatory"} =
-             Assembly.assemble("g/n", "g", [["g/n", 1]], params(), view(unresolving, ["ledger/g/n/history"]))
+             Assembly.assemble(
+               "g/n",
+               "g",
+               [["g/n", 1]],
+               params(),
+               view(unresolving, ["ledger/g/n/history"])
+             )
   end
 
   test "mandatory components alone exceeding the budget refuse as budget_below_mandatory" do
     artefact = ref("ledger_row", "continuum_transitions/g/n@1", String.duplicate("c", 64))
-    candidates = [candidate("ledger/g/n/history", "ledger", "g/n", artefact, 1, 5000, mandatory: true)]
+
+    candidates = [
+      candidate("ledger/g/n/history", "ledger", "g/n", artefact, 1, 5000, mandatory: true)
+    ]
 
     assert {:refusal, "budget_below_mandatory"} =
-             Assembly.assemble("g/n", "g", [["g/n", 1]], params(4096), view(candidates, ["ledger/g/n/history"]))
+             Assembly.assemble(
+               "g/n",
+               "g",
+               [["g/n", 1]],
+               params(4096),
+               view(candidates, ["ledger/g/n/history"])
+             )
   end
 
   test "eviction drops the lowest-weight admitted optional to fit a heavier incoming one" do
-    mandatory = candidate("ledger/m", "ledger", "m", ref("ledger_row", "m", String.duplicate("d", 64)), 1, 100, mandatory: true)
-    light = candidate("skill/light", "skill", "light", ref("artefact", "light", String.duplicate("e", 64)), 0, 300)
-    heavy = candidate("constraint/heavy", "constraint", "heavy", ref("artefact", "heavy", String.duplicate("f", 64)), 0, 300)
+    mandatory =
+      candidate(
+        "ledger/m",
+        "ledger",
+        "m",
+        ref("ledger_row", "m", String.duplicate("d", 64)),
+        1,
+        100, mandatory: true)
+
+    light =
+      candidate(
+        "skill/light",
+        "skill",
+        "light",
+        ref("artefact", "light", String.duplicate("e", 64)),
+        0,
+        300
+      )
+
+    heavy =
+      candidate(
+        "constraint/heavy",
+        "constraint",
+        "heavy",
+        ref("artefact", "heavy", String.duplicate("f", 64)),
+        0,
+        300
+      )
 
     # Budget 500: mandatory 100 + skill 300 admitted (400); the
     # constraint candidate (weight 60) does not fit until the skill
     # component (weight 20, strictly lower) is evicted.
     assert {:ok, field} =
-             Assembly.assemble("g/n", "g", [["g/n", 1]], params(500), view([mandatory, light, heavy], ["ledger/m"]))
+             Assembly.assemble(
+               "g/n",
+               "g",
+               [["g/n", 1]],
+               params(500),
+               view([mandatory, light, heavy], ["ledger/m"])
+             )
 
     ids = Enum.map(field["components"], & &1["component_id"])
     assert ids == ["ledger/m", "constraint/heavy"]
-    assert [%{"component_id" => "skill/light", "entry_kind" => "evicted"}] = field["decision_trace"]
+
+    assert [%{"component_id" => "skill/light", "entry_kind" => "evicted"}] =
+             field["decision_trace"]
+
     # Field components carry the §2.1 shape: no token estimates.
     assert Enum.all?(field["components"], &(not Map.has_key?(&1, "tokens")))
     assert Enum.all?(field["components"], &(&1["superseded_by"] == nil))
   end
 
   test "an optional that cannot fit and cannot evict is traced not_admitted; the field still assembles" do
-    mandatory = candidate("ledger/m", "ledger", "m", ref("ledger_row", "m", String.duplicate("1", 64)), 1, 100, mandatory: true)
-    strong = candidate("evidence/strong", "evidence", "strong", ref("artefact", "strong", String.duplicate("2", 64)), 0, 300)
-    weak = candidate("skill/weak", "skill", "weak", ref("artefact", "weak", String.duplicate("3", 64)), 0, 300)
+    mandatory =
+      candidate(
+        "ledger/m",
+        "ledger",
+        "m",
+        ref("ledger_row", "m", String.duplicate("1", 64)),
+        1,
+        100, mandatory: true)
+
+    strong =
+      candidate(
+        "evidence/strong",
+        "evidence",
+        "strong",
+        ref("artefact", "strong", String.duplicate("2", 64)),
+        0,
+        300
+      )
+
+    weak =
+      candidate(
+        "skill/weak",
+        "skill",
+        "weak",
+        ref("artefact", "weak", String.duplicate("3", 64)),
+        0,
+        300
+      )
 
     assert {:ok, field} =
-             Assembly.assemble("g/n", "g", [["g/n", 1]], params(500), view([mandatory, strong, weak], ["ledger/m"]))
+             Assembly.assemble(
+               "g/n",
+               "g",
+               [["g/n", 1]],
+               params(500),
+               view([mandatory, strong, weak], ["ledger/m"])
+             )
 
     # Components ride in §5.3 group order: evidence precedes ledger.
     ids = Enum.map(field["components"], & &1["component_id"])
     assert ids == ["evidence/strong", "ledger/m"]
-    assert [%{"component_id" => "skill/weak", "entry_kind" => "not_admitted"}] = field["decision_trace"]
+
+    assert [%{"component_id" => "skill/weak", "entry_kind" => "not_admitted"}] =
+             field["decision_trace"]
   end
 
   test "unresolved or superseded optionals are never admitted (I2, §5.4(v))" do
-    mandatory = candidate("ledger/m", "ledger", "m", ref("ledger_row", "m", String.duplicate("4", 64)), 1, 100, mandatory: true)
-    ghost = candidate("evidence/ghost", "evidence", "ghost", ref("artefact", "ghost", String.duplicate("5", 64)), 0, 10, resolves: false)
-    stale = candidate("evidence/stale", "evidence", "stale", ref("artefact", "stale", String.duplicate("6", 64)), 0, 10, superseded: true)
+    mandatory =
+      candidate(
+        "ledger/m",
+        "ledger",
+        "m",
+        ref("ledger_row", "m", String.duplicate("4", 64)),
+        1,
+        100, mandatory: true)
+
+    ghost =
+      candidate(
+        "evidence/ghost",
+        "evidence",
+        "ghost",
+        ref("artefact", "ghost", String.duplicate("5", 64)),
+        0,
+        10, resolves: false)
+
+    stale =
+      candidate(
+        "evidence/stale",
+        "evidence",
+        "stale",
+        ref("artefact", "stale", String.duplicate("6", 64)),
+        0,
+        10, superseded: true)
 
     assert {:ok, field} =
-             Assembly.assemble("g/n", "g", [["g/n", 1]], params(), view([mandatory, ghost, stale], ["ledger/m"]))
+             Assembly.assemble(
+               "g/n",
+               "g",
+               [["g/n", 1]],
+               params(),
+               view([mandatory, ghost, stale], ["ledger/m"])
+             )
 
     assert Enum.map(field["components"], & &1["component_id"]) == ["ledger/m"]
-    assert Enum.map(field["decision_trace"], & &1["component_id"]) |> Enum.sort() == ["evidence/ghost", "evidence/stale"]
+
+    assert Enum.map(field["decision_trace"], & &1["component_id"]) |> Enum.sort() == [
+             "evidence/ghost",
+             "evidence/stale"
+           ]
+
     assert Enum.all?(field["decision_trace"], &(&1["entry_kind"] == "not_admitted"))
   end
 
   test "malformed inputs are refused as invalid, never assembled" do
-    assert {:error, :invalid_input} = Assembly.assemble("g/n", "g", [["g/n", 1]], %{"token_budget" => 1}, view([], []))
-    assert {:error, :invalid_input} = Assembly.assemble("g/n", "g", "not-a-cut", params(), view([], []))
+    assert {:error, :invalid_input} =
+             Assembly.assemble("g/n", "g", [["g/n", 1]], %{"token_budget" => 1}, view([], []))
+
+    assert {:error, :invalid_input} =
+             Assembly.assemble("g/n", "g", "not-a-cut", params(), view([], []))
 
     bad = %{"kind" => "ledger"}
-    assert {:error, :invalid_input} = Assembly.assemble("g/n", "g", [["g/n", 1]], params(), view([bad], []))
+
+    assert {:error, :invalid_input} =
+             Assembly.assemble("g/n", "g", [["g/n", 1]], params(), view([bad], []))
   end
 end

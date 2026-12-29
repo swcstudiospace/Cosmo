@@ -150,7 +150,10 @@ defmodule CosmoHost.Spacetime.Tables do
         :already_recorded
 
       :none ->
-        row = %{assembly_row(field) | "recorded_at" => recorded_at || CosmoHost.Continuum.iso_now()}
+        row = %{
+          assembly_row(field)
+          | "recorded_at" => recorded_at || CosmoHost.Continuum.iso_now()
+        }
 
         case Ledger.exec(
                "INSERT INTO continuum_spacetime_assemblies (assembly_id, graph_id, node_id, cut_json, " <>

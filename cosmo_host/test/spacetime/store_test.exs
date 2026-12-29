@@ -42,7 +42,11 @@ defmodule CosmoHost.Spacetime.StoreTest do
   end
 
   defp gate_view(question \\ "Ship it?") do
-    %{transitions: %{{"g/n", 1} => %{"event" => "GATE", "question" => question, "evidence_ref" => nil}}}
+    %{
+      transitions: %{
+        {"g/n", 1} => %{"event" => "GATE", "question" => question, "evidence_ref" => nil}
+      }
+    }
   end
 
   test "record_assembly is insert-only and idempotent (I3, I8)" do
@@ -64,7 +68,13 @@ defmodule CosmoHost.Spacetime.StoreTest do
     assert Store.field_status(store, field()) == "provisional"
 
     assert {:ok, store, record} =
-             Store.collapse_at_gate(store, gate_view(), field(), %{"seq" => 1, "question" => "Ship it?"}, "stc-rcpt-1")
+             Store.collapse_at_gate(
+               store,
+               gate_view(),
+               field(),
+               %{"seq" => 1, "question" => "Ship it?"},
+               "stc-rcpt-1"
+             )
 
     assert record["collapse_id"] == "g/n@1:gate"
     assert record["question"] == "Ship it?"
@@ -74,26 +84,54 @@ defmodule CosmoHost.Spacetime.StoreTest do
     assert Store.field_status(store, field()) == "gate_collapsed"
 
     assert {:refusal, "duplicate_collapse"} =
-             Store.collapse_at_gate(store, gate_view(), field(), %{"seq" => 1, "question" => "Ship it?"}, "stc-rcpt-2")
+             Store.collapse_at_gate(
+               store,
+               gate_view(),
+               field(),
+               %{"seq" => 1, "question" => "Ship it?"},
+               "stc-rcpt-2"
+             )
   end
 
   test "gate collapse refusals: unrecorded field, missing transition, question mismatch (I4)" do
     assert {:refusal, "field_not_recorded"} =
-             Store.collapse_at_gate(Store.new(), gate_view(), field(), %{"seq" => 1, "question" => "Ship it?"}, "r")
+             Store.collapse_at_gate(
+               Store.new(),
+               gate_view(),
+               field(),
+               %{"seq" => 1, "question" => "Ship it?"},
+               "r"
+             )
 
     store = recorded_store()
 
     assert {:refusal, "no_such_transition"} =
-             Store.collapse_at_gate(store, %{transitions: %{}}, field(), %{"seq" => 1, "question" => "Ship it?"}, "r")
+             Store.collapse_at_gate(
+               store,
+               %{transitions: %{}},
+               field(),
+               %{"seq" => 1, "question" => "Ship it?"},
+               "r"
+             )
 
     assert {:refusal, "question_mismatch"} =
-             Store.collapse_at_gate(store, gate_view("Another?"), field(), %{"seq" => 1, "question" => "Ship it?"}, "r")
+             Store.collapse_at_gate(
+               store,
+               gate_view("Another?"),
+               field(),
+               %{"seq" => 1, "question" => "Ship it?"},
+               "r"
+             )
   end
 
   defp land_view(facts \\ %{"current" => true, "settled" => true}) do
     %{
       transitions: %{
-        {"g/n", 2} => %{"event" => "LAND", "question" => nil, "evidence_ref" => "ledger://receipts/land-1"}
+        {"g/n", 2} => %{
+          "event" => "LAND",
+          "question" => nil,
+          "evidence_ref" => "ledger://receipts/land-1"
+        }
       },
       land_facts: facts
     }
@@ -105,7 +143,13 @@ defmodule CosmoHost.Spacetime.StoreTest do
     store = recorded_store(land_field())
 
     assert {:ok, store, record} =
-             Store.collapse_at_land(store, land_view(), land_field(), %{"seq" => 2, "evidence_ref" => "ledger://receipts/land-1"}, "stc-rcpt-land")
+             Store.collapse_at_land(
+               store,
+               land_view(),
+               land_field(),
+               %{"seq" => 2, "evidence_ref" => "ledger://receipts/land-1"},
+               "stc-rcpt-land"
+             )
 
     assert record["collapse_id"] == "g/n@2:land"
     assert record["evidence_ref"] == "ledger://receipts/land-1"
@@ -117,25 +161,54 @@ defmodule CosmoHost.Spacetime.StoreTest do
     store = recorded_store(land_field())
 
     assert {:refusal, "bad_evidence_ref"} =
-             Store.collapse_at_land(store, land_view(), land_field(), %{"seq" => 2, "evidence_ref" => "https://example.com/x"}, "r")
+             Store.collapse_at_land(
+               store,
+               land_view(),
+               land_field(),
+               %{"seq" => 2, "evidence_ref" => "https://example.com/x"},
+               "r"
+             )
 
     assert {:refusal, "evidence_mismatch"} =
-             Store.collapse_at_land(store, land_view(), land_field(), %{"seq" => 2, "evidence_ref" => "ledger://receipts/other"}, "r")
+             Store.collapse_at_land(
+               store,
+               land_view(),
+               land_field(),
+               %{"seq" => 2, "evidence_ref" => "ledger://receipts/other"},
+               "r"
+             )
 
     stale = land_view(%{"current" => false, "settled" => true})
 
     assert {:refusal, "stale_field"} =
-             Store.collapse_at_land(store, stale, land_field(), %{"seq" => 2, "evidence_ref" => "ledger://receipts/land-1"}, "r")
+             Store.collapse_at_land(
+               store,
+               stale,
+               land_field(),
+               %{"seq" => 2, "evidence_ref" => "ledger://receipts/land-1"},
+               "r"
+             )
 
     unsettled = land_view(%{"current" => true, "settled" => false})
 
     assert {:refusal, "not_settled"} =
-             Store.collapse_at_land(store, unsettled, land_field(), %{"seq" => 2, "evidence_ref" => "ledger://receipts/land-1"}, "r")
+             Store.collapse_at_land(
+               store,
+               unsettled,
+               land_field(),
+               %{"seq" => 2, "evidence_ref" => "ledger://receipts/land-1"},
+               "r"
+             )
   end
 
   test "propagate_change marks non-landed dependents only (I6, §7)" do
     store = recorded_store()
-    change = %{"provenance_ref" => artefact_ref(), "change_kind" => "repropose", "detected_at_cut" => [["g/n", 3]]}
+
+    change = %{
+      "provenance_ref" => artefact_ref(),
+      "change_kind" => "repropose",
+      "detected_at_cut" => [["g/n", 3]]
+    }
 
     assert {:ok, store, [mark]} = Store.propagate_change(store, change, [])
     assert mark["node_id"] == "g/n"
@@ -149,7 +222,11 @@ defmodule CosmoHost.Spacetime.StoreTest do
     assert Store.dependents(store, artefact_ref("other/id")) == []
 
     assert {:error, :invalid_input} =
-             Store.propagate_change(store, %{"provenance_ref" => artefact_ref(), "change_kind" => "bogus"}, [])
+             Store.propagate_change(
+               store,
+               %{"provenance_ref" => artefact_ref(), "change_kind" => "bogus"},
+               []
+             )
   end
 
   test "settled? requires reconciled and three agreeing counts per cut node (§8)" do
@@ -178,7 +255,9 @@ defmodule CosmoHost.Spacetime.StoreTest do
     assert aged["verdict"] == "stale"
     assert aged["age_transitions"] == 3
 
-    unreconciled = Store.decay_report(field(), [["g/n", 1]], %{base | "reconciliation_now" => "unreconciled"})
+    unreconciled =
+      Store.decay_report(field(), [["g/n", 1]], %{base | "reconciliation_now" => "unreconciled"})
+
     assert unreconciled["verdict"] == "stale"
     assert unreconciled["unreconciled_inputs"]
 
@@ -190,7 +269,9 @@ defmodule CosmoHost.Spacetime.StoreTest do
 
     assert decayed["verdict"] == "decayed"
 
-    decayed2 = Store.decay_report(field(), [["g/n", 1]], %{base | "unresolved_mandatory" => ["ledger/x"]})
+    decayed2 =
+      Store.decay_report(field(), [["g/n", 1]], %{base | "unresolved_mandatory" => ["ledger/x"]})
+
     assert decayed2["verdict"] == "decayed"
   end
 end

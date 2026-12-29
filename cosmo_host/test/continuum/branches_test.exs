@@ -28,7 +28,8 @@ defmodule CosmoHost.Continuum.BranchesTest do
             Branches.confluent(Enum.map(digests_a, &unhex/1), Enum.map(digests_b, &unhex/1))
         end
 
-      assert actual == expected, "case #{case["id"]}: expected #{inspect(expected)}, got #{inspect(actual)}"
+      assert actual == expected,
+             "case #{case["id"]}: expected #{inspect(expected)}, got #{inspect(actual)}"
     end
   end
 
@@ -106,7 +107,9 @@ defmodule CosmoHost.Continuum.BranchesTest do
   end
 
   test "record_branch validates graph ids before any seam call" do
-    assert {:error, :invalid_input} = Branches.record_branch("bad id!", "parent-g", 1, ledger: seam())
+    assert {:error, :invalid_input} =
+             Branches.record_branch("bad id!", "parent-g", 1, ledger: seam())
+
     assert {:error, :invalid_input} = Branches.record_branch("child-g", "", 1, ledger: seam())
   end
 
@@ -140,7 +143,10 @@ defmodule CosmoHost.Continuum.BranchesTest do
 
   test "check_confluence: identical shared outcomes are confluent" do
     rows = [row("g/n", 1, "active"), row("g/m", 1, "active")]
-    assert {:ok, report} = Branches.check_confluence("graph-a", "graph-b", ledger: confluence_seam(rows, rows))
+
+    assert {:ok, report} =
+             Branches.check_confluence("graph-a", "graph-b", ledger: confluence_seam(rows, rows))
+
     assert report["confluent"]
     assert report["shared_positions"] == 2
     assert report["conflicts"] == []
@@ -150,7 +156,9 @@ defmodule CosmoHost.Continuum.BranchesTest do
     a = [row("g/n", 1, "active")]
     b = [row("g/n", 1, "gated")]
 
-    assert {:ok, report} = Branches.check_confluence("graph-a", "graph-b", ledger: confluence_seam(a, b))
+    assert {:ok, report} =
+             Branches.check_confluence("graph-a", "graph-b", ledger: confluence_seam(a, b))
+
     refute report["confluent"]
     assert report["shared_positions"] == 1
     assert [%{"node_id" => "g/n", "seq" => 1}] = report["conflicts"]
@@ -160,7 +168,9 @@ defmodule CosmoHost.Continuum.BranchesTest do
     a = [row("g/n", 1, "active")]
     b = [row("h/n", 1, "active")]
 
-    assert {:ok, report} = Branches.check_confluence("graph-a", "graph-b", ledger: confluence_seam(a, b))
+    assert {:ok, report} =
+             Branches.check_confluence("graph-a", "graph-b", ledger: confluence_seam(a, b))
+
     assert report["confluent"]
     assert report["shared_positions"] == 0
   end
@@ -171,7 +181,9 @@ defmodule CosmoHost.Continuum.BranchesTest do
     a = [row("g/n", 1, "active"), row("g/n", 2, "gated")]
     b = [row("g/n", 1, "active")]
 
-    assert {:ok, report} = Branches.check_confluence("graph-a", "graph-b", ledger: confluence_seam(a, b))
+    assert {:ok, report} =
+             Branches.check_confluence("graph-a", "graph-b", ledger: confluence_seam(a, b))
+
     assert report["confluent"]
     assert report["shared_positions"] == 1
   end

@@ -25,7 +25,9 @@ defmodule CosmoHost.Continuum.RefusalRecordingTest do
     id = unique_id("machine")
     # GATE from proposed is not a legal crossing (and carries no
     # driver precheck, so the refusal is the machine's own).
-    assert {:refused, why} = Driver.transition(id, %{"type" => "GATE", "note" => "q?"}, mirror: mirror())
+    assert {:refused, why} =
+             Driver.transition(id, %{"type" => "GATE", "note" => "q?"}, mirror: mirror())
+
     assert is_binary(why)
   end
 
@@ -55,12 +57,23 @@ defmodule CosmoHost.Continuum.RefusalRecordingTest do
     id = unique_id("ok")
     assert {:ok, record} = Driver.transition(id, %{"type" => "ACTIVATE"}, mirror: mirror())
     assert record["event"] == "ACTIVATE"
-    assert {:ok, record, 2} = Driver.transition_with_seq(id, %{"type" => "HOLD", "reason" => "r"}, mirror: mirror())
+
+    assert {:ok, record, 2} =
+             Driver.transition_with_seq(id, %{"type" => "HOLD", "reason" => "r"},
+               mirror: mirror()
+             )
+
     assert record["event"] == "HOLD"
   end
 
   test "Ledger.record_refusal is a no-op :ok while the plane is disabled" do
     assert :ok =
-             Ledger.record_refusal("graph/node", "LAND", "proposed", "no evidence", "2026-12-29T00:00:00Z")
+             Ledger.record_refusal(
+               "graph/node",
+               "LAND",
+               "proposed",
+               "no evidence",
+               "2026-12-29T00:00:00Z"
+             )
   end
 end

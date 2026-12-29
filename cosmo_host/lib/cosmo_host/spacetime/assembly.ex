@@ -229,10 +229,15 @@ defmodule CosmoHost.Spacetime.Assembly do
       Enum.reduce(ordered, {[], 0, []}, fn candidate, {admitted, total, trace} ->
         cond do
           not candidate["provenance_resolves"] ->
-            {admitted, total, [trace_entry("not_admitted", candidate, "provenance does not resolve at the cut") | trace]}
+            {admitted, total,
+             [
+               trace_entry("not_admitted", candidate, "provenance does not resolve at the cut")
+               | trace
+             ]}
 
           candidate["superseded_at_cut"] ->
-            {admitted, total, [trace_entry("not_admitted", candidate, "superseded at the cut") | trace]}
+            {admitted, total,
+             [trace_entry("not_admitted", candidate, "superseded at the cut") | trace]}
 
           candidate["mandatory"] ->
             {[candidate | admitted], total + candidate["tokens"], trace}
@@ -246,7 +251,15 @@ defmodule CosmoHost.Spacetime.Assembly do
                 {[candidate | admitted], total + candidate["tokens"], evicted_trace ++ trace}
 
               :cannot_fit ->
-                {admitted, total, [trace_entry("not_admitted", candidate, "budget exhausted; no lower-weight component to evict") | trace]}
+                {admitted, total,
+                 [
+                   trace_entry(
+                     "not_admitted",
+                     candidate,
+                     "budget exhausted; no lower-weight component to evict"
+                   )
+                   | trace
+                 ]}
             end
         end
       end)
@@ -267,9 +280,12 @@ defmodule CosmoHost.Spacetime.Assembly do
       admitted
       |> Enum.reject(& &1["mandatory"])
       |> Enum.filter(&(weight(params, &1) < incoming_weight))
-      |> Enum.sort_by(fn candidate -> {weight(params, candidate), candidate["component_id"]} end, fn
-        {w1, id1}, {w2, id2} -> w1 < w2 or (w1 == w2 and id1 > id2)
-      end)
+      |> Enum.sort_by(
+        fn candidate -> {weight(params, candidate), candidate["component_id"]} end,
+        fn
+          {w1, id1}, {w2, id2} -> w1 < w2 or (w1 == w2 and id1 > id2)
+        end
+      )
 
     {to_evict, freed} =
       Enum.reduce_while(evictable, {[], 0}, fn candidate, {acc, freed} ->
@@ -287,7 +303,13 @@ defmodule CosmoHost.Spacetime.Assembly do
       trace =
         to_evict
         |> Enum.reverse()
-        |> Enum.map(&trace_entry("evicted", &1, "evicted under budget pressure for a higher-weight component"))
+        |> Enum.map(
+          &trace_entry(
+            "evicted",
+            &1,
+            "evicted under budget pressure for a higher-weight component"
+          )
+        )
 
       {:ok, remaining, total - freed, trace}
     else

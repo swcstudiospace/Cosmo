@@ -31,7 +31,8 @@ defmodule CosmoHost.Continuum.StatesTest do
             States.supersedes(position_a, position_b)
         end
 
-      assert actual == expected, "case #{case["id"]}: expected #{inspect(expected)}, got #{inspect(actual)}"
+      assert actual == expected,
+             "case #{case["id"]}: expected #{inspect(expected)}, got #{inspect(actual)}"
     end
   end
 
@@ -110,7 +111,12 @@ defmodule CosmoHost.Continuum.StatesTest do
     assert artefact["phase"] == "gated"
     assert artefact["commitment"] == States.commitment_hex(States.content_bytes(content()))
     assert artefact["provenance"]["transition_refs"] == ["#{@node}@1", "#{@node}@2"]
-    assert artefact["provenance"]["receipt_refs"] == ["ledger://receipts/r-act", "ledger://receipts/r-gate"]
+
+    assert artefact["provenance"]["receipt_refs"] == [
+             "ledger://receipts/r-act",
+             "ledger://receipts/r-gate"
+           ]
+
     assert artefact["provenance"]["taken_by"] == "cosmo-host"
   end
 
@@ -126,7 +132,8 @@ defmodule CosmoHost.Continuum.StatesTest do
   end
 
   test "take refuses snapshot bytes the content cannot reproduce (commitment not recomputable)" do
-    spaced = "{ \"children\": {}, \"context\": {}, \"historyValue\": [\"proposed\", \"active\", \"gated\"], \"status\": \"idle\", \"value\": \"gated\" }"
+    spaced =
+      "{ \"children\": {}, \"context\": {}, \"historyValue\": [\"proposed\", \"active\", \"gated\"], \"status\": \"idle\", \"value\": \"gated\" }"
 
     assert {:error, {:refused, :snapshot_bytes_not_reproducible}} =
              States.take(@node, ledger: ledger(%{snapshot_bytes: fn _ -> {:ok, spaced} end}))
@@ -134,7 +141,9 @@ defmodule CosmoHost.Continuum.StatesTest do
 
   test "take surfaces a phase disagreement as a provenance defect, never a silent pick" do
     assert {:error, {:provenance_defect, detail}} =
-             States.take(@node, ledger: ledger(%{transitions: fn _ -> {:ok, transitions("active")} end}))
+             States.take(@node,
+               ledger: ledger(%{transitions: fn _ -> {:ok, transitions("active")} end})
+             )
 
     assert detail["seq"] == 2
     assert detail["record_phase"] == "active"

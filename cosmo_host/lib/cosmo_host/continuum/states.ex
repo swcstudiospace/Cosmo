@@ -195,7 +195,8 @@ defmodule CosmoHost.Continuum.States do
       commitment_matches = commitment_hex(content_bytes(state["content"])) == state["commitment"]
 
       report = %{
-        "accepted" => resolution_accepted(position_resolves, receipts_resolve) and commitment_matches,
+        "accepted" =>
+          resolution_accepted(position_resolves, receipts_resolve) and commitment_matches,
         "position_resolves" => position_resolves,
         "receipts_resolve" => receipts_resolve,
         "commitment_matches" => commitment_matches
