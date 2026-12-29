@@ -84,6 +84,16 @@ if config_env() != :test do
     config :cosmo_host, :agent_guests, env_file: env_file
   end
 
+  # The AgentOS side machine (rivet agentOS), opt-in: the shared folder and the
+  # pinned sidecar binary must both be named, else it stays unconfigured.
+  # COSMO_AGENTOS_SOFTWARE is a colon-separated list of agentOS packages.
+  if shared = System.get_env("COSMO_AGENTOS_SHARED") do
+    config :cosmo_host, :agentos,
+      shared: shared,
+      sidecar: System.get_env("COSMO_AGENTOS_SIDECAR"),
+      software: "COSMO_AGENTOS_SOFTWARE" |> System.get_env("") |> String.split(":", trim: true)
+  end
+
   # The Wanda connector client (COSMO-35): endpoint, access posture and
   # the OAuth material the runbook's install prints once, held in the
   # Secure Vault and injected through the host's env file — never in
