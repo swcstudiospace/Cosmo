@@ -136,6 +136,10 @@ defmodule CosmoHost.KeptTools do
       `CosmoHost.Web` (public addresses only; sensitive). `web_search`
       refuses by name until a provider is configured.
 
+    * **`mcp_call`:** one tool call on an MCP server the operator names
+      (`CosmoHost.McpCall`); approval-required. A caller never passes a
+      command.
+
   Every invocation writes invocation telemetry (K13) before it
   returns — the census defect (no usage evidence) is not repeated.
 
@@ -318,13 +322,17 @@ defmodule CosmoHost.KeptTools do
   # host, so they are sensitive reads.
   @web ["web_fetch", "web_extract", "web_search"]
 
+  # One tool call on an operator-named MCP server (CosmoHost.McpCall). It
+  # starts a process and the remote tool may change things: approval-required.
+  @mcp ["mcp_call"]
+
   @tools @gate_trio ++
            @desk_reads ++
            @ult_reads ++
            @bounded_actions ++
            @desk_core ++
            @state_writes ++
-           @bounded_compute ++ @lsp_tools ++ @books ++ @storefront ++ @agentos ++ @web
+           @bounded_compute ++ @lsp_tools ++ @books ++ @storefront ++ @agentos ++ @web ++ @mcp
 
   # Approval-required in the Python originals (catalogue, tag
   # python-build-final-2026-12-23): these refuse without an
@@ -337,7 +345,8 @@ defmodule CosmoHost.KeptTools do
                        ~w(checkpoint) ++
                        ~w(book_fulfil_submit) ++
                        ~w(store_listing_submit) ++
-                       ~w(agentos_fs_write agentos_fs_move agentos_fs_remove agentos_exec)
+                       ~w(agentos_fs_write agentos_fs_move agentos_fs_remove agentos_exec) ++
+                       ~w(mcp_call)
 
   @doc "The restored desk-core tools that require approval before they run."
   def approval_required_tools, do: @approval_required
@@ -1719,6 +1728,17 @@ defmodule CosmoHost.KeptTools do
       dispatch_compute_approved(tool, args)
     else
       dispatch_compute(tool, args)
+    end
+  end
+
+  # mcp_call — work in CosmoHost.McpCall
+
+  defp dispatch("mcp_call", args) do
+    if args["approved"] == true do
+      CosmoHost.McpCall.call(args)
+    else
+      {:error,
+       "approval_required: mcp_call requires approval — re-run with \"approved\" => true once the operator has approved; nothing was done"}
     end
   end
 
