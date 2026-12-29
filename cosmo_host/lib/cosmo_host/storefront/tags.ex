@@ -279,11 +279,12 @@ defmodule CosmoHost.Storefront.Tags do
           # F-112: the subject may BE an ASIN (a direct ASIN-shaped
           # subject) — resolve its tier from the ASIN itself rather
           # than treating it as tier-less and letting the protected
-          # tag be removed.
-          case CosmoHost.Storefront.Provenance.latest_for(subject) do
-            %{"tier" => _tier} -> subject
-            _ -> nil
-          end
+          # tag be removed. Existence only (round-2 F-10): whether
+          # the tier STANDS is decided per-lot below, never from an
+          # ASIN-wide latest record.
+          if CosmoHost.Storefront.Provenance.recorded_for?(subject),
+            do: subject,
+            else: nil
       end
 
     # F-121: the tier stands if ANY lot of the ASIN currently

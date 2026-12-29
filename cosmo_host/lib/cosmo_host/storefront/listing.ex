@@ -394,21 +394,34 @@ defmodule CosmoHost.Storefront.Listing do
       nil ->
         %{"result" => "not_applicable", "detail" => "no condition assertion on the draft"}
 
-      _assertion ->
-        args = %{
-          "condition_assertion" => listing["condition_assertion"],
-          "condition_source_kind" => draft["condition_source_kind"],
-          "condition_opened" => draft["condition_opened"],
-          "condition_damaged" => draft["condition_damaged"]
-        }
-
-        case check_condition(args) do
-          :ok ->
-            %{"result" => "pass", "detail" => "condition guard re-checked at validation (F-115)"}
-
-          {:error, error} ->
-            %{"result" => "fail", "detail" => error}
+      assertion when is_binary(assertion) ->
+        if String.trim(assertion) == "" do
+          # Round-2 F-12: a blank assertion is no assertion — it
+          # must not be reported as a guard pass.
+          %{"result" => "not_applicable", "detail" => "blank condition assertion on the draft"}
+        else
+          condition_check_asserted(listing, draft)
         end
+
+      _assertion ->
+        condition_check_asserted(listing, draft)
+    end
+  end
+
+  defp condition_check_asserted(listing, draft) do
+    args = %{
+      "condition_assertion" => listing["condition_assertion"],
+      "condition_source_kind" => draft["condition_source_kind"],
+      "condition_opened" => draft["condition_opened"],
+      "condition_damaged" => draft["condition_damaged"]
+    }
+
+    case check_condition(args) do
+      :ok ->
+        %{"result" => "pass", "detail" => "condition guard re-checked at validation (F-115)"}
+
+      {:error, error} ->
+        %{"result" => "fail", "detail" => error}
     end
   end
 

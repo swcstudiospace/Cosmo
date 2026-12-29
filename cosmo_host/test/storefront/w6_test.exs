@@ -539,6 +539,41 @@ defmodule CosmoHost.StorefrontW6Test do
     assert Provenance.any_lot_tier?("B0W6LOTS01", "receipt_only")
   end
 
+  test "F-12 (round 2): a blank stored condition assertion validates as not_applicable, never a guard pass" do
+    candidate_id = landed_candidate(%{"asin" => "B0W6BLNK01", "lot_ref" => "lot-blank"})
+
+    {:ok, drafted} =
+      Listing.draft(%{
+        "candidate_id" => candidate_id,
+        "kind" => "offer_existing",
+        "title" => "Blank-assertion widget",
+        "price_cents" => 4999,
+        "condition_assertion" => ""
+      })
+
+    {:ok, validated} = Listing.validate(%{"listing_id" => drafted["listing"]["listing_id"]})
+    assert validated["checks"]["condition_guard"]["result"] == "not_applicable"
+  end
+
+  test "F-13/F-18 (round 2): junk compliance items cannot manufacture a pass — the template is the checklist" do
+    candidate_id =
+      add_candidate(%{
+        "asin" => "B0W6JUNK01",
+        "lot_ref" => "lot-junk",
+        "classes" => ["button_coin_batteries"],
+        "no_mandatory_classes" => false
+      })
+
+    {:ok, result} =
+      Compliance.check(%{
+        "candidate_id" => candidate_id,
+        "items" => [%{"class" => "", "item" => "", "result" => ""}]
+      })
+
+    assert result["verdict"] == "incomplete"
+    assert result["missing"] != []
+  end
+
   # ------------------------------------------------------------------
   # W6.1 — the paper dry run, end-to-end through KeptTools (all 19 tools)
 

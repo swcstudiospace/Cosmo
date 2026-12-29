@@ -130,6 +130,17 @@ defmodule CosmoHost.Storefront.Provenance do
   end
 
   @doc """
+  Whether ANY provenance record exists for an ASIN (PR #374
+  round-2 F-10). Used where a caller must decide whether a
+  subject string names an ASIN with provenance at all — an
+  existence probe only; tier decisions go through the lot-scoped
+  reads, never an ASIN-wide latest record.
+  """
+  def recorded_for?(asin) do
+    Ledger.filter("storefront_provenance_records", fn r -> r["asin"] == asin end) != []
+  end
+
+  @doc """
   The latest provenance record for a candidate's OWN (ASIN, lot)
   (F-118). A candidate that names no lot has no lot provenance:
   the ASIN-wide `latest_for/1` must never stand in for a lot the
