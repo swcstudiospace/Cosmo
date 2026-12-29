@@ -140,6 +140,10 @@ defmodule CosmoHost.KeptTools do
       (`CosmoHost.McpCall`); approval-required. A caller never passes a
       command.
 
+    * **`dap_stop`:** one workspace program run under an operator-named debug
+      adapter to one breakpoint, with the stack there (`CosmoHost.DapStop`);
+      approval-required.
+
   Every invocation writes invocation telemetry (K13) before it
   returns — the census defect (no usage evidence) is not repeated.
 
@@ -326,13 +330,18 @@ defmodule CosmoHost.KeptTools do
   # starts a process and the remote tool may change things: approval-required.
   @mcp ["mcp_call"]
 
+  # Run a workspace program under an operator-named debug adapter to one
+  # breakpoint (CosmoHost.DapStop). It executes the program: approval-required.
+  @dap ["dap_stop"]
+
   @tools @gate_trio ++
            @desk_reads ++
            @ult_reads ++
            @bounded_actions ++
            @desk_core ++
            @state_writes ++
-           @bounded_compute ++ @lsp_tools ++ @books ++ @storefront ++ @agentos ++ @web ++ @mcp
+           @bounded_compute ++
+           @lsp_tools ++ @books ++ @storefront ++ @agentos ++ @web ++ @mcp ++ @dap
 
   # Approval-required in the Python originals (catalogue, tag
   # python-build-final-2026-12-23): these refuse without an
@@ -346,7 +355,7 @@ defmodule CosmoHost.KeptTools do
                        ~w(book_fulfil_submit) ++
                        ~w(store_listing_submit) ++
                        ~w(agentos_fs_write agentos_fs_move agentos_fs_remove agentos_exec) ++
-                       ~w(mcp_call)
+                       ~w(mcp_call dap_stop)
 
   @doc "The restored desk-core tools that require approval before they run."
   def approval_required_tools, do: @approval_required
@@ -1739,6 +1748,17 @@ defmodule CosmoHost.KeptTools do
     else
       {:error,
        "approval_required: mcp_call requires approval — re-run with \"approved\" => true once the operator has approved; nothing was done"}
+    end
+  end
+
+  # dap_stop — work in CosmoHost.DapStop
+
+  defp dispatch("dap_stop", args) do
+    if args["approved"] == true do
+      CosmoHost.DapStop.run(args)
+    else
+      {:error,
+       "approval_required: dap_stop requires approval — re-run with \"approved\" => true once the operator has approved; nothing was done"}
     end
   end
 

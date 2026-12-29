@@ -111,6 +111,11 @@ if config_env() != :test do
     config :cosmo_host, :mcp_servers, Jason.decode!(raw)
   end
 
+  # The debug adapters dap_stop may start: a JSON object of name to argv list.
+  if raw = System.get_env("COSMO_DAP_ADAPTERS") do
+    config :cosmo_host, :dap_adapters, Jason.decode!(raw)
+  end
+
   # The Wanda connector client (COSMO-35): endpoint, access posture and
   # the OAuth material the runbook's install prints once, held in the
   # Secure Vault and injected through the host's env file — never in
