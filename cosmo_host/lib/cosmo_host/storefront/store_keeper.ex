@@ -49,7 +49,11 @@ defmodule CosmoHost.Storefront.StoreKeeper do
   production code or a future tool wiring mistake.
   """
   def reset do
-    if @test_build do
+    # Function.identity/1 keeps dialyzer from constant-folding the
+    # compile-time flag (the data-mesh precedent, certifier.ex) —
+    # without it the dev-build dialyzer run proves the raise branch
+    # is the only branch and flags reset/0 as no_return.
+    if Function.identity(@test_build) do
       Enum.each(@tables, fn table ->
         if :ets.whereis(table) != :undefined, do: :ets.delete_all_objects(table)
       end)
