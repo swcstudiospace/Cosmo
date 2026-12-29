@@ -426,6 +426,8 @@ defmodule CosmoHost.ToolPacks do
     end
   end
 
+  defp validate_pack(_spec, _state), do: {:error, "invalid_pack: a pack spec must be a map"}
+
   defp tool_name(tool) when is_map(tool), do: tool["name"]
   defp tool_name(_tool), do: nil
 
@@ -434,8 +436,6 @@ defmodule CosmoHost.ToolPacks do
   end
 
   defp valid_handler?(_other), do: false
-
-  defp validate_pack(_spec, _state), do: {:error, "invalid_pack: a pack spec must be a map"}
 
   defp summary(pack) do
     %{
