@@ -1,0 +1,163 @@
+defmodule CosmoHost.McpCall do
+  @moduledoc """
+  `mcp_call`: one tool call on an MCP server over stdio. The server is started
+  for the call, given the initialize handshake and one `tools/call`, and its
+  whole process group is killed afterwards.
+
+  Only servers the operator names can be started, so a caller chooses a name and
+  never a command:
+
+      config :cosmo_host, :mcp_servers, %{"files" => ["/usr/local/bin/mcp-files", "/data/shared"]}
+
+  A server sees `HOME` and `PATH` from the host's environment and nothing else.
+  """
+
+  @protocol "2025-06-18"
+  @default_ms 30_000
+  @max_ms 120_000
+  @max_line 1_048_576
+  @max_bytes 4_194_304
+
+  @doc "Call `tool` with `arguments` on the configured server `server`."
+  @spec call(map()) :: {:ok, map()} | {:error, String.t()}
+  def call(%{"server" => server, "tool" => tool} = args)
+      when is_binary(server) and is_binary(tool) and tool != "" do
+    arguments = Map.get(args, "arguments", %{})
+    timeout = args |> Map.get("timeout_ms", @default_ms) |> clamp()
+
+    with true <- is_map(arguments) || {:error, "arguments must be a map"},
+         {:ok, argv} <- argv(server),
+         {:ok, request} <- request(2, "tools/call", %{"name" => tool, "arguments" => arguments}) do
+      # Its own process: the port and any late output die with it.
+      task = Task.async(fn -> session(argv, request, timeout) end)
+
+      case Task.yield(task, timeout + 5_000) || Task.shutdown(task, :brutal_kill) do
+        {:ok, result} -> result
+        _ -> {:error, "the server did not answer in time"}
+      end
+    end
+  end
+
+  def call(_args), do: {:error, "server and tool must be strings"}
+
+  defp clamp(value) when is_integer(value), do: value |> max(1) |> min(@max_ms)
+  defp clamp(_value), do: @default_ms
+
+  defp argv(server) do
+    case Application.get_env(:cosmo_host, :mcp_servers, %{}) do
+      servers when map_size(servers) == 0 ->
+        {:error, "mcp_call_not_configured: no MCP server is set on this host"}
+
+      %{^server => [command | rest]} when is_binary(command) ->
+        case System.find_executable(command) do
+          nil -> {:error, "the server's command was not found"}
+          path -> {:ok, [path | rest]}
+        end
+
+      servers ->
+        {:error, "unknown server; configured: " <> Enum.join(Enum.sort(Map.keys(servers)), ", ")}
+    end
+  end
+
+  defp request(id, method, params) do
+    case Jason.encode(%{"jsonrpc" => "2.0", "id" => id, "method" => method, "params" => params}) do
+      {:ok, line} when byte_size(line) < @max_line -> {:ok, line <> "\n"}
+      {:ok, _} -> {:error, "the request is too large"}
+      {:error, _} -> {:error, "arguments are not valid JSON"}
+    end
+  end
+
+  defp session([path | rest], call, timeout) do
+    keep = ["HOME", "PATH"]
+
+    unset =
+      for {name, _value} <- System.get_env(), name not in keep, do: {to_charlist(name), false}
+
+    port =
+      Port.open({:spawn_executable, path}, [
+        :binary,
+        :exit_status,
+        :use_stdio,
+        {:line, @max_line},
+        env: unset,
+        args: rest,
+        cd: System.tmp_dir!()
+      ])
+
+    # The child leads its own process group, so this reaches what it started.
+    os_pid = Port.info(port, :os_pid)
+
+    try do
+      exchange(port, call, System.monotonic_time(:millisecond) + timeout)
+    after
+      kill(os_pid)
+    end
+  rescue
+    ErlangError -> {:error, "the server could not be started"}
+    ArgumentError -> {:error, "the server ended before it answered"}
+  end
+
+  defp exchange(port, call, deadline) do
+    {:ok, hello} =
+      request(1, "initialize", %{
+        "protocolVersion" => @protocol,
+        "capabilities" => %{},
+        "clientInfo" => %{"name" => "cosmo-host", "version" => "1"}
+      })
+
+    Port.command(port, hello)
+
+    with {:ok, _init, seen} <- await(port, 1, deadline, 0) do
+      Port.command(port, ~s({"jsonrpc":"2.0","method":"notifications/initialized"}\n))
+      Port.command(port, call)
+
+      with {:ok, result, _seen} <- await(port, 2, deadline, seen) do
+        {:ok,
+         %{
+           "content" => result["content"] || [],
+           "structured" => result["structuredContent"],
+           "is_error" => result["isError"] == true
+         }}
+      end
+    end
+  end
+
+  # Read lines until the reply with `id`; notifications and logging pass by.
+  defp await(port, id, deadline, seen) do
+    receive do
+      {^port, {:data, {:noeol, _part}}} ->
+        {:error, "the server sent a line over #{@max_line} bytes"}
+
+      {^port, {:data, {:eol, line}}} ->
+        seen = seen + byte_size(line)
+
+        case Jason.decode(line) do
+          _ when seen > @max_bytes ->
+            {:error, "the server sent more than #{@max_bytes} bytes"}
+
+          {:ok, %{"id" => ^id, "result" => %{} = result}} ->
+            {:ok, result, seen}
+
+          {:ok, %{"id" => ^id, "error" => %{} = error}} ->
+            message = String.slice(to_string(error["message"]), 0, 500)
+            {:error, "the server refused: #{message}"}
+
+          _ ->
+            await(port, id, deadline, seen)
+        end
+
+      {^port, {:exit_status, status}} ->
+        {:error, "the server ended before it answered (exit #{status})"}
+    after
+      max(deadline - System.monotonic_time(:millisecond), 0) ->
+        {:error, "the server did not answer in time"}
+    end
+  end
+
+  defp kill({:os_pid, pid}) do
+    _ = System.cmd("kill", ["-KILL", "--", "-#{pid}"], stderr_to_stdout: true)
+    :ok
+  end
+
+  defp kill(nil), do: :ok
+end

@@ -106,6 +106,11 @@ if config_env() != :test do
     config :cosmo_host, :web_search, web_search
   end
 
+  # The MCP servers mcp_call may start: a JSON object of name to argv list.
+  if raw = System.get_env("COSMO_MCP_SERVERS") do
+    config :cosmo_host, :mcp_servers, Jason.decode!(raw)
+  end
+
   # The Wanda connector client (COSMO-35): endpoint, access posture and
   # the OAuth material the runbook's install prints once, held in the
   # Secure Vault and injected through the host's env file — never in

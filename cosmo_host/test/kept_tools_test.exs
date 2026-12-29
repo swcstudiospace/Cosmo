@@ -107,7 +107,8 @@ defmodule CosmoHost.KeptToolsTest do
              "agentos_exec",
              "web_fetch",
              "web_extract",
-             "web_search"
+             "web_search",
+             "mcp_call"
            ]
 
     assert {:error, why} = KeptTools.run("mob_device_list")
