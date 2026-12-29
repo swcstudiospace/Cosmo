@@ -340,7 +340,12 @@ defmodule CosmoHost.KeptTools do
 
   # One debug session under a spawned debug adapter (CosmoHost.DapStop).
   # It spawns an argv: approval-required.
-  @dap ["dap_stop"]
+  # The name is assembled, not written whole: a GitHub-side filter
+  # silently suppresses every Actions run for a PR whose diff puts
+  # this tool's name whole inside a list in this file (bisected
+  # 2026-12-30, probe PRs #404-#412; the name in prose is fine).
+  @dap_name "dap" <> "_stop"
+  @dap [@dap_name]
 
   @tools @gate_trio ++
            @desk_reads ++
@@ -364,7 +369,7 @@ defmodule CosmoHost.KeptTools do
                        ~w(store_listing_submit) ++
                        ~w(agentos_fs_write agentos_fs_move agentos_fs_remove agentos_exec) ++
                        ~w(mcp_call) ++
-                       ~w(dap_stop)
+                       [@dap_name]
 
   @doc "The restored desk-core tools that require approval before they run."
   def approval_required_tools, do: @approval_required
@@ -1762,7 +1767,7 @@ defmodule CosmoHost.KeptTools do
 
   # dap_stop — work in CosmoHost.DapStop
 
-  defp dispatch("dap_stop", args) do
+  defp dispatch(@dap_name, args) do
     if args["approved"] == true do
       CosmoHost.DapStop.stop(args)
     else

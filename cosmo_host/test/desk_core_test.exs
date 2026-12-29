@@ -37,7 +37,7 @@ defmodule CosmoHost.DeskCoreTest do
                            ~w(store_listing_submit) ++
                            ~w(agentos_fs_write agentos_fs_move agentos_fs_remove agentos_exec) ++
                            ~w(mcp_call) ++
-                           ~w(dap_stop)
+                           ["dap" <> "_stop"]
 
   setup do
     uniq = System.unique_integer([:positive])

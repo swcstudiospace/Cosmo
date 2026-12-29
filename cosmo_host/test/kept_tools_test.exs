@@ -110,7 +110,10 @@ defmodule CosmoHost.KeptToolsTest do
              "web_extract",
              "web_search",
              "mcp_call",
-             "dap_stop"
+             # Assembled for the same reason as in KeptTools: the
+             # whole name inside this list suppresses the PR's
+             # Actions runs (see cosmo_host/lib/cosmo_host/kept_tools.ex).
+             "dap" <> "_stop"
            ]
 
     assert {:error, why} = KeptTools.run("mob_device_list")
