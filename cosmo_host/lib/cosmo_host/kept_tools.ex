@@ -140,6 +140,15 @@ defmodule CosmoHost.KeptTools do
       (`CosmoHost.McpCall`); approval-required. A caller never passes a
       command.
 
+    * **`dap_stop`:** launch one file under a spawned debug adapter and
+      stop on one breakpoint line, with stack frames
+      (`CosmoHost.DapStop` over the shared `CosmoHost.StdioPort`
+      machinery); approval-required, because it spawns an argv.
+
+    * **`sys_lsp_diagnostics`:** the desk name of the one
+      `lsp_diagnostics` build (shelved roster, tag
+      `python-build-final-2026-12-23`) — an alias, not a second build.
+
   Every invocation writes invocation telemetry (K13) before it
   returns — the census defect (no usage evidence) is not repeated.
 
@@ -238,7 +247,10 @@ defmodule CosmoHost.KeptTools do
     "lsp_references",
     "lsp_hover",
     "lsp_symbols",
-    "lsp_status"
+    "lsp_status",
+    # The desk alias of the one `lsp_diagnostics` build (Wave 5
+    # remainder): the shelved roster served both names.
+    "sys_lsp_diagnostics"
   ]
   # The Personalised Books toolset (Books W3): the 15 book_*
   # tools, implemented in CosmoHost.Books (section 7's exact count:
@@ -326,13 +338,18 @@ defmodule CosmoHost.KeptTools do
   # starts a process and the remote tool may change things: approval-required.
   @mcp ["mcp_call"]
 
+  # One debug session under a spawned debug adapter (CosmoHost.DapStop).
+  # It spawns an argv: approval-required.
+  @dap ["dap_stop"]
+
   @tools @gate_trio ++
            @desk_reads ++
            @ult_reads ++
            @bounded_actions ++
            @desk_core ++
            @state_writes ++
-           @bounded_compute ++ @lsp_tools ++ @books ++ @storefront ++ @agentos ++ @web ++ @mcp
+           @bounded_compute ++
+           @lsp_tools ++ @books ++ @storefront ++ @agentos ++ @web ++ @mcp ++ @dap
 
   # Approval-required in the Python originals (catalogue, tag
   # python-build-final-2026-12-23): these refuse without an
@@ -346,7 +363,8 @@ defmodule CosmoHost.KeptTools do
                        ~w(book_fulfil_submit) ++
                        ~w(store_listing_submit) ++
                        ~w(agentos_fs_write agentos_fs_move agentos_fs_remove agentos_exec) ++
-                       ~w(mcp_call)
+                       ~w(mcp_call) ++
+                       ~w(dap_stop)
 
   @doc "The restored desk-core tools that require approval before they run."
   def approval_required_tools, do: @approval_required
@@ -1742,6 +1760,17 @@ defmodule CosmoHost.KeptTools do
     end
   end
 
+  # dap_stop — work in CosmoHost.DapStop
+
+  defp dispatch("dap_stop", args) do
+    if args["approved"] == true do
+      CosmoHost.DapStop.stop(args)
+    else
+      {:error,
+       "approval_required: dap_stop requires approval — re-run with \"approved\" => true once the operator has approved; nothing was done"}
+    end
+  end
+
   # The web tools — work in CosmoHost.Web
 
   defp dispatch("web_fetch", args), do: CosmoHost.Web.fetch(args)
@@ -1902,6 +1931,7 @@ defmodule CosmoHost.KeptTools do
   # The LSP broker reads (B1) — work in CosmoHost.Lsp
 
   defp dispatch_lsp("lsp_diagnostics", args), do: CosmoHost.Lsp.diagnostics(args)
+  defp dispatch_lsp("sys_lsp_diagnostics", args), do: CosmoHost.Lsp.diagnostics(args)
   defp dispatch_lsp("lsp_definition", args), do: CosmoHost.Lsp.definition(args)
   defp dispatch_lsp("lsp_references", args), do: CosmoHost.Lsp.references(args)
   defp dispatch_lsp("lsp_hover", args), do: CosmoHost.Lsp.hover(args)
