@@ -472,14 +472,26 @@ defmodule CosmoHost.Spacetime.AssemblyTest do
 
     # A duplicated component_id is malformed: ids are identities.
     assert {:error, :invalid_input} =
-             Assembly.assemble("g/n", "g", [["g/n", 1]], params(), view([good, good], ["ledger/m"]))
+             Assembly.assemble(
+               "g/n",
+               "g",
+               [["g/n", 1]],
+               params(),
+               view([good, good], ["ledger/m"])
+             )
 
     # A ref carrying keys beyond kind/id/hash is not the §2.1 ref
     # shape (field components copy refs verbatim).
     wide = %{good | "value_ref" => Map.put(good["value_ref"], "extra", "x")}
 
     assert {:error, :invalid_input} =
-             Assembly.assemble("g/n", "g", [["g/n", 1]], params(), view([wide], ["ledger/m"]))
+             Assembly.assemble(
+               "g/n",
+               "g",
+               [["g/n", 1]],
+               params(),
+               view([wide], ["ledger/m"])
+             )
   end
 
   test "mandatory status comes from mandatory_ids alone, never the candidate's own flag" do
@@ -499,6 +511,12 @@ defmodule CosmoHost.Spacetime.AssemblyTest do
       )
 
     assert {:refusal, "budget_below_mandatory"} =
-             Assembly.assemble("g/n", "g", [["g/n", 1]], params(200), view([designated], ["ledger/m"]))
+             Assembly.assemble(
+               "g/n",
+               "g",
+               [["g/n", 1]],
+               params(200),
+               view([designated], ["ledger/m"])
+             )
   end
 end
