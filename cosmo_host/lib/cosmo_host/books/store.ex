@@ -431,6 +431,7 @@ defmodule CosmoHost.Books.Store do
       projections: %{},
       orders: %{},
       artefacts: %{},
+      artefact_order: [],
       seq: 0,
       mirror_errors: 0,
       last_mirror_error: nil,
@@ -774,8 +775,32 @@ defmodule CosmoHost.Books.Store do
   def handle_call(:list_orders, _from, state),
     do: {:reply, state.orders |> Map.values() |> Enum.sort_by(& &1["order_id"]), state}
 
-  def handle_call({:put_artefact, ref, bytes}, _from, state),
-    do: {:reply, :ok, %{state | artefacts: Map.put(state.artefacts, ref, bytes)}}
+  # The session artefact cache is bounded (review F-5): at
+  # most @max_session_artefacts distinct PDFs are held in
+  # memory, oldest evicted first. Evicted bytes stay retrievable
+  # from the disk write-through when one is configured; without
+  # one, a fetch of an evicted ref reports artefact_missing
+  # honestly rather than the host growing without bound.
+  @max_session_artefacts 128
+
+  def handle_call({:put_artefact, ref, bytes}, _from, state) do
+    {artefacts, order} =
+      if Map.has_key?(state.artefacts, ref) do
+        {Map.put(state.artefacts, ref, bytes), state.artefact_order}
+      else
+        order = state.artefact_order ++ [ref]
+        artefacts = Map.put(state.artefacts, ref, bytes)
+
+        if length(order) > @max_session_artefacts do
+          [evict | rest] = order
+          {Map.delete(artefacts, evict), rest}
+        else
+          {artefacts, order}
+        end
+      end
+
+    {:reply, :ok, %{state | artefacts: artefacts, artefact_order: order}}
+  end
 
   def handle_call({:get_artefact, ref}, _from, state),
     do: {:reply, Map.fetch(state.artefacts, ref), state}

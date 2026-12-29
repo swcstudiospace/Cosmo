@@ -141,7 +141,7 @@ defmodule CosmoHost.Books.Compliance do
             "status" => "refused",
             "reason" => reason,
             "source_band" => title["age_band"],
-            "metadata_band" => metadata["age_band"]
+            "metadata_band" => metadata_band
           }
       end
 

@@ -53,11 +53,12 @@ defmodule CosmoHost.Books.Pack do
       args["metadata"] ||
         %{"title" => title["title_id"], "age_band" => title["age_band"]}
 
-    with {:ok, interior} <- Artefacts.fetch(render["pdf_ref"]),
-         {:ok, cover} <- cover(title, render) do
-      assets = Store.list_assets(%{"title_id" => title["title_id"], "kind" => nil})
-      compliance = Compliance.profile_run(title, assets, metadata)
+    assets = Store.list_assets(%{"title_id" => title["title_id"], "kind" => nil})
+    compliance = Compliance.profile_run(title, assets, metadata)
 
+    with :ok <- check_compliance(compliance),
+         {:ok, interior} <- Artefacts.fetch(render["pdf_ref"]),
+         {:ok, cover} <- cover(title, render) do
       sheet = %{
         "title_id" => title["title_id"],
         "sku" => title["catalogue_sku"],
@@ -87,6 +88,19 @@ defmodule CosmoHost.Books.Pack do
          "compliance" => compliance,
          "pack_files" => files
        }}
+    end
+  end
+
+  # §6 enforcement at pack emission (review F-1): a refused
+  # compliance run refuses the pack. render_catalogue pre-checks
+  # the same metadata before rendering; this gate is the pack's
+  # own, so no caller can emit a pack over a refused profile.
+  defp check_compliance(compliance) do
+    if compliance["status"] == "pass" do
+      :ok
+    else
+      {:error,
+       "compliance profile refused the publishing pack (§6): metadata_scan=#{compliance["metadata_scan"]["status"]} #{inspect(compliance["metadata_scan"]["hits"])}, reading_age=#{compliance["reading_age"]["status"]}"}
     end
   end
 
@@ -169,11 +183,27 @@ defmodule CosmoHost.Books.Pack do
     end
   end
 
+  # A SKU becomes a directory name (review F-6): an empty,
+  # dot-only or over-long stem would collide distinct editions
+  # onto one pack dir or fail the write — those fall back to a
+  # hash-suffixed stem, unique per SKU.
   defp safe_stem(value) do
-    value
-    |> to_string()
-    |> String.replace(~r/\.\.+/, "_")
-    |> String.replace(~r/[^A-Za-z0-9._-]/, "_")
+    stem =
+      value
+      |> to_string()
+      |> String.replace(~r/\.\.+/, "_")
+      |> String.replace(~r/[^A-Za-z0-9._-]/, "_")
+
+    if stem in ["", ".", ".."] or byte_size(stem) > 100 do
+      hash =
+        :crypto.hash(:sha256, to_string(value))
+        |> Base.encode16(case: :lower)
+        |> binary_part(0, 12)
+
+      "sku-#{hash}"
+    else
+      stem
+    end
   end
 
   defp atomic_write(path, bytes) do

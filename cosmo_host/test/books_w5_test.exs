@@ -369,6 +369,35 @@ defmodule CosmoHost.BooksW5Test do
     end
   end
 
+  test "the session artefact cache is bounded: the oldest bytes are evicted past the cap" do
+    refs =
+      for i <- 1..129 do
+        {:ok, record} = Artefacts.persist("%PDF-eviction-#{i}")
+        record["ref"]
+      end
+
+    # The first artefact was evicted from the session cache and
+    # no disk write-through is configured in this test: the fetch
+    # reports it missing honestly instead of the host growing
+    # without bound (review F-5).
+    assert {:error, reason} = Artefacts.fetch(hd(refs))
+    assert reason =~ "artefact_missing"
+    assert {:ok, _} = Artefacts.fetch(List.last(refs))
+  end
+
+  test "Pack.build refuses a pack over a refused compliance profile (review F-1)" do
+    register_sample!()
+    render = render_ava!()
+    {:ok, title} = Store.get_title("letter-quest-one")
+
+    assert {:error, reason} =
+             CosmoHost.Books.Pack.build(title, render, %{
+               "metadata" => %{"title" => "A Bluey Adventure", "age_band" => "4-6"}
+             })
+
+    assert reason =~ "compliance profile refused the publishing pack"
+  end
+
   test "book_status reports persisted artefacts" do
     register_sample!()
     _render = render_ava!()

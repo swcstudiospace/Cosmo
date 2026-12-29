@@ -100,13 +100,16 @@ defmodule CosmoHost.Books.Catalogue do
     results =
       case candidate do
         {:ok, %{"candidate_id" => candidate_id}} ->
+          # The sibling's tag subject for a candidate is the
+          # candidate_id (its own suite tags candidates by id);
+          # the SKU stays the candidate's source_ref (review F-2).
           tag_calls =
             for {facet, tags} <- @requested_vocabulary, tag <- tags do
               %{
                 "tool" => "store_tags_set",
                 "result" =>
                   run_sibling("store_tags_set", %{
-                    "subject" => sku,
+                    "subject" => candidate_id,
                     "facet" => facet,
                     "tag" => tag
                   })
@@ -198,7 +201,12 @@ defmodule CosmoHost.Books.Catalogue do
         }
       ] ++
         for {facet, tags} <- @requested_vocabulary, tag <- tags do
-          %{"tool" => "store_tags_set", "subject" => sku, "facet" => facet, "tag" => tag}
+          %{
+            "tool" => "store_tags_set",
+            "subject" => "<candidate_id from store_candidate_add>",
+            "facet" => facet,
+            "tag" => tag
+          }
         end ++
         [
           %{
@@ -228,8 +236,20 @@ defmodule CosmoHost.Books.Catalogue do
   # Sibling readiness — probes that can never raise out of here
 
   defp sibling_readiness do
-    served = CosmoHost.KeptTools.tools()
+    served =
+      case safely(fn -> CosmoHost.KeptTools.tools() end) do
+        {:ok, tools} -> tools
+        :raised -> :raised
+      end
 
+    if served == :raised do
+      {:pending, ["the host tool-listing probe raised — sibling surface unavailable"]}
+    else
+      sibling_readiness(served)
+    end
+  end
+
+  defp sibling_readiness(served) do
     if "store_candidate_add" not in served do
       {:pending, ["the store_* tools are not served by this host"]}
     else

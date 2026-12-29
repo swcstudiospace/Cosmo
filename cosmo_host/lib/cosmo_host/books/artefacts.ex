@@ -60,7 +60,16 @@ defmodule CosmoHost.Books.Artefacts do
   @spec persist(binary()) :: {:ok, map()}
   def persist(bytes) when is_binary(bytes) do
     ref = Store.content_ref(bytes)
-    :ok = Store.put_artefact(ref, bytes)
+    # The session copy is best-effort (review F-4): a Store
+    # restart mid-render must not crash the render — the disk
+    # write-through still runs, and the record says plainly
+    # whether the session copy landed.
+    session_copy =
+      case safely(fn -> Store.put_artefact(ref, bytes) end) do
+        {:ok, :ok} -> true
+        _ -> false
+      end
+
     {path, write_error, repaired} = write_through(ref, bytes)
 
     {:ok,
@@ -69,6 +78,7 @@ defmodule CosmoHost.Books.Artefacts do
        "path" => path,
        "bytes" => byte_size(bytes),
        "verified" => Store.content_ref(bytes) == ref,
+       "session_copy" => session_copy,
        "write_error" => write_error,
        "repaired" => repaired
      }}
@@ -83,9 +93,9 @@ defmodule CosmoHost.Books.Artefacts do
   @spec fetch(String.t()) :: {:ok, binary()} | {:error, String.t()}
   def fetch(ref) do
     if valid_ref?(ref) do
-      case Store.get_artefact(ref) do
-        {:ok, bytes} -> verify(ref, bytes)
-        :error -> fetch_from_disk(ref)
+      case safely(fn -> Store.get_artefact(ref) end) do
+        {:ok, {:ok, bytes}} -> verify(ref, bytes)
+        _ -> fetch_from_disk(ref)
       end
     else
       {:error, "invalid_ref: #{inspect(ref)} is not a sha256 content address"}
@@ -183,6 +193,17 @@ defmodule CosmoHost.Books.Artefacts do
         File.rm(tmp)
         {:error, reason}
     end
+  end
+
+  # Contain any raise/exit from a collaborator (a Store restart
+  # mid-call surfaces as an exit): persistence and retrieval
+  # degrade to the disk path, never crash the caller (review F-4).
+  defp safely(fun) do
+    {:ok, fun.()}
+  rescue
+    _ -> :raised
+  catch
+    _, _ -> :raised
   end
 
   defp valid_ref?(ref), do: is_binary(ref) and Regex.match?(@ref_pattern, ref)
