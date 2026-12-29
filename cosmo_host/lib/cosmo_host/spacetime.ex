@@ -292,29 +292,44 @@ defmodule CosmoHost.Spacetime do
   defp complete_or_refuse(field, kind, seq) do
     collapse_id = Store.collapse_id(field["node_id"], seq, kind)
 
-    with {:ok, row} <- Tables.fetch_collapse(collapse_id) do
-      case Ledger.lookup_evidence(row["collapse_receipt_id"]) do
-        {:ok, _resolved} ->
-          {:refusal, "duplicate_collapse"}
+    case Tables.fetch_collapse(collapse_id) do
+      {:ok, row} ->
+        cond do
+          # The stored row is not this field's collapse: not ours
+          # to complete — the duplicate stands as a refusal.
+          row["assembly_id"] != field["assembly_id"] ->
+            {:refusal, "duplicate_collapse"}
 
-        :unresolvable ->
-          detail_record = %{
-            "assembly_id" => row["assembly_id"],
-            "cut" => field["cut"],
-            "evidence_ref" => row["evidence_ref"],
-            "transition_seq" => row["transition_seq"]
-          }
+          true ->
+            case Ledger.lookup_evidence(row["collapse_receipt_id"]) do
+              {:ok, _resolved} ->
+                {:refusal, "duplicate_collapse"}
 
-          case Driver.seed_receipt(
-                 row["collapse_receipt_id"],
-                 "spacetime.collapse",
-                 kind,
-                 Store.receipt_detail(detail_record)
-               ) do
-            {:ok, _receipt} -> {:ok, row}
-            {:error, _} = error -> error
-          end
-      end
+              :unresolvable ->
+                detail_record = %{
+                  "assembly_id" => row["assembly_id"],
+                  "cut" => field["cut"],
+                  "evidence_ref" => row["evidence_ref"],
+                  "transition_seq" => row["transition_seq"]
+                }
+
+                case Driver.seed_receipt(
+                       row["collapse_receipt_id"],
+                       "spacetime.collapse",
+                       kind,
+                       Store.receipt_detail(detail_record)
+                     ) do
+                  {:ok, _receipt} -> {:ok, row}
+                  {:error, _} = error -> error
+                end
+            end
+        end
+
+      :none ->
+        {:refusal, "duplicate_collapse"}
+
+      {:error, _} = error ->
+        error
     end
   end
 

@@ -111,10 +111,23 @@ defmodule CosmoHost.Spacetime.Assembly do
 
   defp valid_params?(_), do: false
 
-  defp valid_view?(%{candidates: candidates, mandatory_ids: mandatory_ids, reconciliation: rec})
+  defp valid_view?(%{
+         candidates: candidates,
+         mandatory_ids: mandatory_ids,
+         reconciliation: rec,
+         reconciliation_detail: detail
+       })
        when is_list(candidates) and is_list(mandatory_ids) and
-              rec in ["reconciled", "divergent", "unknown"] do
-    Enum.all?(candidates, &valid_candidate?/1)
+              rec in ["reconciled", "divergent", "unknown"] and
+              (is_nil(detail) or is_map(detail)) do
+    # Component ids are identities: a duplicated id would admit
+    # the same component twice into one field.
+    if Enum.all?(candidates, &valid_candidate?/1) do
+      ids = Enum.map(candidates, & &1["component_id"])
+      length(ids) == length(Enum.uniq(ids))
+    else
+      false
+    end
   end
 
   defp valid_view?(_), do: false
@@ -123,8 +136,8 @@ defmodule CosmoHost.Spacetime.Assembly do
          "component_id" => component_id,
          "kind" => kind,
          "key" => key,
-         "value_ref" => %{"kind" => v_kind, "id" => v_id, "hash" => v_hash},
-         "provenance" => %{"kind" => p_kind, "id" => p_id, "hash" => p_hash},
+         "value_ref" => %{"kind" => v_kind, "id" => v_id, "hash" => v_hash} = value_ref,
+         "provenance" => %{"kind" => p_kind, "id" => p_id, "hash" => p_hash} = provenance,
          "source_seq" => seq,
          "tokens" => tokens,
          "mandatory" => mandatory,
@@ -136,7 +149,8 @@ defmodule CosmoHost.Spacetime.Assembly do
               is_integer(tokens) and tokens >= 0 and is_boolean(mandatory) and
               is_boolean(resolves) and is_boolean(superseded) and
               is_binary(v_kind) and is_binary(v_id) and is_binary(v_hash) and
-              is_binary(p_kind) and is_binary(p_id) and is_binary(p_hash),
+              is_binary(p_kind) and is_binary(p_id) and is_binary(p_hash) and
+              map_size(value_ref) == 3 and map_size(provenance) == 3,
        do: true
 
   defp valid_candidate?(_), do: false
@@ -154,10 +168,19 @@ defmodule CosmoHost.Spacetime.Assembly do
 
     missing = Enum.reject(view.mandatory_ids, &MapSet.member?(candidate_ids, &1))
 
+    # Mandatory status has ONE source: the view's mandatory_ids
+    # (the §5.3 designation). The candidate's own "mandatory" flag
+    # is a view-side echo of it and is not consulted — two sources
+    # for the same fact could disagree, and the budget precheck,
+    # the admission passes and the missing check must all judge
+    # the same set.
+    mandatory_set = MapSet.new(view.mandatory_ids)
+
     mandatory_tokens =
       candidates
       |> Enum.filter(
-        &(&1["mandatory"] and &1["provenance_resolves"] and not &1["superseded_at_cut"])
+        &(MapSet.member?(mandatory_set, &1["component_id"]) and &1["provenance_resolves"] and
+            not &1["superseded_at_cut"])
       )
       |> Enum.map(& &1["tokens"])
       |> Enum.sum()
@@ -170,7 +193,7 @@ defmodule CosmoHost.Spacetime.Assembly do
         {:refusal, "budget_below_mandatory"}
 
       true ->
-        {admitted, trace} = admit(candidates, params)
+        {admitted, trace} = admit(candidates, params, mandatory_set)
         admitted_ids = MapSet.new(Enum.map(admitted, & &1["component_id"]))
 
         if Enum.any?(view.mandatory_ids, &(not MapSet.member?(admitted_ids, &1))) do
@@ -228,7 +251,7 @@ defmodule CosmoHost.Spacetime.Assembly do
   # order is §5.3 order regardless of admission order, so the
   # admitted set is re-sorted before the field is built. Trace
   # entries accumulate in decision order.
-  defp admit(candidates, params) do
+  defp admit(candidates, params, mandatory_set) do
     ordered =
       @groups
       |> Enum.flat_map(fn group ->
@@ -237,7 +260,8 @@ defmodule CosmoHost.Spacetime.Assembly do
         |> Enum.sort_by(& &1["component_id"])
       end)
 
-    {mandatory, optionals} = Enum.split_with(ordered, & &1["mandatory"])
+    {mandatory, optionals} =
+      Enum.split_with(ordered, &MapSet.member?(mandatory_set, &1["component_id"]))
 
     {admitted, total, trace} =
       Enum.reduce(mandatory, {[], 0, []}, fn candidate, {admitted, total, trace} ->
@@ -272,7 +296,7 @@ defmodule CosmoHost.Spacetime.Assembly do
             {[candidate | admitted], total + candidate["tokens"], trace}
 
           true ->
-            case evict_for(candidate, admitted, total, params) do
+            case evict_for(candidate, admitted, total, params, mandatory_set) do
               {:ok, admitted, total, evicted_trace} ->
                 {[candidate | admitted], total + candidate["tokens"], trace ++ evicted_trace}
 
@@ -307,13 +331,13 @@ defmodule CosmoHost.Spacetime.Assembly do
   # largest component_id first — until the incoming fits. If it
   # still does not fit, nothing is evicted (the attempt is atomic:
   # the incoming component is simply not admitted).
-  defp evict_for(incoming, admitted, total, params) do
+  defp evict_for(incoming, admitted, total, params, mandatory_set) do
     incoming_weight = weight(params, incoming)
     needed = total + incoming["tokens"] - params["token_budget"]
 
     evictable =
       admitted
-      |> Enum.reject(& &1["mandatory"])
+      |> Enum.reject(&MapSet.member?(mandatory_set, &1["component_id"]))
       |> Enum.filter(&(weight(params, &1) < incoming_weight))
       |> Enum.sort_by(
         fn candidate -> {weight(params, candidate), candidate["component_id"]} end,

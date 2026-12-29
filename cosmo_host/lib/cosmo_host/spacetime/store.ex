@@ -348,13 +348,17 @@ defmodule CosmoHost.Spacetime.Store do
     if is_map(ref) and kind in ["repropose", "receipt_superseded", "constraint_changed"] do
       landed = MapSet.new(landed_nodes)
 
-      # Marks are idempotent on their natural key (node, changed
-      # ref, change kind): repeating the same change adds no new
-      # marks — the returned list is only the marks this call
-      # actually wrote.
+      # Marks are idempotent on their natural key — (node,
+      # changed ref, change kind, detected-at cut), the same key
+      # the table layer dedups on: repeating the same change at
+      # the same cut adds no new marks, while the same change
+      # detected at a later cut is a new mark (the staleness
+      # evidence advanced). The returned list is only the marks
+      # this call actually wrote.
       existing =
         MapSet.new(store.marks, fn mark ->
-          {mark["node_id"], mark["changed_provenance_ref"], mark["change_kind"]}
+          {mark["node_id"], mark["changed_provenance_ref"], mark["change_kind"],
+           mark["detected_at_cut"]}
         end)
 
       marks =
@@ -372,7 +376,8 @@ defmodule CosmoHost.Spacetime.Store do
         |> Enum.reject(fn mark ->
           MapSet.member?(
             existing,
-            {mark["node_id"], mark["changed_provenance_ref"], mark["change_kind"]}
+            {mark["node_id"], mark["changed_provenance_ref"], mark["change_kind"],
+             mark["detected_at_cut"]}
           )
         end)
 
