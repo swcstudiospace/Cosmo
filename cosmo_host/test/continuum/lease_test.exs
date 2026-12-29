@@ -200,20 +200,47 @@ defmodule CosmoHost.Continuum.LeaseTest do
     assert Lease.holder(machine) == "seat-b"
     assert {:refused, _} = Lease.transfer(id, "seat-b", "again", opts)
 
-    # Lease (300 s from the 01:00-ish transfer window the driver
-    # stamped) is long past at this fixed "now": EXPIRE orphans it.
-    far_future = DateTime.add(DateTime.utc_now(), 86_400, :second)
-    assert {:ok, record} = Lease.expire(id, Keyword.put(opts, :now, far_future))
+    # A second node whose lease genuinely lapsed (activated two
+    # hours ago with a 60 s SLA, judged at the host's real now —
+    # the Driver EXPIRE precheck takes no caller's word for the
+    # time): EXPIRE orphans it, and ADOPT reseats it.
+    id2 = unique_id("verbs-expired")
+    two_hours_ago = DateTime.utc_now() |> DateTime.add(-7_200, :second) |> DateTime.to_iso8601()
+
+    assert {:ok, _} =
+             Driver.transition(
+               id2,
+               %{
+                 "type" => "ACTIVATE",
+                 "holder" => "seat-b",
+                 "leaseSlaSeconds" => 60,
+                 "at" => two_hours_ago
+               },
+               opts
+             )
+
+    assert {:ok, record} = Lease.expire(id2, opts)
     assert record["to"] == "orphaned"
-    assert {:ok, machine} = Node.read(id)
+    assert {:ok, machine} = Node.read(id2)
     assert Machine.state(machine) == "orphaned"
 
-    assert {:adopt, status} = Lease.claim(id, "seat-c", opts)
+    assert {:adopt, status} = Lease.claim(id2, "seat-c", opts)
     assert status["last_holder"] == "seat-b"
-    assert {:ok, _} = Lease.adopt(id, "seat-c", opts)
-    assert {:ok, machine} = Node.read(id)
+    assert {:ok, _} = Lease.adopt(id2, "seat-c", opts)
+    assert {:ok, machine} = Node.read(id2)
     assert Machine.state(machine) == "active"
     assert Lease.holder(machine) == "seat-c"
+
+    # And a live lease cannot be expired by a forged future `at`:
+    # the precheck judges the host's now (review F-27 on PR #418).
+    assert {:refused, why} =
+             Driver.transition(
+               id,
+               %{"type" => "EXPIRE", "at" => "2999-01-01T00:00:00.000Z"},
+               opts
+             )
+
+    assert why =~ "has not lapsed"
   end
 
   test "expire leaves a live lease alone" do

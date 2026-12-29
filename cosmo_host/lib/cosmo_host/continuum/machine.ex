@@ -341,8 +341,11 @@ defmodule CosmoHost.Continuum.Machine do
   defp drop_lease(context),
     do: Map.drop(context, ["leaseIssuedAt", "leaseExpiresAt", "lastHeartbeatAt"])
 
+  # Gating suspends the lease window (the holder is waiting, not
+  # working); the holder and SLA stay recorded so GATE_APPROVE
+  # re-issues the lease to the same holder (review F-28 on PR #418).
   defp update_context(context, "GATE", _origin, event),
-    do: Map.put(context, "gateQuestion", event["question"])
+    do: context |> drop_lease() |> Map.put("gateQuestion", event["question"])
 
   # Landing closes the lease: a landed node has no holder and no
   # window (the holder of record lives in the transition history).

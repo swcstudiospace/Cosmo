@@ -103,8 +103,9 @@ defmodule CosmoHost.Continuum.Driver do
     result =
       with :ok <- check_node_id(node_id),
            :ok <- land_precheck(event, node_id),
-           :ok <- close_precheck(event, node_id, opts, mirror),
            {:ok, _pid} <- Node.ensure_node(node_id),
+           :ok <- close_legality(event, node_id),
+           :ok <- close_precheck(event, node_id, opts, mirror),
            :ok <- lease_precheck(event, node_id) do
         case Node.transition(node_id, event, &mirror(mirror, node_id, event, &1, &2)) do
           {:refused, state} ->
@@ -178,6 +179,22 @@ defmodule CosmoHost.Continuum.Driver do
   # parented into the closing subtree). The LAND evidence check runs
   # before this precheck, so a LAND refused on evidence grounds has
   # reparented nothing (review F-2/F-3/F-7 on PR #418).
+  # Before any child is reparented, the close itself must be legal
+  # for the node's current state: a dry run of the pure machine on a
+  # copy. A LAND from proposed or a STOP from held refuses here, with
+  # nothing reparented — a refused transition changes nothing,
+  # children included (review F-26/F-34 on PR #418).
+  defp close_legality(%{"type" => type} = event, node_id) when type in ["LAND", "STOP"] do
+    with {:ok, machine} <- Node.read(node_id) do
+      case Machine.send(machine, event) do
+        {:ok, _next, _record} -> :ok
+        :refused -> {:refused, "machine refused #{type} in state #{Machine.state(machine)}"}
+      end
+    end
+  end
+
+  defp close_legality(_event, _node_id), do: :ok
+
   defp close_precheck(%{"type" => type} = event, node_id, opts, mirror)
        when type in ["LAND", "STOP"] do
     case Lease.live_children(node_id, opts) do
@@ -233,15 +250,13 @@ defmodule CosmoHost.Continuum.Driver do
     end
   end
 
-  defp lease_precheck(%{"type" => "EXPIRE"} = event, node_id) do
+  defp lease_precheck(%{"type" => "EXPIRE"} = _event, node_id) do
     with {:ok, machine} <- Node.read(node_id) do
-      now =
-        case DateTime.from_iso8601(event["at"] || "") do
-          {:ok, datetime, _offset} -> datetime
-          _ -> DateTime.utc_now()
-        end
-
-      if Lease.expired?(machine, now) do
+      # Lapse is judged at the host's own now — never at a
+      # caller-supplied `at`, which a direct caller could forge into
+      # the future to orphan a live lease (review F-27/F-32 on
+      # PR #418).
+      if Lease.expired?(machine, DateTime.utc_now()) do
         :ok
       else
         {:refused, "lease on #{node_id} has not lapsed; EXPIRE refused"}
@@ -250,18 +265,17 @@ defmodule CosmoHost.Continuum.Driver do
   end
 
   defp lease_precheck(%{"type" => "TRANSFER"} = event, node_id) do
-    if Map.has_key?(event, "holder") do
-      with {:ok, machine} <- Node.read(node_id) do
-        if Lease.holder(machine) == event["holder"] do
-          :ok
-        else
-          {:refused,
-           "transfer by #{inspect(event["holder"])} refused: #{node_id} is held by " <>
-             "#{inspect(Lease.holder(machine))}"}
-        end
+    with {:ok, machine} <- Node.read(node_id) do
+      # The caller must name the recorded holder: an unnamed TRANSFER
+      # is not a recorded succession, it is a seizure (review F-33
+      # on PR #418). Lease.transfer/4 names it from its own read.
+      if Lease.holder(machine) == event["holder"] do
+        :ok
+      else
+        {:refused,
+         "transfer by #{inspect(event["holder"])} refused: #{node_id} is held by " <>
+           "#{inspect(Lease.holder(machine))}"}
       end
-    else
-      :ok
     end
   end
 

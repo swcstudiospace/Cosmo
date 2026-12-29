@@ -145,14 +145,20 @@ defmodule CosmoHost.Continuum.Reaper do
   end
 
   defp sweep_nodes(opts) do
-    case Keyword.get(opts, :nodes) do
-      nil ->
-        if Ledger.enabled?(),
-          do: Ledger.nodes_under_prefix(Keyword.get(opts, :prefix, "")),
-          else: {:ok, []}
+    nodes =
+      case Keyword.get(opts, :nodes) do
+        nil ->
+          if Ledger.enabled?(),
+            do: Ledger.nodes_under_prefix(Keyword.get(opts, :prefix, "")),
+            else: {:ok, []}
 
-      seam ->
-        seam.(Keyword.get(opts, :prefix, ""))
+        seam ->
+          seam.(Keyword.get(opts, :prefix, ""))
+      end
+
+    case nodes do
+      {:ok, node_ids} -> {:ok, Enum.take(node_ids, Keyword.get(opts, :max_nodes, 500))}
+      error -> error
     end
   end
 end

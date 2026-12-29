@@ -171,13 +171,10 @@ defmodule CosmoHost.Continuum.Lease do
 
     with {:ok, machine} <- read(node_id, opts) do
       if expired?(machine, now) do
-        # The event carries the judgement instant as its `at`, so the
-        # Driver's own lapse precheck judges the same moment.
         drive(
           node_id,
           %{
             "type" => "EXPIRE",
-            "at" => DateTime.to_iso8601(now),
             "reason" =>
               "lease expired: holder #{inspect(holder(machine))} silent past " <>
                 "#{sla_seconds(machine)}s SLA"
@@ -438,14 +435,23 @@ defmodule CosmoHost.Continuum.Lease do
   end
 
   defp sweep_nodes(opts) do
-    case Keyword.get(opts, :nodes) do
-      nil ->
-        if Ledger.enabled?(),
-          do: Ledger.nodes_under_prefix(Keyword.get(opts, :prefix, "")),
-          else: {:ok, []}
+    nodes =
+      case Keyword.get(opts, :nodes) do
+        nil ->
+          if Ledger.enabled?(),
+            do: Ledger.nodes_under_prefix(Keyword.get(opts, :prefix, "")),
+            else: {:ok, []}
 
-      seam ->
-        seam.(Keyword.get(opts, :prefix, ""))
+        seam ->
+          seam.(Keyword.get(opts, :prefix, ""))
+      end
+
+    # A tick is bounded (review F-30 on PR #418): at most
+    # `opts[:max_nodes]` (default 500) enumerated nodes per sweep;
+    # the rest wait for the next tick.
+    case nodes do
+      {:ok, node_ids} -> {:ok, Enum.take(node_ids, Keyword.get(opts, :max_nodes, 500))}
+      error -> error
     end
   end
 end

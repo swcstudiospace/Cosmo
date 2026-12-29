@@ -424,9 +424,16 @@ defmodule CosmoHost.Continuum.Node do
       "evidenceRef" => row["evidence_ref"] || note
     }
 
-    case lease_payload(note) do
-      nil -> base
-      payload -> merge_lease_payload(base, type, payload)
+    # Only lease events carry payload notes; a plain-text note on
+    # any other event that happens to be JSON with a lease-shaped
+    # key is text, not a payload (review F-19 on PR #418).
+    if type in ["ACTIVATE", "ADOPT", "TRANSFER", "REPARENT", "HEARTBEAT"] do
+      case lease_payload(note) do
+        nil -> base
+        payload -> merge_lease_payload(base, type, payload)
+      end
+    else
+      base
     end
   end
 
