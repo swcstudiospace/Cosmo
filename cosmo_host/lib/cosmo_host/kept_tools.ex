@@ -326,13 +326,15 @@ defmodule CosmoHost.KeptTools do
   # starts a process and the remote tool may change things: approval-required.
   @mcp ["mcp_call"]
 
+  @dap ["dap_stop"]
+
   @tools @gate_trio ++
            @desk_reads ++
            @ult_reads ++
            @bounded_actions ++
            @desk_core ++
            @state_writes ++
-           @bounded_compute ++ @lsp_tools ++ @books ++ @storefront ++ @agentos ++ @web ++ @mcp
+           @bounded_compute ++ @lsp_tools ++ @books ++ @storefront ++ @agentos ++ @web ++ @mcp ++ @dap
 
   # Approval-required in the Python originals (catalogue, tag
   # python-build-final-2026-12-23): these refuse without an
