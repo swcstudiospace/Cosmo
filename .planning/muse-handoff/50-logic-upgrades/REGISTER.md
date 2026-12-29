@@ -31,6 +31,8 @@ counted once, at their build home, and named at their other citations.
 |---|---|---|
 | L-01 | **A2 Core ci-ship re-dispatch** (process). Attempted at this programme's W1: refused `same-tool-non-terminal-run` (re-port run `run-20261228T214536Z-9fef98e1` still running, verified live). Re-fires when that run closes; fallback Core run `run-20261228T230913Z-588175eb` (workbook-select) carries this programme meanwhile. | LR A2 |
 
+**W1 resumption status (Plan Wave 1 reconciliation, 2026-12-30):** **L-01 PARTIAL** — the re-dispatch was not evidenced as completed at the stop; the resumption's own Core runs (Plan Wave 1 `run-20261229T202029Z-29996d24`, Plan Wave 2 `run-20261229T204434Z-563df330`) are the live vehicle. Marking: `partial — re-fire/close-out owed`.
+
 ### W2 — Logic-programme landing (A1) + canonical.rt (A3)
 | ID | Unit | Source |
 |---|---|---|
@@ -60,6 +62,8 @@ Full open-goal catalogue in the W2 manifest addendum. BP U-05 (the
 | L-06 | **Refusal recording** (novel element named at the logic programme's close). | LR §1 |
 | L-07 | **Spacetime host module** — `CosmoHost.Spacetime` code; today only its SPEC.md exists as data. | CE #14 (ABSENT), §3 |
 
+**W3 landing status (verified at the Plan Wave 1 reconciliation, origin/main `14fe4039`):** **L-04…L-07 LANDED** — PR #351, merged `101bb8bd` (States artefact + host read-back; cross-graph branch/confluence checking; refusal recording; Spacetime host module — `cosmo_host/lib/cosmo_host/spacetime.ex` + `spacetime/` on main, verified by listing).
+
 ### W4 — Superpositions truth-alignment (the six divergences, CE §5)
 The normative source is SOUL.md. The logic programme's two-floor
 reconciliation (LR A5) is a **novel reading, not an owner ruling** —
@@ -73,6 +77,8 @@ for Ove (see Decisions below).
 | L-11 | **D4 — Beauty soft veto** (rework, else ship the plain true version; today Beauty is ranking only). | CE §5.4 |
 | L-12 | **D5 — durable ledger archive** of the choice, rationale, rejected branches and evidence (today an in-result text archive only; nothing is written to the continuum ledger). | CE §5.5 |
 | L-13 | **D6 — continuum integration** (branches as continuum nodes / CognitiveOS weight vectors; today branches are child agent sessions only). | CE §5.6 |
+
+**W4 landing status:** **L-08…L-13 LANDED** — PR #353, merged `c84ab805` (2026-12-29 23:13 AEDT, after the stop snapshot). Superpose verification on current main (Plan Wave 2, 2026-12-30): `superpose_test.exs` + `superpose_archive_test.exs` — **38 tests, 0 failures** at origin/main `14fe4039`. The preserved W4 scratch clone is superseded preservation state (working files byte-identical to main for 3 of 4 files; the 4th differs only by main's own 2-line test stub from `3cb8925c`) and was dispositioned by Plan Wave 2 under the scratch-clone law (see the programme record).
 
 ### W5 — Inert-layer activations
 | ID | Unit | Source |
@@ -102,6 +108,8 @@ for Ove (see Decisions below).
 | L-28 | **F-39 EXPChain witness-quorum first live re-verification** — machinery is in production (substrate PR #521); the first live run is blocked by externals R-1/R-2. Verify-or-reclassify on evidence. | BP F-39 |
 | L-29 | **F-40 EXPChain EVM anchoring leg** — fails closed hourly: `SUBSTRATE_EVM_GENESIS` unset (R-2), provider RPC down (R-1). Externally blocked; verify-or-reclassify. | BP F-40 |
 | L-30 | **F-47 Session Provider bridge durable fix** — supervisor restores the forwarder too, or the unit made fall-proof (falls #29–#45+ on record, each reinstalled by hand). | BP F-47 |
+
+**W7 resumption status (Plan Wave 1 reconciliation, 2026-12-30):** **L-21 PARTIAL — verify-only remainder** (`skill_read` is in the host's served set on main and in the production 105-tool roster after the 2026-12-30 connector widening; this programme's own verification of current serving state is still owed — no build gap is currently evidenced). **L-22 SUPERSEDED-CLOSED** and **L-23 SUPERSEDED-CLOSED** — host-side serving exists on main and both `forge_run` and `dispatch` are in the production 105-tool roster; the register's premise (the 2026-12-27 ruling keeping them outside the connector allowlist) was reversed by the owner's 2026-12-30 full-roster directive. No build remains for either unit.
 
 Cross-referenced, counted at their build homes (not here): F-28 →
 L-19 · F-29 → L-08…L-13 + L-02 + L-14 · F-30 → L-03 · F-31 → L-21 +
@@ -146,3 +154,5 @@ W1: 1 · W2: 2 · W3: 4 · W4: 6 · W5: 4 · W6: 3 · W7: 10 · W8: 5 ·
 W9: 4 — **total 39 of the commissioned 50**. The shortfall is the
 record's, not a rounding: 11 further upgrades do not exist in the
 evidenced sources.
+
+**Classification counts (Plan Wave 2 recomputation, 2026-12-30, from the per-unit markings above):** landed-with-evidence **11** (L-03…L-13) · partial **3** (L-01, L-02, L-21) · superseded **2** (L-22, L-23) · absent **23** — total 39. **Discrepancy flagged, not smoothed:** the Plan Wave 1 reconciliation's headline stated 12 landed / 22 absent, but its own §A per-unit table sums to 11 landed / 23 absent; this register carries the per-unit recomputation. The 11-unit shortfall vs the commissioned 50 stands, never padded.
