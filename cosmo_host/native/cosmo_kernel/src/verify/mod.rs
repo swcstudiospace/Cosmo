@@ -520,6 +520,18 @@ mod tests {
         let empty_seal = json!({"machine": "image", "event": "SEAL",
                                 "definition": [], "measured": []});
         assert_eq!(distro_reason(&empty_seal), "descriptor");
+        // A measured chunk naming more entries than a definition may hold is a bad
+        // request: the measured side is read under the same entry bound.
+        let entries: Vec<_> = (0..513)
+            .map(|i| {
+                json!({"path": format!("f{:03}", i), "bytes": 3,
+                       "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"})
+            })
+            .collect();
+        let over_cap = json!({"machine": "image", "event": "CHUNK",
+                              "definition": {"name": "cosmo-guest", "entries": [{"path": "etc/hostname", "bytes": 3, "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"}]},
+                              "measured": {"entries": entries}});
+        assert_eq!(ask_distro(&over_cap), json!({"error": "bad request"}));
     }
 
     #[test]

@@ -127,12 +127,14 @@ impl<'a> Chunk<'a> {
 /// The request's measured chunk: the entries it names, in the order it presents them. A
 /// measured chunk is only read, never judged valid on its own: a value that is not an object,
 /// an entry that is not an object, a repeated key, or a member of the wrong kind is a bad
-/// request. Everything else is for `chunk` to name.
+/// request. Everything else is for `chunk` to name. The measured chunk is read under the
+/// definition's entry bound: one naming more entries than a definition may hold is a bad
+/// request, not a judgement.
 fn measured<'a>(value: Option<&'a RawValue>) -> Result<Vec<Entry<'a>>, Reason> {
     let members = value.and_then(object).ok_or(BAD_REQUEST)?;
     let [entries] = pick(&members, ["entries"]).ok_or(BAD_REQUEST)?;
     let items = entries
-        .and_then(|entries| json::items(entries, usize::MAX))
+        .and_then(|entries| json::items(entries, MAX_ENTRIES))
         .ok_or(BAD_REQUEST)?;
     items.into_iter().map(Entry::measured).collect()
 }

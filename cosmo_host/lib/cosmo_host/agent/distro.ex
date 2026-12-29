@@ -37,14 +37,16 @@ defmodule CosmoHost.Agent.Distro do
   missing or differs from `image` is refused locally, without calling
   the port, as a failed verdict with reason `"verdict_mismatch"`.
 
-  The bare string form (`"verified"`, `"failed"`, ...) is the
-  port-level idiom — the kernel gate judges presented data, as the
-  tool-call verifier's GATE does — and exists for port-level tests.
-  Production callers must not use it: it carries no digest binding.
-  The gate is monotone: anything but `verified` is refused as
-  `unverified`.
+  Only the bound verdict map is judged. Any other `image_verdict` — a
+  bare verdict string (`"verified"`, `"failed"`, ...) or any non-map
+  term — is refused locally as `unverified`, without calling the port:
+  a bare string carries no digest binding, so this gate does not
+  forward it. (Judging presented verdict strings is the port-level
+  idiom, and lives at `DistroVerifier.deploy_gate/5` for port-level
+  tests.) The gate is monotone: anything but a bound `verified` is
+  refused as `unverified`.
   """
-  @spec gate(map(), String.t(), String.t(), String.t() | verdict(), String.t()) :: verdict()
+  @spec gate(map(), String.t(), String.t(), verdict(), String.t()) :: verdict()
   def gate(policy, target, image, image_verdict, principal)
 
   def gate(policy, target, image, %{} = image_verdict, principal) do
@@ -58,11 +60,8 @@ defmodule CosmoHost.Agent.Distro do
     end
   end
 
-  def gate(policy, target, image, image_verdict, principal) do
-    case verdict_string(image_verdict) do
-      nil -> %{verdict: :failed, reason: "unverified", sha256: image}
-      verdict -> DistroVerifier.deploy_gate(policy, target, image, verdict, principal)
-    end
+  def gate(_policy, _target, image, _image_verdict, _principal) do
+    %{verdict: :failed, reason: "unverified", sha256: image}
   end
 
   @doc """
@@ -108,7 +107,7 @@ defmodule CosmoHost.Agent.Distro do
   defp normalised_verdict(_verdict), do: nil
 
   defp reason_string(%{} = verdict) do
-    case Map.get(verdict, :reason) || Map.get(verdict, "reason") do
+    case fetch_field(verdict, :reason, "reason") do
       reason when is_binary(reason) -> reason
       _ -> "unknown"
     end
@@ -116,23 +115,34 @@ defmodule CosmoHost.Agent.Distro do
 
   defp reason_string(_verdict), do: "unknown"
 
-  defp verdict_sha256(%{} = verdict),
-    do: Map.get(verdict, :sha256) || Map.get(verdict, "sha256")
+  defp verdict_sha256(%{} = verdict), do: fetch_field(verdict, :sha256, "sha256")
 
-  defp verdict_value(%{} = verdict),
-    do: Map.get(verdict, :verdict) || Map.get(verdict, "verdict")
+  defp verdict_value(%{} = verdict), do: fetch_field(verdict, :verdict, "verdict")
 
-  # The verdict word of a verdict map or a bare verdict string. Any other
-  # shape has no verdict word: `nil`, which the gate refuses as unverified
-  # rather than raising on a value it cannot name.
-  defp verdict_string(%{} = verdict) do
-    case verdict_value(verdict) do
-      verdict when is_atom(verdict) -> Atom.to_string(verdict)
-      verdict when is_binary(verdict) -> verdict
-      _ -> nil
+  # A field under its atom key when that key is present — even when its
+  # value is `false` or `nil` — else under its string key, else `nil`.
+  # (A `||` chain would let a present `false` fall through to the other
+  # key and name a value the map does not put first.)
+  defp fetch_field(map, atom_key, string_key) do
+    cond do
+      Map.has_key?(map, atom_key) -> Map.get(map, atom_key)
+      Map.has_key?(map, string_key) -> Map.get(map, string_key)
+      true -> nil
     end
   end
 
-  defp verdict_string(verdict) when is_binary(verdict), do: verdict
-  defp verdict_string(_verdict), do: nil
+  # The verdict word of a verdict map: one of the words the judges speak
+  # (`verified` from the image judge, `allowed` from the deploy gate,
+  # `failed` from either), as an atom or as a string — the same words
+  # `settle/2` recognises. Any other value has no verdict word: `nil`,
+  # which the gate refuses as unverified rather than forwarding a word
+  # the kernel does not speak.
+  defp verdict_string(%{} = verdict) do
+    case verdict_value(verdict) do
+      verdict when verdict in [:verified, "verified"] -> "verified"
+      verdict when verdict in [:allowed, "allowed"] -> "allowed"
+      verdict when verdict in [:failed, "failed"] -> "failed"
+      _ -> nil
+    end
+  end
 end

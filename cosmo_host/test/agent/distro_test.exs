@@ -56,7 +56,14 @@ defmodule CosmoHost.Agent.DistroTest do
     assert :ok = Distro.settle(verdict, "image chunk")
 
     assert %{verdict: :failed, reason: "unverified"} =
-             refused = Distro.gate(policy(), "guests", @hostname, "failed", "cosmo")
+             refused =
+             Distro.gate(
+               policy(),
+               "guests",
+               @hostname,
+               %{verdict: :failed, reason: "chunk_digest", sha256: @hostname},
+               "cosmo"
+             )
 
     # Recorded, not enforced: the failed verdict settles as :ok in :record.
     assert :ok = Distro.settle(refused, "deploy gate")
@@ -87,31 +94,34 @@ defmodule CosmoHost.Agent.DistroTest do
   end
 
   test "the gate allows only a verified image, on its target, by its principal" do
-    assert %{verdict: :allowed, reason: "ok", sha256: @hostname} =
-             Distro.gate(policy(), "guests", @hostname, "verified", "cosmo")
+    seal_verdict = %{verdict: :verified, reason: "ok", sha256: @hostname}
 
-    # A verdict map from the image judge is taken by its verdict, bound to
-    # the image by its sha256.
-    assert %{verdict: :allowed} =
-             Distro.gate(
-               policy(),
-               "guests",
-               @hostname,
-               %{verdict: :verified, sha256: @hostname},
-               "cosmo"
-             )
+    # A bare verdict string is not judged: it carries no digest binding,
+    # so the gate refuses it locally instead of forwarding it to the port.
+    assert %{verdict: :failed, reason: "unverified", sha256: @hostname} =
+             Distro.gate(policy(), "guests", @hostname, "verified", "cosmo")
 
     assert %{verdict: :failed, reason: "unverified"} =
              Distro.gate(policy(), "guests", @hostname, "failed", "cosmo")
 
+    # The bound SEAL verdict map is judged by the gate.
+    assert %{verdict: :allowed, reason: "ok", sha256: @hostname} =
+             Distro.gate(policy(), "guests", @hostname, seal_verdict, "cosmo")
+
     assert %{verdict: :failed, reason: "target"} =
-             Distro.gate(policy(), "nowhere", @hostname, "verified", "cosmo")
+             Distro.gate(policy(), "nowhere", @hostname, seal_verdict, "cosmo")
 
     assert %{verdict: :failed, reason: "image"} =
-             Distro.gate(policy(), "guests", @abc, "verified", "cosmo")
+             Distro.gate(
+               policy(),
+               "guests",
+               @abc,
+               %{verdict: :verified, reason: "ok", sha256: @abc},
+               "cosmo"
+             )
 
     assert %{verdict: :failed, reason: "principal"} =
-             Distro.gate(policy(), "guests", @hostname, "verified", "mallory")
+             Distro.gate(policy(), "guests", @hostname, seal_verdict, "mallory")
   end
 
   test "in enforce mode a failed verdict does not settle" do
@@ -122,7 +132,16 @@ defmodule CosmoHost.Agent.DistroTest do
     assert %{verdict: :failed, reason: "unverified"} = refused
     assert {:error, ^refused} = Distro.settle(refused, "deploy gate")
 
-    allowed = Distro.gate(policy(), "guests", @hostname, "verified", "cosmo")
+    allowed =
+      Distro.gate(
+        policy(),
+        "guests",
+        @hostname,
+        %{verdict: :verified, reason: "ok", sha256: @hostname},
+        "cosmo"
+      )
+
+    assert %{verdict: :allowed} = allowed
     assert :ok = Distro.settle(allowed, "deploy gate")
   end
 
@@ -163,6 +182,16 @@ defmodule CosmoHost.Agent.DistroTest do
                "guests",
                @hostname,
                %{verdict: :verified, reason: "ok", sha256: @hostname},
+               "cosmo"
+             )
+
+    # A verdict word the judges do not speak is refused, not forwarded.
+    assert %{verdict: :failed, reason: "unverified"} =
+             Distro.gate(
+               policy(),
+               "guests",
+               @hostname,
+               %{verdict: :bogus, sha256: @hostname},
                "cosmo"
              )
   end
@@ -223,5 +252,15 @@ defmodule CosmoHost.Agent.DistroTest do
   test "the record of a verdict is the journal shape" do
     assert %{"verdict" => "verified", "reason" => "ok", "sha256" => @chunk_digest} =
              DistroVerifier.record(Distro.chunk(definition(), measured()))
+  end
+
+  test "the record of a partial verdict is still the journal shape" do
+    # A hand-built verdict missing its reason and digest records instead
+    # of raising; a digest that is not a string is not kept.
+    assert %{"verdict" => "verified", "reason" => "unknown", "sha256" => nil} =
+             DistroVerifier.record(%{verdict: :verified})
+
+    assert %{"verdict" => "failed", "reason" => "ok", "sha256" => nil} =
+             DistroVerifier.record(%{verdict: :failed, reason: "ok", sha256: 42})
   end
 end

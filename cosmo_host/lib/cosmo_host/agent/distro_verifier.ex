@@ -76,10 +76,32 @@ defmodule CosmoHost.Agent.DistroVerifier do
     })
   end
 
-  @doc "The verdict as the journal keeps it."
-  @spec record(verdict()) :: %{String.t() => String.t() | nil}
-  def record(%{verdict: verdict, reason: reason, sha256: sha256}),
-    do: %{"verdict" => Atom.to_string(verdict), "reason" => reason, "sha256" => sha256}
+  @doc """
+  The verdict as the journal keeps it. Total over verdict-shaped maps:
+  a hand-built verdict missing its reason or its digest still records —
+  the reason as `"unknown"`, the digest as nil — rather than raising,
+  and a digest that is not a string is not a digest the journal keeps.
+  """
+  @spec record(map()) :: %{String.t() => String.t() | nil}
+  def record(%{} = verdict) do
+    %{
+      "verdict" => record_word(Map.get(verdict, :verdict)),
+      "reason" => record_reason(Map.get(verdict, :reason)),
+      "sha256" => record_digest(Map.get(verdict, :sha256))
+    }
+  end
+
+  defp record_word(verdict) when is_atom(verdict) and not is_nil(verdict),
+    do: Atom.to_string(verdict)
+
+  defp record_word(verdict) when is_binary(verdict), do: verdict
+  defp record_word(_verdict), do: "unknown"
+
+  defp record_reason(reason) when is_binary(reason), do: reason
+  defp record_reason(_reason), do: "unknown"
+
+  defp record_digest(sha256) when is_binary(sha256) or is_nil(sha256), do: sha256
+  defp record_digest(_sha256), do: nil
 
   defp request(body) do
     case encode(body) do
@@ -164,6 +186,11 @@ defmodule CosmoHost.Agent.DistroVerifier do
   end
 
   defp exchange(port, payload) do
+    # The protocol is one reply per request and the port is reused
+    # across calls: a frame still queued from an earlier exchange (a
+    # second frame, a late reply) is stale by construction and must not
+    # be read as this request's answer.
+    flush(port)
     Port.command(port, payload)
 
     receive do
@@ -177,14 +204,39 @@ defmodule CosmoHost.Agent.DistroVerifier do
     ArgumentError -> :error
   end
 
+  defp flush(port) do
+    receive do
+      {^port, {:data, _stale}} -> flush(port)
+      {^port, {:exit_status, _status}} -> flush(port)
+      {:EXIT, ^port, _reason} -> flush(port)
+    after
+      0 -> :ok
+    end
+  end
+
   defp verdict(reply) do
     case Jason.decode(reply) do
       {:ok, %{"verdict" => verdict, "reason" => reason} = answer}
       when is_map_key(@verdicts, verdict) and is_binary(reason) ->
-        {:ok, %{verdict: @verdicts[verdict], reason: reason, sha256: answer["sha256"]}}
+        case digest(answer["sha256"]) do
+          {:ok, sha256} -> {:ok, %{verdict: @verdicts[verdict], reason: reason, sha256: sha256}}
+          :error -> :error
+        end
 
       _ ->
         :error
     end
   end
+
+  # A reply's digest is a digest the judge measured: 64 lowercase hex
+  # characters, or nil when the reply carries none. Anything else — a
+  # number, an object, a short or uppercase string — is not a digest
+  # this host names, so the reply is malformed and fails closed.
+  defp digest(nil), do: {:ok, nil}
+
+  defp digest(sha256) when is_binary(sha256) do
+    if Regex.match?(~r/\A[0-9a-f]{64}\z/, sha256), do: {:ok, sha256}, else: :error
+  end
+
+  defp digest(_other), do: :error
 end

@@ -169,6 +169,9 @@ pub fn measured(input: &[u8], nodes: &[Node], at: usize) -> Result<Vec<Entry>, B
         return Err(Bad::Request);
     }
     let places = document::children(nodes, entries.at);
+    if places.len() > MAX_ENTRIES {
+        return Err(Bad::Request);
+    }
     let mut out = Vec::new();
     for &place in &places {
         out.push(measured_entry(input, nodes, place)?);
