@@ -1,0 +1,38 @@
+//! The fold SHAPE of lib.rt: level sizes, tree depth, leaf equality.
+//! Depth over 55 leaves is the byte-link registry's own shape
+//! (55 -> 28 -> 14 -> 7 -> 4 -> 2 -> 1: six folds).
+
+use crate::{depth, leaf_matches, level_len};
+
+#[test]
+fn a_level_pairs_leaves_and_promotes_an_odd_last_leaf()
+    panics_only_if { ⊤ }
+{
+    assert!(level_len(0) == 0);
+    assert!(level_len(1) == 1);
+    assert!(level_len(2) == 1);
+    assert!(level_len(3) == 2);
+    assert!(level_len(55) == 28);
+    assert!(level_len(56) == 28);
+}
+
+#[test]
+fn depth_counts_the_folds_to_a_single_root()
+    panics_only_if { ⊤ }
+{
+    assert!(depth(1) == 0);
+    assert!(depth(2) == 1);
+    assert!(depth(3) == 2);
+    assert!(depth(4) == 2);
+    assert!(depth(5) == 3);
+    assert!(depth(55) == 6);
+}
+
+#[test]
+fn a_leaf_matches_iff_every_byte_matches()
+    panics_only_if { ⊤ }
+{
+    assert!(leaf_matches(&[0; 32], &[0; 32]));
+    assert!(leaf_matches(&[9; 32], &[9; 32]));
+    assert!(!leaf_matches(&[0; 32], &[1; 32]));
+}

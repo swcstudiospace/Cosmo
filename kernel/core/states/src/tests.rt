@@ -1,0 +1,37 @@
+//! The decision tables of lib.rt, case-bound to the correspondence
+//! cases in kernel/conformance/cases/states.jsonl (the resolve truth
+//! table and the supersedes rows are those cases, verbatim).
+
+use crate::{Commitment, commitments_equal, resolve, supersedes};
+
+fn filled(v: u8) -> Commitment {
+    Commitment { bytes: [v; 32] }
+}
+
+#[test]
+fn resolve_accepts_only_when_position_and_receipts_resolve()
+    panics_only_if { ⊤ }
+{
+    assert!(resolve(true, true).accepted);
+    assert!(!resolve(true, false).accepted);
+    assert!(!resolve(false, true).accepted);
+    assert!(!resolve(false, false).accepted);
+}
+
+#[test]
+fn supersession_is_strictly_later()
+    panics_only_if { ⊤ }
+{
+    assert!(supersedes(7, 3));
+    assert!(!supersedes(3, 3));
+    assert!(!supersedes(2, 3));
+}
+
+#[test]
+fn commitments_are_equal_iff_every_byte_is_equal()
+    panics_only_if { ⊤ }
+{
+    assert!(commitments_equal(filled(0), filled(0)));
+    assert!(commitments_equal(filled(255), filled(255)));
+    assert!(!commitments_equal(filled(0), filled(1)));
+}

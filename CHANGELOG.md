@@ -1,4 +1,5 @@
 ## Unreleased
+- Cosmo in Claude Duet (`duet-connector/`): a remote MCP server over the host's scoped `/connector` tool surface and carried skills, with a work-order queue that speaks the Session Provider client's dispatch contract. Install: `duet-connector/README.md`.
 - The host runs a release copy under systemd: `cosmo_host/deploy/release.sh` builds `/data/opt/cosmo-host/releases/<sha>` and rolls back on a failed health check, `cosmo-host-health.timer` restarts a host that answers with errors, and the `qua_*` gate and scan tools read the checkout named by `COSMO_APP_ROOT`. Install: `docs/operations.md`.
 - Host security hardening; operators will notice:
   - The connector token holds only `qua_supply_chain_check`, `skill_read`, `omega_capacity` and `cron_jobs_list` by default. Sensitive reads (`qua_secret_scan`, `lead_doctor`, `lead_brief`, `lead_roster_status`, `lead_receipt_check`, `durable_status`, `ult_*`), `qua_gates_run`, `forge_run`, `dispatch` and promoted forged tools answer 403 unless named in `COSMO_CONNECTOR_ALLOW`.

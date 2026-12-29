@@ -10,7 +10,10 @@ defmodule CosmoHost.Continuum.Driver do
     2. inside the node's process (one transition at a time per node),
        compute the next machine;
     3. if the machine refused, stop: a refusal, named in the run
-       record, never mirrored;
+       record, never mirrored as a transition — but recorded as a
+       receipt (50-upgrades W3, L-06: the Phases model's refusal
+       recording), so a node's boundary pressure is visible in the
+       ledger, not only in the caller's result;
     4. insert the transition row into the ledger, with `seq` taken
        from the next machine — if this fails the node does not move;
     5. publish the transition to the flow;
@@ -97,20 +100,64 @@ defmodule CosmoHost.Continuum.Driver do
     event = normalize_event(event)
     mirror = Map.merge(@default_mirror, Keyword.get(opts, :mirror, %{}))
 
-    with :ok <- check_node_id(node_id),
-         :ok <- land_precheck(event, node_id),
-         {:ok, _pid} <- Node.ensure_node(node_id) do
-      case Node.transition(node_id, event, &mirror(mirror, node_id, event, &1, &2)) do
-        {:refused, state} ->
-          {:refused, "machine refused #{event["type"]} in state #{state}"}
+    result =
+      with :ok <- check_node_id(node_id),
+           :ok <- land_precheck(event, node_id),
+           {:ok, _pid} <- Node.ensure_node(node_id) do
+        case Node.transition(node_id, event, &mirror(mirror, node_id, event, &1, &2)) do
+          {:refused, state} ->
+            {:refused, "machine refused #{event["type"]} in state #{state}", state}
 
-        {:error, {:snapshot_unavailable, _} = reason} ->
-          {:error, {:mirror_failed, event["type"], reason}}
+          {:error, {:snapshot_unavailable, _} = reason} ->
+            {:error, {:mirror_failed, event["type"], reason}}
 
-        result ->
-          result
+          result ->
+            result
+        end
       end
+
+    case result do
+      {:refused, why, state} ->
+        record_refusal(node_id, event, state, why)
+        {:refused, why}
+
+      {:refused, why} ->
+        record_refusal(node_id, event, nil, why)
+        {:refused, why}
+
+      other ->
+        other
     end
+  end
+
+  # L-06: record a refusal as a receipt (Ledger.record_refusal/5) —
+  # a first-class crossing-attempt, never a transition. Best-effort
+  # by design, like the post-commit repairs below: the refusal's own
+  # result never changes because its record could not be written;
+  # the failure is logged, never silent.
+  defp record_refusal(node_id, event, state, why) do
+    case Ledger.record_refusal(node_id, event["type"], state, why, event["at"]) do
+      :ok ->
+        :ok
+
+      {:error, reason} ->
+        Logger.warning(
+          "continuum driver: refusal record failed for #{node_id}: #{inspect(reason)}"
+        )
+
+        :ok
+    end
+  rescue
+    error ->
+      Logger.warning(
+        "continuum driver: refusal record raised for #{node_id}: #{Exception.message(error)}"
+      )
+
+      :ok
+  catch
+    :exit, reason ->
+      Logger.warning("continuum driver: refusal record exit for #{node_id}: #{inspect(reason)}")
+      :ok
   end
 
   defp check_node_id(node_id),

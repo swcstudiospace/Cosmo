@@ -1,3 +1,0 @@
-[workspace]
-resolver = "2"
-members = ["crates/omp-sandbox-anda", "crates/omp-sandbox-core"]

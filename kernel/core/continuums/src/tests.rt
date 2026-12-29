@@ -1,0 +1,29 @@
+//! The decision tables of lib.rt, case-bound to the correspondence
+//! cases in kernel/conformance/cases/continuums.jsonl (the four
+//! branch_well_formed rows and the zero-shared-positions confluence
+//! row are those cases, verbatim).
+
+use crate::{branch_well_formed, confluent};
+
+#[test]
+fn a_branch_is_well_formed_inside_its_parent_record()
+    panics_only_if { ⊤ }
+{
+    assert!(branch_well_formed(9, 4, 12, 40));
+    assert!(branch_well_formed(9, 4, 1, 40));
+    assert!(branch_well_formed(9, 4, 40, 40));
+    assert!(!branch_well_formed(4, 4, 12, 40));
+    assert!(!branch_well_formed(9, 4, 41, 40));
+    assert!(!branch_well_formed(9, 4, 0, 40));
+}
+
+#[test]
+fn confluence_is_pairwise_equality_of_aligned_digests()
+    panics_only_if { ⊤ }
+{
+    assert!(confluent(&[], &[]));
+    assert!(confluent(&[[0; 32]], &[[0; 32]]));
+    assert!(confluent(&[[0; 32], [7; 32]], &[[0; 32], [7; 32]]));
+    assert!(!confluent(&[[0; 32], [7; 32]], &[[0; 32], [8; 32]]));
+    assert!(!confluent(&[[0; 32]], &[[0; 32], [0; 32]]));
+}

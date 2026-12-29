@@ -1,0 +1,5 @@
+{"module": "continuums", "fn": "branch_well_formed", "args": {"child": 9, "parent": 4, "fork_seq": 12, "parent_last_seq": 40}, "expect": true}
+{"module": "continuums", "fn": "branch_well_formed", "args": {"child": 4, "parent": 4, "fork_seq": 12, "parent_last_seq": 40}, "expect": false}
+{"module": "continuums", "fn": "branch_well_formed", "args": {"child": 9, "parent": 4, "fork_seq": 41, "parent_last_seq": 40}, "expect": false}
+{"module": "continuums", "fn": "branch_well_formed", "args": {"child": 9, "parent": 4, "fork_seq": 0, "parent_last_seq": 40}, "expect": false}
+{"module": "continuums", "fn": "confluent", "args": {"shared_positions": 0}, "expect": true}

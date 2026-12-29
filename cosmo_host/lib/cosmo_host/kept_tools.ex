@@ -65,6 +65,27 @@ defmodule CosmoHost.KeptTools do
       the ult writes, graph claim/release/complete) keep their
       approval semantics, in the same arg-carried form as Wave 1.
 
+    * **The bounded compute (Cosmo tool re-port Wave 3,
+      2026-12-29):** the 9 NIF-vessel tools — `ast_grep` /
+      `ast_edit` (structural search and rewrite over tree-sitter
+      trees; new builds from the shelved Python behaviour spec,
+      honestly labelled, never served in Python), `checkpoint`
+      (named file-set snapshots — capture / status / list /
+      rewind — with the protected-path refusal policy in
+      `CosmoHost.CheckpointPolicy` around the NIF core),
+      `substrate_solana_anchor_construct` /
+      `substrate_solana_anchor_verify` (the canonical anchor
+      payload and its SHA-256 hash; construct + verify only, no
+      submit path) and the `mob_*` compute four
+      (`mob_artifact_size_delta`, `mob_lint_baseline_diff`,
+      `mob_entitlements_diff`, `mob_review_risk_check`). Their
+      work lives in `CosmoHost.BoundedCompute` over the
+      `cosmo_native` compute cores. `checkpoint` is
+      approval-required (it rewrites and deletes workspace files
+      on rewind; the Python class was never served, so the gate
+      is this host's own ruling), in the same arg-carried form
+      as Waves 1–2; the other eight are reads.
+
   Every invocation writes invocation telemetry (K13) before it
   returns — the census defect (no usage evidence) is not repeated.
 
@@ -140,8 +161,24 @@ defmodule CosmoHost.KeptTools do
     "infra_db_health"
   ]
 
+  # The Wave 3 bounded compute (Cosmo tool re-port): the 9
+  # NIF-vessel tools, implemented in CosmoHost.BoundedCompute
+  # over the cosmo_native compute cores.
+  @bounded_compute [
+    "ast_grep",
+    "ast_edit",
+    "checkpoint",
+    "substrate_solana_anchor_construct",
+    "substrate_solana_anchor_verify",
+    "mob_artifact_size_delta",
+    "mob_lint_baseline_diff",
+    "mob_entitlements_diff",
+    "mob_review_risk_check"
+  ]
+
   @tools @gate_trio ++
-           @desk_reads ++ @ult_reads ++ @bounded_actions ++ @desk_core ++ @state_writes
+           @desk_reads ++
+           @ult_reads ++ @bounded_actions ++ @desk_core ++ @state_writes ++ @bounded_compute
 
   # Approval-required in the Python originals (catalogue, tag
   # python-build-final-2026-12-23): these refuse without an
@@ -150,7 +187,8 @@ defmodule CosmoHost.KeptTools do
                         lead_graph_state lead_bus_start sys_cache sys_contract_propose
                         qua_receipt_approve qua_contract_ack) ++
                        ~w(cron_job_create cron_job_remove ult_track_complete ult_session_mark
-                          substrate_graph_claim substrate_graph_release substrate_graph_complete)
+                          substrate_graph_claim substrate_graph_release substrate_graph_complete) ++
+                       ~w(checkpoint)
 
   @doc "The restored desk-core tools that require approval before they run."
   def approval_required_tools, do: @approval_required
@@ -175,11 +213,20 @@ defmodule CosmoHost.KeptTools do
                 lead_roster_status durable_status lead_brief ult_ship_assess lead_receipt_check) ++
                @desk_core_sensitive ++ ["infra_db_health"]
 
+  # The Wave 3 bounded-compute reads: the pure transforms, the
+  # anchor pair and the mob compute four. `checkpoint` is a write
+  # (its rewind rewrites and deletes workspace files) and stays
+  # out, as does its approval gate.
+  @compute_reads ~w(ast_grep ast_edit substrate_solana_anchor_construct
+                    substrate_solana_anchor_verify mob_artifact_size_delta
+                    mob_lint_baseline_diff mob_entitlements_diff mob_review_risk_check)
+
   # The gate trio's `qua_gates_run` runs tests, so it is not a read.
   @scans ["qua_secret_scan", "qua_supply_chain_check"]
   @read_tools (@scans ++
                  @desk_reads ++
-                 @ult_reads ++ @desk_core_reads ++ ["skill_read", "infra_db_health"]) --
+                 @ult_reads ++
+                 @desk_core_reads ++ ["skill_read", "infra_db_health"] ++ @compute_reads) --
                 @sensitive
 
   @doc "The read tools that need more than a plain read grant."
@@ -1500,6 +1547,16 @@ defmodule CosmoHost.KeptTools do
     end
   end
 
+  # The bounded compute (Wave 3) — work in CosmoHost.BoundedCompute
+
+  defp dispatch(tool, args) when tool in @bounded_compute do
+    if tool in @approval_required do
+      dispatch_compute_approved(tool, args)
+    else
+      dispatch_compute(tool, args)
+    end
+  end
+
   # Approval gate (the Python registry's requires_approval, in
   # this host's arg-carried form): without an explicit approval
   # the tool refuses with a structured error and does nothing.
@@ -1572,6 +1629,40 @@ defmodule CosmoHost.KeptTools do
     do: CosmoHost.StateWrites.graph_heartbeat(args)
 
   defp dispatch_state("infra_db_health", args), do: CosmoHost.StateWrites.db_health(args)
+
+  # ------------------------------------------------------------------
+  # The bounded compute (Wave 3) — work in CosmoHost.BoundedCompute
+
+  defp dispatch_compute_approved(tool, args) do
+    if args["approved"] == true do
+      dispatch_compute(tool, args)
+    else
+      {:error,
+       "approval_required: #{tool} requires approval — re-run with \"approved\" => true once the operator has approved; nothing was done"}
+    end
+  end
+
+  defp dispatch_compute("ast_grep", args), do: CosmoHost.BoundedCompute.ast_search(args)
+  defp dispatch_compute("ast_edit", args), do: CosmoHost.BoundedCompute.ast_edit(args)
+  defp dispatch_compute("checkpoint", args), do: CosmoHost.BoundedCompute.checkpoint(args)
+
+  defp dispatch_compute("substrate_solana_anchor_construct", args),
+    do: CosmoHost.BoundedCompute.anchor_construct(args)
+
+  defp dispatch_compute("substrate_solana_anchor_verify", args),
+    do: CosmoHost.BoundedCompute.anchor_verify(args)
+
+  defp dispatch_compute("mob_artifact_size_delta", args),
+    do: CosmoHost.BoundedCompute.mob_artifact_delta(args)
+
+  defp dispatch_compute("mob_lint_baseline_diff", args),
+    do: CosmoHost.BoundedCompute.mob_lint_diff(args)
+
+  defp dispatch_compute("mob_entitlements_diff", args),
+    do: CosmoHost.BoundedCompute.mob_entitlements_diff(args)
+
+  defp dispatch_compute("mob_review_risk_check", args),
+    do: CosmoHost.BoundedCompute.mob_risk_check(args)
 
   # A forge trial: propose the job, and — when candidate files are
   # supplied — write and verify the candidate. The artefact stays

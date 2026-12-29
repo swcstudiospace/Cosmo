@@ -33,7 +33,7 @@ cd cosmo_host/native/cosmo_native && cargo test
 
 A local pass is not proof that hosted jobs ran; CI state is read from
 the PR, not assumed. Other trees keep their own gates
-(console and omp-sandbox have their own workflows).
+(console has its own workflow).
 
 ## Working agreements
 
