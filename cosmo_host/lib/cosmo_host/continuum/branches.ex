@@ -164,8 +164,14 @@ defmodule CosmoHost.Continuum.Branches do
   @spec check_confluence(String.t(), String.t(), keyword()) ::
           {:ok, map()} | {:error, term()}
   def check_confluence(graph_a, graph_b, opts \\ []) do
-    seam = Keyword.get(opts, :ledger, default_seam())
+    if not (Continuum.valid_graph_id?(graph_a) and Continuum.valid_graph_id?(graph_b)) do
+      {:error, :invalid_input}
+    else
+      do_check_confluence(graph_a, graph_b, Keyword.get(opts, :ledger, default_seam()))
+    end
+  end
 
+  defp do_check_confluence(graph_a, graph_b, seam) do
     with {:ok, rows_a} <- seam.transitions.(graph_a),
          {:ok, rows_b} <- seam.transitions.(graph_b) do
       by_position_b = Map.new(rows_b, fn row -> {{row["node_id"], row["seq"]}, row} end)

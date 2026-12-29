@@ -223,6 +223,14 @@ defmodule CosmoHost.Continuum.StatesTest do
     assert report["accepted"]
   end
 
+  test "read_back refuses content that cannot be canonically encoded, never raises" do
+    {:ok, artefact} = States.take(@node, ledger: ledger())
+    unencodable = Map.put(artefact, "content", %{"value" => {:not, :json}})
+
+    assert {:error, {:refused, report}} = States.read_back(unencodable, ledger: ledger())
+    refute report["commitment_matches"]
+  end
+
   test "read_back refuses a malformed state as such, never raises" do
     assert {:error, {:refused, :malformed_state}} = States.read_back(%{"subject" => @node})
     assert {:error, {:refused, :malformed_state}} = States.read_back(%{})

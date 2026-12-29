@@ -108,6 +108,17 @@ defmodule CosmoHost.Spacetime.TablesTest do
     assert {:error, :boom} = Tables.collapse_absent({:error, :boom})
   end
 
+  test "insert_mark surfaces the disabled plane as an error, never a crash or a false record" do
+    mark = %{
+      "node_id" => "g/n",
+      "changed_provenance_ref" => %{"kind" => "ledger", "id" => "x", "hash" => "sha256:y"},
+      "change_kind" => "repropose",
+      "detected_at_cut" => [["g/n", 3]]
+    }
+
+    assert {:error, :ledger_disabled} = Tables.insert_mark(mark)
+  end
+
   test "insert_assembly verifies the id against the contents before touching the ledger" do
     # The hand-shaped field's id is not the canonical hash of its
     # contents: refused at the durable boundary.

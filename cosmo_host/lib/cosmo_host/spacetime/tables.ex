@@ -311,15 +311,43 @@ defmodule CosmoHost.Spacetime.Tables do
     end
   end
 
-  @doc "Insert a mark row (insert-only; marks are never cleared by edit)."
+  @doc """
+  Insert a mark row (insert-only; marks are never cleared by
+  edit). Idempotent on the mark's natural key — (node,
+  changed_provenance_ref, change_kind, detected_at_cut): the same
+  mark written twice (a retried propagation) is one row, returned
+  as `:already_recorded`.
+  """
   def insert_mark(mark) do
     row = mark_row(mark)
 
-    Ledger.exec(
-      "INSERT INTO continuum_spacetime_marks (node_id, changed_provenance_ref, change_kind, " <>
-        "detected_at_cut_json) VALUES (#{lit(row["node_id"])}, #{lit(row["changed_provenance_ref"])}, " <>
-        "#{lit(row["change_kind"])}, #{lit(row["detected_at_cut_json"])})"
-    )
+    case mark_present(row) do
+      {:ok, true} ->
+        :already_recorded
+
+      {:ok, false} ->
+        Ledger.exec(
+          "INSERT INTO continuum_spacetime_marks (node_id, changed_provenance_ref, change_kind, " <>
+            "detected_at_cut_json) VALUES (#{lit(row["node_id"])}, #{lit(row["changed_provenance_ref"])}, " <>
+            "#{lit(row["change_kind"])}, #{lit(row["detected_at_cut_json"])})"
+        )
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  defp mark_present(row) do
+    case Ledger.query(
+           "SELECT node_id FROM continuum_spacetime_marks WHERE node_id = #{lit(row["node_id"])} " <>
+             "AND changed_provenance_ref = #{lit(row["changed_provenance_ref"])} " <>
+             "AND change_kind = #{lit(row["change_kind"])} " <>
+             "AND detected_at_cut_json = #{lit(row["detected_at_cut_json"])}"
+         ) do
+      {:ok, []} -> {:ok, false}
+      {:ok, _rows} -> {:ok, true}
+      {:error, _} = error -> error
+    end
   end
 
   # ------------------------------------------------------------------

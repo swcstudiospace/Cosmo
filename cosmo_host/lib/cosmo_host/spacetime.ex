@@ -118,6 +118,7 @@ defmodule CosmoHost.Spacetime do
 
       case Store.collapse_at_gate(store, view, field, transition, receipt_id) do
         {:ok, _store, record} -> persist_collapse(field, record)
+        {:refusal, "duplicate_collapse"} -> complete_or_refuse(field, "gate", seq)
         {:refusal, _} = refusal -> refusal
       end
     end
@@ -154,6 +155,7 @@ defmodule CosmoHost.Spacetime do
 
       case Store.collapse_at_land(store, view, field, transition, receipt_id) do
         {:ok, _store, record} -> persist_collapse(field, record)
+        {:refusal, "duplicate_collapse"} -> complete_or_refuse(field, "land", seq)
         {:refusal, _} = refusal -> refusal
       end
     end
@@ -242,14 +244,52 @@ defmodule CosmoHost.Spacetime do
     end
   end
 
+  # A duplicate_collapse refusal can mean two things: the pair
+  # was fully written (a genuine duplicate), or an earlier
+  # attempt inserted the row and failed before seeding its
+  # receipt — an interrupted write. The second is COMPLETED here,
+  # not refused: the receipt id is deterministic and its detail
+  # rebuilds exactly from the stored row plus the field's cut
+  # (the same inputs the original seed used). Only when the
+  # receipt already resolves is the duplicate genuine.
+  defp complete_or_refuse(field, kind, seq) do
+    collapse_id = Store.collapse_id(field["node_id"], seq, kind)
+
+    with {:ok, row} <- Tables.fetch_collapse(collapse_id) do
+      case Ledger.lookup_evidence(row["collapse_receipt_id"]) do
+        {:ok, _resolved} ->
+          {:refusal, "duplicate_collapse"}
+
+        :unresolvable ->
+          detail_record = %{
+            "assembly_id" => row["assembly_id"],
+            "cut" => field["cut"],
+            "evidence_ref" => row["evidence_ref"],
+            "transition_seq" => row["transition_seq"]
+          }
+
+          case Driver.seed_receipt(
+                 row["collapse_receipt_id"],
+                 "spacetime.collapse",
+                 kind,
+                 Store.receipt_detail(detail_record)
+               ) do
+            {:ok, _receipt} -> {:ok, row}
+            {:error, _} = error -> error
+          end
+      end
+    end
+  end
+
   # The assembly is recorded first when absent (§6.2: the field
   # exists or is written in the same operation as the collapse).
   # The collapse row is then inserted BEFORE the receipt is
   # seeded: the §11 row is the collapse's durable record, and the
   # seeded receipt's id is deterministic, so a seeding failure
-  # after the insert leaves a row citing an id a retry re-seeds —
-  # recoverable — while seeding first could leave an orphan
-  # receipt citing a collapse that was never recorded.
+  # after the insert leaves a row citing an id that a retry
+  # completes (see complete_or_refuse/3) — while seeding first
+  # could leave an orphan receipt citing a collapse that was
+  # never recorded.
   defp persist_collapse(field, record) do
     with {:ok, _outcome} <- record_assembly_live(field),
          :ok <- Tables.check_collapse_absent(record["collapse_id"]),

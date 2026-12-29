@@ -219,7 +219,12 @@ defmodule CosmoHost.Continuum.States do
           match?({:ok, _}, seam.lookup_evidence.(ref))
         end)
 
-      commitment_matches = commitment_hex(content_bytes(state["content"])) == state["commitment"]
+      commitment_matches =
+        case safe_content_bytes(state["content"]) do
+          {:ok, bytes} -> commitment_hex(bytes) == state["commitment"]
+          :error -> false
+        end
+
       snapshot_matches = snapshot_leg(seam, state, rows)
 
       report = %{
@@ -234,6 +239,15 @@ defmodule CosmoHost.Continuum.States do
 
       if report["accepted"], do: {:ok, report}, else: {:error, {:refused, report}}
     end
+  end
+
+  # Content that cannot be canonically encoded (a map holding a
+  # tuple, a pid, ...) has no commitment: the leg reads false, the
+  # read-back refuses — it never raises on presented data.
+  defp safe_content_bytes(content) do
+    {:ok, Jason.encode!(content)}
+  rescue
+    _ -> :error
   end
 
   # The snapshot leg: applicable only at the node's latest

@@ -450,5 +450,24 @@ defmodule CosmoHost.Spacetime.AssemblyTest do
 
     assert {:error, :invalid_input} =
              Assembly.assemble("g/n", "g", [["g/n", 1]], params(), view([bad], []))
+
+    # A candidate whose ref fields are present but not binaries
+    # (an integer hash) is malformed, not a crash inside the
+    # canonical encoder.
+    good =
+      candidate(
+        "ledger/m",
+        "ledger",
+        "m",
+        ref("ledger_row", "m", String.duplicate("d", 64)),
+        1,
+        100,
+        mandatory: true
+      )
+
+    corrupt = %{good | "value_ref" => %{good["value_ref"] | "hash" => 42}}
+
+    assert {:error, :invalid_input} =
+             Assembly.assemble("g/n", "g", [["g/n", 1]], params(), view([corrupt], ["ledger/m"]))
   end
 end

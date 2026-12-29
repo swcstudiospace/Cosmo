@@ -123,8 +123,8 @@ defmodule CosmoHost.Spacetime.Assembly do
          "component_id" => component_id,
          "kind" => kind,
          "key" => key,
-         "value_ref" => %{"kind" => _, "id" => _, "hash" => _},
-         "provenance" => %{"kind" => _, "id" => _, "hash" => _},
+         "value_ref" => %{"kind" => v_kind, "id" => v_id, "hash" => v_hash},
+         "provenance" => %{"kind" => p_kind, "id" => p_id, "hash" => p_hash},
          "source_seq" => seq,
          "tokens" => tokens,
          "mandatory" => mandatory,
@@ -134,7 +134,9 @@ defmodule CosmoHost.Spacetime.Assembly do
        when kind in @kinds and is_binary(component_id) and component_id != "" and
               is_binary(key) and is_integer(seq) and seq >= 0 and
               is_integer(tokens) and tokens >= 0 and is_boolean(mandatory) and
-              is_boolean(resolves) and is_boolean(superseded),
+              is_boolean(resolves) and is_boolean(superseded) and
+              is_binary(v_kind) and is_binary(v_id) and is_binary(v_hash) and
+              is_binary(p_kind) and is_binary(p_id) and is_binary(p_hash),
        do: true
 
   defp valid_candidate?(_), do: false

@@ -183,6 +183,14 @@ defmodule CosmoHost.Continuum.BranchesTest do
     assert [%{"node_id" => "g/n", "seq" => 1}] = report["conflicts"]
   end
 
+  test "check_confluence validates graph ids like record_branch does" do
+    assert {:error, :invalid_input} =
+             Branches.check_confluence("bad/graph", "graph-b", ledger: confluence_seam([], []))
+
+    assert {:error, :invalid_input} =
+             Branches.check_confluence("graph-a", "", ledger: confluence_seam([], []))
+  end
+
   test "check_confluence: the report is plain JSON-encodable data (digests as hex citations)" do
     a = [row("g/n", 1, "active")]
     b = [row("g/n", 1, "gated")]
