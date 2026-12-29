@@ -15,6 +15,12 @@ defmodule CosmoHost.Books.ColourScan do
 
   alias CosmoHost.Books.{Native, Store}
 
+  # Scan rasters are bounded: the scanner allocates several
+  # per-pixel buffers, so an unbounded caller-supplied raster is a
+  # resource-exhaustion path (review F-13). 25 MP covers a
+  # 300-DPI full-page design (2550x3300 = 8.4 MP) three times over.
+  @max_raster_pixels 25_000_000
+
   @doc """
   Scan one registered line-art asset. `raster` is the design's
   grayscale raster (exactly `width_px * height_px` bytes) and
@@ -41,34 +47,70 @@ defmodule CosmoHost.Books.ColourScan do
           "disclosure_flag" => asset["disclosure_flag"]
         })
 
+      # The scan's measured geometry is persisted onto the asset
+      # (review F-5): the assembly DPI gate recomputes from the
+      # asset record, so a design scanned below the floor stays
+      # below it even if it was ingested without geometry, and a
+      # human pass in the queue cannot launder a low-DPI scan.
+      asset =
+        Map.merge(asset, %{
+          "width_px" => w,
+          "height_px" => h,
+          "placed_w_in" => dims["placed_w_in"] * 1.0,
+          "placed_h_in" => dims["placed_h_in"] * 1.0
+        })
+
       if queue?(asset, report) do
-        entry = %{
-          "qa_id" => Store.new_id("qa"),
-          "asset_id" => asset_id,
-          "title_id" => asset["title_id"],
-          "state" => "flagged",
-          "flags" => report["flags"],
-          "scan" => report,
-          "origin" => asset["origin"],
-          "reviewer" => nil,
-          "note" => nil
-        }
+        # One open queue entry per asset (review F-8): a rescan
+        # refreshes the existing flagged entry's scan record
+        # instead of piling up duplicates that could later be
+        # resolved against each other.
+        entry =
+          case open_entry_for(asset_id) do
+            nil ->
+              %{
+                "qa_id" => Store.new_id("qa"),
+                "asset_id" => asset_id,
+                "title_id" => asset["title_id"],
+                "state" => "flagged",
+                "flags" => report["flags"],
+                "scan" => report,
+                "origin" => asset["origin"],
+                "reviewer" => nil,
+                "note" => nil
+              }
+
+            existing ->
+              %{existing | "flags" => report["flags"], "scan" => report}
+          end
 
         :ok = Store.put_qa(entry)
         :ok = Store.put_asset(%{asset | "qa_state" => "flagged"})
 
         {:ok, Map.merge(report, %{"queued" => true, "qa_id" => entry["qa_id"]})}
       else
+        :ok = Store.put_asset(asset)
         {:ok, Map.put(report, "queued", false)}
       end
     end
   end
 
+  defp open_entry_for(asset_id) do
+    Store.list_qa(%{"state" => "flagged"})
+    |> Enum.find(&(&1["asset_id"] == asset_id))
+  end
+
   defp check_raster(size, w, h) do
-    if size == w * h do
-      :ok
-    else
-      {:error, "raster length #{size} does not equal width_px*height_px #{w * h}"}
+    cond do
+      size != w * h ->
+        {:error, "raster length #{size} does not equal width_px*height_px #{w * h}"}
+
+      size > @max_raster_pixels ->
+        {:error,
+         "raster is #{size} pixels, over the #{@max_raster_pixels}-pixel scan cap — the scanner's per-pixel buffers are bounded (F-13)"}
+
+      true ->
+        :ok
     end
   end
 
@@ -116,6 +158,23 @@ defmodule CosmoHost.Books.ColourScan do
               }
 
               :ok = Store.put_qa(entry)
+
+              # Any other still-flagged entry for the same asset
+              # (a duplicate from before the one-open-entry rule)
+              # takes the same decision in the same call, so a
+              # stale entry resolved later cannot flip the asset
+              # against this decision (review F-8).
+              Store.list_qa(%{"state" => "flagged"})
+              |> Enum.filter(&(&1["asset_id"] == entry["asset_id"] and &1["qa_id"] != qa_id))
+              |> Enum.each(fn dup ->
+                :ok =
+                  Store.put_qa(%{
+                    dup
+                    | "state" => decision,
+                      "reviewer" => reviewer,
+                      "note" => "superseded by #{qa_id}"
+                  })
+              end)
 
               case Store.list_assets(%{"title_id" => nil, "kind" => nil})
                    |> Enum.find(&(&1["asset_id"] == entry["asset_id"])) do

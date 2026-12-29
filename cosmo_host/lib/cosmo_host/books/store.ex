@@ -80,6 +80,42 @@ defmodule CosmoHost.Books.Store do
 
     assets =
       Map.new(rows["asset_rows"] || [], fn
+        # Current rows carry the W4 geometry fields (review
+        # F-6/F-12); legacy 9-field rows rebuild without them.
+        [
+          id,
+          title_id,
+          kind,
+          origin,
+          rights,
+          disclosure,
+          qa_state,
+          file_ref,
+          supersedes,
+          width_px,
+          height_px,
+          placed_w_in,
+          placed_h_in,
+          style_ref
+        ] ->
+          {id,
+           %{
+             "asset_id" => id,
+             "title_id" => title_id,
+             "kind" => kind,
+             "origin" => origin,
+             "rights_basis" => rights,
+             "disclosure_flag" => disclosure,
+             "qa_state" => qa_state,
+             "file_ref" => file_ref,
+             "supersedes_id" => supersedes,
+             "width_px" => width_px,
+             "height_px" => height_px,
+             "placed_w_in" => placed_w_in,
+             "placed_h_in" => placed_h_in,
+             "style_ref" => style_ref
+           }}
+
         [id, title_id, kind, origin, rights, disclosure, qa_state, file_ref, supersedes] ->
           {id,
            %{
@@ -120,7 +156,10 @@ defmodule CosmoHost.Books.Store do
       qa: qa,
       set_versions: set_versions,
       assets: assets,
-      renders: renders
+      renders: renders,
+      # Highest ledger event seq folded into this fragment (F-7);
+      # merges resume numbering above it.
+      seq: rows["max_event_seq"] || 0
     }
   end
 
@@ -182,6 +221,7 @@ defmodule CosmoHost.Books.Store do
               set_versions: Map.merge(state.set_versions, rebuilt.set_versions),
               qa: Map.merge(state.qa, rebuilt.qa),
               orders: Map.merge(state.orders, rebuilt.orders),
+              seq: max(state.seq, rebuilt.seq),
               last_rehydrate: %{
                 "titles" => map_size(rebuilt.titles),
                 "assets" => map_size(rebuilt.assets),
@@ -256,7 +296,12 @@ defmodule CosmoHost.Books.Store do
         "disclosure_flag" => asset["disclosure_flag"],
         "qa_state" => asset["qa_state"],
         "file_ref" => asset["file_ref"],
-        "supersedes_id" => asset["supersedes_id"]
+        "supersedes_id" => asset["supersedes_id"],
+        "width_px" => asset["width_px"],
+        "height_px" => asset["height_px"],
+        "placed_w_in" => asset["placed_w_in"],
+        "placed_h_in" => asset["placed_h_in"],
+        "style_ref" => asset["style_ref"]
       })
 
     {:reply, :ok, state}
@@ -391,7 +436,8 @@ defmodule CosmoHost.Books.Store do
         sets: Map.merge(state.sets, rebuilt.sets),
         set_versions: Map.merge(state.set_versions, rebuilt.set_versions),
         qa: Map.merge(state.qa, rebuilt.qa),
-        orders: Map.merge(state.orders, rebuilt.orders)
+        orders: Map.merge(state.orders, rebuilt.orders),
+        seq: max(state.seq, rebuilt.seq)
     }
 
     report = %{

@@ -50,7 +50,7 @@ defmodule CosmoHost.Books.Colouring do
       "revision_note" => args["revision_note"]
     }
 
-    with :ok <- check_niche(base) do
+    with :ok <- check_set_id(set_id), :ok <- check_niche(base) do
       case Store.get_set(set_id) do
         :error ->
           set = Map.put(base, "version", 1)
@@ -133,26 +133,6 @@ defmodule CosmoHost.Books.Colouring do
 
       pdf = Native.compose_pdf(Jason.encode!(spec))
 
-      # Paper-mode export: when BOOKS_ARTEFACT_DIR is set (the
-      # scratch/workflow-verification environment), the assembled
-      # PDF is written there under the set's id and version, so the
-      # artefact the tool chain produced can be kept and hashed.
-      # Unset (production default) nothing is written to disk.
-      artefact_path =
-        case System.get_env("BOOKS_ARTEFACT_DIR") do
-          nil ->
-            nil
-
-          "" ->
-            nil
-
-          dir ->
-            File.mkdir_p!(dir)
-            path = Path.join(dir, "#{set_id}-v#{set["version"]}.pdf")
-            File.write!(path, pdf)
-            path
-        end
-
       verdict =
         pdf
         |> Native.preflight_pdf(
@@ -165,6 +145,17 @@ defmodule CosmoHost.Books.Colouring do
         )
         |> Jason.decode!()
 
+      # Paper-mode export, AFTER preflight: when BOOKS_ARTEFACT_DIR
+      # is set (the scratch/workflow-verification environment), a
+      # preflight-PASSING PDF is written there under a sanitised
+      # form of the set's id and version, so the artefact the tool
+      # chain produced can be kept and hashed. A held (preflight-
+      # failed) assembly leaves no artefact on disk, and an IO
+      # failure is reported on the report, never raised through the
+      # tool surface. Unset (production default) nothing is written.
+      {artefact_path, artefact_error} =
+        if verdict["ok"], do: export_artefact(set_id, set["version"], pdf), else: {nil, nil}
+
       report = %{
         "set_id" => set_id,
         "set_version" => set["version"],
@@ -175,6 +166,7 @@ defmodule CosmoHost.Books.Colouring do
         "pdf_ref" => Store.content_ref(pdf),
         "pdf_bytes" => byte_size(pdf),
         "artefact_path" => artefact_path,
+        "artefact_export_error" => artefact_error,
         "preflight" => verdict,
         "state" => if(verdict["ok"], do: "landed", else: "held"),
         "structure" => %{
@@ -199,11 +191,69 @@ defmodule CosmoHost.Books.Colouring do
     end
   end
 
+  # A set_id becomes a filename stem at export time; it must never
+  # carry path separators or traversal segments (review F-1/F-11).
+  defp check_set_id(set_id) do
+    cond do
+      not is_binary(set_id) or set_id == "" ->
+        {:error, "set_id is required"}
+
+      String.contains?(set_id, ["/", "\\", ".."]) ->
+        {:error,
+         "set_id #{inspect(set_id)} is not a plain identifier — path separators and \"..\" are refused (the id names the exported artefact file)"}
+
+      true ->
+        :ok
+    end
+  end
+
+  # Defence in depth at the write site as well: the filename stem
+  # is reduced to plain identifier characters whatever reaches here.
+  defp safe_stem(set_id) do
+    set_id
+    |> String.replace(~r/\.\.+/, "_")
+    |> String.replace(~r/[^A-Za-z0-9._-]/, "_")
+  end
+
+  defp export_artefact(set_id, version, pdf) do
+    case System.get_env("BOOKS_ARTEFACT_DIR") do
+      nil ->
+        {nil, nil}
+
+      "" ->
+        {nil, nil}
+
+      dir ->
+        path = Path.join(dir, "#{safe_stem(set_id)}-v#{version}.pdf")
+
+        with :ok <- File.mkdir_p(dir),
+             :ok <- File.write(path, pdf) do
+          {path, nil}
+        else
+          {:error, reason} -> {nil, "artefact export failed: #{inspect(reason)}"}
+        end
+    end
+  end
+
   defp fetch_set(set_id) do
     case Store.get_set(set_id) do
       {:ok, set} -> {:ok, set}
       :error -> {:error, "unknown colouring set: #{set_id}"}
     end
+  end
+
+  # Min effective DPI across the axes whose geometry is recorded;
+  # nil when no axis carries both pixel and placed dimensions.
+  defp effective_dpi(design) do
+    axes =
+      [
+        {design["width_px"], design["placed_w_in"]},
+        {design["height_px"], design["placed_h_in"]}
+      ]
+      |> Enum.filter(fn {px, placed} -> is_number(px) and is_number(placed) and placed > 0 end)
+      |> Enum.map(fn {px, placed} -> px / placed end)
+
+    if axes == [], do: nil, else: Enum.min(axes)
   end
 
   # §5 niche discipline: a set without named niche fields never assembles.
@@ -236,10 +286,12 @@ defmodule CosmoHost.Books.Colouring do
     designs =
       Enum.map(set["designs"] || [], fn id -> Map.get(by_id, id) end)
 
+    # Effective DPI is the MINIMUM over both axes (the same rule
+    # the Rust scan applies: min(dpi_x, dpi_y)) — a design sharp
+    # horizontally but soft vertically is below the floor (F-3).
     low_dpi =
       Enum.find(designs, fn d ->
-        is_map(d) and is_number(d["width_px"]) and is_number(d["placed_w_in"]) and
-          d["placed_w_in"] > 0 and d["width_px"] / d["placed_w_in"] < 300
+        is_map(d) and not is_nil(effective_dpi(d)) and effective_dpi(d) < 300
       end)
 
     cond do
@@ -256,7 +308,7 @@ defmodule CosmoHost.Books.Colouring do
 
       low_dpi ->
         {:error,
-         "design #{low_dpi["asset_id"]} is below the 300 DPI floor at placed size (#{Float.round(low_dpi["width_px"] / low_dpi["placed_w_in"], 1)} effective DPI, §1.4)"}
+         "design #{low_dpi["asset_id"]} is below the 300 DPI floor at placed size (#{Float.round(effective_dpi(low_dpi), 1)} effective DPI, §1.4)"}
 
       true ->
         {:ok, designs}

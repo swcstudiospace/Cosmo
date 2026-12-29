@@ -200,6 +200,48 @@ defmodule CosmoHost.BooksW4Test do
 
     assert resolved["state"] == "passed"
 
+    # The human pass clears the defect-scan queue — it does NOT
+    # launder the design's measured resolution (review F-5): the
+    # scan persisted 100x100 @ 1in onto the asset, so assembly
+    # still refuses on the 300 DPI floor.
+    assert {:error, msg} =
+             Books.colouring_assemble(%{
+               "set_id" => "scan-set",
+               "title_id" => "scan-title",
+               "designs" => designs,
+               "niche" => @kids_niche
+             })
+
+    assert msg =~ "300 DPI"
+
+    # The fix is a proper-resolution rescan: 300x300 @ 1in. AI
+    # origin queues it again (the human defect scan is mandatory
+    # per scan), a human passes it again, and only then does the
+    # design assemble.
+    assert {:ok, %{"scan" => rescan}} =
+             Books.colouring_assemble(%{
+               "action" => "scan",
+               "asset_id" => design,
+               "raster_base64" => Base.encode64(clean_raster()),
+               "width_px" => 300,
+               "height_px" => 300,
+               "placed_w_in" => 1.0,
+               "placed_h_in" => 1.0
+             })
+
+    assert rescan["dpi_pass"] == true
+    assert rescan["queued"] == true
+
+    assert {:ok, %{"qa_entry" => resolved2}} =
+             Books.colouring_assemble(%{
+               "action" => "qa_resolve",
+               "qa_id" => rescan["qa_id"],
+               "decision" => "passed",
+               "reviewer" => "ove-review"
+             })
+
+    assert resolved2["state"] == "passed"
+
     assert {:ok, report} =
              Books.colouring_assemble(%{
                "set_id" => "scan-set",
@@ -388,5 +430,169 @@ defmodule CosmoHost.BooksW4Test do
              })
 
     assert msg =~ "50–100"
+  end
+
+  # --- Review round 1 regressions (PR #373) ---
+
+  test "ingest refuses non-numeric geometry instead of disabling the DPI gate (F-4)" do
+    register_title!("geom-title")
+
+    assert {:error, msg} =
+             Books.asset_ingest(%{
+               "title_id" => "geom-title",
+               "kind" => "line_art",
+               "origin" => "commissioned",
+               "rights_basis" => "commissioned from the studio illustrator, copyright assigned",
+               "qa_state" => "passed",
+               "width_px" => "2550"
+             })
+
+    assert msg =~ "width_px"
+  end
+
+  test "assembly refuses a design below the floor on the vertical axis only (F-3)" do
+    register_title!("vdpi-title")
+
+    soft_vertical =
+      design!("vdpi-title", %{
+        "width_px" => 2550,
+        "placed_w_in" => 8.5,
+        "height_px" => 1100,
+        "placed_h_in" => 11.0
+      })
+
+    designs = [soft_vertical | designs!("vdpi-title", 11)]
+
+    assert {:error, msg} =
+             Books.colouring_assemble(%{
+               "set_id" => "vdpi-set",
+               "title_id" => "vdpi-title",
+               "designs" => designs,
+               "niche" => @kids_niche
+             })
+
+    assert msg =~ "300 DPI"
+    assert msg =~ "100.0"
+  end
+
+  test "a scan persists its measured geometry onto the asset (F-5)" do
+    register_title!("persist-title")
+    design = design!("persist-title", %{"origin" => "ai_generated", "qa_state" => "passed"})
+
+    assert {:ok, %{"scan" => scan}} =
+             Books.colouring_assemble(%{
+               "action" => "scan",
+               "asset_id" => design,
+               "raster_base64" => Base.encode64(:binary.copy(<<255>>, 100 * 100)),
+               "width_px" => 100,
+               "height_px" => 100,
+               "placed_w_in" => 1.0,
+               "placed_h_in" => 1.0
+             })
+
+    assert scan["queued"] == true
+
+    [asset] = Store.list_assets(%{"title_id" => "persist-title", "kind" => "line_art"})
+    assert asset["width_px"] == 100
+    assert asset["placed_w_in"] == 1.0
+    assert asset["qa_state"] == "flagged"
+  end
+
+  test "rescanning a flagged asset refreshes its one open queue entry (F-8)" do
+    register_title!("dup-title")
+    design = design!("dup-title", %{"origin" => "ai_generated", "qa_state" => "passed"})
+    raster = Base.encode64(clean_raster())
+
+    scan = fn ->
+      {:ok, %{"scan" => s}} =
+        Books.colouring_assemble(%{
+          "action" => "scan",
+          "asset_id" => design,
+          "raster_base64" => raster,
+          "width_px" => 300,
+          "height_px" => 300,
+          "placed_w_in" => 1.0,
+          "placed_h_in" => 1.0
+        })
+
+      s
+    end
+
+    first = scan.()
+    second = scan.()
+    assert first["qa_id"] == second["qa_id"]
+
+    {:ok, %{"qa_queue" => queue}} =
+      Books.colouring_assemble(%{"action" => "qa_list", "state" => "flagged"})
+
+    assert length(Enum.filter(queue, &(&1["asset_id"] == design))) == 1
+  end
+
+  test "the scan refuses a raster over the pixel cap (F-13)" do
+    register_title!("cap-title")
+    design = design!("cap-title", %{})
+
+    assert {:error, msg} =
+             Books.colouring_assemble(%{
+               "action" => "scan",
+               "asset_id" => design,
+               "raster_base64" => Base.encode64(:binary.copy(<<255>>, 25_000_001)),
+               "width_px" => 25_000_001,
+               "height_px" => 1,
+               "placed_w_in" => 1.0,
+               "placed_h_in" => 1.0
+             })
+
+    assert msg =~ "cap"
+  end
+
+  test "set registration refuses a set_id carrying path traversal (F-1/F-11)" do
+    register_title!("trav-title")
+
+    assert {:error, msg} =
+             Books.colouring_assemble(%{
+               "action" => "create_set",
+               "set_id" => "../evil-set",
+               "title_id" => "trav-title",
+               "designs" => [],
+               "niche" => @kids_niche
+             })
+
+    assert msg =~ "set_id"
+  end
+
+  test "replay rebuilds asset geometry and carries the event seq forward (F-6/F-7)" do
+    rows = %{
+      "title_payloads" => [],
+      "order_payloads" => [],
+      "set_payloads" => [],
+      "qa_payloads" => [],
+      "max_event_seq" => 41,
+      "asset_rows" => [
+        [
+          "a9",
+          "t9",
+          "line_art",
+          "commissioned",
+          "assigned",
+          false,
+          "passed",
+          nil,
+          nil,
+          2550,
+          3300,
+          8.5,
+          11.0,
+          "style-1"
+        ]
+      ],
+      "render_rows" => []
+    }
+
+    state = Store.build_state_from_replay(rows)
+    assert state.assets["a9"]["width_px"] == 2550
+    assert state.assets["a9"]["placed_h_in"] == 11.0
+    assert state.assets["a9"]["style_ref"] == "style-1"
+    assert state.seq == 41
   end
 end

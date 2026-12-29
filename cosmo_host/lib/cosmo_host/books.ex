@@ -194,7 +194,27 @@ defmodule CosmoHost.Books do
          "stock packs are inadmissible unless the licence explicitly permits resale end-products (§4)"}
 
       true ->
-        :ok
+        check_geometry(asset)
+    end
+  end
+
+  # W4 geometry fields (§5): when present they must be positive
+  # numbers. A non-numeric value (a string width, say) would
+  # otherwise slip past the assembly DPI gate's is_number guard
+  # and silently disable the 300 DPI floor (review F-4).
+  @geometry_fields ~w(width_px height_px placed_w_in placed_h_in)
+  defp check_geometry(asset) do
+    bad =
+      Enum.find(@geometry_fields, fn field ->
+        v = asset[field]
+        not is_nil(v) and not (is_number(v) and v > 0)
+      end)
+
+    if bad do
+      {:error,
+       "#{bad} must be a positive number when present — asset geometry is validated at ingest (§5)"}
+    else
+      :ok
     end
   end
 
@@ -425,8 +445,17 @@ defmodule CosmoHost.Books do
     end
   end
 
+  # Base64 of the scan cap (25 MP in ColourScan) plus slack: an
+  # oversized payload is refused before it is decoded into the
+  # host (review F-13); the scanner enforces the exact pixel cap.
+  @max_raster_base64_bytes 34_000_000
   defp decode_raster(args) do
     cond do
+      is_binary(args["raster_base64"]) and
+          byte_size(args["raster_base64"]) > @max_raster_base64_bytes ->
+        {:error,
+         "raster_base64 is over the scan size cap — the QA scanner's raster is bounded (F-13)"}
+
       is_binary(args["raster_base64"]) ->
         case Base.decode64(args["raster_base64"]) do
           {:ok, raster} -> {:ok, raster}
