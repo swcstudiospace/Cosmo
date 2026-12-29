@@ -126,6 +126,7 @@ defmodule CosmoHost.Storefront.Ledger do
       key: "check_id",
       columns: [
         {"check_id", :string},
+        {"seq", :int},
         {"candidate_id", :string},
         {"asin", :string},
         {"class", :string},

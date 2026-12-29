@@ -57,10 +57,18 @@ defmodule CosmoHost.Storefront.Compliance do
       classes = Enum.uniq((candidate["classes"] || []) ++ (args["classes"] || []))
       checker = args["checker"] || actor(args)
 
+      # F-129: rows carry the per-candidate stream seq — the
+      # verdict's "latest row per item" must be decided by record
+      # order, not by millisecond timestamps, which tie when a
+      # fail and its correction land in the same millisecond
+      # (observed as a flaky verdict in CI on the W6 dry run).
+      base_seq = Ledger.next_seq("storefront_compliance_checks", "candidate_id", candidate_id)
+
       recorded =
-        Enum.map(args["items"] || [], fn item ->
+        Enum.with_index(args["items"] || [], fn item, index ->
           row = %{
             "check_id" => unique_id("chk"),
+            "seq" => base_seq + index,
             "candidate_id" => candidate_id,
             "asin" => candidate["asin"],
             "class" => item["class"],
@@ -199,7 +207,7 @@ defmodule CosmoHost.Storefront.Compliance do
       end)
       |> Enum.group_by(fn row -> {row["class"], row["item"]} end)
       |> Map.new(fn {key, rows} ->
-        {key, rows |> Enum.max_by(fn r -> r["checked_at"] || "" end)}
+        {key, rows |> Enum.max_by(fn r -> {r["seq"] || 0, r["checked_at"] || ""} end)}
       end)
 
     items =
