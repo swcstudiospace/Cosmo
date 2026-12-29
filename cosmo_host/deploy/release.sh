@@ -28,6 +28,11 @@ git -C "$dir" checkout --quiet --detach "$sha"
 	for bin in cosmo_turn_port cosmo_verify_port cosmo_distro_port; do
 		install -D -m 755 "native/cosmo_kernel/target/release/$bin" "priv/native/$bin"
 	done
+	# The AgentOS side machine's port (CosmoHost.AgentOs). It stays unused until
+	# the host env names a shared folder and a sidecar.
+	cargo build --release --locked --manifest-path native/cosmo_agentos_port/Cargo.toml \
+		--bin cosmo_agentos_port --target-dir native/cosmo_agentos_port/target
+	install -D -m 755 native/cosmo_agentos_port/target/release/cosmo_agentos_port priv/native/cosmo_agentos_port
 )
 
 healthy() {
