@@ -641,6 +641,13 @@ defmodule CosmoHost.Agent.Tools.SuperposeTest do
 
     assert_received {:seeded, decision_id, "collapsed", _}
     assert decision_id =~ ~r/^superpose-cafe-decision-[0-9a-f]{8}$/
+
+    # With no decider named, the report falls back to the gate owner —
+    # an absent decided_by must not collapse to a blank name.
+    assert {:ok, again} =
+             superpose.run.(%{"resume" => "superpose-cafe", "choice" => 1}, context)
+
+    assert again =~ "collapsed by the gate owner (as reported by the calling session)"
   end
 
   test "resume refuses a power-vetoed branch, an unknown run and a decided run", %{

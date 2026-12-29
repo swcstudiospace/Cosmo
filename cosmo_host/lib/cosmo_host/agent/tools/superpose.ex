@@ -149,7 +149,7 @@ defmodule CosmoHost.Agent.Tools.Superpose do
 
     cond do
       resume != "" ->
-        resume_run(resume, choice, text(args["decided_by"]), context)
+        resume_run(resume, choice, decided_by(args), context)
 
       depth >= Delegate.max_depth() ->
         {:error, "superposition refused: a session at depth #{depth} cannot open children"}
