@@ -247,7 +247,7 @@ defmodule CosmoHost.Agent.Tools.Superpose do
         verdict(verdict, task, candidates, answered, choice_info, context)
 
       {:error, reason} ->
-        {:error, "the judge failed: #{reason}" <> archive(answered, MapSet.new())}
+        {:error, "the judge failed: #{reason}" <> archive(answered, [])}
     end
   end
 
@@ -298,13 +298,12 @@ defmodule CosmoHost.Agent.Tools.Superpose do
     lines = score_readings(verdict)
     scores = agreed(lines)
     # Any line that vetoes a candidate, a contradicted one too, holds its text back.
-    vetoed =
-      for {n, %{veto: true}} <- lines, into: MapSet.new(), do: n
-
-    power_vetoed =
-      for {n, %{power_veto: true}} <- lines, into: MapSet.new(), do: n
-
-    withheld = MapSet.union(vetoed, power_vetoed)
+    # (Plain lists, not MapSets: the sets are tiny, and dialyzer cannot
+    # reconcile the empty and populated shapes of the opaque MapSet
+    # struct across this module's call sites.)
+    vetoed = for {n, %{veto: true}} <- lines, do: n
+    power_vetoed = for {n, %{power_veto: true}} <- lines, do: n
+    withheld = vetoed ++ power_vetoed
     recommendation = recommendation(verdict)
     question = deciding_question(verdict)
 
@@ -856,7 +855,6 @@ defmodule CosmoHost.Agent.Tools.Superpose do
   # The per-branch outcome of the continuum recording, grouped:
   # "continuum: graph superpose-<id> — candidates 1, 3 held; candidate 2 landed".
   defp continuum_line(:skipped, _graph_id), do: ""
-  defp continuum_line(_nodes, nil), do: ""
 
   defp continuum_line(nodes, graph_id) do
     groups =
@@ -922,7 +920,7 @@ defmodule CosmoHost.Agent.Tools.Superpose do
   # A vetoed candidate's text goes no further: it may be addressed to whoever
   # reads it, and the caller holds tools the candidate did not.
   defp archive(answered, vetoed) do
-    case Enum.reject(answered, &MapSet.member?(vetoed, &1.n)) do
+    case Enum.reject(answered, &(&1.n in vetoed)) do
       [] ->
         ""
 
