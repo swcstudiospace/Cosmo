@@ -223,13 +223,17 @@ defmodule CosmoHost.Agent.JobsTest do
   end
 
   # The sandbox is still being set up: killing it must not leave its first process behind.
+  # Forty kills can each take seconds on a loaded host.
+  @tag timeout: 600_000
   test "a job killed right after it starts never stays running", %{root: root} do
     for i <- 1..40 do
       session = "agt-race-#{i}-#{System.unique_integer([:positive])}"
-      {:ok, id} = Jobs.start(session, root, "sleep 30", 60_000)
+      # A process that got away holds the output open for as long as it sleeps, far longer
+      # than the wait, so the job would still be running then.
+      {:ok, id} = Jobs.start(session, root, "sleep 300", 600_000)
       Process.sleep(rem(i, 20))
       :ok = Jobs.kill(session, id)
-      assert {:ok, %{status: :killed}} = Jobs.wait(session, id, 5_000)
+      assert {:ok, %{status: :killed}} = Jobs.wait(session, id, 60_000)
     end
   end
 
@@ -256,6 +260,45 @@ defmodule CosmoHost.Agent.JobsTest do
              Regex.run(~r/<(job-output-[0-9a-f]{16})>\n(.*)<\/\1>/s, content)
 
     assert output =~ "finished-work"
+  end
+
+  defp receipts(tmp_dir) do
+    test = self()
+
+    CosmoHost.TestDatabend.start!(tmp_dir, fn sql ->
+      if sql =~ "'agent.job'", do: send(test, {:receipt, sql})
+      []
+    end)
+  end
+
+  @tag :tmp_dir
+  test "a job killed with its session leaves a receipt", %{
+    root: root,
+    session: session,
+    tmp_dir: tmp_dir
+  } do
+    receipts(tmp_dir)
+    {:ok, id} = Jobs.start(session, root, "sleep 30", 60_000)
+
+    # The end of a child's turn ends its jobs.
+    send(Jobs, {:agent_turn, session, %{"kind" => "child"}})
+
+    assert_receive {:receipt, sql}, 5_000
+    assert sql =~ "#{id} killed with its session"
+    assert {:ok, %{status: :killed}} = Jobs.wait(session, id, 5_000)
+  end
+
+  @tag :tmp_dir
+  test "a result with no session to take it leaves a receipt", %{
+    root: root,
+    session: session,
+    tmp_dir: tmp_dir
+  } do
+    receipts(tmp_dir)
+    {:ok, id} = Jobs.start(session, root, "true", 20_000)
+
+    assert_receive {:receipt, sql}, 20_000
+    assert sql =~ "result of #{id} not delivered"
   end
 
   defp job_dirs, do: Path.wildcard(Path.join(System.tmp_dir!(), "cosmo-job-*"))

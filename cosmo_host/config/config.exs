@@ -55,6 +55,9 @@ config :cosmo_host, CosmoHost.Continuum.Flow,
 
 config :cosmo_host, CosmoHost.Continuum.Reconciler, interval_ms: 300_000
 
+# The secret scrubber NIF, release-built like CosmoHost.Native.
+config :cosmo_host, CosmoHost.Agent.Redact, mode: :release
+
 # The five connections (Wave 4): each system is reached on the estate
 # host the way its own connector reaches it — the estate repos' own
 # scripts/CLI, and the loopback MCP endpoints. Paths and endpoints

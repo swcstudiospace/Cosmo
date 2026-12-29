@@ -294,6 +294,25 @@ defmodule CosmoHost.Agent.GuestsTest do
     assert [_first, _second] = dispatched(context)
   end
 
+  @tag :tmp_dir
+  test "a dispatch and a discard leave receipts", context do
+    test = self()
+
+    CosmoHost.TestDatabend.start!(context.tmp_dir, fn sql ->
+      if sql =~ "'agent.guest'", do: send(test, {:receipt, sql})
+      []
+    end)
+
+    run(context.session, "true")
+    assert_receive {:receipt, dispatched}, 5_000
+    assert dispatched =~ "'dispatched'"
+    assert dispatched =~ "guest/" <> Guests.key(context.session)
+
+    assert Guests.discard(context.session) == :ok
+    assert_receive {:receipt, discarded}, 5_000
+    assert discarded =~ "'discarded'"
+  end
+
   test "a child session's guest is discarded when its turn ends", context do
     put_env(:agent_provider, Scripted)
     :ok = Agent.subscribe_turns()

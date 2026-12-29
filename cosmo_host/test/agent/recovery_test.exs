@@ -284,6 +284,28 @@ defmodule CosmoHost.Agent.RecoveryTest do
     assert of_kind(id, "gave_up") == []
   end
 
+  # A journal with nothing to append to.
+  defmodule CorruptJournal do
+    @moduledoc false
+    def load(_id), do: {:error, :corrupt_journal}
+  end
+
+  @tag :tmp_dir
+  test "a give-up the journal cannot take leaves a receipt", %{tmp_dir: tmp_dir} do
+    test = self()
+
+    CosmoHost.TestDatabend.start!(tmp_dir, fn sql ->
+      if sql =~ "'agent.gave_up'", do: send(test, {:receipt, sql})
+      []
+    end)
+
+    send(CosmoHost.Agent.Reviver, {:give_up, "agt-corrupt", CorruptJournal, 1})
+
+    assert_receive {:receipt, sql}, 2_000
+    assert sql =~ "agent/agt-corrupt"
+    assert sql =~ "corrupt_journal"
+  end
+
   test "revivals at the same time write one record" do
     seed("agt-twice", [session(), %{"kind" => "gave_up"}], DateTime.utc_now())
     opts = [provider: Model, journal: Journal.File, graph: Graph.Memory, tools: []]

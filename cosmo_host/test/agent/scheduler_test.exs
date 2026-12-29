@@ -13,6 +13,18 @@ defmodule CosmoHost.Agent.SchedulerTest do
     def request(_request, _reply_to, _ref), do: :ok
   end
 
+  # Takes a schedule and its claim, and refuses the note of how it went.
+  defmodule NoResult do
+    @moduledoc false
+    alias CosmoHost.Agent.Scheduler.Store.Memory
+
+    def put(_collection, _key, %{"occurrences" => [%{"result" => _} | _]}),
+      do: {:error, :refused}
+
+    def put(collection, key, value), do: Memory.put(collection, key, value)
+    def all(collection), do: Memory.all(collection)
+  end
+
   setup do
     Application.put_env(:cosmo_host, :agent_schedule_min_ms, 10)
     on_exit(fn -> Application.delete_env(:cosmo_host, :agent_schedule_min_ms) end)
@@ -80,6 +92,25 @@ defmodule CosmoHost.Agent.SchedulerTest do
     assert length(fired(id)) == length(occurrences)
     instants = Enum.map(occurrences, & &1["instant"])
     assert instants == Enum.uniq(instants)
+  end
+
+  @tag :tmp_dir
+  test "a result the store refuses leaves a receipt", %{id: id, tmp_dir: tmp_dir} do
+    test = self()
+    %{store: store} = :sys.get_state(Scheduler)
+    :sys.replace_state(Scheduler, &%{&1 | store: NoResult})
+    on_exit(fn -> :sys.replace_state(Scheduler, &%{&1 | store: store}) end)
+
+    CosmoHost.TestDatabend.start!(tmp_dir, fn sql ->
+      if sql =~ "'agent.store'", do: send(test, {:receipt, sql})
+      []
+    end)
+
+    {:ok, %{"id" => schedule}} = Scheduler.add(id, {:at, DateTime.utc_now()}, "wake")
+
+    assert_receive {:receipt, sql}, 2_000
+    assert sql =~ schedule
+    turn_end(id)
   end
 
   test "refuses a short interval and an unknown session", %{id: id} do

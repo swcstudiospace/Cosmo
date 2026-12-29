@@ -125,6 +125,9 @@ jobs:
       - name: cargo test (trading core)
         working-directory: cosmo_host/native/trading_core
         run: cargo test
+      - name: cargo test (redaction scrubber)
+        working-directory: cosmo_host/native/cosmo_redact
+        run: cargo test
       - name: cargo test (guest executor)
         working-directory: cosmo_host/native/cosmo_executor
         # Again without openat2, as on the Asterinas guests' kernel.
@@ -141,6 +144,6 @@ jobs:
         run: |
           export PATH="$HOME/.cargo/bin:$PATH"
           rustup component add clippy
-          for crate in cosmo_native cosmo_kernel trading_core cosmo_executor; do
+          for crate in cosmo_native cosmo_kernel trading_core cosmo_executor cosmo_redact; do
             (cd "native/$crate" && cargo clippy --all-targets -- -D warnings)
           done

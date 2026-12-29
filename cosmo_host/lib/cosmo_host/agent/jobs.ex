@@ -22,7 +22,9 @@ defmodule CosmoHost.Agent.Jobs do
 
   alias CosmoHost.Agent
   alias CosmoHost.Agent.Guests
+  alias CosmoHost.Agent.Redact
   alias CosmoHost.Connections.Exec
+  alias CosmoHost.Telemetry
 
   require Logger
 
@@ -36,6 +38,8 @@ defmodule CosmoHost.Agent.Jobs do
   @probe_timeout_s 10
   # How long the error stream may be silent after the command has exited.
   @drain_ms 1_000
+  # How long a stop waits for its receipts, under the 5 s child shutdown.
+  @receipt_ms 2_000
   @submit_attempts 5
 
   @type stream :: %{
@@ -531,15 +535,24 @@ defmodule CosmoHost.Agent.Jobs do
 
   @impl true
   def terminate(_reason, state) do
-    Enum.each(state.jobs, fn
-      {_id, %{status: :running} = job} ->
-        kill_os(job.out_pid)
-        kill_os(job.err_pid)
-        if job.dir, do: File.rm_rf(job.dir)
+    running = for {_id, %{status: :running} = job} <- state.jobs, do: job
 
-      _ ->
-        :ok
+    Enum.each(running, fn job ->
+      kill_os(job.out_pid)
+      kill_os(job.err_pid)
+      if job.dir, do: File.rm_rf(job.dir)
     end)
+
+    # After the kills: a slow ledger must not leave a command running.
+    # All at once and bounded, so the shutdown timeout is never reached.
+    running
+    |> Enum.map(fn job ->
+      Task.async(fn ->
+        detail = "#{job.id} stopped with the job runner"
+        Telemetry.record("agent.job", "killed", detail, "agent/" <> job.session_id)
+      end)
+    end)
+    |> Task.yield_many(timeout: @receipt_ms, on_timeout: :kill_task)
   end
 
   # ------------------------------------------------------------------
@@ -698,10 +711,12 @@ defmodule CosmoHost.Agent.Jobs do
     end
   end
 
-  # Running jobs are killed without a word; ended ones are forgotten.
+  # Running jobs are killed without a word to the session; ended ones are forgotten.
   defp end_session(state, session_id) do
     Enum.reduce(state.jobs, state, fn
       {id, %{session_id: ^session_id, status: :running} = job}, acc ->
+        detail = "#{id} killed with its session"
+        Telemetry.record_later("agent.job", "killed", detail, "agent/" <> session_id)
         put_in(acc.jobs[id], stop(%{job | notify: false}, :killed, false))
 
       {id, %{session_id: ^session_id}}, acc ->
@@ -765,13 +780,13 @@ defmodule CosmoHost.Agent.Jobs do
 
     content =
       "Background job #{job.id} ended: #{describe(job.status)}.\n" <>
-        "command: #{inspect(String.slice(job.command, 0, 500))}\n" <> fence(output)
+        "command: #{inspect(String.slice(Redact.scrub(job.command), 0, 500))}\n" <> fence(output)
 
-    session_id = job.session_id
+    %{id: id, session_id: session_id} = job
 
     # Submitting can revive the session; the runner does not wait for that.
     Task.Supervisor.start_child(CosmoHost.Agent.TaskSupervisor, fn ->
-      submit(session_id, content, 1)
+      submit(session_id, id, content, 1)
     end)
   end
 
@@ -786,17 +801,19 @@ defmodule CosmoHost.Agent.Jobs do
       "<#{mark}>\n#{output}</#{mark}>\n"
   end
 
-  defp submit(session_id, content, attempt) do
+  defp submit(session_id, id, content, attempt) do
     case Agent.submit(session_id, content, lane: "continuation", source: "runtime") do
       {:ok, _} ->
         :ok
 
       {:error, reason} when attempt < @submit_attempts and reason != :not_found ->
         Process.sleep(200 * Integer.pow(2, attempt))
-        submit(session_id, content, attempt + 1)
+        submit(session_id, id, content, attempt + 1)
 
       {:error, reason} ->
         Logger.warning("agent #{session_id}: job result not delivered: #{inspect(reason)}")
+        detail = "result of #{id} not delivered: #{inspect(reason)}"
+        Telemetry.record("agent.job", "undelivered", detail, "agent/" <> session_id)
     end
   end
 
@@ -859,7 +876,8 @@ defmodule CosmoHost.Agent.Jobs do
   defp slice(ring, from, most) do
     oldest = ring.total - ring.size
     start = max(from, oldest)
-    held = ring.chunks |> :queue.to_list() |> IO.iodata_to_binary()
+    # Masked whole and then cut: a secret cut in two no longer has its shape.
+    held = ring.chunks |> :queue.to_list() |> IO.iodata_to_binary() |> Redact.scrub()
     size = min(ring.total - start, most)
 
     %{

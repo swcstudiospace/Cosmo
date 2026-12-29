@@ -17,6 +17,16 @@ defmodule CosmoHost.Agent.GoalsTest do
     end
   end
 
+  # Takes a new goal, and refuses its progress.
+  defmodule NoProgress do
+    @moduledoc false
+    alias CosmoHost.Agent.Scheduler.Store.Memory
+
+    def put(_collection, _key, %{"turns" => turns}) when turns > 0, do: {:error, :refused}
+    def put(collection, key, value), do: Memory.put(collection, key, value)
+    def all(collection), do: Memory.all(collection)
+  end
+
   setup do
     previous = Application.get_env(:cosmo_host, :agent_provider)
     Application.put_env(:cosmo_host, :agent_provider, Scripted)
@@ -86,6 +96,25 @@ defmodule CosmoHost.Agent.GoalsTest do
 
     assert %{"turns" => 1} = await_goal(id, "budget_exhausted")
     assert length(Scripted.requests()) == 2
+  end
+
+  @tag :tmp_dir
+  test "progress the store refuses is kept and leaves a receipt", %{tmp_dir: tmp_dir} do
+    test = self()
+    %{store: store} = :sys.get_state(Goals)
+    :sys.replace_state(Goals, &%{&1 | store: NoProgress})
+    on_exit(fn -> :sys.replace_state(Goals, &%{&1 | store: store}) end)
+
+    CosmoHost.TestDatabend.start!(tmp_dir, fn sql ->
+      if sql =~ "'agent.store'", do: send(test, {:receipt, sql})
+      []
+    end)
+
+    id = start([reply("working"), verdict("done")])
+
+    assert %{"turns" => 1} = await_goal(id, "done")
+    assert_receive {:receipt, sql}, 2_000
+    assert sql =~ "agent/" <> id
   end
 
   test "three unreadable verdicts pause the goal" do
