@@ -119,8 +119,9 @@ defmodule CosmoHost.Lsp.Session do
 
   @doc """
   A client→server request. `{:error, :warming_up}` until the
-  handshake completes; `{:error, :timeout}` past the bound;
-  otherwise the server's `{:ok, result}` or `{:error, message}`.
+  handshake completes; `{:error, :unavailable}` when the server
+  will not run; `{:error, :timeout}` past the bound; otherwise
+  the server's `{:ok, result}` or `{:error, message}`.
   """
   def request(pid, method, params, timeout_ms) do
     GenServer.call(pid, {:request, method, params, timeout_ms}, timeout_ms + 10_000)
@@ -132,7 +133,8 @@ defmodule CosmoHost.Lsp.Session do
   a change is debounced until `flush_document/2` or the debounce
   fires.
   """
-  def sync_document(pid, uri, text), do: GenServer.call(pid, {:sync_document, uri, text})
+  def sync_document(pid, uri, text, stat \\ %{}),
+    do: GenServer.call(pid, {:sync_document, uri, text, stat})
 
   @doc "Apply any debounced change for this document now."
   def flush_document(pid, uri), do: GenServer.call(pid, {:flush_document, uri})
@@ -176,6 +178,10 @@ defmodule CosmoHost.Lsp.Session do
     {:reply, server_busy?(state), state}
   end
 
+  def handle_call({:request, _method, _params, _timeout}, _from, %{status: :unavailable} = state) do
+    {:reply, {:error, :unavailable}, state}
+  end
+
   def handle_call({:request, _method, _params, _timeout}, _from, %{status: status} = state)
       when status != :ready do
     {:reply, {:error, :warming_up}, state}
@@ -189,8 +195,8 @@ defmodule CosmoHost.Lsp.Session do
     {:noreply, touch(%{state | next_id: id + 1, pending: pending})}
   end
 
-  def handle_call({:sync_document, uri, text}, _from, state) do
-    {version, state} = do_sync_document(state, uri, text)
+  def handle_call({:sync_document, uri, text, stat}, _from, state) do
+    {version, state} = do_sync_document(state, uri, text, stat)
     {:reply, {:ok, version}, touch(state)}
   end
 
@@ -349,12 +355,18 @@ defmodule CosmoHost.Lsp.Session do
   # ---------------------------------------------------------------
   # Documents
 
-  defp do_sync_document(state, uri, text) do
+  # The session is the single writer of the document mirror:
+  # the write happens here, inside the serialized sync, carrying
+  # the stat the broker took of the same read — a second writer
+  # outside the session could land a stale mirror over a newer
+  # one under concurrent syncs.
+  defp do_sync_document(state, uri, text, stat) do
     server_id = state.server.id
+    record = %{text: text, mtime: Map.get(stat, :mtime), size: Map.get(stat, :size)}
 
     case Cache.document(state.workspace, server_id, uri) do
       nil ->
-        Cache.put_document(state.workspace, server_id, uri, %{version: 1, text: text})
+        Cache.put_document(state.workspace, server_id, uri, Map.put(record, :version, 1))
 
         state =
           if state.status == :ready,
@@ -368,7 +380,7 @@ defmodule CosmoHost.Lsp.Session do
 
       %{version: version} ->
         next = version + 1
-        Cache.put_document(state.workspace, server_id, uri, %{version: next, text: text})
+        Cache.put_document(state.workspace, server_id, uri, Map.put(record, :version, next))
 
         state =
           if state.status == :ready do
@@ -526,6 +538,14 @@ defmodule CosmoHost.Lsp.Session do
     # version this session last SENT for the document, never to
     # the mirror's newest — a debounced sync may already have
     # bumped the mirror past the content these diagnostics judge.
+    # A version-less publish is attributed to the last version
+    # SENT for the document. Residual race, named: a publish the
+    # server emitted for v1 can still arrive after didChange v2
+    # was sent, and would then be filed under v2 — with no version
+    # on the wire there is no exact attribution. Every server in
+    # the B1 production set (rust-analyzer, typescript-language-
+    # server, pyright) sends versions, so this path is a fallback
+    # for registry rows outside that set.
     version = params["version"] || Map.get(state.sent_versions, uri)
 
     if is_integer(version) do
@@ -705,5 +725,15 @@ defmodule CosmoHost.Lsp.Session do
   defp debounce_ms, do: Application.get_env(:cosmo_host, :lsp_debounce_ms, @default_debounce_ms)
 
   @doc "The file:// URI for an absolute path."
-  def file_uri(path), do: "file://" <> URI.encode(path)
+  def file_uri(path) do
+    encoded =
+      path
+      |> Path.split()
+      |> Enum.map_join("/", fn
+        "/" -> ""
+        segment -> URI.encode(segment, &URI.char_unreserved?/1)
+      end)
+
+    "file://" <> encoded
+  end
 end

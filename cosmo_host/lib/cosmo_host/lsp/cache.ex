@@ -56,15 +56,27 @@ defmodule CosmoHost.Lsp.Cache do
       when is_binary(server_id) and is_binary(uri) and is_integer(version) and
              is_list(diagnostics) do
     case :ets.lookup(@diagnostics, {workspace, server_id, uri, :latest}) do
-      [{_key, previous}] when previous != version ->
-        :ets.delete(@diagnostics, {workspace, server_id, uri, previous})
+      [{_key, ^version}] ->
+        # A republish for the current version replaces it.
+        :ets.insert(@diagnostics, {{workspace, server_id, uri, version}, diagnostics})
 
-      _ ->
+      [{_key, previous}] when version > previous ->
+        :ets.delete(@diagnostics, {workspace, server_id, uri, previous})
+        :ets.insert(@diagnostics, {{workspace, server_id, uri, version}, diagnostics})
+        :ets.insert(@diagnostics, {{workspace, server_id, uri, :latest}, version})
+
+      [{_key, _newer}] ->
+        # An out-of-order publish for a superseded version: the
+        # broker never reads superseded versions, and letting it
+        # land would prune the current entry and move the latest
+        # pointer backwards. Dropped.
         :ok
+
+      [] ->
+        :ets.insert(@diagnostics, {{workspace, server_id, uri, version}, diagnostics})
+        :ets.insert(@diagnostics, {{workspace, server_id, uri, :latest}, version})
     end
 
-    :ets.insert(@diagnostics, {{workspace, server_id, uri, version}, diagnostics})
-    :ets.insert(@diagnostics, {{workspace, server_id, uri, :latest}, version})
     :ok
   end
 

@@ -28,6 +28,10 @@ defmodule CosmoHost.Lsp.Broker do
   @default_request_timeout_ms 30_000
   @default_diagnostics_wait_ms 30_000
   @default_settle_ms 2_000
+  # Documents larger than this are refused at sync: the mirror
+  # holds full text per open document, and multi-megabyte
+  # generated files are not a language-server use case.
+  @default_max_file_bytes 4_194_304
   @poll_ms 100
 
   # ---------------------------------------------------------------
@@ -124,25 +128,22 @@ defmodule CosmoHost.Lsp.Broker do
 
       case File.read(path) do
         {:ok, text} ->
-          if mirrored && mirrored.text == text do
-            {:ok, uri, mirrored.version}
-          else
-            case call_session(pid, &Session.sync_document(&1, uri, text)) do
-              {:ok, version} ->
-                stat = file_stat(path)
+          cond do
+            byte_size(text) > max_file_bytes() ->
+              {:error,
+               "lsp: #{path} is #{byte_size(text)} bytes, over the broker's " <>
+                 "#{max_file_bytes()}-byte document limit"}
 
-                Cache.put_document(workspace, server.id, uri, %{
-                  version: version,
-                  text: text,
-                  mtime: stat && stat.mtime,
-                  size: stat && stat.size
-                })
+            mirrored && mirrored.text == text ->
+              {:ok, uri, mirrored.version}
 
-                {:ok, uri, version}
+            true ->
+              stat = file_stat(path) || %{}
 
-              {:error, reason} ->
-                {:error, reason}
-            end
+              case call_session(pid, &Session.sync_document(&1, uri, text, stat)) do
+                {:ok, version} -> {:ok, uri, version}
+                {:error, reason} -> {:error, reason}
+              end
           end
 
         {:error, reason} ->
@@ -150,6 +151,9 @@ defmodule CosmoHost.Lsp.Broker do
       end
     end
   end
+
+  defp max_file_bytes,
+    do: Application.get_env(:cosmo_host, :lsp_max_file_bytes, @default_max_file_bytes)
 
   defp file_stat(path) do
     case File.stat(path, time: :posix) do
@@ -178,6 +182,11 @@ defmodule CosmoHost.Lsp.Broker do
 
         {:error, :warming_up} ->
           {:ok, warming_up(server)}
+
+        {:error, :unavailable} ->
+          {:error,
+           "lsp server #{server.id} is unavailable (it cannot start, refused " <>
+             "the handshake, or will not stay up)"}
 
         {:error, :timeout} ->
           {:error, "lsp request #{method} to #{server.id} timed out after #{timeout}ms"}

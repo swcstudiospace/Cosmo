@@ -419,6 +419,110 @@ defmodule CosmoHost.LspBrokerTest do
   end
 
   # ---------------------------------------------------------------
+  # Round 2 fix-ups
+
+  test "a request against an unavailable server says unavailable, not warming up", %{
+    workspace: workspace,
+    fixture: fixture
+  } do
+    Application.put_env(:cosmo_host, :lsp_respawn_base_ms, 10)
+    Application.put_env(:cosmo_host, :lsp_respawn_cap, 3)
+    on_exit(fn -> Application.delete_env(:cosmo_host, :lsp_respawn_base_ms) end)
+    on_exit(fn -> Application.delete_env(:cosmo_host, :lsp_respawn_cap) end)
+
+    Application.put_env(:cosmo_host, :lsp_servers, [
+      %{
+        id: @server_id,
+        command: "false",
+        args: [],
+        file_types: [".rs"],
+        root_markers: ["Cargo.toml"],
+        env: %{},
+        enabled: true
+      }
+    ])
+
+    server = Servers.get(@server_id)
+    {:ok, pid} = Broker.ensure_session(workspace, server)
+    assert eventually(fn -> Session.status(pid)["status"] == "unavailable" end, 30_000)
+
+    assert {:error, why} =
+             Broker.request(workspace, server, fixture, "textDocument/hover", %{
+               "position" => %{"line" => 0, "character" => 1}
+             })
+
+    assert why =~ "unavailable"
+  end
+
+  test "an out-of-order diagnostics publish never prunes the current version" do
+    workspace = "/tmp/lsp-cache-order"
+    uri = "file:///tmp/lsp-cache-order/a.rs"
+
+    assert :ok = Cache.put_diagnostics(workspace, @server_id, uri, 2, [%{"message" => "v2"}])
+    assert :ok = Cache.put_diagnostics(workspace, @server_id, uri, 1, [%{"message" => "v1"}])
+
+    assert {:ok, [%{"message" => "v2"}]} = Cache.diagnostics(workspace, @server_id, uri, 2)
+    assert {:ok, 2} = Cache.latest_diagnostics_version(workspace, @server_id, uri)
+    assert :none = Cache.diagnostics(workspace, @server_id, uri, 1)
+
+    # A republish for the current version still replaces it.
+    assert :ok = Cache.put_diagnostics(workspace, @server_id, uri, 2, [%{"message" => "v2b"}])
+    assert {:ok, [%{"message" => "v2b"}]} = Cache.diagnostics(workspace, @server_id, uri, 2)
+  end
+
+  test "a non-string workspace argument is a structured error, not a crash", %{
+    fixture: fixture
+  } do
+    assert {:error, why} =
+             CosmoHost.Lsp.hover(%{
+               "path" => fixture,
+               "workspace" => 42,
+               "line" => 0,
+               "character" => 1
+             })
+
+    assert why =~ "must be a string"
+  end
+
+  test "file_uri percent-encodes reserved characters per segment" do
+    assert CosmoHost.Lsp.Session.file_uri("/x/a?b#c d.rs") ==
+             "file:///x/a%3Fb%23c%20d.rs"
+
+    assert CosmoHost.Lsp.Session.file_uri("/plain/dir/file.rs") ==
+             "file:///plain/dir/file.rs"
+  end
+
+  test "a symlink out of the named workspace breaks containment", %{
+    workspace: workspace
+  } do
+    outside = Path.join(System.tmp_dir!(), "lsp-outside-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(outside)
+    secret = Path.join(outside, "secret.rs")
+    File.write!(secret, "fn main() {}\n")
+    link = Path.join(workspace, "link.rs")
+    File.ln_s!(secret, link)
+    on_exit(fn -> File.rm_rf(outside) end)
+
+    assert {:error, why} =
+             CosmoHost.Lsp.diagnostics(%{"path" => link, "workspace" => workspace})
+
+    assert why =~ "not inside the workspace"
+  end
+
+  test "a document over the size limit is refused at sync", %{workspace: workspace} do
+    Application.put_env(:cosmo_host, :lsp_max_file_bytes, 16)
+    on_exit(fn -> Application.delete_env(:cosmo_host, :lsp_max_file_bytes) end)
+
+    big = Path.join(workspace, "big.rs")
+    File.write!(big, "fn main() { let x: i32 = TYPE_ERROR; }\n")
+
+    server = Servers.get(@server_id)
+
+    assert {:error, why} = Broker.diagnostics(workspace, server, big)
+    assert why =~ "over the broker's"
+  end
+
+  # ---------------------------------------------------------------
   # The served surface
 
   test "the lsp tools serve through KeptTools and rename stays refused", %{

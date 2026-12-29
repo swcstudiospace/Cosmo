@@ -101,6 +101,9 @@ defmodule CosmoHost.Lsp do
       not is_binary(path) or path == "" ->
         {:error, "lsp: a \"path\" argument naming the file is required"}
 
+      not (is_nil(args["workspace"]) or is_binary(args["workspace"])) ->
+        {:error, "lsp: \"workspace\" must be a string path when given"}
+
       not File.regular?(path) ->
         {:error, "lsp: #{path} is not a regular file"}
 
@@ -122,16 +125,46 @@ defmodule CosmoHost.Lsp do
   # An explicitly named workspace is a trust boundary the caller
   # chose: the file must live inside it. (With no explicit
   # workspace the root is derived from the file's own ancestors,
-  # so containment holds by construction.)
+  # so containment holds by construction.) The check runs on the
+  # symlink-resolved path, so a link inside the workspace that
+  # points outside it does not smuggle the file across the
+  # boundary.
   defp contained(_path, _workspace, nil), do: :ok
 
   defp contained(path, workspace, _explicit) do
-    expanded = Path.expand(path)
+    resolved = canonical(path)
+    root = canonical(workspace)
 
-    if String.starts_with?(expanded, workspace <> "/") do
+    if String.starts_with?(resolved, root <> "/") do
       :ok
     else
-      {:error, "lsp: #{expanded} is not inside the workspace #{workspace}"}
+      {:error, "lsp: #{resolved} is not inside the workspace #{root}"}
+    end
+  end
+
+  # Path.expand plus symlink resolution (bounded hops). A path
+  # that cannot be resolved keeps its expanded form.
+  defp canonical(path, hops \\ 10) do
+    expanded = Path.expand(path)
+
+    if hops > 0 do
+      case File.read_link(expanded) do
+        {:ok, target} ->
+          target
+          |> Path.expand(Path.dirname(expanded))
+          |> canonical(hops - 1)
+
+        {:error, _} ->
+          parent = Path.dirname(expanded)
+
+          if parent == expanded do
+            expanded
+          else
+            Path.join(canonical(parent, hops - 1), Path.basename(expanded))
+          end
+      end
+    else
+      expanded
     end
   end
 
