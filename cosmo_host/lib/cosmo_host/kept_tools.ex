@@ -2321,7 +2321,11 @@ defmodule CosmoHost.KeptTools do
   # only, so assertion text stays out. Otherwise (a compile error, a
   # timeout) it is the short output tail.
   defp gate_leg(cmd, args, timeout_s, parse, opts) do
-    case Exec.cmd(cmd, args, timeout_s, [tail_bytes: @gate_output_bytes] ++ opts) do
+    # A test run opens more files than a service's default soft limit of 1024
+    # allows, which fails suites that are sound.
+    opts = [tail_bytes: @gate_output_bytes, open_files: :max] ++ opts
+
+    case Exec.cmd(cmd, args, timeout_s, opts) do
       {:ok, out} ->
         gate_receipt(0, last_lines(out, 3), [])
 
