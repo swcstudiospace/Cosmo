@@ -609,6 +609,23 @@ defmodule CosmoHost.KeptTools do
     end
   end
 
+# Non-binary tool names never reach the registry (F-16): a
+  # pid/tuple tool is refused here, before any production_state/1 lookup.
+  def run(tool, args) when not is_binary(tool) do
+    correlation = safe_correlation(args)
+
+    if Ledger.enabled?() do
+      Telemetry.record(
+        safe_tool_text(tool),
+        "refused",
+        "unknown or archived tool — the kept surface is closed",
+        correlation
+      )
+    end
+
+    {:error, "unknown or archived tool: #{safe_tool_text(tool)} — the kept surface is closed"}
+  end
+
   defp run_served(tool, args) do
     # Non-map args are a caller bug: refuse explicitly (enveloped)
     # instead of silently coercing to %{} (F-5).
@@ -646,22 +663,6 @@ defmodule CosmoHost.KeptTools do
     envelope(tool, result)
   end
 
-  # Non-binary tool names never reach the registry (F-16): a
-  # pid/tuple tool is refused here, before any production_state/1 lookup.
-  def run(tool, args) when not is_binary(tool) do
-    correlation = safe_correlation(args)
-
-    if Ledger.enabled?() do
-      Telemetry.record(
-        safe_tool_text(tool),
-        "refused",
-        "unknown or archived tool — the kept surface is closed",
-        correlation
-      )
-    end
-
-    {:error, "unknown or archived tool: #{safe_tool_text(tool)} — the kept surface is closed"}
-  end
 
   defp run_forge_or_refuse(tool, args) do
     # Do not coerce before the promoted branch: is_map(args) must
