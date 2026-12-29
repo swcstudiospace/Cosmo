@@ -64,6 +64,7 @@ defmodule CosmoHost.KeptToolsTest do
              "lsp_hover",
              "lsp_symbols",
              "lsp_status",
+             "sys_lsp_diagnostics",
              "book_title_register",
              "book_title_get",
              "book_asset_ingest",
@@ -108,7 +109,8 @@ defmodule CosmoHost.KeptToolsTest do
              "web_fetch",
              "web_extract",
              "web_search",
-             "mcp_call"
+             "mcp_call",
+             "dap_stop"
            ]
 
     assert {:error, why} = KeptTools.run("mob_device_list")
