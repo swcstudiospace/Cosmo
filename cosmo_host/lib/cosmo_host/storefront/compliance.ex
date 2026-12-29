@@ -47,7 +47,9 @@ defmodule CosmoHost.Storefront.Compliance do
   """
   def check(args) do
     with {:ok, candidate_id} <- req_string(args, "candidate_id"),
-         {:ok, candidate} <- fetch_candidate(candidate_id) do
+         {:ok, candidate} <- fetch_candidate(candidate_id),
+         :ok <- validate_items(args),
+         :ok <- validate_classes(args) do
       # The verdict is computed over the UNION of the candidate's
       # recorded classes and any caller-supplied classes — a
       # caller-supplied subset must never narrow the checklist
@@ -55,10 +57,18 @@ defmodule CosmoHost.Storefront.Compliance do
       classes = Enum.uniq((candidate["classes"] || []) ++ (args["classes"] || []))
       checker = args["checker"] || actor(args)
 
+      # F-129: rows carry the per-candidate stream seq — the
+      # verdict's "latest row per item" must be decided by record
+      # order, not by millisecond timestamps, which tie when a
+      # fail and its correction land in the same millisecond
+      # (observed as a flaky verdict in CI on the W6 dry run).
+      base_seq = Ledger.next_seq("storefront_compliance_checks", "candidate_id", candidate_id)
+
       recorded =
-        Enum.map(args["items"] || [], fn item ->
+        Enum.with_index(args["items"] || [], fn item, index ->
           row = %{
             "check_id" => unique_id("chk"),
+            "seq" => base_seq + index,
             "candidate_id" => candidate_id,
             "asin" => candidate["asin"],
             "class" => item["class"],
@@ -96,6 +106,49 @@ defmodule CosmoHost.Storefront.Compliance do
          "failing" => failing,
          "missing" => missing
        }}
+    end
+  end
+
+  # F-103: malformed `items`/`classes` shapes refuse with a named
+  # structured error — a non-list items argument or a non-map item
+  # must never raise Protocol.UndefinedError/BadMapError inside
+  # the tool call.
+  defp validate_items(args) do
+    case args["items"] do
+      nil ->
+        :ok
+
+      items when is_list(items) ->
+        if Enum.all?(items, fn item ->
+             is_map(item) and is_binary(item["class"]) and String.trim(item["class"]) != "" and
+               is_binary(item["item"]) and String.trim(item["item"]) != "" and
+               is_binary(item["result"]) and String.trim(item["result"]) != ""
+           end) do
+          :ok
+        else
+          {:error,
+           "items_malformed: every compliance item must be an object with non-blank string class, item and result (F-103/F-126)"}
+        end
+
+      _ ->
+        {:error, "items_malformed: items must be a list of item objects (F-103)"}
+    end
+  end
+
+  defp validate_classes(args) do
+    case args["classes"] do
+      nil ->
+        :ok
+
+      classes when is_list(classes) ->
+        if Enum.all?(classes, &is_binary/1) do
+          :ok
+        else
+          {:error, "classes_malformed: classes must be a list of class name strings (F-103)"}
+        end
+
+      _ ->
+        {:error, "classes_malformed: classes must be a list of class name strings (F-103)"}
     end
   end
 
@@ -154,7 +207,7 @@ defmodule CosmoHost.Storefront.Compliance do
       end)
       |> Enum.group_by(fn row -> {row["class"], row["item"]} end)
       |> Map.new(fn {key, rows} ->
-        {key, rows |> Enum.max_by(fn r -> r["checked_at"] || "" end)}
+        {key, rows |> Enum.max_by(fn r -> {r["seq"] || 0, r["checked_at"] || ""} end)}
       end)
 
     items =

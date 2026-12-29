@@ -89,6 +89,7 @@ defmodule CosmoHost.Storefront.Ledger do
       key: "provenance_id",
       columns: [
         {"provenance_id", :string},
+        {"seq", :int},
         {"asin", :string},
         {"lot_ref", :string},
         {"tier", :string},
@@ -126,6 +127,7 @@ defmodule CosmoHost.Storefront.Ledger do
       key: "check_id",
       columns: [
         {"check_id", :string},
+        {"seq", :int},
         {"candidate_id", :string},
         {"asin", :string},
         {"class", :string},

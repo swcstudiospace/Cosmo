@@ -309,14 +309,22 @@ defmodule CosmoHost.Storefront.Tags do
           Ledger.get("storefront_listings", subject)["asin"]
 
         true ->
-          nil
+          # F-112: the subject may BE an ASIN (a direct ASIN-shaped
+          # subject) — resolve its tier from the ASIN itself rather
+          # than treating it as tier-less and letting the protected
+          # tag be removed. Existence only (round-2 F-10): whether
+          # the tier STANDS is decided per-lot below, never from an
+          # ASIN-wide latest record.
+          if CosmoHost.Storefront.Provenance.recorded_for?(subject),
+            do: subject,
+            else: nil
       end
 
-    case asin &&
-           CosmoHost.Storefront.Provenance.latest_for(asin) do
-      %{"tier" => "receipt_only"} -> true
-      _ -> false
-    end
+    # F-121: the tier stands if ANY lot of the ASIN currently
+    # stands receipt_only (per-lot latest) — the ASIN-wide latest
+    # record may belong to a different, invoice-backed lot.
+    is_binary(asin) &&
+      CosmoHost.Storefront.Provenance.any_lot_tier?(asin, "receipt_only")
   end
 
   @doc "The current assignment for one (subject, facet, tag), or nil."

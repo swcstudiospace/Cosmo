@@ -42,6 +42,7 @@ defmodule CosmoHost.Storefront.Margin do
     with {:ok, candidate_id} <- req_string(args, "candidate_id"),
          {:ok, candidate} <- fetch_candidate(candidate_id),
          {:ok, params} <- fetch_params(args),
+         :ok <- classes_gate(candidate),
          :ok <- prepare_node(candidate, args) do
       request = assemble_request(candidate, params)
       evaluation_id = unique_id("eval")
@@ -73,6 +74,47 @@ defmodule CosmoHost.Storefront.Margin do
     case Scope.candidate_record(candidate_id) do
       nil -> {:error, "not_found: no candidate #{candidate_id}"}
       record -> {:ok, record}
+    end
+  end
+
+  # F-32 (defence in depth): a candidate whose mandatory-standard
+  # classes were never accounted for (no classes carried and no
+  # explicit no-mandatory-classes assertion on its scoped record)
+  # GATEs at evaluation instead of evaluating past the §3.3
+  # checklist. Scope.add refuses such candidates at scope time;
+  # this catches records written before that check existed.
+  defp classes_gate(candidate) do
+    # F-134: a class list carrying blank or non-string entries
+    # (a record written before Scope.add validated them, F-125)
+    # is as unaccounted as an empty list.
+    classes = candidate["classes"] || []
+
+    accounted? =
+      classes != [] and
+        Enum.all?(classes, fn class -> is_binary(class) and String.trim(class) != "" end)
+
+    if not accounted? and candidate["no_mandatory_classes"] != true do
+      question =
+        "mandatory-standard classes not accounted for (F-32): the candidate carries no classes and no no_mandatory_classes assertion — record its §3.3 classes or assert none apply"
+
+      case Nodes.transition(candidate["node_id"], %{"type" => "GATE", "question" => question}) do
+        {:ok, _} ->
+          Scope.set_stage(candidate["candidate_id"], "gated")
+
+        _ ->
+          # F-128: a refused GATE most often means the node is
+          # already gated (a repeat evaluation) — its stage mirror
+          # must still read gated; any other state is left alone.
+          if Nodes.state(candidate["node_id"]) == {:ok, "gated"} do
+            Scope.set_stage(candidate["candidate_id"], "gated")
+          end
+
+          :ok
+      end
+
+      {:error, "gated: #{question}"}
+    else
+      :ok
     end
   end
 
@@ -171,8 +213,18 @@ defmodule CosmoHost.Storefront.Margin do
       question = "margin evaluation needs an input with no default: #{error}"
 
       case Nodes.transition(candidate["node_id"], %{"type" => "GATE", "question" => question}) do
-        {:ok, _} -> Scope.set_stage(candidate["candidate_id"], "gated")
-        _ -> :ok
+        {:ok, _} ->
+          Scope.set_stage(candidate["candidate_id"], "gated")
+
+        _ ->
+          # F-128: a refused GATE most often means the node is
+          # already gated (a repeat evaluation) — its stage mirror
+          # must still read gated; any other state is left alone.
+          if Nodes.state(candidate["node_id"]) == {:ok, "gated"} do
+            Scope.set_stage(candidate["candidate_id"], "gated")
+          end
+
+          :ok
       end
 
       {:ok,
@@ -264,7 +316,11 @@ defmodule CosmoHost.Storefront.Margin do
 
   defp land(candidate, record) do
     candidate_id = candidate["candidate_id"]
-    provenance = Provenance.latest_for(candidate["asin"])
+    # F-131: the LAND receipt's evidence is the candidate's OWN
+    # lot record — never an ASIN-wide latest (the sufficiency
+    # decision itself is made lot-scoped at evaluation time via
+    # Provenance.sufficient_for?/1).
+    provenance = Provenance.latest_for_candidate(candidate)
     provenance_id = if provenance, do: provenance["provenance_id"], else: ""
 
     with {:ok, evidence_ref} <-
