@@ -26,6 +26,13 @@
 //! touches a wallet, an exchange credential, or a real venue.
 //! Starting a live session is P3's act, behind the owner's
 //! run-start ruling — this binary is the mechanism, not the ruling.
+//!
+//! Lesson keyring: `run` consumes the W5 provisioning seam
+//! (`trading_core::host`). When the prepared secret file (see
+//! `LESSON_KEY_SECRET_PATH`) is present, the session provisions
+//! from it; when absent, it runs under the labelled dev default,
+//! exactly as pre-provisioning sessions did. The runner never
+//! creates the secret — installing it is the owner's act.
 
 use std::env;
 use std::path::{Path, PathBuf};
@@ -33,10 +40,72 @@ use std::process::{Command, ExitCode};
 use std::time::Duration;
 
 use trading_core::backtest::BacktestSpec;
+use trading_core::host::{provision_keyring, KeySource, ProvisionedKeyring};
 use trading_core::learning::LessonKeyring;
 use trading_core::money::Decimal;
 use trading_core::session::{run_session, FeedInput, FeedState, SessionConfig};
 use trading_core::source::{CmcAdapter, DiaAdapter, PythHermesAdapter, SourceAdapter};
+
+/// The prepared production lesson-key secret path (D1
+/// preparation, KEY-PROVISIONING-PREP.md §2.1): the single owner
+/// act installs the secret here, mode 0600, and this runner is its
+/// consumer. The file's absence is the normal pre-provisioning
+/// state and changes nothing (see `runner_keyring`).
+const LESSON_KEY_SECRET_PATH: &str = "/data/administrator/cosmo-trading/lesson-key.secret";
+
+/// Environment override for the lesson-key secret path. Exists so
+/// shadow/test runs can point the runner at throwaway test
+/// material under a clearly-test path without ever touching the
+/// prepared owner path above; unset in the P3 cadence, so the
+/// prepared path governs there.
+const LESSON_KEY_SECRET_PATH_ENV: &str = "COSMO_TRADING_LESSON_KEY_FILE";
+
+/// The lesson-key secret path this run provisions from: the
+/// prepared owner path, unless the test/shadow override names
+/// another file.
+fn lesson_key_secret_path() -> PathBuf {
+    match env::var_os(LESSON_KEY_SECRET_PATH_ENV) {
+        Some(value) if !value.is_empty() => PathBuf::from(value),
+        _ => PathBuf::from(LESSON_KEY_SECRET_PATH),
+    }
+}
+
+/// The keyring a session runs under, consuming the W5 seam
+/// (`trading_core::host::provision_keyring`):
+///
+/// - When the secret file at `secret_path` exists, provision from
+///   it via `KeySource::SecretFile`. A present-but-unreadable or
+///   malformed file is a hard error, never a silent fallback: a
+///   provisioned posture must never be *claimed* by falling back,
+///   and a broken owner act must surface loudly.
+/// - When it does not exist, fall back to the labelled dev
+///   default — exactly the posture every pre-provisioning session
+///   ran under, honestly reported in the session report.
+///
+/// Provisioning the secret itself remains the owner's act; this
+/// runner only consumes the seam.
+enum RunnerKeyring {
+    DevDefault(LessonKeyring),
+    Provisioned(ProvisionedKeyring),
+}
+
+impl RunnerKeyring {
+    fn keyring(&self) -> &LessonKeyring {
+        match self {
+            RunnerKeyring::DevDefault(keyring) => keyring,
+            RunnerKeyring::Provisioned(provisioned) => provisioned.keyring(),
+        }
+    }
+}
+
+fn runner_keyring(secret_path: &Path) -> Result<RunnerKeyring, String> {
+    if secret_path.exists() {
+        let provisioned = provision_keyring(&KeySource::SecretFile(secret_path.to_path_buf()))?;
+        Ok(RunnerKeyring::Provisioned(provisioned))
+    } else {
+        Ok(RunnerKeyring::DevDefault(LessonKeyring::dev_default()))
+    }
+}
 
 const DIA_URL: &str = "https://api.diadata.org/v1/quotation/PLUME";
 const CMC_URL: &str =
@@ -287,10 +356,12 @@ fn run(dir: &Path, run_id: &str, out_file: Option<&Path>) -> Result<String, Stri
         latency_events: 1,
     };
     let config = SessionConfig { run_id: run_id.to_string(), spec };
-    // The labelled dev default, surfaced in the report: a real
-    // key is an owner act and is never provisioned here.
-    let keyring = LessonKeyring::dev_default();
-    let report = run_session(&config, &feeds, &keyring)?;
+    // Consume the W5 keyring seam: provision from the prepared
+    // secret file when the owner's act has installed it, else the
+    // labelled dev default — either way the posture is surfaced
+    // in the report, never hidden (see `runner_keyring`).
+    let runner_keyring = runner_keyring(&lesson_key_secret_path())?;
+    let report = run_session(&config, &feeds, runner_keyring.keyring())?;
     let text = serde_json::to_string_pretty(&report)
         .map_err(|e| format!("report serialisation failed: {e}"))?;
     if let Some(path) = out_file {
@@ -343,5 +414,56 @@ fn main() -> ExitCode {
             eprintln!("{usage}");
             ExitCode::from(2)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The dev-default fingerprint on record (P3-RUN-RECORD.md,
+    /// session 1): the fallback branch must reproduce it exactly.
+    const DEV_DEFAULT_FINGERPRINT: &str = "f72806db97c5b05c";
+
+    fn temp_secret_path(tag: &str) -> PathBuf {
+        let mut path = env::temp_dir();
+        path.push(format!("paper_session-d1b-test-{}-{tag}", std::process::id()));
+        path
+    }
+
+    #[test]
+    fn absent_secret_file_falls_back_to_dev_default() {
+        let path = temp_secret_path("absent");
+        let _ = std::fs::remove_file(&path);
+        assert!(!path.exists());
+        let runner = runner_keyring(&path).expect("absent file must fall back, not error");
+        let keyring = runner.keyring();
+        assert!(keyring.is_dev_default());
+        assert_eq!(keyring.fingerprint(), DEV_DEFAULT_FINGERPRINT);
+    }
+
+    #[test]
+    fn present_secret_file_provisions_from_it() {
+        let path = temp_secret_path("present");
+        // Throwaway test material only (>= the seam's 16-byte floor).
+        std::fs::write(&path, b"d1b-test-secret-material-not-a-real-key").unwrap();
+        let runner = runner_keyring(&path).expect("well-formed test secret must provision");
+        let keyring = runner.keyring();
+        assert!(!keyring.is_dev_default());
+        assert_ne!(keyring.fingerprint(), DEV_DEFAULT_FINGERPRINT);
+        // Stability: the same file provisions the identical keyring.
+        let again = runner_keyring(&path).unwrap();
+        assert_eq!(again.keyring().fingerprint(), keyring.fingerprint());
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn malformed_secret_file_errors_instead_of_falling_back() {
+        let path = temp_secret_path("malformed");
+        // Below the seam's 16-byte floor: present but malformed
+        // must surface as an error, never a silent dev fallback.
+        std::fs::write(&path, b"short").unwrap();
+        assert!(runner_keyring(&path).is_err());
+        std::fs::remove_file(&path).unwrap();
     }
 }
