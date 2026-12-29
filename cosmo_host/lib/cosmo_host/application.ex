@@ -100,6 +100,11 @@ defmodule CosmoHost.Application do
       # The dispatch-wait surface (Wave 5): supervised waits on
       # bridge dispatches, surfaced as continuum events.
       CosmoHost.DispatchWait,
+      # The Storefront toolset (Storefront W3): its host-local ETS
+      # ledger keeper and the Keepa token bucket (rate pacing for
+      # the one external history feed; DESIGN §7/§8).
+      CosmoHost.Storefront.StoreKeeper,
+      CosmoHost.Connections.Keepa.TokenBucket,
       # The Learning Continuum (Learning programme Wave 3): the
       # supervised episode registry — episode open/close are host
       # operations with receipts, over the telemetry join.

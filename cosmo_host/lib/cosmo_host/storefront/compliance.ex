@@ -1,0 +1,148 @@
+defmodule CosmoHost.Storefront.Compliance do
+  @moduledoc """
+  The AU mandatory-standards checklist (DESIGN §3.3): per product
+  class, per product — a product can hit several classes at once.
+  Every item of every applicable class needs `pass` + an evidence
+  reference + a date before a candidate in that class can land; a
+  failing item holds the candidate.
+
+  Recording facts is human work; evaluating them against the class
+  definitions is the compliance crate's. This context owns the
+  records (`storefront_compliance_checks`) and the hold.
+  """
+
+  alias CosmoHost.Continuum
+  alias CosmoHost.Storefront.{Ledger, Native, Nodes, Scope}
+
+  defp unique_id(prefix), do: prefix <> "-" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
+  defp now, do: Continuum.iso_now()
+  defp actor(args), do: args["actor"] || "storefront"
+
+  defp req_string(args, name) do
+    case args[name] do
+      value when is_binary(value) and value != "" -> {:ok, value}
+      _ -> {:error, "#{name} must be a non-empty string"}
+    end
+  end
+
+  @doc "The §3.3 checklist template (class → items) from the compliance crate."
+  def template do
+    case Native.Compliance.checklist_template() |> Native.decode() do
+      {:ok, template} -> template
+      {:error, _} -> %{}
+    end
+  end
+
+  @doc "The classes the template defines."
+  def classes, do: template() |> Map.keys() |> Enum.sort()
+
+  @doc """
+  Run/record the checklist for a candidate (`store_compliance_check`).
+  Supplied items are recorded as immutable check rows; the verdict
+  is computed over the full item set of the candidate's classes —
+  unrecorded items are `not_checked`, so a partial recording is
+  `incomplete`, never a pass. A failing item holds the node.
+  """
+  def check(args) do
+    with {:ok, candidate_id} <- req_string(args, "candidate_id"),
+         {:ok, candidate} <- fetch_candidate(candidate_id) do
+      classes = args["classes"] || candidate["classes"] || []
+      checker = args["checker"] || actor(args)
+
+      recorded =
+        Enum.map(args["items"] || [], fn item ->
+          row = %{
+            "check_id" => unique_id("chk"),
+            "candidate_id" => candidate_id,
+            "asin" => candidate["asin"],
+            "class" => item["class"],
+            "standard_ref" => item["standard_ref"] || item["class"],
+            "item" => item["item"],
+            "result" => item["result"],
+            "evidence_ref" => item["evidence_ref"],
+            "checked_at" => now(),
+            "checker" => checker
+          }
+
+          {:ok, _} = Ledger.insert("storefront_compliance_checks", row)
+          row
+        end)
+
+      {verdict, failing, missing} = verdict_for(candidate_id, classes)
+
+      if verdict == "fail" do
+        reason = "mandatory-standard failure: #{hd(failing)}"
+
+        case Nodes.transition(candidate["node_id"], %{"type" => "HOLD", "reason" => reason}) do
+          {:ok, _} -> Scope.set_stage(candidate_id, "held")
+          _ -> :ok
+        end
+      end
+
+      {:ok,
+       %{
+         "tool" => "store_compliance_check",
+         "ok" => true,
+         "candidate_id" => candidate_id,
+         "classes" => classes,
+         "recorded" => recorded,
+         "verdict" => verdict,
+         "failing" => failing,
+         "missing" => missing
+       }}
+    end
+  end
+
+  defp fetch_candidate(candidate_id) do
+    case Scope.candidate_record(candidate_id) do
+      nil -> {:error, "not_found: no candidate #{candidate_id}"}
+      record -> {:ok, record}
+    end
+  end
+
+  @doc """
+  The checklist verdict over a candidate's recorded items for the
+  given classes: `{verdict, failing, missing}` with verdict in
+  `pass | fail | incomplete | not_applicable` (no classes).
+  """
+  def verdict_for(_candidate_id, []), do: {"not_applicable", [], []}
+
+  def verdict_for(candidate_id, classes) do
+    template = template()
+
+    recorded =
+      Ledger.filter("storefront_compliance_checks", fn row ->
+        row["candidate_id"] == candidate_id
+      end)
+      |> Enum.group_by(fn row -> {row["class"], row["item"]} end)
+      |> Map.new(fn {key, rows} ->
+        {key, rows |> Enum.max_by(fn r -> r["checked_at"] || "" end)}
+      end)
+
+    items =
+      Enum.flat_map(classes, fn class ->
+        Enum.map(template[class] || [], fn item_name ->
+          case Map.get(recorded, {class, item_name}) do
+            nil ->
+              %{"class" => class, "item" => item_name, "result" => "not_checked"}
+
+            row ->
+              %{
+                "class" => class,
+                "item" => item_name,
+                "result" => row["result"],
+                "evidence_ref" => row["evidence_ref"]
+              }
+          end
+        end)
+      end)
+
+    case Native.call(&Native.Compliance.evaluate_checklist/1, %{"items" => items}) do
+      {:ok, %{"verdict" => verdict, "failing" => failing, "missing" => missing}} ->
+        {verdict, failing, missing}
+
+      {:error, _} ->
+        {"incomplete", [], ["checklist evaluation failed"]}
+    end
+  end
+end

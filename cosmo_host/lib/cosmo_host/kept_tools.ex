@@ -86,6 +86,20 @@ defmodule CosmoHost.KeptTools do
       is this host's own ruling), in the same arg-carried form
       as Waves 1–2; the other eight are reads.
 
+    * **The Storefront toolset (Storefront W3, 2026-12-29):**
+      the 19 `store_*` tools of the Amazon AU reselling domain —
+      candidate scoping, the margin engine (Rust crate
+      `storefront_margin`), provenance and gate checks, the
+      compliance checklist, controlled-vocabulary tagging, fee
+      estimates, the Keepa history read, the listing composer
+      and the upsell planner. Their work lives in
+      `CosmoHost.Storefront` over five Rust crates and the
+      toolset's own append-only ledger. The toolset runs in
+      **paper mode** until Ove's W4 SP-API credential Decision:
+      `store_listing_submit`, the set's one approval-write,
+      refuses in paper mode naming that Decision, whatever the
+      approval (DESIGN §6).
+
   Every invocation writes invocation telemetry (K13) before it
   returns — the census defect (no usage evidence) is not repeated.
 
@@ -176,9 +190,41 @@ defmodule CosmoHost.KeptTools do
     "mob_review_risk_check"
   ]
 
+  # The Storefront toolset (Storefront W3): the 19 store_* tools,
+  # implemented in CosmoHost.Storefront.
+  @storefront [
+    "store_candidate_add",
+    "store_candidate_list",
+    "store_candidate_get",
+    "store_margin_evaluate",
+    "store_margin_get",
+    "store_provenance_record",
+    "store_provenance_get",
+    "store_gate_check",
+    "store_compliance_check",
+    "store_listing_draft",
+    "store_listing_validate",
+    "store_listing_submit",
+    "store_tags_set",
+    "store_tags_query",
+    "store_upsell_plan",
+    "store_upsell_get",
+    "store_keepa_get",
+    "store_fees_estimate",
+    "store_status"
+  ]
+
+  # The storefront reads (DESIGN §4.2's per-tool classes): no host
+  # state beyond the toolset's own ledger; `store_status` reports
+  # credential presence as booleans only, never values (DESIGN §6).
+  @storefront_reads ~w(store_candidate_list store_candidate_get store_margin_get
+                       store_provenance_get store_listing_validate store_tags_query
+                       store_upsell_get store_keepa_get store_fees_estimate store_status)
+
   @tools @gate_trio ++
            @desk_reads ++
-           @ult_reads ++ @bounded_actions ++ @desk_core ++ @state_writes ++ @bounded_compute
+           @ult_reads ++
+             @bounded_actions ++ @desk_core ++ @state_writes ++ @bounded_compute ++ @storefront
 
   # Approval-required in the Python originals (catalogue, tag
   # python-build-final-2026-12-23): these refuse without an
@@ -188,7 +234,8 @@ defmodule CosmoHost.KeptTools do
                         qua_receipt_approve qua_contract_ack) ++
                        ~w(cron_job_create cron_job_remove ult_track_complete ult_session_mark
                           substrate_graph_claim substrate_graph_release substrate_graph_complete) ++
-                       ~w(checkpoint)
+                       ~w(checkpoint) ++
+                       ~w(store_listing_submit)
 
   @doc "The restored desk-core tools that require approval before they run."
   def approval_required_tools, do: @approval_required
@@ -226,7 +273,8 @@ defmodule CosmoHost.KeptTools do
   @read_tools (@scans ++
                  @desk_reads ++
                  @ult_reads ++
-                 @desk_core_reads ++ ["skill_read", "infra_db_health"] ++ @compute_reads) --
+                 @desk_core_reads ++
+                 ["skill_read", "infra_db_health"] ++ @compute_reads ++ @storefront_reads) --
                 @sensitive
 
   @doc "The read tools that need more than a plain read grant."
@@ -1557,6 +1605,16 @@ defmodule CosmoHost.KeptTools do
     end
   end
 
+  # The Storefront toolset (W3) — work in CosmoHost.Storefront
+
+  defp dispatch(tool, args) when tool in @storefront do
+    if tool in @approval_required do
+      dispatch_store_approved(tool, args)
+    else
+      dispatch_store(tool, args)
+    end
+  end
+
   # Approval gate (the Python registry's requires_approval, in
   # this host's arg-carried form): without an explicit approval
   # the tool refuses with a structured error and does nothing.
@@ -1663,6 +1721,57 @@ defmodule CosmoHost.KeptTools do
 
   defp dispatch_compute("mob_review_risk_check", args),
     do: CosmoHost.BoundedCompute.mob_risk_check(args)
+
+  # ------------------------------------------------------------------
+  # The Storefront toolset (W3) — work in CosmoHost.Storefront
+
+  defp dispatch_store_approved(tool, args) do
+    if args["approved"] == true do
+      dispatch_store(tool, args)
+    else
+      {:error,
+       "approval_required: #{tool} requires approval — re-run with \"approved\" => true once the operator has approved; nothing was done"}
+    end
+  end
+
+  defp dispatch_store("store_status", args), do: CosmoHost.Storefront.Status.status(args)
+
+  defp dispatch_store("store_candidate_add", args), do: CosmoHost.Storefront.Scope.add(args)
+  defp dispatch_store("store_candidate_list", args), do: CosmoHost.Storefront.Scope.list(args)
+  defp dispatch_store("store_candidate_get", args), do: CosmoHost.Storefront.Scope.get(args)
+
+  defp dispatch_store("store_margin_evaluate", args),
+    do: CosmoHost.Storefront.Margin.evaluate(args)
+
+  defp dispatch_store("store_margin_get", args), do: CosmoHost.Storefront.Margin.get(args)
+
+  defp dispatch_store("store_provenance_record", args),
+    do: CosmoHost.Storefront.Provenance.record(args)
+
+  defp dispatch_store("store_provenance_get", args),
+    do: CosmoHost.Storefront.Provenance.get(args)
+
+  defp dispatch_store("store_gate_check", args), do: CosmoHost.Storefront.Gates.check(args)
+
+  defp dispatch_store("store_compliance_check", args),
+    do: CosmoHost.Storefront.Compliance.check(args)
+
+  defp dispatch_store("store_tags_set", args), do: CosmoHost.Storefront.Tags.set(args)
+  defp dispatch_store("store_tags_query", args), do: CosmoHost.Storefront.Tags.query(args)
+
+  defp dispatch_store("store_fees_estimate", args), do: CosmoHost.Storefront.Fees.estimate(args)
+  defp dispatch_store("store_keepa_get", args), do: CosmoHost.Storefront.KeepaRead.get(args)
+
+  defp dispatch_store("store_listing_draft", args), do: CosmoHost.Storefront.Listing.draft(args)
+
+  defp dispatch_store("store_listing_validate", args),
+    do: CosmoHost.Storefront.Listing.validate(args)
+
+  defp dispatch_store("store_listing_submit", args),
+    do: CosmoHost.Storefront.Listing.submit(args)
+
+  defp dispatch_store("store_upsell_plan", args), do: CosmoHost.Storefront.Upsell.plan(args)
+  defp dispatch_store("store_upsell_get", args), do: CosmoHost.Storefront.Upsell.get(args)
 
   # A forge trial: propose the job, and — when candidate files are
   # supplied — write and verify the candidate. The artefact stays

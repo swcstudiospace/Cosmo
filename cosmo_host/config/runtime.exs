@@ -43,6 +43,26 @@ if allow = System.get_env("COSMO_CONNECTOR_ALLOW") do
   config :cosmo_host, CosmoHost.ConnectorSurface, allow_tools: tools
 end
 
+# Storefront toolset boundaries (Storefront DESIGN §6/§7). The SP-API
+# credential placeholder is sourced ONLY from the server-side
+# environment — never committed, never passed as a tool argument,
+# never logged. While any value is unset the toolset runs in paper
+# mode and store_listing_submit refuses, naming Ove's W4 Decision.
+# Same posture for the Keepa API key.
+config :cosmo_host, CosmoHost.Connections.SpApi,
+  client_id: System.get_env("SPAPI_CLIENT_ID"),
+  client_secret: System.get_env("SPAPI_CLIENT_SECRET"),
+  refresh_token: System.get_env("SPAPI_REFRESH_TOKEN"),
+  marketplace: System.get_env("SPAPI_MARKETPLACE") || "amazon.com.au"
+
+config :cosmo_host, CosmoHost.Connections.Keepa,
+  api_key: System.get_env("KEEPA_API_KEY"),
+  tokens_per_minute:
+    (case Integer.parse(System.get_env("KEEPA_TOKENS_PER_MINUTE") || "") do
+       {n, ""} -> n
+       _ -> nil
+     end)
+
 # The directory the agent's file and shell tools work in. Unset, they are absent.
 # Not read in :test, so that the suite never inherits the caller's workspace.
 if config_env() != :test do

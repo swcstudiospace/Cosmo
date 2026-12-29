@@ -1,0 +1,259 @@
+defmodule CosmoHost.Storefront.Provenance do
+  @moduledoc """
+  Provenance & compliance gate, part 1: per-ASIN invoice-grade
+  provenance tracking (DESIGN §3.1). One record per (ASIN, supply
+  lot) — provenance attaches to stock, not just to a product.
+
+  This context records document *metadata + verification state*
+  only. It never generates, edits, completes or back-dates a
+  document: a request shaped like document generation is refused
+  (§3.4.1, a hard line encoded as a refusal, not a warning).
+  """
+
+  alias CosmoHost.Continuum
+  alias CosmoHost.Storefront.{Config, Ledger, Native, Tags}
+
+  # Keys whose presence marks a request as document generation /
+  # editing rather than metadata recording (§3.4.1).
+  @fabrication_keys [
+    "generate",
+    "create_document",
+    "edit_document",
+    "complete_document",
+    "backdate",
+    "document_content",
+    "template"
+  ]
+
+  defp unique_id(prefix), do: prefix <> "-" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
+  defp now, do: Continuum.iso_now()
+  defp actor(args), do: args["actor"] || "storefront"
+
+  defp req_string(args, name) do
+    case args[name] do
+      value when is_binary(value) and value != "" -> {:ok, value}
+      _ -> {:error, "#{name} must be a non-empty string"}
+    end
+  end
+
+  @doc """
+  Record provenance document metadata for a lot
+  (`store_provenance_record`). The tier is derived by the
+  compliance crate from the recorded facts — never asserted by the
+  caller.
+  """
+  def record(args) do
+    with :ok <- refuse_fabrication(args),
+         {:ok, asin} <- req_string(args, "asin"),
+         {:ok, lot_ref} <- req_string(args, "lot_ref"),
+         {:ok, doc_kind} <- req_string(args, "doc_kind") do
+      derive_args = %{
+        "doc_kind" => doc_kind,
+        "supplier_identity_visible" => args["supplier_identity_visible"] || false,
+        "buyer_name_exact_match" => args["buyer_name_exact_match"] || false,
+        "dated" => args["dated"] || false,
+        "product_identifiable" => args["product_identifiable"] || false,
+        "pricing_only_redaction" => args["pricing_only_redaction"] || false,
+        "units_on_doc" => args["units_on_doc"] || 0,
+        "units_needed" => args["units_needed"] || 0
+      }
+
+      case Native.call(&Native.Compliance.derive_tier/1, derive_args) do
+        {:ok, %{"tier" => tier, "reasons" => reasons}} ->
+          record = %{
+            "provenance_id" => unique_id("prov"),
+            "asin" => asin,
+            "lot_ref" => lot_ref,
+            "tier" => tier,
+            "doc_kind" => doc_kind,
+            "supplier_name" => args["supplier_name"],
+            "buyer_name_match" => args["buyer_name_exact_match"] || false,
+            "doc_date" => args["doc_date"],
+            "units_on_doc" => args["units_on_doc"] || 0,
+            "units_covered" => args["units_needed"] || 0,
+            "pricing_only_redaction" => args["pricing_only_redaction"] || false,
+            "file_ref" => args["file_ref"],
+            "verified_by" => args["verified_by"] || actor(args),
+            "verified_at" => now(),
+            "supersedes_id" => args["supersedes_id"]
+          }
+
+          {:ok, _} = Ledger.insert("storefront_provenance_records", record)
+          Tags.apply_provenance_risk(asin, tier, record["provenance_id"])
+
+          {:ok,
+           %{
+             "tool" => "store_provenance_record",
+             "ok" => true,
+             "provenance" => record,
+             "tier" => tier,
+             "tier_reasons" => reasons
+           }}
+
+        {:error, error} ->
+          {:error, error}
+      end
+    end
+  end
+
+  defp refuse_fabrication(args) do
+    attempted =
+      Enum.filter(@fabrication_keys, fn key ->
+        value = args[key]
+        not is_nil(value) and value != false and value != ""
+      end)
+
+    action = args["action"]
+
+    if attempted != [] or action in ["generate", "edit", "create", "complete", "backdate"] do
+      {:error,
+       "refused_document_fabrication: store_provenance_record records metadata of genuine documents only — it never creates, edits, completes, templates or back-dates an invoice, LOA, licence, test report or certificate (DESIGN §3.4.1)"}
+    else
+      :ok
+    end
+  end
+
+  @doc "The latest provenance record for an ASIN, or nil."
+  def latest_for(asin) do
+    Ledger.filter("storefront_provenance_records", fn r -> r["asin"] == asin end)
+    |> Enum.max_by(fn r -> r["verified_at"] || "" end, fn -> nil end)
+  end
+
+  @doc """
+  Per-ASIN provenance view (`store_provenance_get`): the tier per
+  lot plus appeal-readiness arithmetic (180-day application window,
+  365-day appeal window, unit minimums) from the gate configurables.
+  """
+  def get(args) do
+    with {:ok, asin} <- req_string(args, "asin") do
+      records =
+        Ledger.filter("storefront_provenance_records", fn r -> r["asin"] == asin end)
+        |> Enum.sort_by(fn r -> r["verified_at"] || "" end, :desc)
+
+      lots =
+        records
+        |> Enum.group_by(fn r -> r["lot_ref"] end)
+        |> Enum.map(fn {lot_ref, lot_records} ->
+          latest = hd(lot_records)
+
+          %{
+            "lot_ref" => lot_ref,
+            "tier" => latest["tier"],
+            "provenance_id" => latest["provenance_id"],
+            "doc_kind" => latest["doc_kind"],
+            "doc_date" => latest["doc_date"],
+            "units_on_doc" => latest["units_on_doc"],
+            "verified_at" => latest["verified_at"]
+          }
+        end)
+
+      readiness = appeal_readiness(records, args)
+
+      {:ok,
+       %{
+         "tool" => "store_provenance_get",
+         "ok" => true,
+         "asin" => asin,
+         "lots" => lots,
+         "appeal_readiness" => readiness,
+         "config_source" => Config.source_note("gate_defaults")
+       }}
+    end
+  end
+
+  defp appeal_readiness(records, args) do
+    invoice =
+      Enum.find(records, fn r -> r["tier"] == "invoice_grade" and not is_nil(r["doc_date"]) end)
+
+    case invoice do
+      nil ->
+        nil
+
+      record ->
+        case Date.from_iso8601(String.slice(record["doc_date"], 0, 10)) do
+          {:ok, doc_date} ->
+            age_days = Date.diff(Date.utc_today(), doc_date)
+            config = Config.get("gate_defaults")
+
+            case Native.call(&Native.Compliance.gate_arithmetic/1, %{
+                   "doc_age_days" => age_days,
+                   "invoice_max_age_days" => config["invoice_max_age_days"],
+                   "appeal_max_age_days" => config["appeal_max_age_days"],
+                   "units_on_doc" => record["units_on_doc"],
+                   "invoice_min_units" => config["invoice_min_units"],
+                   "units_needed" => args["units_needed"] || record["units_covered"] || 0
+                 }) do
+              {:ok, arithmetic} -> Map.put(arithmetic, "provenance_id", record["provenance_id"])
+              {:error, _} -> nil
+            end
+
+          _ ->
+            nil
+        end
+    end
+  end
+
+  @doc """
+  Whether the provenance position is sufficient for the gates a
+  candidate faces (DESIGN §2.4 rule 1 — the hard provenance gate).
+  Returns `{sufficient?, reason}`:
+
+    * `invoice_grade` is sufficient;
+    * `receipt_only` is sufficient only when every relevant gate
+      (ASIN, brand, category) has a fresh recorded check in state
+      `approved` — with no gate checks recorded, sufficiency is
+      unproven and the answer is no;
+    * `none` (or no record) is never sufficient.
+  """
+  @spec sufficient_for?(map()) :: {boolean(), binary()}
+  def sufficient_for?(candidate) do
+    asin = candidate["asin"]
+
+    cond do
+      is_nil(asin) or asin == "" ->
+        {false, "no ASIN matched yet — no provenance can attach"}
+
+      true ->
+        case latest_for(asin) do
+          nil ->
+            {false, "no provenance record for ASIN #{asin}"}
+
+          %{"tier" => "invoice_grade"} ->
+            {true, "invoice_grade provenance"}
+
+          %{"tier" => "receipt_only"} ->
+            receipt_only_sufficiency(candidate)
+
+          %{"tier" => tier} ->
+            {false, "provenance tier #{tier} is never sufficient"}
+        end
+    end
+  end
+
+  defp receipt_only_sufficiency(candidate) do
+    subjects =
+      [candidate["asin"], candidate["brand"], candidate["category"]]
+      |> Enum.filter(fn s -> is_binary(s) and s != "" end)
+
+    checks =
+      CosmoHost.Storefront.Gates.fresh_checks(subjects)
+
+    cond do
+      checks == [] ->
+        {false,
+         "receipt_only provenance and no gate checks recorded — gate sufficiency is unproven (DESIGN §3.2: gate state is only ever a live query result)"}
+
+      Enum.all?(checks, fn c -> c["state"] == "approved" end) ->
+        {true, "receipt_only provenance over ASIN/brand/category gates all freshly approved"}
+
+      true ->
+        blocking =
+          checks
+          |> Enum.reject(fn c -> c["state"] == "approved" end)
+          |> Enum.map(fn c -> "#{c["subject"]}/#{c["gate_kind"]}=#{c["state"]}" end)
+          |> Enum.join(", ")
+
+        {false, "receipt_only provenance cannot satisfy gates: #{blocking}"}
+    end
+  end
+end

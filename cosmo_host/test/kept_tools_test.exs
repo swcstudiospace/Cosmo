@@ -3,7 +3,7 @@ defmodule CosmoHost.KeptToolsTest do
 
   alias CosmoHost.KeptTools
 
-  test "the kept surface is exactly K6 + K7 + K8 + the Wave 1 desk core + the Wave 2 state writes + the Wave 3 bounded compute — nothing archived returns" do
+  test "the kept surface is exactly K6 + K7 + K8 + the Wave 1 desk core + the Wave 2 state writes + the Wave 3 bounded compute + the Storefront W3 toolset — nothing archived returns" do
     assert KeptTools.tools() == [
              "qua_gates_run",
              "qua_secret_scan",
@@ -57,7 +57,26 @@ defmodule CosmoHost.KeptToolsTest do
              "mob_artifact_size_delta",
              "mob_lint_baseline_diff",
              "mob_entitlements_diff",
-             "mob_review_risk_check"
+             "mob_review_risk_check",
+             "store_candidate_add",
+             "store_candidate_list",
+             "store_candidate_get",
+             "store_margin_evaluate",
+             "store_margin_get",
+             "store_provenance_record",
+             "store_provenance_get",
+             "store_gate_check",
+             "store_compliance_check",
+             "store_listing_draft",
+             "store_listing_validate",
+             "store_listing_submit",
+             "store_tags_set",
+             "store_tags_query",
+             "store_upsell_plan",
+             "store_upsell_get",
+             "store_keepa_get",
+             "store_fees_estimate",
+             "store_status"
            ]
 
     assert {:error, why} = KeptTools.run("mob_device_list")
