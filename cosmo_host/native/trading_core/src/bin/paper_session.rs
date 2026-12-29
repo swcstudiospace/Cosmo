@@ -60,14 +60,32 @@ const LESSON_KEY_SECRET_PATH: &str = "/data/administrator/cosmo-trading/lesson-k
 /// prepared path governs there.
 const LESSON_KEY_SECRET_PATH_ENV: &str = "COSMO_TRADING_LESSON_KEY_FILE";
 
+/// Explicit opt-in that arms the override above. The override is
+/// honoured ONLY when this variable is set to `1`: environment
+/// alone (a stray or poisoned `COSMO_TRADING_LESSON_KEY_FILE` in a
+/// wrapper or cron unit) can never redirect or downgrade
+/// production provisioning (review F-2 / AI-security finding,
+/// PR #421).
+const LESSON_KEY_OVERRIDE_OPT_IN_ENV: &str = "COSMO_TRADING_ALLOW_KEY_FILE_OVERRIDE";
+
 /// The lesson-key secret path this run provisions from: the
-/// prepared owner path, unless the test/shadow override names
-/// another file.
-fn lesson_key_secret_path() -> PathBuf {
-    match env::var_os(LESSON_KEY_SECRET_PATH_ENV) {
-        Some(value) if !value.is_empty() => PathBuf::from(value),
-        _ => PathBuf::from(LESSON_KEY_SECRET_PATH),
+/// prepared owner path, unless an opted-in test/shadow override
+/// names another file. Pure over its inputs so the branch is
+/// unit-tested (review F-3, PR #421).
+fn lesson_key_secret_path_from(override_value: Option<std::ffi::OsString>, opted_in: bool) -> PathBuf {
+    if opted_in {
+        if let Some(value) = override_value {
+            if !value.is_empty() {
+                return PathBuf::from(value);
+            }
+        }
     }
+    PathBuf::from(LESSON_KEY_SECRET_PATH)
+}
+
+fn lesson_key_secret_path() -> PathBuf {
+    let opted_in = env::var(LESSON_KEY_OVERRIDE_OPT_IN_ENV).map(|v| v == "1").unwrap_or(false);
+    lesson_key_secret_path_from(env::var_os(LESSON_KEY_SECRET_PATH_ENV), opted_in)
 }
 
 /// The keyring a session runs under, consuming the W5 seam
@@ -99,11 +117,25 @@ impl RunnerKeyring {
 }
 
 fn runner_keyring(secret_path: &Path) -> Result<RunnerKeyring, String> {
-    if secret_path.exists() {
-        let provisioned = provision_keyring(&KeySource::SecretFile(secret_path.to_path_buf()))?;
-        Ok(RunnerKeyring::Provisioned(provisioned))
-    } else {
-        Ok(RunnerKeyring::DevDefault(LessonKeyring::dev_default()))
+    // Presence is decided by `symlink_metadata`, NOT `Path::exists`:
+    // `exists` collapses every metadata error (permission denied on
+    // a parent directory, a symlink loop) into `false`, which would
+    // silently downgrade a present-but-broken secret to the
+    // well-known dev default (review F-1, PR #421). Only a genuine
+    // NotFound falls back; any other metadata error propagates.
+    match std::fs::symlink_metadata(secret_path) {
+        Ok(_) => {
+            let provisioned =
+                provision_keyring(&KeySource::SecretFile(secret_path.to_path_buf()))?;
+            Ok(RunnerKeyring::Provisioned(provisioned))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            Ok(RunnerKeyring::DevDefault(LessonKeyring::dev_default()))
+        }
+        Err(e) => Err(format!(
+            "lesson key provisioning: cannot stat secret file {}: {e}",
+            secret_path.display()
+        )),
     }
 }
 
@@ -361,6 +393,19 @@ fn run(dir: &Path, run_id: &str, out_file: Option<&Path>) -> Result<String, Stri
     // labelled dev default — either way the posture is surfaced
     // in the report, never hidden (see `runner_keyring`).
     let runner_keyring = runner_keyring(&lesson_key_secret_path())?;
+    // The posture decision is never silent: it is announced on
+    // stderr (the operator log) as well as stamped into the report,
+    // so a downgrade to the dev default can never pass unnoticed
+    // in a scheduled run (AI-security finding, PR #421).
+    {
+        let keyring = runner_keyring.keyring();
+        let source = if keyring.is_dev_default() { "dev_default" } else { "secret_file" };
+        eprintln!(
+            "lesson keyring: source={source} fingerprint={} is_dev_default={}",
+            keyring.fingerprint(),
+            keyring.is_dev_default()
+        );
+    }
     let report = run_session(&config, &feeds, runner_keyring.keyring())?;
     let text = serde_json::to_string_pretty(&report)
         .map_err(|e| format!("report serialisation failed: {e}"))?;
@@ -455,6 +500,31 @@ mod tests {
         let again = runner_keyring(&path).unwrap();
         assert_eq!(again.keyring().fingerprint(), keyring.fingerprint());
         std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn override_requires_explicit_opt_in() {
+        use std::ffi::OsString;
+        let test_path = OsString::from("/some/test/lesson-key.test-secret");
+        // Not opted in: the override is ignored, prepared path governs.
+        assert_eq!(
+            lesson_key_secret_path_from(Some(test_path.clone()), false),
+            PathBuf::from(LESSON_KEY_SECRET_PATH)
+        );
+        // Opted in with a value: the override governs.
+        assert_eq!(
+            lesson_key_secret_path_from(Some(test_path), true),
+            PathBuf::from("/some/test/lesson-key.test-secret")
+        );
+        // Opted in but no value / empty value: prepared path governs.
+        assert_eq!(
+            lesson_key_secret_path_from(None, true),
+            PathBuf::from(LESSON_KEY_SECRET_PATH)
+        );
+        assert_eq!(
+            lesson_key_secret_path_from(Some(OsString::new()), true),
+            PathBuf::from(LESSON_KEY_SECRET_PATH)
+        );
     }
 
     #[test]
