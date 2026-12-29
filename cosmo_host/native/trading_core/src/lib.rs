@@ -18,6 +18,9 @@
 //! - [`backtest`]: the deterministic event-driven backtest engine (W2) —
 //!   next-tick execution (no lookahead) and a reproducibility hash on
 //!   every run.
+//! - [`dia_series`]: the DIA PLUME series ingestion (Trading Revival A1) -
+//!   in-window polling into an append-only, provenance-carrying poll log
+//!   under the paper archive, plus the deterministic archive rebuild.
 //! - [`broker`]: the paper broker (W2) — order intent → simulated fill
 //!   under fee/slippage models; positions and cash; arithmetic reality
 //!   only (risk governance is the governor's, not this module's).
@@ -63,6 +66,7 @@
 pub mod archive;
 pub mod backtest;
 pub mod broker;
+pub mod dia_series;
 pub mod event;
 pub mod governor;
 pub mod host;
