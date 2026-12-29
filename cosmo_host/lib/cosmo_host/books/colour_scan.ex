@@ -90,15 +90,13 @@ defmodule CosmoHost.Books.ColourScan do
   # malformed or error result is a structured tool error, never a
   # raise through the surface.
   defp run_scan(raster, w, h, pw, ph) do
-    case Native.colour_scan(raster, w, h, pw * 1.0, ph * 1.0) do
-      json when is_binary(json) ->
-        case Jason.decode(json) do
-          {:ok, report} -> {:ok, report}
-          {:error, _} -> {:error, "colour scan returned a malformed report"}
-        end
-
-      other ->
-        {:error, "colour scan failed: #{inspect(other)}"}
+    # Native.colour_scan/5 is specced to return a JSON string; the
+    # decode is checked, and a NIF that is not loaded raises
+    # ErlangError, rescued below (review F-21). (No catch-all
+    # clause: dialyzer proves it dead against the NIF spec.)
+    case Jason.decode(Native.colour_scan(raster, w, h, pw * 1.0, ph * 1.0)) do
+      {:ok, report} -> {:ok, report}
+      {:error, _} -> {:error, "colour scan returned a malformed report"}
     end
   rescue
     e in ErlangError -> {:error, "colour scan unavailable: #{inspect(e.original)}"}
