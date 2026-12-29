@@ -581,6 +581,15 @@ defmodule CosmoHost.ToolCatalogue do
        {"timeout_ms", "integer", :opt, "Default 30000, at most 120000."}
      ]},
 
+    # Tool packs (CosmoHost.ToolPacks)
+    {"app_tools_load",
+     "Load or unload an application tool pack for one ticket. At most 20 pack tools live at once, at most 5 per pack; a pack whose backend is dead is refused.",
+     [
+       {"app", "string", :req, "Name of the pack to load or unload."},
+       {"task_id", "string", :req, "Ticket the pack is mounted for."},
+       {"unload", "boolean", :opt, "Unload the pack instead of loading it."}
+     ]},
+
     # Estate (CosmoHost.Web, Vercel, Railway, EstateOps)
     {"web_preview_check",
      "Fetch one public address without following redirects and report status, time and hash.",

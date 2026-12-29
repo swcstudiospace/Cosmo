@@ -40,7 +40,7 @@ defmodule CosmoHost.DeskCoreTest do
                            ~w(web_vercel_promote web_vercel_rollback infra_railway_redeploy) ++
                            ~w(skill_manage manage_skill harness_upsert harness_delete
                               harness_refine harness_rollback) ++
-                           ~w(mcp_tools a2a_send)
+                           ~w(mcp_tools a2a_send app_tools_load)
 
   setup do
     uniq = System.unique_integer([:positive])
@@ -108,7 +108,7 @@ defmodule CosmoHost.DeskCoreTest do
       assert tool in KeptTools.tools(), "#{tool} missing from the served roster"
     end
 
-    assert length(KeptTools.tools()) == 128
+    assert length(KeptTools.tools()) == 129
 
     assert Enum.sort(KeptTools.approval_required_tools()) ==
              Enum.sort(@approval_required_all)

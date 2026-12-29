@@ -11,7 +11,7 @@ defmodule CosmoHost.Books.Colouring do
   scan — the assembler never passes AI-origin art on its own.
   """
 
-  alias CosmoHost.Books.{Native, Profiles, Store}
+  alias CosmoHost.Books.{Artefacts, Native, Profiles, Store}
 
   @profile_id "kdp_bw_8511_colouring"
   @difficulties ~w(bold_easy standard intricate)
@@ -150,6 +150,10 @@ defmodule CosmoHost.Books.Colouring do
 
       pdf = Native.compose_pdf(Jason.encode!(spec))
 
+      # W5: persist the composed bytes under their content
+      # address, like every composed PDF — retrievable by ref.
+      {:ok, persisted} = Artefacts.persist(pdf)
+
       verdict =
         pdf
         |> Native.preflight_pdf(
@@ -182,6 +186,7 @@ defmodule CosmoHost.Books.Colouring do
         "page_count" => verdict["page_count"],
         "pdf_ref" => Store.content_ref(pdf),
         "pdf_bytes" => byte_size(pdf),
+        "pdf_persisted" => persisted["session_copy"] or not is_nil(persisted["path"]),
         "artefact_path" => artefact_path,
         "artefact_export_error" => artefact_error,
         "preflight" => verdict,

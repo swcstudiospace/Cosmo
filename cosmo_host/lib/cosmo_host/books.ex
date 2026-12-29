@@ -23,6 +23,20 @@ defmodule CosmoHost.Books do
   surfaces price-floor awareness, and the store replays/rehydrates
   operational state from the ledger event tables. The tool count
   is unchanged: still the §7 fifteen.
+
+  W5 scope (DESIGN §10): composed PDF bytes are persisted
+  content-addressed (`CosmoHost.Books.Artefacts`) and retrievable
+  by `pdf_ref` with hash verification — fulfilment plans now
+  verify the print file they reference; `book_render_catalogue`
+  emits the full KDP publishing pack from the persisted bytes
+  (interior + cover + metadata sheet with the §6 compliance run +
+  checklist, `CosmoHost.Books.Pack`); `book_catalogue_sync` runs
+  the §6 compliance profile on every sync and projects into the
+  sibling Storefront layer against its real arg contracts when
+  its vocabulary takes the requested facets and source lane —
+  otherwise an honest pending projection, and a sibling probe
+  that raises degrades to pending, never a crash. The tool count
+  is unchanged: still the §7 fifteen.
   """
 
   alias CosmoHost.Books.{
@@ -31,6 +45,7 @@ defmodule CosmoHost.Books do
     Compliance,
     Compose,
     Orders,
+    Pack,
     Profiles,
     Store,
     Story
@@ -294,7 +309,7 @@ defmodule CosmoHost.Books do
     end
   end
 
-  @doc "Render a catalogue edition → KDP publishing pack (PDF + metadata sheet + checklist)."
+  @doc "Render a catalogue edition → KDP publishing pack (interior + cover PDFs from persisted bytes, metadata sheet with §6 compliance, checklist)."
   def render_catalogue(args) do
     profile_id = args["profile_id"] || "kdp_premium_85x85"
 
@@ -305,26 +320,8 @@ defmodule CosmoHost.Books do
     with {:ok, title} <- fetch_title(args["title_id"]),
          :ok <- check_catalogue_metadata(title, args),
          :ok <- check_duplicate_catalogue(title, resolution.(title)),
-         {:ok, render} <- Compose.render(resolution.(title), title, profile_id) do
-      assets = Store.list_assets(%{"title_id" => title["title_id"], "kind" => nil})
-
-      pack = %{
-        "render" => Compose.public(render),
-        "metadata_sheet" => %{
-          "title_id" => title["title_id"],
-          "sku" => title["catalogue_sku"],
-          "age_band" => title["age_band"],
-          "profile_id" => profile_id,
-          "disclosure" => Compliance.disclosure(assets)
-        },
-        "checklist" => [
-          "Upload the interior PDF and a cover PDF in KDP (manual boundary, §1.6)",
-          "Answer the AI-content disclosure questions from metadata_sheet.disclosure",
-          "Confirm the keyword set passed the §6 metadata scan",
-          "Preview in KDP Print Previewer before publishing"
-        ]
-      }
-
+         {:ok, render} <- Compose.render(resolution.(title), title, profile_id),
+         {:ok, pack} <- Pack.build(title, render, args) do
       {:ok, pack}
     else
       {:error, _} = error ->
@@ -535,7 +532,7 @@ defmodule CosmoHost.Books do
   # ------------------------------------------------------------------
   # Catalogue (§1.6) + status (§7)
 
-  def catalogue_sync(args), do: Catalogue.sync(args["title_id"])
+  def catalogue_sync(args), do: Catalogue.sync(args["title_id"], args)
 
   def status(_args) do
     {:ok,
