@@ -153,10 +153,8 @@ pub fn policy(input: &[u8], nodes: &[Node], at: usize) -> Result<Option<Policy>,
             Some(target) => {
                 // Two targets of one name make the policy ambiguous: the gate would judge
                 // only the first, so the descriptor itself is invalid.
-                for existing in &out {
-                    if equal(&existing.name, &target.name) {
-                        return Ok(None);
-                    }
+                if has_target(&out, &target.name) {
+                    return Ok(None);
                 }
                 out.push(target);
             }
@@ -170,6 +168,16 @@ pub fn policy(input: &[u8], nodes: &[Node], at: usize) -> Result<Option<Policy>,
 fn contains(list: &[Vec<u8>], wanted: &[u8]) -> bool {
     for item in list {
         if equal(item, wanted) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether `targets` already holds a target of this name.
+fn has_target(targets: &[Target], name: &[u8]) -> bool {
+    for target in targets {
+        if equal(&target.name, name) {
             return true;
         }
     }

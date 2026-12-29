@@ -58,12 +58,11 @@ defmodule CosmoHost.Agent.Distro do
     end
   end
 
-  def gate(policy, target, image, image_verdict, principal) when is_binary(image_verdict) do
-    DistroVerifier.deploy_gate(policy, target, image, image_verdict, principal)
-  end
-
-  def gate(_policy, _target, image, _image_verdict, _principal) do
-    %{verdict: :failed, reason: "unverified", sha256: image}
+  def gate(policy, target, image, image_verdict, principal) do
+    case verdict_string(image_verdict) do
+      nil -> %{verdict: :failed, reason: "unverified", sha256: image}
+      verdict -> DistroVerifier.deploy_gate(policy, target, image, verdict, principal)
+    end
   end
 
   @doc """
