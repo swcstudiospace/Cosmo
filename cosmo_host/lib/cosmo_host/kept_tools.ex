@@ -1736,7 +1736,10 @@ defmodule CosmoHost.KeptTools do
        "approval_required: #{tool} requires approval — re-run with \"approved\" => true once the operator has approved; nothing was done"}
     else
       {op, fields} = Map.fetch!(@agentos_ops, tool)
-      CosmoHost.AgentOs.request(args |> Map.take(fields) |> Map.put("op", op))
+      request = args |> Map.take(fields) |> Map.put("op", op)
+      result = CosmoHost.AgentOs.request(request)
+      CosmoHost.AgentOs.receipt(request, result, safe_correlation(args))
+      result
     end
   end
 

@@ -73,6 +73,21 @@ defmodule CosmoHost.AgentOsToolsTest do
     assert sent.() == %{"op" => "write", "path" => "notes/a.txt", "content" => "hi"}
   end
 
+  test "a receipt names the path and digest, never the content or command" do
+    write = %{"op" => "write", "path" => "a.txt", "content" => "aGk=", "encoding" => "base64"}
+
+    assert CosmoHost.AgentOs.detail(write, {:ok, %{}}) ==
+             "path=a.txt sha256=8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4 bytes=2"
+
+    exec = %{"op" => "exec", "command" => "echo secret"}
+    detail = CosmoHost.AgentOs.detail(exec, {:ok, %{"exit_code" => 0}})
+    assert detail =~ ~r/^command_sha256=[0-9a-f]{64} exit=0$/
+    refute detail =~ "secret"
+
+    assert CosmoHost.AgentOs.detail(%{"op" => "move", "from" => "a", "to" => "b"}, {:error, "x"}) ==
+             "from=a to=b"
+  end
+
   test "an unconfigured host refuses by name" do
     Application.delete_env(:cosmo_host, :agentos)
 
