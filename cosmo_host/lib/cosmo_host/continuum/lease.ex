@@ -342,6 +342,73 @@ defmodule CosmoHost.Continuum.Lease do
     end
   end
 
+  @doc """
+  All recorded children of `parent_id` — landed ones included —
+  each as `%{"node_id" => _, "state" => _, "evidence_ref" => _}`
+  (the ref the child landed on, or nil). The closure invariant's
+  read (edge-case fixes W2, EC-3): where `live_children/2` answers
+  "what still blocks a close", this answers "what has closed, and
+  on what evidence". Read from the ledger snapshots, fail-closed
+  exactly as `live_children/2`: a child whose snapshot cannot be
+  read is an error, never a silent omission. `opts[:children_all]`
+  replaces the read with a seam returning the same shape.
+  """
+  @spec children(String.t(), keyword()) :: {:ok, [map()]} | {:error, term()}
+  def children(parent_id, opts \\ []) do
+    case Keyword.get(opts, :children_all) do
+      nil -> ledger_all_children(parent_id)
+      seam -> seam.(parent_id)
+    end
+  end
+
+  defp ledger_all_children(parent_id) do
+    if Ledger.enabled?() do
+      graph = Continuum.graph_of(parent_id)
+
+      with {:ok, node_ids} <- Ledger.nodes_under_prefix(graph <> "/") do
+        node_ids
+        |> Enum.reject(&(&1 == parent_id))
+        |> Enum.reduce_while({:ok, []}, fn node_id, {:ok, acc} ->
+          case child_record(node_id, parent_id) do
+            {:ok, nil} -> {:cont, {:ok, acc}}
+            {:ok, record} -> {:cont, {:ok, [record | acc]}}
+            {:error, _} = error -> {:halt, error}
+          end
+        end)
+        |> case do
+          {:ok, children} -> {:ok, Enum.reverse(children)}
+          error -> error
+        end
+      end
+    else
+      {:ok, []}
+    end
+  end
+
+  defp child_record(node_id, parent_id) do
+    case Ledger.fetch_snapshot(node_id) do
+      {:ok, snapshot} ->
+        machine = Machine.from_persisted_snapshot(snapshot)
+
+        if parent(machine) == parent_id do
+          {:ok,
+           %{
+             "node_id" => node_id,
+             "state" => Machine.state(machine),
+             "evidence_ref" => Machine.context(machine)["evidenceRef"]
+           }}
+        else
+          {:ok, nil}
+        end
+
+      :none ->
+        {:error, {:child_snapshot_missing, node_id}}
+
+      {:error, reason} ->
+        {:error, {:child_snapshot_unreadable, node_id, reason}}
+    end
+  end
+
   # True iff `candidate` appears in the recorded ancestry of
   # `node_id` (walking snapshot parents, bounded at 32 hops). Used
   # to refuse a REPARENT that would close a parent cycle. With the

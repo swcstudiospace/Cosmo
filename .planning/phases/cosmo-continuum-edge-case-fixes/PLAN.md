@@ -90,3 +90,69 @@ process) is killed mid-flight; at lease expiry the node transitions to
 `orphaned` on the ledger + snapshot (no surface keeps calling it running);
 ADOPT and TRANSFER are then exercised with receipts. Receipts are filed in
 the wave record on the VM programme folder.
+
+## W2 design (items 2 + 6-host; EC-2, EC-3, EC-10)
+
+Primary recommendations only; no alternative was named for these items
+beyond the primaries, and none was needed. No new phase or event: the
+machine stays 1.2.0 across all three twins, and the mechanics live in
+the host layers around it, where W1 put the lease prechecks.
+
+- `CosmoHost.Continuum.Attempts` — attempt budget with failure
+  fingerprinting (EC-2). Every failed attempt of a step against a node
+  is a ledger receipt (`Ledger.record_attempt/5`, tool
+  `continuum.attempts`): (node, step, fingerprint, attempt n), the id
+  deterministic over (node, fingerprint, n) so a retried write never
+  double-counts. The fingerprint is SHA-256 over
+  `step <> <<0>> <> normalised error`, 16 hex chars — byte-identical
+  to the W4 Muse-side core's construction, so one failure names one
+  fingerprint in every layer. Identical fingerprint at budget
+  (default 25; config `:continuum_attempt_budget`) forces a HOLD
+  through the Driver with the fingerprint in the recorded reason
+  (STOP is the verb from `proposed`). `Attempts.run/4` is the
+  step-executor surface; the Driver additionally records an attempt
+  for every transition step that fails at the mirror. Return from a
+  budget hold is only via REPROPOSE with a changed approach: the
+  Driver refuses RESUME on a budget-held node, and the counters are
+  never cleared — an identical fingerprint after REPROPOSE re-holds
+  on its next failure.
+- Sticky held (EC-10), host side. `held` and `landed` are terminal
+  against every writer: `Ledger.terminal_write_check/2` guards
+  `Ledger.upsert_snapshot/3` — the one chokepoint every snapshot
+  write passes through. Over a terminal snapshot only the identical
+  resave, or (held only) a strict extension of the stored history —
+  the node's own recorded RESUME/REPROPOSE — is accepted; any other
+  write is refused `{:terminal_snapshot_write_refused, node, state}`,
+  the conformance failure a mutating writer fails by. The attempt
+  recorder skips terminal nodes without incrementing.
+- Single-writer convergence (EC-3). The host (through the Driver)
+  is the only writer of record — the snapshot guard above is its
+  enforcement at the ledger boundary; projections converge within
+  one reconcile cycle and the Reconciler already reports divergence
+  as a held graph rather than picking a winner (unchanged).
+- Closure invariant (EC-3). `CosmoHost.Continuum.Closure` is a third
+  Sweeper leg beside lease + reaper: a parent whose children are all
+  landed LANDs on a seeded closure receipt naming every child and
+  its evidence ref (a LAND refusal falls back to HOLD with the
+  refusal in the reason), or — from `proposed`/`orphaned`, which
+  cannot LAND — is held with the closure reason. `Lease.children/2`
+  is the all-children read (landed included, fail-closed).
+- LAND evidence enforcement (item 6). Already two layers (machine:
+  non-empty ref; Driver: ref must resolve). W2 closes the bypass:
+  `Node.send_event/2` — the unmirrored path that never reaches the
+  Driver — applies the same ledger resolution to a LAND itself.
+  Missing and unresolvable refs are refused on every path, node
+  unchanged.
+
+## W2 proof (required, exercised end-to-end)
+
+Against a booted host from this clone: a step is driven to identical
+failure past its budget — the node HOLDs with the fingerprint
+recorded, a further drain/reconcile attempt does not increment it,
+RESUME is refused and REPROPOSE exercised as the only way back; a
+LAND with no evidence reference and one with an unresolvable
+reference are both refused with the node unchanged; a foreign writer
+attempting to mutate a held node's snapshot fails the conformance
+check; a parent whose children all land is closed by the closure
+sweep on their evidence. Receipts are filed in the wave record on
+the VM programme folder.
