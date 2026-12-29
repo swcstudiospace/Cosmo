@@ -152,7 +152,7 @@ defmodule CosmoHost.Books.Colouring do
 
       # W5: persist the composed bytes under their content
       # address, like every composed PDF — retrievable by ref.
-      {:ok, _persisted} = Artefacts.persist(pdf)
+      {:ok, persisted} = Artefacts.persist(pdf)
 
       verdict =
         pdf
@@ -186,7 +186,7 @@ defmodule CosmoHost.Books.Colouring do
         "page_count" => verdict["page_count"],
         "pdf_ref" => Store.content_ref(pdf),
         "pdf_bytes" => byte_size(pdf),
-        "pdf_persisted" => true,
+        "pdf_persisted" => persisted["session_copy"] or not is_nil(persisted["path"]),
         "artefact_path" => artefact_path,
         "artefact_export_error" => artefact_error,
         "preflight" => verdict,

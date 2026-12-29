@@ -188,15 +188,22 @@ defmodule CosmoHost.Books.Pack do
   # onto one pack dir or fail the write — those fall back to a
   # hash-suffixed stem, unique per SKU.
   defp safe_stem(value) do
+    original = to_string(value)
+
     stem =
-      value
-      |> to_string()
+      original
       |> String.replace(~r/\.\.+/, "_")
       |> String.replace(~r/[^A-Za-z0-9._-]/, "_")
 
-    if stem in ["", ".", ".."] or byte_size(stem) > 100 do
+    # The fallback is judged on the ORIGINAL value and on what
+    # sanitisation leaves (review F-12): a dot-only or
+    # punctuation-only SKU ("..", "...", "/") sanitises to "_"
+    # or "" — a stem shared by every such SKU — so those take
+    # the per-SKU hash stem, as do over-long stems.
+    if String.trim(original, ".") == "" or stem == "" or
+         String.trim(stem, "_") == "" or byte_size(stem) > 100 do
       hash =
-        :crypto.hash(:sha256, to_string(value))
+        :crypto.hash(:sha256, original)
         |> Base.encode16(case: :lower)
         |> binary_part(0, 12)
 

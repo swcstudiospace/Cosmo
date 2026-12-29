@@ -310,11 +310,16 @@ defmodule CosmoHost.Books.Catalogue do
   end
 
   # KeptTools.run wraps results in its served envelope; the
-  # catalogue records the unwrapped tool result.
+  # catalogue records the unwrapped tool result. A sibling call
+  # that *raises* (the sibling-ledger failure class the readiness
+  # probes degrade on) is contained the same way (review F-11):
+  # it becomes a per-call error in the projection, landing in
+  # sync_incomplete — never a crash out of the sync.
   defp run_sibling(tool, args) do
-    case CosmoHost.KeptTools.run(tool, args) do
-      {:ok, %{"result" => result}} -> {:ok, result}
-      other -> other
+    case safely(fn -> CosmoHost.KeptTools.run(tool, args) end) do
+      {:ok, {:ok, %{"result" => result}}} -> {:ok, result}
+      {:ok, other} -> other
+      :raised -> {:error, "sibling call #{tool} raised — contained as a failed call, not a crash"}
     end
   end
 

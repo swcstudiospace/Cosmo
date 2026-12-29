@@ -94,8 +94,25 @@ defmodule CosmoHost.Books.Artefacts do
   def fetch(ref) do
     if valid_ref?(ref) do
       case safely(fn -> Store.get_artefact(ref) end) do
-        {:ok, {:ok, bytes}} -> verify(ref, bytes)
-        _ -> fetch_from_disk(ref)
+        {:ok, {:ok, bytes}} ->
+          case verify(ref, bytes) do
+            {:ok, _} = ok ->
+              ok
+
+            {:error, _} = integrity_error ->
+              # Session bytes that fail verification are never
+              # served — but the disk write-through may hold the
+              # genuine bytes (review F-13): fall through, and
+              # only report the integrity failure when disk has
+              # nothing verified either.
+              case fetch_from_disk(ref) do
+                {:ok, _} = ok -> ok
+                {:error, _} -> integrity_error
+              end
+          end
+
+        _ ->
+          fetch_from_disk(ref)
       end
     else
       {:error, "invalid_ref: #{inspect(ref)} is not a sha256 content address"}

@@ -61,7 +61,7 @@ defmodule CosmoHost.Books.Compose do
         "page_count" => verdict["page_count"],
         "pdf_ref" => Store.content_ref(pdf),
         "pdf_bytes" => byte_size(pdf),
-        "pdf_persisted" => true,
+        "pdf_persisted" => persisted["session_copy"] or not is_nil(persisted["path"]),
         "artefact_path" => persisted["path"],
         "artefact_write_error" => persisted["write_error"],
         "preflight" => verdict,
