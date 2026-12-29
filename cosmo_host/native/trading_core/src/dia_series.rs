@@ -53,6 +53,13 @@ pub const DIA_PLUME_URL: &str = "https://api.diadata.org/v1/quotation/PLUME";
 /// Schema version of the poll-log record. Bump on any field change.
 pub const POLL_SCHEMA_VERSION: u32 = 1;
 
+/// Bounds (PR #424 finding F-8): a DIA quotation body is ~300 bytes;
+/// a payload beyond this cap is not a quotation, and a log beyond
+/// this many records is not a polling window — both are refused
+/// rather than buffered whole.
+pub const MAX_PAYLOAD_BYTES: usize = 1_048_576;
+pub const MAX_POLL_RECORDS: usize = 100_000;
+
 /// File names inside a series archive directory.
 pub const POLL_LOG_FILE: &str = "polls.jsonl";
 pub const ARCHIVE_FILE: &str = "archive.jsonl";
@@ -102,13 +109,28 @@ impl PollRecord {
 }
 
 /// Parse a whole poll log, validating the envelope discipline:
-/// schema version, the pinned DIA route, and a gap-free 0-based
-/// sequence in file order.
+/// schema version, the pinned DIA route, a gap-free 0-based
+/// sequence in file order, non-decreasing ingest timestamps (a poll
+/// log is append-only in time; a regression is a doctored or
+/// corrupted log, PR #424 finding F-7), and the size bounds of
+/// [`MAX_POLL_RECORDS`]/[`MAX_PAYLOAD_BYTES`] (F-8).
+///
+/// **Trust boundary** (the archive layer's F-13 boundary, restated
+/// for this log): these checks prove the log's *internal
+/// consistency*. Nothing here is signed, so they do not prove the
+/// payloads' origin — origin trust rests on the per-event provenance
+/// plus the data-quality gates, and payload signing remains a
+/// future wave, exactly as in [`crate::archive`].
 pub fn parse_poll_log(text: &str) -> Result<Vec<PollRecord>, String> {
-    let mut records = Vec::new();
+    let mut records: Vec<PollRecord> = Vec::new();
     for (lineno, line) in text.lines().enumerate() {
         if line.trim().is_empty() {
             continue;
+        }
+        if records.len() >= MAX_POLL_RECORDS {
+            return Err(format!(
+                "dia series: poll log exceeds {MAX_POLL_RECORDS} records (ingestion bound)"
+            ));
         }
         let rec: PollRecord = serde_json::from_str(line)
             .map_err(|e| format!("dia series: poll log line {}: {e}", lineno + 1))?;
@@ -135,6 +157,23 @@ pub fn parse_poll_log(text: &str) -> Result<Vec<PollRecord>, String> {
                 records.len()
             ));
         }
+        if let Some(prev) = records.last() {
+            if rec.ingest_ts < prev.ingest_ts {
+                return Err(format!(
+                    "dia series: poll log line {}: ingest_ts {} regresses below previous {} (append-only in time)",
+                    lineno + 1,
+                    rec.ingest_ts,
+                    prev.ingest_ts
+                ));
+            }
+        }
+        if rec.payload.len() > MAX_PAYLOAD_BYTES {
+            return Err(format!(
+                "dia series: poll log line {}: payload of {} bytes exceeds the {MAX_PAYLOAD_BYTES}-byte cap",
+                lineno + 1,
+                rec.payload.len()
+            ));
+        }
         records.push(rec);
     }
     Ok(records)
@@ -145,6 +184,12 @@ pub fn parse_poll_log(text: &str) -> Result<Vec<PollRecord>, String> {
 /// appending out of sequence is refused rather than corrupting the
 /// series' provenance.
 pub fn append_poll_record(path: &Path, record: &PollRecord) -> Result<(), String> {
+    if record.payload.len() > MAX_PAYLOAD_BYTES {
+        return Err(format!(
+            "dia series: record payload of {} bytes exceeds the {MAX_PAYLOAD_BYTES}-byte cap",
+            record.payload.len()
+        ));
+    }
     let existing = if path.exists() {
         let text = std::fs::read_to_string(path)
             .map_err(|e| format!("dia series: read poll log {}: {e}", path.display()))?;
@@ -198,9 +243,13 @@ pub struct SeriesBuild {
     pub completeness: SourceCompleteness,
 }
 
-/// Replay a poll log into the series' events. A 200 poll whose body
-/// does not parse as exactly one DIA quotation is an error — the
-/// series must never silently absorb a malformed observation.
+/// Replay a poll log into the series' events. A poll counts as
+/// failed — contributing no event and breaking completeness — when
+/// it did not return HTTP 200, **or** when its body does not parse
+/// as exactly one DIA quotation (PR #424 finding F-2: a transfer
+/// truncated mid-body can carry a 200 status; such a record must
+/// degrade the attestation, never brick the append-only log or
+/// pose as a series point).
 pub fn series_events(records: &[PollRecord]) -> Result<SeriesBuild, String> {
     let adapter = DiaAdapter;
     let mut events: Vec<MarketEvent> = Vec::new();
@@ -214,21 +263,12 @@ pub fn series_events(records: &[PollRecord]) -> Result<SeriesBuild, String> {
             continue;
         }
         let parsed = match adapter.parse(&rec.payload, rec.ingest_ts) {
-            Ok(parsed) => parsed,
-            Err(e) => {
-                return Err(format!(
-                    "dia series: poll seq {} returned HTTP 200 but did not parse: {e}",
-                    rec.seq
-                ));
+            Ok(parsed) if parsed.len() == 1 => parsed,
+            _ => {
+                http_failed += 1;
+                continue;
             }
         };
-        if parsed.len() != 1 {
-            return Err(format!(
-                "dia series: poll seq {} parsed to {} events, expected exactly 1 quotation",
-                rec.seq,
-                parsed.len()
-            ));
-        }
         http_ok += 1;
         let event = parsed.into_iter().next().expect("len checked above");
         let price = event
@@ -260,7 +300,7 @@ pub fn series_events(records: &[PollRecord]) -> Result<SeriesBuild, String> {
         received: events.len(),
         complete: http_failed == 0 && !records.is_empty(),
         detail: format!(
-            "polls={} http_ok={} http_failed={} refetches={} distinct_quotations={} ingest_window={:?}..{:?} route={}",
+            "polls={} http_ok={} http_failed={} refetches={} distinct_quotations={} ingest_window={:?}..{:?} route={} note=complete attests every poll in the window succeeded; DIA publishes no quotation sequence number, so capture of every published quotation additionally depends on the poll interval staying below DIA's quotation cadence (measured ~2min, 2026-12-30)",
             records.len(),
             http_ok,
             http_failed,
@@ -411,16 +451,53 @@ mod tests {
     }
 
     #[test]
-    fn unparseable_200_body_is_an_error_not_a_point() {
-        let records = vec![PollRecord::new(
+    fn unparseable_200_body_is_a_failed_poll_not_a_point() {
+        // F-2: a truncated/corrupt 200 body degrades the attestation
+        // instead of bricking the log or posing as a point.
+        let records = vec![
+            PollRecord::new(0, 1_700_000_000, 200, "not json".to_string()),
+            PollRecord::new(
+                1,
+                1_700_000_030,
+                200,
+                quotation("2026-12-30T00:00:00Z", "0.01", "100"),
+            ),
+        ];
+        let build = series_events(&records).unwrap();
+        assert_eq!(build.http_ok, 1);
+        assert_eq!(build.http_failed, 1);
+        assert_eq!(build.events.len(), 1);
+        assert!(!build.completeness.complete);
+    }
+
+    #[test]
+    fn poll_log_rejects_ingest_regression_and_oversize_payload() {
+        let backwards = vec![
+            PollRecord::new(
+                0,
+                1_700_000_030,
+                200,
+                quotation("2026-12-30T00:00:00Z", "0.01", "100"),
+            ),
+            PollRecord::new(
+                1,
+                1_700_000_000,
+                200,
+                quotation("2026-12-30T00:02:00Z", "0.011", "101"),
+            ),
+        ];
+        assert!(parse_poll_log(&log_of(&backwards))
+            .unwrap_err()
+            .contains("regresses"));
+        let oversize = vec![PollRecord::new(
             0,
             1_700_000_000,
             200,
-            "not json".to_string(),
+            "x".repeat(MAX_PAYLOAD_BYTES + 1),
         )];
-        assert!(series_events(&records)
+        assert!(parse_poll_log(&log_of(&oversize))
             .unwrap_err()
-            .contains("did not parse"));
+            .contains("exceeds"));
     }
 
     #[test]

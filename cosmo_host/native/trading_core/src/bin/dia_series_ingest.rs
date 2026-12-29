@@ -68,17 +68,118 @@ fn normalise(path: &Path) -> PathBuf {
     out
 }
 
-/// Refuse any archive directory inside the P3 artefact tree.
+/// Resolve symlinks in the existing part of a path (PR #424
+/// findings F-3/F-6): canonicalise the nearest existing ancestor —
+/// which resolves every symlink in it — and re-append the
+/// not-yet-existing remainder lexically.
+fn resolve_existing(path: &Path) -> PathBuf {
+    let mut rest: Vec<std::ffi::OsString> = Vec::new();
+    let mut cur = path.to_path_buf();
+    loop {
+        // A symlink at `cur` is followed explicitly — including a
+        // dangling one, whose target `canonicalize` cannot resolve
+        // but whose destination the guard must still see.
+        if let Ok(meta) = std::fs::symlink_metadata(&cur) {
+            if meta.file_type().is_symlink() {
+                if let Ok(target) = std::fs::read_link(&cur) {
+                    let joined = if target.is_absolute() {
+                        target
+                    } else {
+                        cur.parent().map(|p| p.join(&target)).unwrap_or(target)
+                    };
+                    let mut resolved = resolve_existing(&normalise(&joined));
+                    for part in rest.iter().rev() {
+                        resolved.push(part);
+                    }
+                    return resolved;
+                }
+            }
+        }
+        match cur.canonicalize() {
+            Ok(mut canon) => {
+                for part in rest.iter().rev() {
+                    canon.push(part);
+                }
+                return canon;
+            }
+            Err(_) => match cur.file_name() {
+                Some(name) => {
+                    rest.push(name.to_os_string());
+                    match cur.parent() {
+                        Some(parent) if !parent.as_os_str().is_empty() => {
+                            cur = parent.to_path_buf();
+                        }
+                        _ => return path.to_path_buf(),
+                    }
+                }
+                None => return path.to_path_buf(),
+            },
+        }
+    }
+}
+
+/// Refuse any archive directory inside the P3 artefact tree. The
+/// check runs on the symlink-resolved path, so a symlinked route
+/// into the tree is refused exactly like a lexical one (F-3/F-6).
 fn guard_archive_dir(dir: &Path) -> Result<PathBuf, String> {
-    let normalised = normalise(dir);
-    if normalised.starts_with(normalise(Path::new(P3_ARTEFACT_TREE))) {
+    let resolved = resolve_existing(&normalise(dir));
+    let p3 = resolve_existing(&normalise(Path::new(P3_ARTEFACT_TREE)));
+    if resolved.starts_with(&p3) {
         return Err(format!(
             "refusing archive dir {}: inside the P3 artefact tree {} (separate path, programme hard line)",
             dir.display(),
             P3_ARTEFACT_TREE
         ));
     }
-    Ok(normalised)
+    Ok(resolved)
+}
+
+/// Refuse to write through a symlinked series file (F-6): a planted
+/// `polls.jsonl`/`archive.jsonl`/`manifest.json` symlink inside an
+/// otherwise-admitted directory would redirect the write.
+fn refuse_symlinked_files(dir: &Path) -> Result<(), String> {
+    for name in [POLL_LOG_FILE, ARCHIVE_FILE, MANIFEST_FILE] {
+        let path = dir.join(name);
+        if let Ok(meta) = std::fs::symlink_metadata(&path) {
+            if meta.file_type().is_symlink() {
+                return Err(format!(
+                    "refusing to write through symlinked series file {}",
+                    path.display()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The single-writer lock for a poll run (PR #424 finding F-5):
+/// two concurrent poll processes on one archive dir could otherwise
+/// interleave appends and corrupt the log's sequence. Held for the
+/// whole run; removed on drop.
+struct PollLock(PathBuf);
+
+impl PollLock {
+    fn acquire(dir: &Path) -> Result<Self, String> {
+        let path = dir.join(".poll.lock");
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(_) => Ok(PollLock(path)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(format!(
+                "another poll process holds {} — single-writer per archive dir; remove the lock only if no poll is running",
+                path.display()
+            )),
+            Err(e) => Err(format!("create poll lock {}: {e}", path.display())),
+        }
+    }
+}
+
+impl Drop for PollLock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 /// One DIA poll via curl (the estate's transport, as in
@@ -87,10 +188,36 @@ fn guard_archive_dir(dir: &Path) -> Result<PathBuf, String> {
 /// records the failure instead of the poll vanishing.
 fn poll_dia_once() -> (u32, String) {
     let output = Command::new("curl")
-        .args(["-s", "-m", "30", "-w", "\n%{http_code}", DIA_PLUME_URL])
+        .args([
+            "-s",
+            "-m",
+            "30",
+            // F-8: a quotation is ~300 bytes; refuse absurd bodies
+            // at the transport instead of buffering them whole.
+            "--max-filesize",
+            "1048576",
+            "-w",
+            "\n%{http_code}",
+            DIA_PLUME_URL,
+        ])
         .output();
     match output {
         Ok(out) => {
+            // F-2: curl's exit status governs. A transfer that timed
+            // out or truncated mid-body can still print http_code
+            // 200 — recording that as a 200 poll would poison the
+            // log with an unparseable "success". Any non-zero exit
+            // is a failed poll (status 0, error text as payload).
+            if !out.status.success() {
+                return (
+                    0,
+                    format!(
+                        "curl exit {}: {}",
+                        out.status.code().unwrap_or(-1),
+                        String::from_utf8_lossy(&out.stderr).trim()
+                    ),
+                );
+            }
             let text = String::from_utf8_lossy(&out.stdout).into_owned();
             match text.rsplit_once('\n') {
                 Some((body, code)) => {
@@ -118,6 +245,11 @@ fn poll(dir: &Path, polls: u64, interval_secs: u64) -> Result<(), String> {
     let dir = guard_archive_dir(dir)?;
     std::fs::create_dir_all(&dir)
         .map_err(|e| format!("create archive dir {}: {e}", dir.display()))?;
+    // Re-guard after creation (the created path now resolves fully)
+    // and refuse symlinked series files before writing anything.
+    let dir = guard_archive_dir(&dir)?;
+    refuse_symlinked_files(&dir)?;
+    let _lock = PollLock::acquire(&dir)?;
     let log_path = dir.join(POLL_LOG_FILE);
     let start_seq = if log_path.exists() {
         read_poll_log(&log_path)?.len() as u64
@@ -163,6 +295,9 @@ fn poll(dir: &Path, polls: u64, interval_secs: u64) -> Result<(), String> {
 
 fn rebuild(dir: &Path, write: bool) -> Result<(), String> {
     let dir = guard_archive_dir(dir)?;
+    if write {
+        refuse_symlinked_files(&dir)?;
+    }
     let records = read_poll_log(&dir.join(POLL_LOG_FILE))?;
     let (bytes, manifest, build) = rebuild_series(&records)?;
     let manifest_json =
@@ -199,10 +334,14 @@ fn rebuild(dir: &Path, write: bool) -> Result<(), String> {
                 disk_manifest.sha256, manifest.sha256
             ));
         }
-        if disk_manifest.event_count != manifest.event_count
-            || disk_manifest.sha256 != manifest.sha256
-        {
-            return Err("on-disk manifest count/hash differ from a fresh rebuild".to_string());
+        // F-1: compare the FULL manifest, not just count + hash —
+        // a disk manifest with tampered completeness/verified/dq
+        // metadata must not pass by matching on two fields.
+        if disk_manifest != manifest {
+            return Err(
+                "on-disk manifest differs from a fresh rebuild of the poll log (full-manifest comparison)"
+                    .to_string(),
+            );
         }
     }
     println!(
@@ -276,6 +415,35 @@ mod tests {
         let dir = std::env::temp_dir().join("dia-series-bin-test");
         std::fs::create_dir_all(&dir).unwrap();
         assert!(guard_archive_dir(&dir).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_route_into_p3_is_refused() {
+        // F-3/F-6: a symlink whose target is the P3 tree must be
+        // refused by the resolved-path guard, not admitted lexically.
+        let base =
+            std::env::temp_dir().join(format!("dia-series-link-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let link = base.join("series");
+        std::os::unix::fs::symlink(P3_ARTEFACT_TREE, &link).unwrap();
+        let err = guard_archive_dir(&link).unwrap_err();
+        assert!(err.contains("P3 artefact tree"), "{err}");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_series_file_is_refused() {
+        let dir =
+            std::env::temp_dir().join(format!("dia-series-file-link-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::os::unix::fs::symlink("/etc/hostname", dir.join(POLL_LOG_FILE)).unwrap();
+        let err = refuse_symlinked_files(&dir).unwrap_err();
+        assert!(err.contains("symlinked series file"), "{err}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
