@@ -71,6 +71,9 @@ defmodule CosmoHostWeb.Router do
     get "/continuum/node", ContinuumController, :node
     get "/continuum/board", ContinuumController, :board
 
+    # The operator's reply on a board task's thread.
+    post "/board/tasks/:id/replies", BoardController, :reply
+
     # The five connections (Wave 4): status, live probes (each
     # recorded in the continuum), and the supervision kill proof.
     # The harness surface (Wave 5): continuum operations in the
@@ -127,10 +130,20 @@ defmodule CosmoHostWeb.Router do
   scope "/connector", CosmoHostWeb do
     pipe_through :connector_api
 
-    # The connector surface (repoint serving leg): exactly the kept
-    # tools, behind the bearer-token plug. Loopback only.
+    # The connector surface (repoint serving leg): the kept tools and
+    # the board's write and mirror routes, behind the bearer-token plug.
+    # Loopback only. The board routes are each a 403 without their grant.
     get "/tools", ConnectorController, :tools
     post "/tools/run", ConnectorController, :run_tool
+
+    post "/board/tasks", BoardController, :create_task
+    post "/board/tasks/:id/waves", BoardController, :add_wave
+    post "/board/waves/:id/status", BoardController, :wave_status
+    post "/board/tasks/:id/updates", BoardController, :log_update
+    post "/board/tasks/:id/calls", BoardController, :start_call
+    post "/board/tasks/:id/calls/:call_id/complete", BoardController, :complete_call
+    post "/board/tasks/:id/calls/:call_id/heartbeat", BoardController, :heartbeat
+    post "/board/mirror", BoardController, :mirror
   end
 
   scope "/", CosmoHostWeb do
@@ -151,7 +164,7 @@ defmodule CosmoHostWeb.Router do
       live "/console/approvals", ApprovalsLive
       live "/console/telemetry", TelemetryLive
       live "/console/board", BoardLive
-      live "/console/board/:id", BoardLive
+      live "/console/board/:id", BoardDetailLive
     end
   end
 

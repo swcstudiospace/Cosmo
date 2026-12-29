@@ -1,6 +1,6 @@
 -- Board core tables (console migration T1), in the ledger's database
 -- (kanbanos_bridge). Applied by CosmoHost.Board.ensure_tables/0, one
--- statement at a time. Additive only: rollback is DROP of these three.
+-- statement at a time. Additive only: rollback is DROP of these four.
 -- Timestamps are the export's ISO-8601 strings, kept verbatim (the
 -- chain hashes cover createdAt in epoch milliseconds).
 CREATE TABLE IF NOT EXISTS board_tasks (
@@ -50,4 +50,13 @@ CREATE TABLE IF NOT EXISTS board_thread_entries (
   prev_hash STRING NULL,
   entry_hash STRING NULL,
   created_at STRING NOT NULL
+);
+
+-- One row (id 1): the mirrored export's stamp. pending_exported_at is
+-- set while an import has started and not finished.
+CREATE TABLE IF NOT EXISTS board_mirror (
+  id BIGINT NOT NULL,
+  exported_at STRING NULL,
+  mirrored_at STRING NULL,
+  pending_exported_at STRING NULL
 );

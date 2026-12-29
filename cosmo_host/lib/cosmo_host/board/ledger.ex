@@ -69,10 +69,13 @@ defmodule CosmoHost.Board.Ledger do
          prev_hash: :string,
          entry_hash: :string,
          created_at: :string
-       ]}
+       ]},
+    mirror:
+      {"board_mirror",
+       [id: :int, exported_at: :string, mirrored_at: :string, pending_exported_at: :string]}
   }
 
-  @type kind :: :tasks | :waves | :entries
+  @type kind :: :tasks | :waves | :entries | :mirror
 
   @doc "Whether rows are durable (the plane) rather than in memory."
   @spec enabled?() :: boolean()
@@ -113,6 +116,103 @@ defmodule CosmoHost.Board.Ledger do
     do: select(kind, {field, value})
 
   def where(_kind, _field, _value), do: {:error, :invalid_input}
+
+  @doc "The highest id in a table, 0 when it is empty."
+  @spec max_id(:tasks | :waves | :entries) :: {:ok, non_neg_integer()} | {:error, term()}
+  def max_id(kind) when kind in [:tasks, :waves, :entries] do
+    if enabled?() do
+      {table, _columns} = Map.fetch!(@tables, kind)
+
+      case plane().query("SELECT max(id) FROM #{table}") do
+        {:ok, []} ->
+          {:ok, 0}
+
+        {:ok, [[value]]} ->
+          case decode_int(value) do
+            {:ok, id} -> {:ok, id || 0}
+            :error -> {:error, {:invalid_integer, :id, value}}
+          end
+
+        {:ok, _rows} ->
+          {:error, :invalid_row}
+
+        {:error, _} = error ->
+          error
+      end
+    else
+      ids = Agent.get(memory(), &(&1 |> Map.get(kind, %{}) |> Map.keys()))
+      {:ok, Enum.max(ids, fn -> 0 end)}
+    end
+  end
+
+  @doc """
+  Per task with entries: the entry and reply counts and the latest
+  `created_at`, `completed_at` and `heartbeat_at`. Loads no entry text.
+  """
+  @spec entry_activity() :: {:ok, %{integer() => map()}} | {:error, term()}
+  def entry_activity do
+    if enabled?() do
+      activity_page(-1, %{})
+    else
+      {:ok,
+       memory_rows(:entries)
+       |> Enum.group_by(& &1.task_id)
+       |> Map.new(fn {task_id, entries} ->
+         {task_id,
+          %{
+            count: length(entries),
+            replies: Enum.count(entries, &(&1.kind == "reply")),
+            last_created_at: latest(entries, :created_at),
+            last_completed_at: latest(entries, :completed_at),
+            last_heartbeat_at: latest(entries, :heartbeat_at)
+          }}
+       end)}
+    end
+  end
+
+  @doc "The tool calls still running, across all tasks, ordered by id."
+  @spec running_calls() :: {:ok, [map()]} | {:error, term()}
+  def running_calls do
+    if enabled?() do
+      select_page(:entries, " AND kind = 'tool_call' AND tool_status = 'running'", -1, [])
+    else
+      {:ok,
+       memory_rows(:entries)
+       |> Enum.filter(&(&1.kind == "tool_call" and &1.tool_status == "running"))
+       |> Enum.sort_by(& &1.id)}
+    end
+  end
+
+  @search_fields [:body, :call_summary, :tool_name]
+  @search_columns [:id, :task_id, :kind, :tool_name, :tool_status, :call_summary, :body] ++
+                    [:created_at]
+
+  @doc """
+  Entries whose body, call summary or tool name contains `query`, ignoring
+  case: the newest `:limit` rows and the total number of matches.
+  `:task_id`, `:kind` and `:tool_status` narrow the search unless nil.
+  """
+  @spec search(String.t(), keyword()) ::
+          {:ok, %{rows: [map()], total: non_neg_integer()}} | {:error, term()}
+  def search(query, opts) do
+    query = String.downcase(query)
+    filters = for key <- [:task_id, :kind, :tool_status], v = opts[key], do: {key, v}
+    limit = Keyword.fetch!(opts, :limit)
+
+    if enabled?() do
+      search_plane(query, filters, limit)
+    else
+      matches =
+        memory_rows(:entries)
+        |> Enum.filter(fn row ->
+          Enum.all?(filters, fn {key, v} -> Map.fetch!(row, key) == v end) and
+            Enum.any?(@search_fields, &contains?(Map.fetch!(row, &1), query))
+        end)
+        |> Enum.sort_by(& &1.id, :desc)
+
+      {:ok, %{rows: Enum.take(matches, limit), total: length(matches)}}
+    end
+  end
 
   @doc "Insert rows, replacing any with the same id."
   @spec put(kind(), [map()]) :: :ok | {:error, term()}
@@ -175,16 +275,22 @@ defmodule CosmoHost.Board.Ledger do
     end
   end
 
+  defp memory_rows(kind), do: Agent.get(memory(), &(&1 |> Map.get(kind, %{}) |> Map.values()))
+
   defp select(kind, filter) do
     if enabled?() do
-      select_page(kind, filter, -1, [])
-    else
-      rows = Agent.get(memory(), &Map.get(&1, kind, %{}))
+      clause =
+        case filter do
+          nil -> ""
+          {field, value} -> " AND #{column(field)} = #{Integer.to_string(value)}"
+        end
 
+      select_page(kind, clause, -1, [])
+    else
       rows =
         case filter do
-          nil -> Map.values(rows)
-          {field, value} -> rows |> Map.values() |> Enum.filter(&(Map.fetch!(&1, field) == value))
+          nil -> memory_rows(kind)
+          {field, value} -> Enum.filter(memory_rows(kind), &(Map.fetch!(&1, field) == value))
         end
 
       {:ok, Enum.sort_by(rows, & &1.id)}
@@ -193,14 +299,8 @@ defmodule CosmoHost.Board.Ledger do
 
   # Reads until a page comes back empty: the query surface returns only
   # the server's first result page, which may be shorter than LIMIT.
-  defp select_page(kind, filter, after_id, pages) do
+  defp select_page(kind, clause, after_id, pages) do
     {table, columns} = Map.fetch!(@tables, kind)
-
-    clause =
-      case filter do
-        nil -> ""
-        {field, value} -> " AND #{column(field)} = #{Integer.to_string(value)}"
-      end
 
     sql =
       "SELECT #{column_list(columns)} FROM #{table} WHERE id > #{after_id}" <>
@@ -213,11 +313,115 @@ defmodule CosmoHost.Board.Ledger do
       {:ok, rows} ->
         case decode_rows(columns, rows) do
           {:ok, decoded} ->
-            select_page(kind, filter, List.last(decoded).id, [decoded | pages])
+            select_page(kind, clause, List.last(decoded).id, [decoded | pages])
 
           {:error, _} = error ->
             error
         end
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  # ISO-8601 strings, compared as text like SQL max() on the plane.
+  defp latest(entries, field) do
+    entries
+    |> Enum.map(&Map.fetch!(&1, field))
+    |> Enum.reject(&is_nil/1)
+    |> Enum.max(fn -> nil end)
+  end
+
+  defp activity_page(after_task, acc) do
+    {table, _columns} = Map.fetch!(@tables, :entries)
+
+    sql =
+      "SELECT task_id, count(*), sum(CASE WHEN kind = 'reply' THEN 1 ELSE 0 END), " <>
+        "max(created_at), max(completed_at), max(heartbeat_at) FROM #{table} " <>
+        "WHERE task_id > #{after_task} GROUP BY task_id ORDER BY task_id LIMIT #{@page}"
+
+    case plane().query(sql) do
+      {:ok, []} ->
+        {:ok, acc}
+
+      {:ok, rows} ->
+        columns = [
+          task_id: :int,
+          count: :int,
+          replies: :int,
+          last_created_at: :string,
+          last_completed_at: :string,
+          last_heartbeat_at: :string
+        ]
+
+        with {:ok, decoded} <- decode_rows(columns, rows) do
+          acc = Enum.reduce(decoded, acc, &Map.put(&2, &1.task_id, Map.delete(&1, :task_id)))
+          activity_page(List.last(decoded).task_id, acc)
+        end
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  defp contains?(nil, _query), do: false
+  defp contains?(text, query), do: String.contains?(String.downcase(text), query)
+
+  defp search_plane(query, filters, limit) do
+    {table, all_columns} = Map.fetch!(@tables, :entries)
+    columns = Enum.map(@search_columns, &{&1, Keyword.fetch!(all_columns, &1)})
+
+    hit =
+      Enum.map_join(@search_fields, " OR ", fn field ->
+        "locate(lower(#{lit(query)}), lower(#{column(field)})) > 0"
+      end)
+
+    where =
+      Enum.reduce(filters, "(#{hit})", fn {key, v}, where ->
+        where <> " AND #{column(key)} = #{lit(v)}"
+      end)
+
+    with {:ok, total} <- count("SELECT count(*) FROM #{table} WHERE #{where}"),
+         select = "SELECT #{column_list(columns)} FROM #{table} WHERE #{where}",
+         {:ok, rows} <- search_page(select, columns, nil, limit, []) do
+      {:ok, %{rows: rows, total: total}}
+    end
+  catch
+    :invalid_input -> {:error, :invalid_input}
+  end
+
+  # Newest first, resuming below the last id when a result page is short.
+  defp search_page(_select, _columns, _below, 0, pages),
+    do: {:ok, pages |> Enum.reverse() |> Enum.concat()}
+
+  defp search_page(select, columns, below, remaining, pages) do
+    bound = if below, do: " AND id < #{below}", else: ""
+
+    case plane().query(select <> bound <> " ORDER BY id DESC LIMIT #{remaining}") do
+      {:ok, []} ->
+        search_page(select, columns, below, 0, pages)
+
+      {:ok, rows} ->
+        with {:ok, decoded} <- decode_rows(columns, rows) do
+          left = max(remaining - length(decoded), 0)
+          search_page(select, columns, List.last(decoded).id, left, [decoded | pages])
+        end
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  defp count(sql) do
+    case plane().query(sql) do
+      {:ok, [[value]]} ->
+        case decode_int(value) do
+          {:ok, n} when is_integer(n) -> {:ok, n}
+          _ -> {:error, {:invalid_integer, :count, value}}
+        end
+
+      {:ok, _rows} ->
+        {:error, :invalid_row}
 
       {:error, _} = error ->
         error
