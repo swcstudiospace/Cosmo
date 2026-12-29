@@ -196,6 +196,65 @@ defmodule CosmoHost.BooksW6Test do
                "scene_id" => 42
              })
 
-    assert msg =~ "scene_id must be a string"
+    assert msg =~ "scene_id must be a non-empty string"
+  end
+
+  test "cross-scene supersession does not retire a pending bound asset (review F-1/F-5)" do
+    register!()
+    assert {:ok, pending} = ingest_scene!("room", "pending")
+
+    # A passed asset for a DIFFERENT scene superseding it must
+    # not unblock the room render — supersession is same-binding.
+    assert {:ok, _} =
+             ingest_scene!("dream", "passed", %{"supersedes_id" => pending["asset_id"]})
+
+    assert {:error, msg} = render_ava()
+    assert msg =~ "§1.2"
+    assert msg =~ "room"
+  end
+
+  test "a pending superseding asset for the same scene still blocks (review F-5)" do
+    register!()
+    assert {:ok, first} = ingest_scene!("room", "passed")
+
+    assert {:ok, _} =
+             ingest_scene!("room", "pending", %{"supersedes_id" => first["asset_id"]})
+
+    assert {:error, msg} = render_ava()
+    assert msg =~ "§1.2"
+  end
+
+  test "an avatar layer enters only via its variant, never via a scene name (review F-2)" do
+    register!()
+
+    # Variant id "room" collides with a selected scene name, but
+    # the render's cover avatar is ava-variant-1 — no entry.
+    assert {:ok, _} =
+             Books.asset_ingest(%{
+               "title_id" => "bedtime-w6",
+               "kind" => "avatar_layer",
+               "origin" => "commissioned",
+               "rights_basis" => "commissioned from the studio illustrator, copyright assigned",
+               "qa_state" => "pending",
+               "scene_id" => "room"
+             })
+
+    assert {:ok, _} = render_ava()
+  end
+
+  test "ingest refuses an empty scene_id (review F-3)" do
+    register!()
+
+    assert {:error, msg} =
+             Books.asset_ingest(%{
+               "title_id" => "bedtime-w6",
+               "kind" => "scene",
+               "origin" => "commissioned",
+               "rights_basis" => "commissioned from the studio illustrator, copyright assigned",
+               "qa_state" => "passed",
+               "scene_id" => ""
+             })
+
+    assert msg =~ "scene_id must be a non-empty string"
   end
 end

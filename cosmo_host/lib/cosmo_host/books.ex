@@ -214,9 +214,10 @@ defmodule CosmoHost.Books do
       not is_binary(asset["rights_basis"]) ->
         {:error, "rights_basis must be a string naming the rights basis"}
 
-      not is_nil(asset["scene_id"]) and not is_binary(asset["scene_id"]) ->
+      not is_nil(asset["scene_id"]) and
+          not (is_binary(asset["scene_id"]) and asset["scene_id"] != "") ->
         {:error,
-         "scene_id must be a string naming the scene (or avatar variant) the asset provides art for"}
+         "scene_id must be a non-empty string naming the scene (or avatar variant) the asset provides art for — an empty scene_id would silently never enter a render"}
 
       licensed_character_without_licence?(asset) ->
         {:error,

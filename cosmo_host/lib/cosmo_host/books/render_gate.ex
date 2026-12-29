@@ -45,15 +45,9 @@ defmodule CosmoHost.Books.RenderGate do
     scenes = resolution.pages |> Enum.map(& &1.scene) |> Enum.uniq()
     assets = Store.list_assets(%{"title_id" => title["title_id"]})
 
-    superseded_ids =
-      assets
-      |> Enum.map(& &1["supersedes_id"])
-      |> Enum.reject(&is_nil/1)
-      |> MapSet.new()
-
     blockers =
       assets
-      |> Enum.reject(&MapSet.member?(superseded_ids, &1["asset_id"]))
+      |> Enum.reject(&superseded?(&1, assets))
       |> Enum.filter(&enters_render?(&1, scenes, avatar_variant))
       |> Enum.reject(&renderable?/1)
 
@@ -72,15 +66,33 @@ defmodule CosmoHost.Books.RenderGate do
     end
   end
 
-  # An asset enters a render when its declared scene is selected
-  # by the resolved pages, or — for an avatar layer — when its
-  # declared variant is the render's cover avatar.
+  # Supersession is same-binding only (review F-1/F-5): asset A
+  # is retired only when another asset on the same title
+  # supersedes it AND declares the same scene_id and kind. The
+  # superseding asset is itself judged by this gate, so retiring
+  # a pending asset behind a pending replacement still blocks.
+  defp superseded?(asset, assets) do
+    Enum.any?(assets, fn other ->
+      other["asset_id"] != asset["asset_id"] and
+        other["supersedes_id"] == asset["asset_id"] and
+        other["scene_id"] == asset["scene_id"] and
+        other["kind"] == asset["kind"]
+    end)
+  end
+
+  # An asset enters a render through exactly one namespace
+  # (review F-2): scene/cover/character-sheet assets through the
+  # resolved pages' scene selection; avatar layers only through
+  # the render's cover avatar variant — a variant id that
+  # happens to equal a scene name does not enter via the scene.
   defp enters_render?(asset, scenes, avatar_variant) do
     case asset["scene_id"] do
       id when is_binary(id) ->
-        id in scenes or
-          (asset["kind"] == "avatar_layer" and not is_nil(avatar_variant) and
-             id == avatar_variant)
+        if asset["kind"] == "avatar_layer" do
+          not is_nil(avatar_variant) and id == avatar_variant
+        else
+          id in scenes
+        end
 
       _ ->
         false
