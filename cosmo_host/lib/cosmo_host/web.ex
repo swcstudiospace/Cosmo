@@ -1,7 +1,8 @@
 defmodule CosmoHost.Web do
   @moduledoc """
   The web tools: `web_fetch` (the body of a public page or file), `web_extract`
-  (its readable text and links) and `web_search`.
+  (its readable text and links), `web_preview_check` (one address's status,
+  latency and content hash) and `web_search`.
 
   Fetching reaches public addresses only (`CosmoHost.Web.Guard`). Search needs
   a provider the operator configures:
@@ -43,6 +44,30 @@ defmodule CosmoHost.Web do
        |> Map.merge(text_field(page["text"], response.truncated))}
     end
   end
+
+  @doc "Check one address without following redirects."
+  @spec preview_check(map()) :: {:ok, map()} | {:error, String.t()}
+  def preview_check(%{"url" => url} = args) when is_binary(url) do
+    expected = Map.get(args, "expect_status", 200)
+    started = System.monotonic_time(:millisecond)
+
+    with true <- is_integer(expected) || {:error, "expect_status must be an integer"},
+         {:ok, response} <- Client.get(url, @fetch_limit, follow: false) do
+      {:ok,
+       %{
+         "url" => response.url,
+         "status" => response.status,
+         "expect_status" => expected,
+         "ok" => response.status == expected,
+         "latency_ms" => System.monotonic_time(:millisecond) - started,
+         "sha256" => :crypto.hash(:sha256, response.body) |> Base.encode16(case: :lower),
+         "redirect" => response.headers["location"],
+         "truncated" => response.truncated
+       }}
+    end
+  end
+
+  def preview_check(_args), do: {:error, "url must be a string"}
 
   @doc "Search the web with the configured provider."
   @spec search(map()) :: {:ok, map()} | {:error, String.t()}

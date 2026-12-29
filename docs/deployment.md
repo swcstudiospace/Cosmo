@@ -68,6 +68,24 @@ To turn it off, remove those three lines and restart.
 The VM runs inside the host service: it has no cgroup limit of its own. The
 tools are not on the connector allowlist.
 
+## Estate tools
+
+Vercel, Railway and machine-status tools. Each vendor stays off until its
+token and projects are both in `~/.omega-host/env`; restart to apply.
+
+| Setting | Value |
+| --- | --- |
+| `COSMO_VERCEL_TOKEN` | a Vercel access token |
+| `COSMO_VERCEL_PROJECTS` | project names, comma separated |
+| `COSMO_VERCEL_TEAM_ID` | the team, if the projects belong to one |
+| `COSMO_RAILWAY_TOKEN` | a Railway account or team token |
+| `COSMO_RAILWAY_PROJECTS` | `name=project-id`, comma separated |
+| `COSMO_ESTATE_UNITS` | systemd units `infra_vps_units` reads by default |
+
+`web_vercel_promote`, `web_vercel_rollback` and `infra_railway_redeploy` change
+production and need approval. The request shapes follow the vendors' published
+API; they have been run against a local stand-in only, not the live services.
+
 ## The health watchdog
 
 A BEAM that answers with errors is still "up" to systemd, so the host has a
