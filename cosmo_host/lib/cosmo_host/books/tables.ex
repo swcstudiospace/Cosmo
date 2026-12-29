@@ -263,20 +263,24 @@ defmodule CosmoHost.Books.Tables do
   end
 
   # Rows arrive as [seq, payload]; returns {payloads, max_seq}.
+  # Prepend + reverse keeps the fold linear (review F-22).
   defp decode_payloads(rows) do
-    Enum.reduce(rows, {[], 0}, fn
-      [seq, payload], {payloads, max_seq} when is_binary(payload) ->
-        case Jason.decode(payload) do
-          {:ok, decoded} when is_map(decoded) ->
-            {payloads ++ [decoded], max(max_seq, seq_value(seq))}
+    {payloads, max_seq} =
+      Enum.reduce(rows, {[], 0}, fn
+        [seq, payload], {payloads, max_seq} when is_binary(payload) ->
+          case Jason.decode(payload) do
+            {:ok, decoded} when is_map(decoded) ->
+              {[decoded | payloads], max(max_seq, seq_value(seq))}
 
-          _ ->
-            {payloads, max_seq}
-        end
+            _ ->
+              {payloads, max_seq}
+          end
 
-      _, acc ->
-        acc
-    end)
+        _, acc ->
+          acc
+      end)
+
+    {Enum.reverse(payloads), max_seq}
   end
 
   defp seq_value(v) when is_integer(v), do: v

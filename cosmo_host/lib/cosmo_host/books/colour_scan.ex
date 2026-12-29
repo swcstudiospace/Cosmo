@@ -36,10 +36,8 @@ defmodule CosmoHost.Books.ColourScan do
          {:ok, h} <- pos_int(dims["height_px"], "height_px"),
          {:ok, pw} <- pos_num(dims["placed_w_in"], "placed_w_in"),
          {:ok, ph} <- pos_num(dims["placed_h_in"], "placed_h_in"),
-         :ok <- check_raster(byte_size(raster), w, h) do
-      report =
-        Native.colour_scan(raster, w, h, pw * 1.0, ph * 1.0) |> Jason.decode!()
-
+         :ok <- check_raster(byte_size(raster), w, h),
+         {:ok, report} <- run_scan(raster, w, h, pw, ph) do
       report =
         Map.merge(report, %{
           "asset_id" => asset_id,
@@ -61,31 +59,24 @@ defmodule CosmoHost.Books.ColourScan do
         })
 
       if queue?(asset, report) do
-        # One open queue entry per asset (review F-8): a rescan
-        # refreshes the existing flagged entry's scan record
+        # One open queue entry per asset (review F-8), created or
+        # refreshed atomically inside the store (review F-15): a
+        # rescan refreshes the existing flagged entry's scan record
         # instead of piling up duplicates that could later be
         # resolved against each other.
-        entry =
-          case open_entry_for(asset_id) do
-            nil ->
-              %{
-                "qa_id" => Store.new_id("qa"),
-                "asset_id" => asset_id,
-                "title_id" => asset["title_id"],
-                "state" => "flagged",
-                "flags" => report["flags"],
-                "scan" => report,
-                "origin" => asset["origin"],
-                "reviewer" => nil,
-                "note" => nil
-              }
+        template = %{
+          "qa_id" => Store.new_id("qa"),
+          "asset_id" => asset_id,
+          "title_id" => asset["title_id"],
+          "state" => "flagged",
+          "flags" => report["flags"],
+          "scan" => report,
+          "origin" => asset["origin"],
+          "reviewer" => nil,
+          "note" => nil
+        }
 
-            existing ->
-              %{existing | "flags" => report["flags"], "scan" => report}
-          end
-
-        :ok = Store.put_qa(entry)
-        :ok = Store.put_asset(%{asset | "qa_state" => "flagged"})
+        entry = Store.queue_flagged(template, asset)
 
         {:ok, Map.merge(report, %{"queued" => true, "qa_id" => entry["qa_id"]})}
       else
@@ -95,9 +86,22 @@ defmodule CosmoHost.Books.ColourScan do
     end
   end
 
-  defp open_entry_for(asset_id) do
-    Store.list_qa(%{"state" => "flagged"})
-    |> Enum.find(&(&1["asset_id"] == asset_id))
+  # The NIF's report is decoded without a bang (review F-21): a
+  # malformed or error result is a structured tool error, never a
+  # raise through the surface.
+  defp run_scan(raster, w, h, pw, ph) do
+    case Native.colour_scan(raster, w, h, pw * 1.0, ph * 1.0) do
+      json when is_binary(json) ->
+        case Jason.decode(json) do
+          {:ok, report} -> {:ok, report}
+          {:error, _} -> {:error, "colour scan returned a malformed report"}
+        end
+
+      other ->
+        {:error, "colour scan failed: #{inspect(other)}"}
+    end
+  rescue
+    e in ErlangError -> {:error, "colour scan unavailable: #{inspect(e.original)}"}
   end
 
   defp check_raster(size, w, h) do
@@ -197,6 +201,13 @@ defmodule CosmoHost.Books.ColourScan do
   end
 
   defp pos_int(v, _name) when is_integer(v) and v > 0, do: {:ok, v}
+
+  # JSON callers legitimately encode integral dimensions as floats
+  # (300.0); accept them when they are exactly integral (F-27).
+  defp pos_int(v, name) when is_float(v) do
+    if v > 0 and v == Float.floor(v), do: {:ok, trunc(v)}, else: pos_int(nil, name)
+  end
+
   defp pos_int(_, name), do: {:error, "#{name} must be a positive integer"}
 
   defp pos_num(v, _name) when is_number(v) and v > 0, do: {:ok, v}

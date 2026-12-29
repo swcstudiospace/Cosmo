@@ -45,6 +45,18 @@ defmodule CosmoHost.Books.Store do
   def set_versions(set_id), do: GenServer.call(__MODULE__, {:set_versions, set_id})
 
   def put_qa(entry), do: GenServer.call(__MODULE__, {:put_qa, entry})
+
+  @doc """
+  Atomically flag an asset into the QA queue (review F-15): if a
+  flagged entry for the asset already exists it is refreshed with
+  the new scan, otherwise the template entry is inserted — the
+  find-or-create and the asset's `flagged` transition happen in
+  one GenServer call, so concurrent scans cannot both create an
+  entry. Returns the live entry.
+  """
+  def queue_flagged(template, asset),
+    do: GenServer.call(__MODULE__, {:queue_flagged, template, asset})
+
   def get_qa(qa_id), do: GenServer.call(__MODULE__, {:get_qa, qa_id})
   def list_qa(filter \\ %{}), do: GenServer.call(__MODULE__, {:list_qa, filter})
 
@@ -79,7 +91,7 @@ defmodule CosmoHost.Books.Store do
       Enum.group_by(rows["set_payloads"] || [], & &1["set_id"])
 
     assets =
-      Map.new(rows["asset_rows"] || [], fn
+      fold_replay_rows(rows["asset_rows"] || [], fn
         # Current rows carry the W4 geometry fields (review
         # F-6/F-12); legacy 9-field rows rebuild without them.
         [
@@ -129,10 +141,13 @@ defmodule CosmoHost.Books.Store do
              "file_ref" => file_ref,
              "supersedes_id" => supersedes
            }}
+
+        _malformed ->
+          :skip
       end)
 
     renders =
-      Map.new(rows["render_rows"] || [], fn
+      fold_replay_rows(rows["render_rows"] || [], fn
         [id, title_id, edition, order_id, profile_id, version, fingerprint, pdf_ref, verdict] ->
           {id,
            %{
@@ -147,6 +162,9 @@ defmodule CosmoHost.Books.Store do
              "preflight" => %{"ok" => verdict == "pass", "verdict" => verdict},
              "state" => if(verdict == "pass", do: "landed", else: "held")
            }}
+
+        _malformed ->
+          :skip
       end)
 
     %{
@@ -161,6 +179,18 @@ defmodule CosmoHost.Books.Store do
       # merges resume numbering above it.
       seq: rows["max_event_seq"] || 0
     }
+  end
+
+  # Replay is defensive (review F-23): a row that matches no known
+  # shape is skipped, never a FunctionClauseError that would take
+  # the store down at boot.
+  defp fold_replay_rows(rows, fun) do
+    Enum.reduce(rows, %{}, fn row, acc ->
+      case fun.(row) do
+        :skip -> acc
+        {id, value} -> Map.put(acc, id, value)
+      end
+    end)
   end
 
   def put_projection(projection), do: GenServer.call(__MODULE__, {:put_projection, projection})
@@ -410,6 +440,58 @@ defmodule CosmoHost.Books.Store do
       })
 
     {:reply, :ok, %{state | seq: state.seq + 1}}
+  end
+
+  def handle_call({:queue_flagged, template, asset}, _from, state) do
+    existing =
+      state.qa
+      |> Map.values()
+      |> Enum.find(&(&1["asset_id"] == template["asset_id"] and &1["state"] == "flagged"))
+
+    entry =
+      if existing do
+        %{existing | "flags" => template["flags"], "scan" => template["scan"]}
+      else
+        template
+      end
+
+    state = %{state | qa: Map.put(state.qa, entry["qa_id"], entry)}
+
+    state =
+      mirror(state, "books_qa_events", %{
+        "event_id" => new_id("qev"),
+        "qa_id" => entry["qa_id"],
+        "asset_id" => entry["asset_id"],
+        "seq" => state.seq + 1,
+        "kind" => entry["state"] || "flagged",
+        "payload" => entry,
+        "at" => now(),
+        "actor" => "books"
+      })
+
+    state = %{state | seq: state.seq + 1}
+    asset = %{asset | "qa_state" => "flagged"}
+    state = %{state | assets: Map.put(state.assets, asset["asset_id"], asset)}
+
+    state =
+      mirror(state, "books_assets", %{
+        "asset_id" => asset["asset_id"],
+        "title_id" => asset["title_id"],
+        "kind" => asset["kind"],
+        "origin" => asset["origin"],
+        "rights_basis" => asset["rights_basis"],
+        "disclosure_flag" => asset["disclosure_flag"],
+        "qa_state" => asset["qa_state"],
+        "file_ref" => asset["file_ref"],
+        "supersedes_id" => asset["supersedes_id"],
+        "width_px" => asset["width_px"],
+        "height_px" => asset["height_px"],
+        "placed_w_in" => asset["placed_w_in"],
+        "placed_h_in" => asset["placed_h_in"],
+        "style_ref" => asset["style_ref"]
+      })
+
+    {:reply, entry, state}
   end
 
   def handle_call({:get_qa, qa_id}, _from, state),

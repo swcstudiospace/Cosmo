@@ -462,6 +462,9 @@ defmodule CosmoHost.Books do
           :error -> {:error, "raster_base64 is not valid base64"}
         end
 
+      is_binary(args["raster"]) and byte_size(args["raster"]) > 25_000_000 ->
+        {:error, "raster is over the scan size cap — the QA scanner's raster is bounded (F-13)"}
+
       is_binary(args["raster"]) ->
         {:ok, args["raster"]}
 

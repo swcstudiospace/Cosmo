@@ -561,6 +561,74 @@ defmodule CosmoHost.BooksW4Test do
     assert msg =~ "set_id"
   end
 
+  test "replay skips malformed rows instead of raising (F-23)" do
+    rows = %{
+      "asset_rows" => [
+        ["too", "short"],
+        "not-a-row",
+        ["a1", "t1", "line_art", "commissioned", "assigned", false, "passed", nil, nil]
+      ],
+      "render_rows" => [[1, 2], ["r1", "t1", "catalogue", nil, "p", 1, "fp", "sha256:x", "pass"]]
+    }
+
+    state = Store.build_state_from_replay(rows)
+    assert Map.has_key?(state.assets, "a1")
+    assert Map.has_key?(state.renders, "r1")
+    assert map_size(state.assets) == 1
+  end
+
+  test "set registration refuses a non-numeric price (F-19)" do
+    register_title!("price2-title")
+
+    assert {:error, msg} =
+             Books.colouring_assemble(%{
+               "action" => "create_set",
+               "set_id" => "price2-set",
+               "title_id" => "price2-title",
+               "designs" => [],
+               "niche" => @kids_niche,
+               "price_usd" => "7.99"
+             })
+
+    assert msg =~ "price_usd"
+  end
+
+  test "the raw raster argument is size-capped too (F-16/F-31)" do
+    register_title!("rawcap-title")
+    design = design!("rawcap-title", %{})
+
+    assert {:error, msg} =
+             Books.colouring_assemble(%{
+               "action" => "scan",
+               "asset_id" => design,
+               "raster" => :binary.copy(<<255>>, 25_000_001),
+               "width_px" => 25_000_001,
+               "height_px" => 1,
+               "placed_w_in" => 1.0,
+               "placed_h_in" => 1.0
+             })
+
+    assert msg =~ "cap"
+  end
+
+  test "scan accepts integral float dimensions from JSON callers (F-27)" do
+    register_title!("floatdim-title")
+    design = design!("floatdim-title", %{})
+
+    assert {:ok, %{"scan" => scan}} =
+             Books.colouring_assemble(%{
+               "action" => "scan",
+               "asset_id" => design,
+               "raster_base64" => Base.encode64(clean_raster()),
+               "width_px" => 300.0,
+               "height_px" => 300.0,
+               "placed_w_in" => 1.0,
+               "placed_h_in" => 1.0
+             })
+
+    assert scan["dpi_pass"] == true
+  end
+
   test "replay rebuilds asset geometry and carries the event seq forward (F-6/F-7)" do
     rows = %{
       "title_payloads" => [],

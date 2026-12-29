@@ -50,7 +50,7 @@ defmodule CosmoHost.Books.Colouring do
       "revision_note" => args["revision_note"]
     }
 
-    with :ok <- check_set_id(set_id), :ok <- check_niche(base) do
+    with :ok <- check_set_id(set_id), :ok <- check_price(args), :ok <- check_niche(base) do
       case Store.get_set(set_id) do
         :error ->
           set = Map.put(base, "version", 1)
@@ -191,19 +191,34 @@ defmodule CosmoHost.Books.Colouring do
     end
   end
 
-  # A set_id becomes a filename stem at export time; it must never
-  # carry path separators or traversal segments (review F-1/F-11).
+  # A set_id becomes a filename stem at export time; it is a
+  # plain identifier from a fixed charset — no path separators, no
+  # traversal segments, and no characters the export stem would
+  # rewrite, so two distinct set_ids can never collide onto one
+  # artefact filename (review F-1/F-11/F-25/F-33).
   defp check_set_id(set_id) do
     cond do
       not is_binary(set_id) or set_id == "" ->
         {:error, "set_id is required"}
 
-      String.contains?(set_id, ["/", "\\", ".."]) ->
+      String.contains?(set_id, "..") or
+          not Regex.match?(~r/^[A-Za-z0-9._-]+$/, set_id) ->
         {:error,
-         "set_id #{inspect(set_id)} is not a plain identifier — path separators and \"..\" are refused (the id names the exported artefact file)"}
+         "set_id #{inspect(set_id)} is not a plain identifier — only letters, digits, '.', '_' and '-' are allowed, and \"..\" is refused (the id names the exported artefact file)"}
 
       true ->
         :ok
+    end
+  end
+
+  # price_usd, when present, must be a number (review F-19): a
+  # string price would otherwise read as "not below the floor" in
+  # price_floor/1 and silently suppress the §5 warning.
+  defp check_price(args) do
+    case args["price_usd"] do
+      nil -> :ok
+      v when is_number(v) and v > 0 -> :ok
+      _ -> {:error, "price_usd must be a positive number when present (§5)"}
     end
   end
 
@@ -225,12 +240,19 @@ defmodule CosmoHost.Books.Colouring do
 
       dir ->
         path = Path.join(dir, "#{safe_stem(set_id)}-v#{version}.pdf")
+        # Write to a temp sibling and rename (review F-26): a crash
+        # mid-write never leaves a truncated artefact at the final
+        # path, and readers only ever see a complete file.
+        tmp = path <> ".tmp-#{System.unique_integer([:positive])}"
 
         with :ok <- File.mkdir_p(dir),
-             :ok <- File.write(path, pdf) do
+             :ok <- File.write(tmp, pdf),
+             :ok <- File.rename(tmp, path) do
           {path, nil}
         else
-          {:error, reason} -> {nil, "artefact export failed: #{inspect(reason)}"}
+          {:error, reason} ->
+            File.rm(tmp)
+            {nil, "artefact export failed: #{inspect(reason)}"}
         end
     end
   end
