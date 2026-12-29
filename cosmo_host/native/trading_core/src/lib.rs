@@ -28,6 +28,11 @@
 //! - [`witness`]: the Chain Witness Adapter (W6) - RFC 6962 Merkle roots over ledger/attestation leaves, the seam-compatible substrate:v1: memo anchor, and memo-only transaction building/signing for any SVM endpoint (Solana devnet first, the SOON chain second); pure, no network IO (the witness_anchor binary drives RPC via curl).
 //! - [`ledger`]: the double-entry-style paper PnL ledger (W2) that every
 //!   fill posts a balanced transaction to.
+//! - [`sqd_series`]: the SQD Portal series materialisation + Portal
+//!   health check (Trading Revival A2) — a recorded `/stream` payload
+//!   becomes a continuous, provenance-carrying archive series with gaps
+//!   named, and a zero-event Portal yield halts loudly in the
+//!   health-check step (shadow only; not wired into the live P3 path).
 //! - [`session`]: the paper-session runner (paper-run phase P2) — the
 //!   session lifecycle around the governed engine for a live paper run:
 //!   feed assembly with recorded per-feed status, `PaperRun`-origin
@@ -74,6 +79,7 @@ pub mod money;
 pub mod quality;
 pub mod session;
 pub mod source;
+pub mod sqd_series;
 pub mod witness;
 
 /// The version of this crate.

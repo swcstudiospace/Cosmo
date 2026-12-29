@@ -44,6 +44,10 @@ name = "paper_session"
 path = "src/bin/paper_session.rs"
 
 [[bin]]
+name = "sqd_series"
+path = "src/bin/sqd_series.rs"
+
+[[bin]]
 name = "witness_anchor"
 path = "src/bin/witness_anchor.rs"
 
