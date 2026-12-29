@@ -1,0 +1,56 @@
+{
+  "servers": {
+    "typescript-language-server": {
+      "command": "typescript-language-server",
+      "args": ["--stdio"],
+      "fileTypes": [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"],
+      "rootMarkers": ["package.json", "tsconfig.json", "jsconfig.json", "*.ts", ".git"]
+    },
+    "pyright": {
+      "command": "pyright-langserver",
+      "args": ["--stdio"],
+      "fileTypes": [".py", ".pyi"],
+      "rootMarkers": ["pyproject.toml", "setup.py", "setup.cfg", "requirements.txt", "*.py", ".git"]
+    },
+    "rust-analyzer": {
+      "command": "rust-analyzer",
+      "fileTypes": [".rs"],
+      "rootMarkers": ["Cargo.toml", "*.rs", ".git"]
+    },
+    "elixirls": {
+      "command": "elixir-ls",
+      "fileTypes": [".ex", ".exs", ".heex", ".eex"],
+      "rootMarkers": ["mix.exs", "mix.lock"],
+      "warmupTimeoutMs": 60000
+    },
+    "elp": {
+      "command": "elp",
+      "args": ["server"],
+      "fileTypes": [".erl", ".hrl"],
+      "rootMarkers": ["rebar.config", "rebar.config.script", ".elp.toml", "erlang.mk", "rebar.lock"],
+      "warmupTimeoutMs": 30000
+    },
+    "rattle-lsp": {
+      "command": "rattle-lsp",
+      "fileTypes": [".rt"],
+      "rootMarkers": ["MODULE.bazel", "BUILD.bazel", "*.rt", ".git"]
+    },
+    "antt": {
+      "command": "antt",
+      "args": ["lsp", "--stdio"],
+      "fileTypes": [".antt"],
+      "rootMarkers": ["antt-project.json", "MODULE.bazel", "BUILD.bazel", "*.antt", ".git"]
+    },
+    "intelephense": {
+      "command": "intelephense",
+      "args": ["--stdio"],
+      "fileTypes": [".php"],
+      "rootMarkers": ["composer.json", "index.php", "*.php", ".git"]
+    },
+    "csharp-ls": {
+      "command": "csharp-ls",
+      "fileTypes": [".cs"],
+      "rootMarkers": ["*.sln", "*.csproj", "*.cs", "global.json", ".git"]
+    }
+  }
+}
