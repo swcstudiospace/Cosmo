@@ -234,6 +234,109 @@ defmodule CosmoHost.Spacetime.AssemblyTest do
     assert Enum.all?(field["components"], &(&1["superseded_by"] == nil))
   end
 
+  test "a late-group mandatory is seated before optionals: the field never exceeds the budget" do
+    # The task component is mandatory and rides in the LAST group
+    # (constraint). An evidence optional of the same size is
+    # considered first by group order; under single-pass admission
+    # it would take 300 of the 500 budget and the mandatory would
+    # then be admitted unconditionally on top (600 > 500). Seating
+    # mandatories first refuses the optional instead.
+    task =
+      candidate(
+        "constraint/task",
+        "constraint",
+        "task",
+        ref("artefact", "task", String.duplicate("1", 64)),
+        0,
+        300,
+        mandatory: true
+      )
+
+    bulk =
+      candidate(
+        "evidence/bulk",
+        "evidence",
+        "bulk",
+        ref("ledger_row", "bulk", String.duplicate("2", 64)),
+        1,
+        300
+      )
+
+    assert {:ok, field} =
+             Assembly.assemble(
+               "g/n",
+               "g",
+               [["g/n", 1]],
+               params(500),
+               view([bulk, task], ["constraint/task"])
+             )
+
+    assert Enum.map(field["components"], & &1["component_id"]) == ["constraint/task"]
+
+    assert [%{"component_id" => "evidence/bulk", "entry_kind" => "not_admitted"}] =
+             field["decision_trace"]
+  end
+
+  test "a multi-component eviction traces its entries in eviction order" do
+    mandatory =
+      candidate(
+        "ledger/m",
+        "ledger",
+        "m",
+        ref("ledger_row", "m", String.duplicate("d", 64)),
+        1,
+        100,
+        mandatory: true
+      )
+
+    low =
+      candidate(
+        "skill/low",
+        "skill",
+        "low",
+        ref("artefact", "low", String.duplicate("3", 64)),
+        0,
+        100
+      )
+
+    mid =
+      candidate(
+        "flow/mid",
+        "flow",
+        "mid",
+        ref("artefact", "mid", String.duplicate("4", 64)),
+        0,
+        100
+      )
+
+    heavy =
+      candidate(
+        "constraint/heavy",
+        "constraint",
+        "heavy",
+        ref("artefact", "heavy", String.duplicate("5", 64)),
+        0,
+        250
+      )
+
+    # Budget 400: mandatory 100 + flow/mid 100 (weight 30) +
+    # skill/low 100 (weight 20) = 300; heavy (250, weight 60)
+    # needs 150 freed — both optionals are evicted, lowest weight
+    # first: skill/low, then flow/mid.
+    assert {:ok, field} =
+             Assembly.assemble(
+               "g/n",
+               "g",
+               [["g/n", 1]],
+               params(400),
+               view([mandatory, low, mid, heavy], ["ledger/m"])
+             )
+
+    evicted = Enum.map(field["decision_trace"], & &1["component_id"])
+    assert evicted == ["skill/low", "flow/mid"]
+    assert Enum.map(field["components"], & &1["component_id"]) == ["ledger/m", "constraint/heavy"]
+  end
+
   test "an optional that cannot fit and cannot evict is traced not_admitted; the field still assembles" do
     mandatory =
       candidate(

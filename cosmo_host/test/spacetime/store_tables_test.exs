@@ -107,4 +107,65 @@ defmodule CosmoHost.Spacetime.TablesTest do
     assert {:error, "duplicate_collapse"} = Tables.collapse_absent({:ok, [["g/n@1:gate"]]})
     assert {:error, :boom} = Tables.collapse_absent({:error, :boom})
   end
+
+  test "insert_assembly verifies the id against the contents before touching the ledger" do
+    # The hand-shaped field's id is not the canonical hash of its
+    # contents: refused at the durable boundary.
+    assert {:error, :assembly_id_mismatch} = Tables.insert_assembly(field())
+
+    # A genuinely assembled field passes the verification and
+    # reaches the (disabled) ledger — the refusal there is the
+    # plane's, proving the id check let it through.
+    assert {:error, :ledger_disabled} = Tables.insert_assembly(real_field())
+  end
+
+  # A field assembled by the real §5 pipeline (the §4.2 fixture).
+  defp real_field do
+    {:ok, field} =
+      CosmoHost.Spacetime.Assembly.assemble(
+        "g/n",
+        "g",
+        [["g/n", 1]],
+        %{
+          "assembly_version" => "1.0.0",
+          "component_priorities" => %{
+            "skill" => 20,
+            "flow" => 30,
+            "evidence" => 40,
+            "ledger" => 50,
+            "constraint" => 60
+          },
+          "token_budget" => 4096
+        },
+        %{
+          candidates: [
+            %{
+              "component_id" => "ledger/g/n/history",
+              "kind" => "ledger",
+              "key" => "g/n",
+              "value_ref" => %{
+                "kind" => "ledger_row",
+                "id" => "continuum_transitions/g/n@1",
+                "hash" => CosmoHost.Spacetime.Canonical.hash("continuum_transitions/g/n@1")
+              },
+              "provenance" => %{
+                "kind" => "ledger_row",
+                "id" => "continuum_transitions/g/n@1",
+                "hash" => CosmoHost.Spacetime.Canonical.hash("continuum_transitions/g/n@1")
+              },
+              "source_seq" => 1,
+              "tokens" => 120,
+              "mandatory" => true,
+              "provenance_resolves" => true,
+              "superseded_at_cut" => false
+            }
+          ],
+          mandatory_ids: ["ledger/g/n/history"],
+          reconciliation: "reconciled",
+          reconciliation_detail: nil
+        }
+      )
+
+    field
+  end
 end

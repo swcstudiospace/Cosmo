@@ -174,6 +174,61 @@ defmodule CosmoHost.Continuum.StatesTest do
     refute report["commitment_matches"]
   end
 
+  test "read_back refuses a position naming another graph (position leg binds the graph)" do
+    {:ok, artefact} = States.take(@node, ledger: ledger())
+
+    forged =
+      Map.update!(artefact, "position", fn position ->
+        Map.put(position, "graph", "someone-else")
+      end)
+
+    assert {:error, {:refused, report}} = States.read_back(forged, ledger: ledger())
+    refute report["position_resolves"]
+  end
+
+  test "read_back refuses forged content carrying a self-consistent forged commitment at the latest position" do
+    {:ok, artefact} = States.take(@node, ledger: ledger())
+
+    forged_content = Map.put(content(), "value", "landed")
+
+    forged = %{
+      artefact
+      | "content" => forged_content,
+        "commitment" => States.commitment_hex(States.content_bytes(forged_content))
+    }
+
+    assert {:error, {:refused, report}} = States.read_back(forged, ledger: ledger())
+    assert report["commitment_matches"]
+    assert report["snapshot_matches"] == false
+  end
+
+  test "read_back at an older position leaves the snapshot leg inapplicable (nil) and can still accept" do
+    early_content = %{
+      "status" => "idle",
+      "value" => "active",
+      "historyValue" => ["proposed", "active"],
+      "children" => %{},
+      "context" => %{}
+    }
+
+    early_ledger =
+      ledger(%{
+        snapshot_bytes: fn _ -> {:ok, Jason.encode!(early_content)} end,
+        transitions: fn _ -> {:ok, Enum.take(transitions(), 1)} end
+      })
+
+    {:ok, early} = States.take(@node, ledger: early_ledger)
+    assert {:ok, report} = States.read_back(early, ledger: ledger())
+    assert report["snapshot_matches"] == nil
+    assert report["accepted"]
+  end
+
+  test "read_back refuses a malformed state as such, never raises" do
+    assert {:error, {:refused, :malformed_state}} = States.read_back(%{"subject" => @node})
+    assert {:error, {:refused, :malformed_state}} = States.read_back(%{})
+    assert {:error, {:refused, :malformed_state}} = States.read_back("not a state")
+  end
+
   test "relation: equal, supersedes either way, provenance defect, unrelated" do
     {:ok, a} = States.take(@node, ledger: ledger())
     assert States.relation(a, a) == :equal

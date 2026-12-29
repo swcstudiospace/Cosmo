@@ -52,6 +52,25 @@ defmodule CosmoHost.Continuum.BranchesTest do
     assert byte_size(Branches.outcome_digest(row)) == 32
   end
 
+  test "outcome_digest binds a GATE row's question (its note is the payload) but not other notes" do
+    gate = %{
+      "event" => "GATE",
+      "from" => "active",
+      "to" => "gated",
+      "origin" => "test",
+      "evidence_ref" => nil,
+      "at" => "t1",
+      "note" => "ship it?"
+    }
+
+    other_question = %{gate | "note" => "hold off?"}
+    refute Branches.outcome_digest(gate) == Branches.outcome_digest(other_question)
+
+    hold = %{gate | "event" => "HOLD", "to" => "held", "note" => "first reason"}
+    reworded = %{hold | "note" => "same stop, reworded"}
+    assert Branches.outcome_digest(hold) == Branches.outcome_digest(reworded)
+  end
+
   # -- record_branch over an injected seam --------------------------
 
   defp seam(overrides \\ %{}) do
@@ -162,6 +181,19 @@ defmodule CosmoHost.Continuum.BranchesTest do
     refute report["confluent"]
     assert report["shared_positions"] == 1
     assert [%{"node_id" => "g/n", "seq" => 1}] = report["conflicts"]
+  end
+
+  test "check_confluence: the report is plain JSON-encodable data (digests as hex citations)" do
+    a = [row("g/n", 1, "active")]
+    b = [row("g/n", 1, "gated")]
+
+    assert {:ok, report} =
+             Branches.check_confluence("graph-a", "graph-b", ledger: confluence_seam(a, b))
+
+    assert {:ok, _json} = Jason.encode(report)
+
+    assert [%{"a" => %{"digest" => "sha256:" <> _}, "b" => %{"digest" => "sha256:" <> _}}] =
+             report["conflicts"]
   end
 
   test "check_confluence: disjoint records are trivially confluent and say so" do

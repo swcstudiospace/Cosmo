@@ -93,6 +93,43 @@ defmodule CosmoHost.Spacetime.StoreTest do
              )
   end
 
+  test "a receipt id reused for a different collapse is refused, never silently shared" do
+    store = recorded_store()
+
+    assert {:ok, store, _record} =
+             Store.collapse_at_gate(
+               store,
+               gate_view(),
+               field(),
+               %{"seq" => 1, "question" => "Ship it?"},
+               "shared-id"
+             )
+
+    # A second, different field whose gate collapse reuses the
+    # same caller-chosen receipt id: its receipt detail differs
+    # (another assembly), so the write must refuse rather than
+    # leave the new collapse citing the first collapse's receipt.
+    other =
+      field(%{"node_id" => "g/other", "assembly_id" => "sha256:" <> String.duplicate("9", 64)})
+
+    {:inserted, store} = Store.record_assembly(store, other)
+
+    other_view = %{
+      transitions: %{
+        {"g/other", 3} => %{"event" => "GATE", "question" => "Ship it?", "evidence_ref" => nil}
+      }
+    }
+
+    assert {:refusal, "receipt_id_collision"} =
+             Store.collapse_at_gate(
+               store,
+               other_view,
+               other,
+               %{"seq" => 3, "question" => "Ship it?"},
+               "shared-id"
+             )
+  end
+
   test "gate collapse refusals: unrecorded field, missing transition, question mismatch (I4)" do
     assert {:refusal, "field_not_recorded"} =
              Store.collapse_at_gate(

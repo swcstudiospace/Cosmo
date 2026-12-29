@@ -326,11 +326,13 @@ defmodule CosmoHost.Continuum.Ledger do
           "at" => at
         })
 
+      # The id digests the canonical JSON detail, not a delimiter
+      # join: a join over caller-influenced fields is ambiguous
+      # ("a|b" vs "a" + "|b") and two distinct refusals could be
+      # made to share an id, silently suppressing the second's
+      # record. The JSON form is unambiguous by construction.
       digest =
-        :crypto.hash(
-          :sha256,
-          node_id <> "|" <> event <> "|" <> (state || "") <> "|" <> why <> "|" <> at
-        )
+        :crypto.hash(:sha256, detail)
         |> Base.encode16(case: :lower)
 
       seed_receipt(

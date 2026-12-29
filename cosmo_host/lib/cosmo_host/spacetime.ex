@@ -131,8 +131,16 @@ defmodule CosmoHost.Spacetime do
   (`%{"current" => _, "settled" => _}`, computed from the record:
   current per §3, settled per §8), checked in the pure store; a
   stale or unsettled field is a named refusal, never a mirrored
-  collapse. This rule does not amend the kernel's LAND evidence
-  guard (§1), which the driver has already applied in full.
+  collapse. NAMED LIMITATION: this live function does not recompute
+  the two facts — the supersession facts "current" turns on are
+  view-side (§3) and are not persisted anywhere the function can
+  re-derive them from, so the caller must compute them from the
+  record (the reconciler's counts for settled; the §3 comparison
+  for current) and stands behind them; the pure store enforces
+  the guard on the facts it is given, and the guard itself is
+  unit-tested against both values. This rule does not amend the
+  kernel's LAND evidence guard (§1), which the driver has already
+  applied in full.
   """
   @spec collapse_at_land_live(map(), pos_integer(), String.t(), map()) ::
           {:ok, map()} | {:refusal, String.t()} | {:error, term()}
@@ -234,17 +242,25 @@ defmodule CosmoHost.Spacetime do
     end
   end
 
+  # The assembly is recorded first when absent (§6.2: the field
+  # exists or is written in the same operation as the collapse).
+  # The collapse row is then inserted BEFORE the receipt is
+  # seeded: the §11 row is the collapse's durable record, and the
+  # seeded receipt's id is deterministic, so a seeding failure
+  # after the insert leaves a row citing an id a retry re-seeds —
+  # recoverable — while seeding first could leave an orphan
+  # receipt citing a collapse that was never recorded.
   defp persist_collapse(field, record) do
     with {:ok, _outcome} <- record_assembly_live(field),
          :ok <- Tables.check_collapse_absent(record["collapse_id"]),
+         :ok <- Tables.insert_collapse(record),
          {:ok, _receipt} <-
            Driver.seed_receipt(
              record["collapse_receipt_id"],
              "spacetime.collapse",
              record["kind"],
              Store.receipt_detail(record)
-           ),
-         :ok <- Tables.insert_collapse(record) do
+           ) do
       {:ok, record}
     else
       {:error, "duplicate_collapse"} -> {:refusal, "duplicate_collapse"}

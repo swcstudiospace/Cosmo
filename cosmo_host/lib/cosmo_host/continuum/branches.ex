@@ -25,8 +25,10 @@ defmodule CosmoHost.Continuum.Branches do
   outcome of a row is what the transition decided — `from`, `to`,
   `event`, `origin`, `evidence_ref` — digested with the estate's
   canonical serialisation (the Spacetime §4 form, via
-  `CosmoHost.Cognitiveos.Canonical`); `at` and `note` are record
-  annotations, not outcomes, and never make two rows conflict.
+  `CosmoHost.Cognitiveos.Canonical`); `at` is a record annotation,
+  not an outcome, and neither is `note` — with one exception: a
+  GATE row's note is its question, the crossing's payload, and is
+  digested as such (see `outcome_digest/1`).
   Branches with no shared positions are trivially confluent, and
   the checker's report says so (shared_positions: 0) rather than
   dressing the trivial case up as a verification.
@@ -73,15 +75,26 @@ defmodule CosmoHost.Continuum.Branches do
   of the canonical bytes of its outcome fields (see the moduledoc
   for which fields are an outcome) — the digest form the kernel's
   `confluent` decision compares.
+
+  One refinement on the annotation exclusion: for a GATE row the
+  note is not an annotation — it is the gate's question, the
+  payload of the crossing (the Spacetime layer reads it as such,
+  §6.2/I4) — so a GATE digest binds the question. Two records that
+  gate the same node on different questions are not the same
+  outcome at that position. Every other event's note stays
+  excluded: a reworded HOLD reason must not read as divergence.
   """
   @spec outcome_digest(map()) :: binary()
   def outcome_digest(row) do
+    note = if row["event"] == "GATE", do: row["note"], else: nil
+
     :crypto.hash(
       :sha256,
       Canonical.encode(%{
         "event" => row["event"],
         "evidence_ref" => row["evidence_ref"],
         "from" => row["from"],
+        "note" => note,
         "origin" => row["origin"],
         "to" => row["to"]
       })
@@ -175,8 +188,8 @@ defmodule CosmoHost.Continuum.Branches do
           %{
             "node_id" => row_a["node_id"],
             "seq" => row_a["seq"],
-            "a" => %{"outcome" => outcome(row_a), "digest" => digest_a},
-            "b" => %{"outcome" => outcome(row_b), "digest" => digest_b}
+            "a" => %{"outcome" => outcome(row_a), "digest" => digest_hex(digest_a)},
+            "b" => %{"outcome" => outcome(row_b), "digest" => digest_hex(digest_b)}
           }
         end)
 
@@ -204,6 +217,11 @@ defmodule CosmoHost.Continuum.Branches do
       "to" => row["to"]
     }
   end
+
+  # The report is plain data, safe to JSON-encode: digests ride as
+  # their sha256:-prefixed hex citation form, never as raw bytes.
+  defp digest_hex(digest) when is_binary(digest),
+    do: "sha256:" <> Base.encode16(digest, case: :lower)
 
   defp default_seam do
     %{

@@ -93,7 +93,8 @@ defmodule CosmoHost.Spacetime.Store do
   GATE transition at that seq — I4), `question_mismatch` (the
   supplied question is not the GATE payload's verbatim question —
   I4). On success the `spacetime.collapse` receipt and the collapse
-  row are written together (§6.2).
+  row are written together (§6.2). A receipt id already held for
+  a different collapse is refused `receipt_id_collision`.
   """
   @spec collapse_at_gate(t(), map(), map(), map(), String.t()) ::
           {:ok, t(), map()} | {:refusal, String.t()}
@@ -129,7 +130,10 @@ defmodule CosmoHost.Spacetime.Store do
           "collapse_receipt_id" => receipt_id
         }
 
-        {:ok, write_collapse(store, record), record}
+        case write_collapse(store, record) do
+          {:ok, store} -> {:ok, store, record}
+          :collision -> {:refusal, "receipt_id_collision"}
+        end
     end
   end
 
@@ -190,7 +194,10 @@ defmodule CosmoHost.Spacetime.Store do
           "collapse_receipt_id" => receipt_id
         }
 
-        {:ok, write_collapse(store, record), record}
+        case write_collapse(store, record) do
+          {:ok, store} -> {:ok, store, record}
+          :collision -> {:refusal, "receipt_id_collision"}
+        end
     end
   end
 
@@ -225,23 +232,36 @@ defmodule CosmoHost.Spacetime.Store do
   # The §6.2 pair, written together: the receipt (detail citing the
   # assembly, its cut hash, the transition seq, and for land the
   # evidenceRef it is bound to) and the collapse row citing the
-  # receipt id.
+  # receipt id. A receipt id already held for a DIFFERENT collapse
+  # (different detail) is a collision, refused by the callers: the
+  # second collapse must not silently cite a receipt that records
+  # another collapse. The same id with the same detail is the same
+  # write, and proceeds.
   defp write_collapse(store, record) do
     detail = receipt_detail(record)
+    receipt_id = record["collapse_receipt_id"]
 
-    store = %{
-      store
-      | collapses: Map.put(store.collapses, record["collapse_id"], record),
-        receipts:
-          Map.put_new(store.receipts, record["collapse_receipt_id"], %{
-            "receipt_id" => record["collapse_receipt_id"],
-            "tool" => "spacetime.collapse",
-            "outcome" => record["kind"],
-            "detail" => detail
-          })
-    }
+    case store.receipts[receipt_id] do
+      %{"detail" => ^detail} ->
+        {:ok, put_in(store.collapses[record["collapse_id"]], record)}
 
-    store
+      %{} ->
+        :collision
+
+      nil ->
+        {:ok,
+         %{
+           store
+           | collapses: Map.put(store.collapses, record["collapse_id"], record),
+             receipts:
+               Map.put(store.receipts, receipt_id, %{
+                 "receipt_id" => receipt_id,
+                 "tool" => "spacetime.collapse",
+                 "outcome" => record["kind"],
+                 "detail" => detail
+               })
+         }}
+    end
   end
 
   defp view_transition(view, node_id, seq) do

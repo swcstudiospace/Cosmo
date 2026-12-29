@@ -141,10 +141,22 @@ defmodule CosmoHost.Spacetime.Tables do
   @doc """
   Insert an assembly row; a no-op returning `:already_recorded`
   when the `assembly_id` exists (§6.1: the same id is the same
-  field). `recorded_at` is stamped at write time — it is storage
-  metadata, never part of the field or its identity.
+  field). The id is verified first: a field whose `assembly_id` is
+  not the canonical hash of its contents (I3) is refused
+  `{:error, :assembly_id_mismatch}` — the durable boundary never
+  keys a row by an identity the contents do not carry.
+  `recorded_at` is stamped at write time — it is storage metadata,
+  never part of the field or its identity.
   """
   def insert_assembly(field, recorded_at \\ nil) do
+    if Canonical.assembly_id(field) != field["assembly_id"] do
+      {:error, :assembly_id_mismatch}
+    else
+      insert_assembly_verified(field, recorded_at)
+    end
+  end
+
+  defp insert_assembly_verified(field, recorded_at) do
     case fetch_assembly(field["assembly_id"]) do
       {:ok, _existing} ->
         :already_recorded
@@ -199,14 +211,27 @@ defmodule CosmoHost.Spacetime.Tables do
              "WHERE node_id = #{lit(node_id)} ORDER BY assembly_id"
          ) do
       {:ok, rows} ->
-        {:ok,
-         Enum.map(rows, fn [field_json] ->
-           {:ok, field} = Jason.decode(field_json)
-           field
-         end)}
+        decode_fields(rows)
 
       {:error, _} = error ->
         error
+    end
+  end
+
+  # A scan decodes every row or fails as a whole: one corrupt or
+  # nil field_json is an error return, never a MatchError raised
+  # into the caller (the scan's consumers — coupling propagation
+  # above all — must see a refusal-shaped result, not a crash).
+  defp decode_fields(rows) do
+    Enum.reduce_while(rows, {:ok, []}, fn [field_json], {:ok, acc} ->
+      case is_binary(field_json) && Jason.decode(field_json) do
+        {:ok, field} -> {:cont, {:ok, [field | acc]}}
+        _ -> {:halt, {:error, :undecodable_field}}
+      end
+    end)
+    |> case do
+      {:ok, fields} -> {:ok, Enum.reverse(fields)}
+      {:error, _} = error -> error
     end
   end
 
@@ -221,11 +246,7 @@ defmodule CosmoHost.Spacetime.Tables do
            "SELECT field_json FROM continuum_spacetime_assemblies ORDER BY assembly_id"
          ) do
       {:ok, rows} ->
-        {:ok,
-         Enum.map(rows, fn [field_json] ->
-           {:ok, field} = Jason.decode(field_json)
-           field
-         end)}
+        decode_fields(rows)
 
       {:error, _} = error ->
         error

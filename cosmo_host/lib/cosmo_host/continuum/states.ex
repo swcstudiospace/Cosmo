@@ -171,21 +171,48 @@ defmodule CosmoHost.Continuum.States do
   @doc """
   Read a State back against the record (W2 model §4): resolve the
   position, resolve the receipts, recompute the commitment over the
-  content and compare. Returns `{:ok, report}` when all three legs
-  hold, `{:error, {:refused, report}}` otherwise — the report names
-  each leg either way, so a refusal says which leg failed.
+  content and compare. The position leg binds the whole position —
+  the graph named in it must be the subject's own graph, and a row
+  at exactly its seq must land on its phase. A fourth leg applies
+  when the State sits at the node's latest position: the persisted
+  snapshot is the State's own content then, so the commitment over
+  the stored bytes must equal the State's commitment (a State
+  presented with forged content and a self-consistent forged
+  commitment fails here); for an older position the snapshot has
+  moved on and the leg does not apply (reported as nil). Returns
+  `{:ok, report}` when every applicable leg holds,
+  `{:error, {:refused, report}}` otherwise — the report names each
+  leg either way, so a refusal says which leg failed. A malformed
+  State is refused as such, never raised on.
   """
   @spec read_back(map(), keyword()) :: {:ok, map()} | {:error, term()}
   def read_back(state, opts \\ []) do
-    seam = Keyword.get(opts, :ledger, default_seam())
+    if well_formed_state?(state) do
+      do_read_back(state, Keyword.get(opts, :ledger, default_seam()))
+    else
+      {:error, {:refused, :malformed_state}}
+    end
+  end
+
+  defp well_formed_state?(state) when is_map(state) do
+    match?(%{"graph" => _, "seq" => _}, state["position"]) and
+      is_binary(state["subject"]) and is_binary(state["phase"]) and
+      is_map(state["content"]) and is_binary(state["commitment"]) and
+      match?(%{"receipt_refs" => refs} when is_list(refs), state["provenance"])
+  end
+
+  defp well_formed_state?(_), do: false
+
+  defp do_read_back(state, seam) do
     subject = state["subject"]
     position = state["position"]
 
     with {:ok, rows} <- seam.transitions.(subject) do
       position_resolves =
-        Enum.any?(rows, fn row ->
-          row["seq"] == position["seq"] and row["to"] == state["phase"]
-        end)
+        position["graph"] == Continuum.graph_of(subject) and
+          Enum.any?(rows, fn row ->
+            row["seq"] == position["seq"] and row["to"] == state["phase"]
+          end)
 
       receipts_resolve =
         Enum.all?(state["provenance"]["receipt_refs"], fn ref ->
@@ -193,16 +220,34 @@ defmodule CosmoHost.Continuum.States do
         end)
 
       commitment_matches = commitment_hex(content_bytes(state["content"])) == state["commitment"]
+      snapshot_matches = snapshot_leg(seam, state, rows)
 
       report = %{
         "accepted" =>
-          resolution_accepted(position_resolves, receipts_resolve) and commitment_matches,
+          resolution_accepted(position_resolves, receipts_resolve) and commitment_matches and
+            snapshot_matches != false,
         "position_resolves" => position_resolves,
         "receipts_resolve" => receipts_resolve,
-        "commitment_matches" => commitment_matches
+        "commitment_matches" => commitment_matches,
+        "snapshot_matches" => snapshot_matches
       }
 
       if report["accepted"], do: {:ok, report}, else: {:error, {:refused, report}}
+    end
+  end
+
+  # The snapshot leg: applicable only at the node's latest
+  # position, where the persisted snapshot IS the State's content.
+  defp snapshot_leg(_seam, _state, []), do: nil
+
+  defp snapshot_leg(seam, state, rows) do
+    if state["position"]["seq"] == List.last(rows)["seq"] do
+      case seam.snapshot_bytes.(state["subject"]) do
+        {:ok, raw} -> commitment_hex(raw) == state["commitment"]
+        _ -> false
+      end
+    else
+      nil
     end
   end
 

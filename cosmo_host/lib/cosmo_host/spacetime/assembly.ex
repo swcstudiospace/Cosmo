@@ -27,9 +27,11 @@ defmodule CosmoHost.Spacetime.Assembly do
       (or nil).
 
   Admission (§5.3): mandatory components are admitted
-  unconditionally; the rest are considered group by group in the
-  fixed order (evidence, ledger, flow, skill, constraint), within a
-  group by `component_id`. A candidate whose provenance does not
+  unconditionally — seated in a first pass, before any optional
+  can consume budget, so the field's total can never exceed the
+  budget through a late-group mandatory; the rest are considered
+  group by group in the fixed order (evidence, ledger, flow,
+  skill, constraint), within a group by `component_id`. A candidate whose provenance does not
   resolve at the cut, or that was already superseded at the cut, is
   not admitted (I2, §5.4(v)). On budget overflow, eviction removes
   the lowest-`component_priorities`-weight admitted non-mandatory
@@ -214,8 +216,16 @@ defmodule CosmoHost.Spacetime.Assembly do
     }
   end
 
-  # Admission over the group-ordered candidates. Returns the
-  # admitted candidates in §5.3 order and the decision trace.
+  # Admission runs in two passes over the group-ordered
+  # candidates. Pass 1 seats the mandatory candidates: §5.3 admits
+  # them unconditionally, so they are seated before any optional
+  # can consume budget — an optional admitted early can never push
+  # a later-group mandatory (the node's task rides in the last
+  # group) past the budget. Pass 2 admits the optionals in group
+  # order under the budget, with eviction. The field's component
+  # order is §5.3 order regardless of admission order, so the
+  # admitted set is re-sorted before the field is built. Trace
+  # entries accumulate in decision order.
   defp admit(candidates, params) do
     ordered =
       @groups
@@ -225,22 +235,36 @@ defmodule CosmoHost.Spacetime.Assembly do
         |> Enum.sort_by(& &1["component_id"])
       end)
 
-    {admitted_rev, _total, trace_rev} =
-      Enum.reduce(ordered, {[], 0, []}, fn candidate, {admitted, total, trace} ->
+    {mandatory, optionals} = Enum.split_with(ordered, & &1["mandatory"])
+
+    {admitted, total, trace} =
+      Enum.reduce(mandatory, {[], 0, []}, fn candidate, {admitted, total, trace} ->
         cond do
           not candidate["provenance_resolves"] ->
             {admitted, total,
-             [
-               trace_entry("not_admitted", candidate, "provenance does not resolve at the cut")
-               | trace
-             ]}
+             trace ++
+               [trace_entry("not_admitted", candidate, "provenance does not resolve at the cut")]}
 
           candidate["superseded_at_cut"] ->
             {admitted, total,
-             [trace_entry("not_admitted", candidate, "superseded at the cut") | trace]}
+             trace ++ [trace_entry("not_admitted", candidate, "superseded at the cut")]}
 
-          candidate["mandatory"] ->
+          true ->
             {[candidate | admitted], total + candidate["tokens"], trace}
+        end
+      end)
+
+    {admitted, _total, trace} =
+      Enum.reduce(optionals, {admitted, total, trace}, fn candidate, {admitted, total, trace} ->
+        cond do
+          not candidate["provenance_resolves"] ->
+            {admitted, total,
+             trace ++
+               [trace_entry("not_admitted", candidate, "provenance does not resolve at the cut")]}
+
+          candidate["superseded_at_cut"] ->
+            {admitted, total,
+             trace ++ [trace_entry("not_admitted", candidate, "superseded at the cut")]}
 
           total + candidate["tokens"] <= params["token_budget"] ->
             {[candidate | admitted], total + candidate["tokens"], trace}
@@ -248,23 +272,32 @@ defmodule CosmoHost.Spacetime.Assembly do
           true ->
             case evict_for(candidate, admitted, total, params) do
               {:ok, admitted, total, evicted_trace} ->
-                {[candidate | admitted], total + candidate["tokens"], evicted_trace ++ trace}
+                {[candidate | admitted], total + candidate["tokens"], trace ++ evicted_trace}
 
               :cannot_fit ->
                 {admitted, total,
-                 [
-                   trace_entry(
-                     "not_admitted",
-                     candidate,
-                     "budget exhausted; no lower-weight component to evict"
-                   )
-                   | trace
-                 ]}
+                 trace ++
+                   [
+                     trace_entry(
+                       "not_admitted",
+                       candidate,
+                       "budget exhausted; no lower-weight component to evict"
+                     )
+                   ]}
             end
         end
       end)
 
-    {Enum.reverse(admitted_rev), Enum.reverse(trace_rev)}
+    {in_field_order(admitted), trace}
+  end
+
+  # §5.3 order: group order first, component_id within a group.
+  defp in_field_order(admitted) do
+    rank = @groups |> Enum.with_index() |> Map.new()
+
+    Enum.sort_by(admitted, fn candidate ->
+      {rank[candidate["kind"]], candidate["component_id"]}
+    end)
   end
 
   # Evict admitted non-mandatory components of strictly lower
