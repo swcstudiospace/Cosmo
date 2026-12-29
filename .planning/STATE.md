@@ -221,3 +221,40 @@ at `~/workspace/programmes/cosmo-true-form/close-out.md`. Honest
 scores: PR1/PR2 score-skip on green CI (no 5/5 claimed); PR3, PR4,
 PR5, #227, #228, #229, #230 genuine 5/5. Record:
 `.planning/phases/cosmo-true-form/SUMMARY.md`.
+
+## Cosmo 50 Logic Upgrades — W3 host specialisation builds (2026-12-29)
+
+W3 of the Cosmo 50 Logic Upgrades programme (register units L-04…L-07;
+programme records Muse-side at
+`~/workspace/programmes/cosmo-logic-50-upgrades-2026-12-29/`, Plane
+COSMO-159) landed the host counterparts the W2 kernel landing left
+specification-only / partial:
+
+- **L-04 States artefact + host read-back** — `CosmoHost.Continuum.States`:
+  the kernel's three decisions (commitments_equal, resolve,
+  supersedes) plus take/read_back over the snapshot + transition
+  record; provenance derived from the record; a snapshot/transition
+  phase disagreement surfaces as a provenance defect, never a silent
+  pick. `Ledger.fetch_snapshot_bytes/1` added (raw stored bytes).
+- **L-05 Cross-graph branch/confluence checking** —
+  `CosmoHost.Continuum.Branches` over a new Ledger branch journal
+  (`continuum_graph_branches`): branch_well_formed / confluent
+  identical to the kernel; confluence checked over shared
+  (node, seq) positions with named conflicts.
+- **L-06 Refusal recording** — refused transitions are recorded as
+  first-class crossing-attempt receipts (`Ledger.record_refusal/5`,
+  tool `continuum.driver`, outcome `refused`); the Driver's public
+  refusal shapes are unchanged and recording is best-effort.
+- **L-07 Spacetime host module** — `CosmoHost.Spacetime` (+ Canonical,
+  Assembly, Store, Tables): the SPEC's twin built from
+  `priv/spec/spacetime/SPEC.md`; §4.2 normative vector reproduced
+  byte-for-byte; the three §11 tables' DDL authored from §11 (the
+  SPEC's referenced storage.sql is absent from the repo — named in
+  the Tables moduledoc).
+
+Evidence: host tests 46/46 for the new surface (incl. both kernel
+case files replayed green); full host suite 549/550 with the one
+failure the pre-existing load-sensitive JobsTest NUL-launch test in
+untouched code (passes standalone; GitHub CI is the arbiter).
+HARNESS.md pair standings updated (states + continuums: host
+counterpart built; case-checked, not proved — no Rattle proof ran).
