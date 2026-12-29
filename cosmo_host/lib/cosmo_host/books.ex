@@ -252,12 +252,6 @@ defmodule CosmoHost.Books do
 
       {:ok, pack}
     else
-      {:error, {:variation_too_shallow, _, _}} ->
-        {:error, "catalogue edition could not be resolved distinctly from a personalised render"}
-
-      {:error, reasons} when is_list(reasons) ->
-        {:error, Enum.join(reasons, "; ")}
-
       {:error, _} = error ->
         error
     end
