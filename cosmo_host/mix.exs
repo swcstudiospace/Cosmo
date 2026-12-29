@@ -29,7 +29,7 @@ defmodule CosmoHost.MixProject do
   def application do
     [
       mod: {CosmoHost.Application, []},
-      extra_applications: [:logger, :runtime_tools, :inets, :crypto, :xmerl]
+      extra_applications: [:logger, :runtime_tools, :inets, :ssl, :public_key, :crypto, :xmerl]
     ]
   end
 
@@ -52,7 +52,7 @@ defmodule CosmoHost.MixProject do
       {:phoenix_html, "~> 4.1"},
       {:phoenix_live_reload, "~> 1.2", only: :dev},
       {:phoenix_live_view, "~> 1.2.0"},
-      {:lazy_html, ">= 0.1.0", only: :test},
+      {:lazy_html, ">= 0.1.0"},
       {:telemetry_metrics, "~> 1.0"},
       {:telemetry_poller, "~> 1.0"},
       {:gettext, "~> 1.0"},

@@ -190,6 +190,16 @@ defmodule CosmoHost.StructuredOutputTest do
       "size_tier" => "standard_parcel"
     },
     "store_status" => %{},
+    "web_fetch" => %{},
+    "web_extract" => %{},
+    "web_search" => %{"query" => "cosmo"},
+    "agentos_fs_list" => %{},
+    "agentos_fs_read" => %{"path" => "a"},
+    "agentos_fs_stat" => %{"path" => "a"},
+    "agentos_fs_write" => %{},
+    "agentos_fs_move" => %{},
+    "agentos_fs_remove" => %{},
+    "agentos_exec" => %{},
     "mob_artifact_size_delta" => %{
       "before_path" => "no-such.apk",
       "after_path" => "no-such-2.apk"
