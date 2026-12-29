@@ -169,19 +169,28 @@ defmodule CosmoHost.Agent.Tools.Superpose.Archive do
       # against a failed registration would write transitions for a
       # graph the ledger does not hold. The receipt stands either
       # way; a later decision can still drive the nodes (the resume
-      # path sequences from whatever state it finds).
+      # path sequences from whatever state it finds). Both success
+      # shapes count — the seam's contract is :ok, and an {:ok, _}
+      # success must never be misread as a failure.
       :ok ->
-        evidence = "ledger://receipts/" <> run.graph_id
+        drive_branches(run)
 
-        Enum.map(run.branches, fn branch ->
-          node_id = node_id(run.graph_id, branch.n)
-          steps = [drive(node_id, %{"type" => "ACTIVATE", "at" => run.at})]
-          {node_id, steps ++ [drive(node_id, closing_event(run, branch, evidence))]}
-        end)
+      {:ok, _graph} ->
+        drive_branches(run)
 
       _failed ->
         :skipped
     end
+  end
+
+  defp drive_branches(run) do
+    evidence = "ledger://receipts/" <> run.graph_id
+
+    Enum.map(run.branches, fn branch ->
+      node_id = node_id(run.graph_id, branch.n)
+      steps = [drive(node_id, %{"type" => "ACTIVATE", "at" => run.at})]
+      {node_id, steps ++ [drive(node_id, closing_event(run, branch, evidence))]}
+    end)
   end
 
   defp closing_event(run, branch, evidence) do
@@ -285,10 +294,21 @@ defmodule CosmoHost.Agent.Tools.Superpose.Archive do
         {:error, :power_vetoed}
 
       _chosen ->
-        if Enum.any?(branches, &(node_state(node_id(graph_id, &1["n"])) == "landed")) do
-          {:error, :already_decided}
-        else
-          seed_then_drive(graph_id, branches, choice, decided_by, session_id)
+        cond do
+          Enum.any?(branches, &(node_state(node_id(graph_id, &1["n"])) == "landed")) ->
+            {:error, :already_decided}
+
+          # A decision is never recorded blind: if the chosen branch's
+          # node cannot be read back (the run's receipt exists but its
+          # snapshots do not — e.g. the graph never registered), there
+          # is no path to sequence a landing along, and a receipt
+          # claiming a decision the nodes never saw would be worse
+          # than none.
+          node_state(node_id(graph_id, choice)) == "unknown" ->
+            {:error, :nodes_unreadable}
+
+          true ->
+            seed_then_drive(graph_id, branches, choice, decided_by, session_id)
         end
     end
   end

@@ -145,6 +145,34 @@ defmodule CosmoHost.Agent.Tools.Superpose.ArchiveTest do
     refute_received {:drove, _, _}
   end
 
+  test "an {:ok, _} registration shape still drives the branches" do
+    seams(%{register_graph: fn _graph, _title, _session -> {:ok, %{}} end})
+
+    assert %{receipt: {:ok, "superpose-testrun"}, nodes: nodes} = Archive.record_run(run())
+    assert is_list(nodes)
+    assert_received {:drove, "superpose-testrun/branch-1", %{"type" => "ACTIVATE"}}
+  end
+
+  test "a decision is refused when the chosen branch's node cannot be read back" do
+    seams()
+
+    record = %{
+      "winner" => nil,
+      "branches" => [
+        %{"n" => 1, "lens" => "direct", "status" => "answered", "truth" => 95, "excerpt" => "x"},
+        %{"n" => 2, "lens" => "robust", "status" => "answered", "truth" => 94, "excerpt" => "y"}
+      ]
+    }
+
+    # The default snapshot seam answers :none for every node: the
+    # receipt exists but its nodes do not, so no decision is recorded.
+    assert {:error, :nodes_unreadable} =
+             Archive.record_decision("superpose-testrun", record, 1, "Ove", "agt-test")
+
+    refute_received {:seeded, _, _, _}
+    refute_received {:drove, _, _}
+  end
+
   test "a raising seam is returned as a recording failure, never raised" do
     seams(%{
       seed_receipt: fn _id, _tool, _outcome, _detail, _correlation -> raise "ledger down" end

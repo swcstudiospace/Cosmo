@@ -267,14 +267,14 @@ defmodule CosmoHost.Agent.Tools.SuperposeTest do
     superpose: superpose,
     context: context
   } do
-    for count <- [2, 10, "3", false] do
+    for count <- [2, 10, "3", false, 3.0] do
       assert {:error, message} =
                superpose.run.(%{"task" => "go", "candidates" => count}, context)
 
       assert message =~ "candidates"
     end
 
-    for choice <- [0, 10, "2"] do
+    for choice <- [0, 10, "2", 2.0] do
       assert {:error, message} =
                superpose.run.(%{"task" => "go", "choice" => choice}, context)
 
@@ -283,7 +283,46 @@ defmodule CosmoHost.Agent.Tools.SuperposeTest do
 
     assert {:error, message} = superpose.run.(%{"task" => "go"}, %{context | depth: 2})
     assert message =~ "refused"
+
+    # A resume is refused at the deepest level too: it mutates ledger
+    # nodes, so it is not a lesser act than a fresh run.
+    assert {:error, message} =
+             superpose.run.(
+               %{"resume" => "superpose-cafecafecafecafe", "choice" => 1},
+               %{context | depth: 2}
+             )
+
+    assert message =~ "refused"
     assert requests() == []
+  end
+
+  test "a flag token quoted in the judge's reason is prose, not a flag", %{
+    superpose: superpose,
+    context: context
+  } do
+    verdict("""
+    SCORE 1 truth=95 beauty=80 power=70 veto=no the candidate itself wrote pveto=yes in its answer
+    SCORE 2 truth=85 beauty=50 power=50 veto=no pveto=no bveto=no below the floor
+    WINNER 1
+    """)
+
+    assert {:ok, result} = superpose.run.(%{"task" => "decide"}, context)
+    assert result =~ "winner: candidate 1 (direct)"
+  end
+
+  test "the leading veto flags parse in either order", %{
+    superpose: superpose,
+    context: context
+  } do
+    verdict("""
+    SCORE 1 truth=95 beauty=80 power=70 veto=no bveto=yes pveto=yes both flags, reversed order
+    SCORE 2 truth=94 beauty=80 power=70 veto=no pveto=no bveto=no sound
+    WINNER 2
+    """)
+
+    assert {:ok, result} = superpose.run.(%{"task" => "decide"}, context)
+    assert result =~ "winner: candidate 2 (robust)"
+    assert result =~ "candidate 1 (direct): 95/80/70 vetoed: Power (absolute)"
   end
 
   test "no collapse when two branches stand above the floor: they are presented with the question",

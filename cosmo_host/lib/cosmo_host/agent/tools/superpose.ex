@@ -74,7 +74,7 @@ defmodule CosmoHost.Agent.Tools.Superpose do
 
   # The four decision fields are positional; the two optional veto
   # flags and the free-text reason share the tail and are separated
-  # by take_flag/2, so a judge that orders the flags differently
+  # by take_flags/1, so a judge that orders the flags differently
   # still parses — and a reason that merely mentions a flag's name
   # in prose is not read as the flag (the token must be name=value).
   @score ~r/^[ \t*-]*SCORE[ \t]+(\d+)[ \t]+truth[ \t]*=[ \t]*(\d+)[ \t,]+beauty[ \t]*=[ \t]*(\d+)[ \t,]+power[ \t]*=[ \t]*(\d+)[ \t,]+veto[ \t]*=[ \t]*(yes|no)\b(.*)$/im
@@ -153,11 +153,11 @@ defmodule CosmoHost.Agent.Tools.Superpose do
     choice = Map.get(args, "choice")
 
     cond do
-      resume != "" ->
-        resume_run(resume, choice, decided_by(args), context)
-
       depth >= Delegate.max_depth() ->
         {:error, "superposition refused: a session at depth #{depth} cannot open children"}
+
+      resume != "" ->
+        resume_run(resume, choice, decided_by(args), context)
 
       not (is_binary(args["task"]) and args["task"] != "") ->
         {:error, "task must be a non-empty string"}
@@ -182,15 +182,18 @@ defmodule CosmoHost.Agent.Tools.Superpose do
     end
   end
 
+  # `in` over a range accepts floats (3.0 in 1..5 is true), and a
+  # float count or choice would break the indexing downstream — the
+  # whole-number requirement is enforced, not just worded.
   defp valid_count?(args) do
     case Map.get(args, "candidates") do
       nil -> true
-      given -> given in @min_candidates..@max_candidates
+      given -> is_integer(given) and given in @min_candidates..@max_candidates
     end
   end
 
   defp valid_choice?(nil), do: true
-  defp valid_choice?(choice), do: choice in 1..@max_candidates
+  defp valid_choice?(choice), do: is_integer(choice) and choice in 1..@max_candidates
 
   defp decided_by(args) do
     case text(args["decided_by"]) do
@@ -713,6 +716,11 @@ defmodule CosmoHost.Agent.Tools.Superpose do
              "run #{graph_id} already decided: a branch landed on an earlier " <>
                "decision; a run takes one decision"}
 
+          {:error, :nodes_unreadable} ->
+            {:error,
+             "run #{graph_id}: the branch nodes cannot be read back, so no decision " <>
+               "was recorded — the run's receipt and its node snapshots disagree"}
+
           {:error, reason} ->
             {:error, "the decision could not be recorded: #{inspect(reason)}"}
         end
@@ -796,8 +804,15 @@ defmodule CosmoHost.Agent.Tools.Superpose do
     # choice; the report says so plainly, with the score that failed.
     veto_note =
       if basis == :explicit_choice && scores[n] && scores[n].veto do
-        "\nnote: the winning branch stood vetoed (Truth #{scores[n].truth} below the " <>
-          "0.92 floor); it ships on the explicit choice above — SOUL's collapse rule " <>
+        cause =
+          if scores[n].truth < @truth_floor do
+            "Truth #{scores[n].truth} below the 0.92 floor"
+          else
+            "the judge's veto at Truth #{scores[n].truth}"
+          end
+
+        "\nnote: the winning branch stood vetoed (#{cause}); " <>
+          "it ships on the explicit choice above — SOUL's collapse rule " <>
           "lets the user or the gate's owner choose a branch, and refuses a choice " <>
           "only on a Power veto."
       else
@@ -958,10 +973,22 @@ defmodule CosmoHost.Agent.Tools.Superpose do
   defp score_text(%{truth: truth, beauty: beauty, power: power} = score, winner) do
     mark =
       cond do
-        score.power_veto -> " vetoed: Power (absolute)"
-        score.veto -> " vetoed: fails Truth"
-        winner -> " (winner)"
-        true -> ""
+        score.power_veto ->
+          " vetoed: Power (absolute)"
+
+        # A veto at or above the floor is the judge's own veto call,
+        # not a floor failure — the label says which.
+        score.veto and truth < @truth_floor ->
+          " vetoed: fails Truth"
+
+        score.veto ->
+          " vetoed by the judge"
+
+        winner ->
+          " (winner)"
+
+        true ->
+          ""
       end
 
     beauty_mark =
@@ -1018,30 +1045,37 @@ defmodule CosmoHost.Agent.Tools.Superpose do
     [truth, beauty, power] = Enum.map([truth, beauty, power], &String.to_integer/1)
 
     if Enum.max([truth, beauty, power]) <= 100 do
-      {power_veto, tail} = take_flag(tail, "pveto")
-      {beauty_veto, tail} = take_flag(tail, "bveto")
+      {flags, reason} = take_flags(tail)
 
       %{
         truth: truth,
         beauty: beauty,
         power: power,
         veto: String.downcase(veto) == "yes" or truth < @truth_floor,
-        power_veto: power_veto,
-        beauty_veto: beauty_veto,
-        reason: tail |> String.replace(~r/^[\s,]+/, "") |> String.trim()
+        power_veto: Map.get(flags, "pveto", false),
+        beauty_veto: Map.get(flags, "bveto", false),
+        reason: reason
       }
     end
   end
 
-  # Pull one `name=yes|no` token out of a score line's tail, wherever
-  # it sits; the rest of the tail is the judge's reason.
-  defp take_flag(tail, name) do
-    case Regex.run(~r/\b#{name}[ \t]*=[ \t]*(yes|no)\b/i, tail) do
-      [token, value] ->
-        {String.downcase(value) == "yes", String.replace(tail, token, "", global: false)}
+  # The judge's format puts the two optional veto flags immediately
+  # after the veto field, in either order, before the free-text
+  # reason. Only tokens in that leading position are flags: a reason
+  # that later quotes a candidate's own "pveto=yes" in prose is text,
+  # not a flag — searching the whole tail for the token would let
+  # quoted text veto a branch.
+  defp take_flags(tail), do: take_flags(tail, %{})
+
+  defp take_flags(tail, flags) do
+    case Regex.run(~r/^[ \t]*,?[ \t]*(pveto|bveto)[ \t]*=[ \t]*(yes|no)\b/i, tail) do
+      [token, name, value] ->
+        flags = Map.put_new(flags, String.downcase(name), String.downcase(value) == "yes")
+        rest = binary_part(tail, byte_size(token), byte_size(tail) - byte_size(token))
+        take_flags(rest, flags)
 
       _ ->
-        {false, tail}
+        {flags, tail |> String.replace(~r/^[\s,]+/, "") |> String.trim()}
     end
   end
 
