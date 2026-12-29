@@ -408,9 +408,14 @@ defmodule CosmoHost.Continuum.Node do
   end
 
   # The event that produced a row: the machine records its payload as
-  # the row's note (and, for LAND, the evidence ref).
+  # the row's note (and, for LAND, the evidence ref). Machine 1.2.0
+  # lease events (ACTIVATE / ADOPT / TRANSFER / REPARENT) record a
+  # JSON payload in the note when the lease
+  # differs from the defaults; replay merges the payload's known keys
+  # back into the event so the lease, holder and parent are rebuilt
+  # exactly. A plain-text note never decodes to those keys.
   defp row_event(%{"event" => type, "at" => at, "note" => note} = row) do
-    %{
+    base = %{
       "type" => type,
       "at" => at,
       "note" => note,
@@ -418,5 +423,46 @@ defmodule CosmoHost.Continuum.Node do
       "reason" => note,
       "evidenceRef" => row["evidence_ref"] || note
     }
+
+    # Only lease events carry payload notes; a plain-text note on
+    # any other event that happens to be JSON with a lease-shaped
+    # key is text, not a payload (review F-19 on PR #418).
+    if type in ["ACTIVATE", "ADOPT", "TRANSFER", "REPARENT", "HEARTBEAT"] do
+      case lease_payload(note) do
+        nil -> base
+        payload -> merge_lease_payload(base, type, payload)
+      end
+    else
+      base
+    end
+  end
+
+  @lease_payload_keys ["holder", "leaseSlaSeconds", "parent", "newParent", "oldHolder"]
+
+  defp lease_payload(note) when is_binary(note) do
+    with "{" <> _ <- note,
+         {:ok, %{} = decoded} <- Jason.decode(note),
+         true <- Enum.any?(@lease_payload_keys, &Map.has_key?(decoded, &1)) do
+      decoded
+    else
+      _ -> nil
+    end
+  end
+
+  defp lease_payload(_note), do: nil
+
+  defp merge_lease_payload(event, type, payload) do
+    event = Map.merge(event, Map.take(payload, @lease_payload_keys))
+
+    event =
+      if type == "TRANSFER",
+        do: Map.put(event, "newHolder", payload["holder"]),
+        else: event
+
+    # A TRANSFER payload's reason is the transfer's reason, not the
+    # note-as-reason default the other events read.
+    if is_binary(payload["reason"]),
+      do: Map.put(event, "reason", payload["reason"]),
+      else: event
   end
 end

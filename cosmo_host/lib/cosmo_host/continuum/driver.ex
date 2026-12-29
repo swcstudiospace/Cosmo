@@ -34,7 +34,7 @@ defmodule CosmoHost.Continuum.Driver do
   """
 
   alias CosmoHost.Continuum
-  alias CosmoHost.Continuum.{Flow, Ledger, Machine, Node}
+  alias CosmoHost.Continuum.{Flow, Lease, Ledger, Machine, Node}
   alias CosmoHost.Learning.LandGuard
 
   require Logger
@@ -103,7 +103,11 @@ defmodule CosmoHost.Continuum.Driver do
     result =
       with :ok <- check_node_id(node_id),
            :ok <- land_precheck(event, node_id),
-           {:ok, _pid} <- Node.ensure_node(node_id) do
+           {:ok, _pid} <- Node.ensure_node(node_id),
+           :ok <- close_legality(event, node_id),
+           :ok <- close_precheck(event, node_id, opts, mirror),
+           :ok <- future_at_check(event),
+           :ok <- lease_precheck(event, node_id) do
         case Node.transition(node_id, event, &mirror(mirror, node_id, event, &1, &2)) do
           {:refused, state} ->
             {:refused, "machine refused #{event["type"]} in state #{state}", state}
@@ -162,6 +166,215 @@ defmodule CosmoHost.Continuum.Driver do
 
   defp check_node_id(node_id),
     do: if(Continuum.valid_id?(node_id), do: :ok, else: {:error, :invalid_node_id})
+
+  # The parent-close rule (edge-case fixes W1, EC-8): a node with live
+  # children cannot be closed over them — the census specimen was a
+  # zombie left as the parent of a live lane. The rule binds both
+  # closing verbs, LAND and STOP (the reaper's close included: the
+  # reaper names `reparentTo` itself). The event must name
+  # `reparentTo` (a node id, or "" for no parent); each live child is
+  # REPARENTed first, recorded, and only then does the close proceed.
+  # Without the key the close is refused with the children named.
+  # `reparentTo` may not be the closing node itself, nor one of the
+  # live children being reparented (that would leave the children
+  # parented into the closing subtree). The LAND evidence check runs
+  # before this precheck, so a LAND refused on evidence grounds has
+  # reparented nothing (review F-2/F-3/F-7 on PR #418).
+  # Before any child is reparented, the close itself must be legal
+  # for the node's current state: a dry run of the pure machine on a
+  # copy. A LAND from proposed or a STOP from held refuses here, with
+  # nothing reparented — a refused transition changes nothing,
+  # children included (review F-26/F-34 on PR #418).
+  defp close_legality(%{"type" => type} = event, node_id) when type in ["LAND", "STOP"] do
+    with {:ok, machine} <- Node.read(node_id) do
+      case Machine.send(machine, event) do
+        {:ok, _next, _record} -> :ok
+        :refused -> {:refused, "machine refused #{type} in state #{Machine.state(machine)}"}
+      end
+    end
+  end
+
+  defp close_legality(_event, _node_id), do: :ok
+
+  defp close_precheck(%{"type" => type} = event, node_id, opts, mirror)
+       when type in ["LAND", "STOP"] do
+    case Lease.live_children(node_id, opts) do
+      {:ok, []} ->
+        :ok
+
+      {:ok, children} ->
+        target = event["reparentTo"]
+
+        cond do
+          not Map.has_key?(event, "reparentTo") ->
+            {:refused,
+             "node #{node_id} has live children (#{Enum.join(children, ", ")}): " <>
+               "reparent them first or name reparentTo on the #{type}"}
+
+          target == node_id or target in children ->
+            {:refused,
+             "reparentTo #{inspect(target)} cannot receive the live children of " <>
+               "#{node_id}: it is the closing node or one of those children"}
+
+          true ->
+            case reparent_target_check(target, node_id) do
+              :ok -> reparent_children(children, target || "", node_id, opts, mirror)
+              refused -> refused
+            end
+        end
+
+      {:error, reason} ->
+        {:error, {:children_unreadable, reason}}
+    end
+  end
+
+  defp close_precheck(_event, _node_id, _opts, _mirror), do: :ok
+
+  # The lease prechecks (edge-case fixes W1; review F-9/F-11 on
+  # PR #418): the generic Driver path enforces the same holder rules
+  # as the Lease surface, so a direct Driver caller cannot bypass
+  # them. HEARTBEAT renews only for the recorded holder; EXPIRE fires
+  # only when the lease has actually lapsed at the event's `at`;
+  # TRANSFER, when it names its caller in `holder`, must name the
+  # recorded holder. Other events pass.
+  # Lease-issuing events may not carry a timestamp more than two
+  # minutes in the future: a forged future `at` would push the lease
+  # expiry (and the record's last activity, for the reaper) beyond
+  # every sweeper's reach (review F-42/F-50 on PR #418).
+  defp future_at_check(%{"type" => type} = event)
+       when type in ["ACTIVATE", "ADOPT", "TRANSFER", "HEARTBEAT", "GATE_APPROVE", "RESUME"] do
+    case DateTime.from_iso8601(event["at"] || "") do
+      {:ok, at, _offset} ->
+        if DateTime.compare(at, DateTime.add(DateTime.utc_now(), 120, :second)) == :gt do
+          {:refused, "event timestamp #{event["at"]} is in the future; refused"}
+        else
+          :ok
+        end
+
+      _ ->
+        :ok
+    end
+  end
+
+  defp future_at_check(_event), do: :ok
+
+  defp lease_precheck(%{"type" => "HEARTBEAT"} = event, node_id) do
+    with {:ok, machine} <- Node.read(node_id) do
+      cond do
+        Machine.state(machine) != "active" ->
+          {:refused, "heartbeat on a #{Machine.state(machine)} node (#{node_id})"}
+
+        Lease.holder(machine) != event["holder"] ->
+          {:refused,
+           "heartbeat from #{inspect(event["holder"])} refused: #{node_id} is held by " <>
+             "#{inspect(Lease.holder(machine))}"}
+
+        true ->
+          :ok
+      end
+    end
+  end
+
+  defp lease_precheck(%{"type" => "EXPIRE"} = _event, node_id) do
+    with {:ok, machine} <- Node.read(node_id) do
+      # Lapse is judged at the host's own now — never at a
+      # caller-supplied `at`, which a direct caller could forge into
+      # the future to orphan a live lease (review F-27/F-32 on
+      # PR #418).
+      if Lease.expired?(machine, DateTime.utc_now()) do
+        :ok
+      else
+        {:refused, "lease on #{node_id} has not lapsed; EXPIRE refused"}
+      end
+    end
+  end
+
+  defp lease_precheck(%{"type" => "TRANSFER"} = event, node_id) do
+    with {:ok, machine} <- Node.read(node_id) do
+      # The caller must name the recorded holder: an unnamed TRANSFER
+      # is not a recorded succession, it is a seizure (review F-33
+      # on PR #418). Lease.transfer/4 names it from its own read.
+      if Lease.holder(machine) == event["holder"] do
+        :ok
+      else
+        {:refused,
+         "transfer by #{inspect(event["holder"])} refused: #{node_id} is held by " <>
+           "#{inspect(Lease.holder(machine))}"}
+      end
+    end
+  end
+
+  # A REPARENT may not close a parent cycle: walking the new parent's
+  # recorded ancestry (snapshots) must not reach this node. With the
+  # ledger disabled there is no ancestry to walk and the machine's
+  # self-parent refusal is the guard (review F-12 on PR #418).
+  defp lease_precheck(%{"type" => "REPARENT"} = event, node_id) do
+    new_parent = event["newParent"]
+
+    cond do
+      not (is_binary(new_parent) and new_parent != "") ->
+        :ok
+
+      not Ledger.enabled?() ->
+        :ok
+
+      true ->
+        case Lease.ancestor_check(new_parent, node_id) do
+          {:ok, true} ->
+            {:refused, "reparenting #{node_id} under #{new_parent} would close a parent cycle"}
+
+          {:ok, false} ->
+            :ok
+
+          # An ancestry that cannot be read cannot be proven
+          # acyclic: fail closed (review F-47 on PR #418).
+          {:error, reason} ->
+            {:error, {:ancestry_unreadable, new_parent, reason}}
+        end
+    end
+  end
+
+  defp lease_precheck(_event, _node_id), do: :ok
+
+  # The named new parent must be a node in the same graph, and —
+  # when the ledger can say — an existing record (review F-36 on
+  # PR #418).
+  defp reparent_target_check(target, node_id) do
+    cond do
+      not is_binary(target) or target == "" ->
+        :ok
+
+      Continuum.graph_of(target) != Continuum.graph_of(node_id) ->
+        {:refused, "reparentTo #{target} is not in the graph of #{node_id}"}
+
+      Ledger.enabled?() ->
+        case Ledger.fetch_snapshot(target) do
+          {:ok, _snapshot} -> :ok
+          _other -> {:refused, "reparentTo #{target} does not name a known node"}
+        end
+
+      true ->
+        :ok
+    end
+  end
+
+  defp reparent_children(children, new_parent, parent_id, opts, mirror) do
+    child_opts = Keyword.put(opts, :mirror, mirror)
+
+    Enum.reduce_while(children, :ok, fn child_id, :ok ->
+      event = %{
+        "type" => "REPARENT",
+        "newParent" => new_parent,
+        "reason" => "reparented before the close of parent #{parent_id}"
+      }
+
+      case transition_with_seq(child_id, event, child_opts) do
+        {:ok, _record, _seq} -> {:cont, :ok}
+        {:refused, why} -> {:halt, {:refused, "reparenting #{child_id} refused: #{why}"}}
+        {:error, _} = error -> {:halt, error}
+      end
+    end)
+  end
 
   # F-7: epoch-only LAND enforced at the driver layer too — a direct
   # Driver.transition/2 LAND for a currents stream/subscription/relay

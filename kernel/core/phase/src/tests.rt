@@ -9,6 +9,7 @@ fn state_code(state: State) -> u8 {
         State::Gated => 2,
         State::Held => 3,
         State::Landed => 4,
+        State::Orphaned => 5,
     }
 }
 
@@ -17,6 +18,8 @@ fn origin_code(origin: Origin) -> u8 {
         Origin::NoOrigin => 0,
         Origin::FromActive => 1,
         Origin::FromGated => 2,
+        Origin::FromOrphaned => 3,
+        Origin::FromProposed => 4,
     }
 }
 
@@ -118,4 +121,26 @@ fn landed_is_terminal()
     assert!(refused(s, Event::Resume, o, true));
     assert!(refused(s, Event::Repropose, o, true));
     assert!(refused(s, Event::Land, o, true));
+}
+
+#[test]
+fn lease_expiry_orphans_and_adoption_reseats()
+    panics_only_if { ⊤ }
+{
+    let o = Origin::NoOrigin;
+    assert!(gives(step(State::Active, Event::Heartbeat, o, false), State::Active, o));
+    assert!(gives(step(State::Active, Event::Expire, o, false), State::Orphaned, o));
+    assert!(gives(step(State::Orphaned, Event::Adopt, o, false), State::Active, o));
+    assert!(gives(step(State::Active, Event::Transfer, o, false), State::Active, o));
+    assert!(gives(step(State::Gated, Event::Transfer, o, false), State::Gated, o));
+    assert!(gives(step(State::Active, Event::Reparent, o, false), State::Active, o));
+    assert!(refused(State::Orphaned, Event::Heartbeat, o, true));
+    assert!(refused(State::Orphaned, Event::Land, o, true));
+    assert!(refused(State::Orphaned, Event::Gate, o, true));
+    assert!(refused(State::Orphaned, Event::Activate, o, true));
+    assert!(refused(State::Orphaned, Event::Resume, o, true));
+    assert!(gives(step(State::Orphaned, Event::Stop, o, false), State::Held, Origin::FromOrphaned));
+    assert!(gives(step(State::Held, Event::Resume, Origin::FromOrphaned, false), State::Orphaned, o));
+    assert!(gives(step(State::Proposed, Event::Stop, o, false), State::Held, Origin::FromProposed));
+    assert!(gives(step(State::Held, Event::Resume, Origin::FromProposed, false), State::Proposed, o));
 }

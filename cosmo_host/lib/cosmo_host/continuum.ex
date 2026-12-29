@@ -2,7 +2,7 @@ defmodule CosmoHost.Continuum do
   @moduledoc """
   The Graph Phase Continuum inside the Cosmo host (Wave 3).
 
-  Kernel SPEC 1.0.0 / phase machine 1.1.0: every continuum node is an
+  Kernel SPEC 1.0.0 / phase machine 1.2.0: every continuum node is an
   OTP process (`CosmoHost.Continuum.Node`) running the kernel phase
   machine (`CosmoHost.Continuum.Machine`); every transition is written,
   in SPEC §6 order, to the Databend ledger and the JetStream flow on
@@ -10,6 +10,14 @@ defmodule CosmoHost.Continuum do
   `CosmoHost.Continuum.Reconciler` proves ledger == flow == machine
   history per graph and reports divergence as a held graph, with the
   evidence, never silently.
+
+  Machine 1.2.0 adds the lease mechanic (edge-case fixes W1):
+  `active` nodes hold a heartbeat lease naming their holder
+  (`CosmoHost.Continuum.Lease`); a lapsed lease fires EXPIRE into the
+  new `orphaned` phase, from which ADOPT or STOP proceed; TRANSFER is
+  the recorded succession; and `CosmoHost.Continuum.Reaper` closes
+  records past a 7-day terminal TTL cross-scope, by transition, never
+  by delete. `CosmoHost.Continuum.Sweeper` runs both on a tick.
   """
 
   @kernel_version "1.0.0"
