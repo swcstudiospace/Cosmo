@@ -28,11 +28,17 @@ from grokbot_session_provider import (  # noqa: E402
     PROVIDER_NAME,
     SIGNATURE_HEADER,
     TIMESTAMP_HEADER,
+    WEBHOOK_SIGNATURE_HEADER,
 )
 from grokbot_session_provider.config import Config, read_secret_file  # noqa: E402
 from grokbot_session_provider.server import create_server  # noqa: E402
 from grokbot_session_provider.service import GrokBotProviderService  # noqa: E402
-from grokbot_session_provider.signing import sign_payload, verify_signature  # noqa: E402
+from grokbot_session_provider.signing import (
+    sign_payload,
+    sign_webhook_payload,
+    verify_signature,
+    verify_webhook_signature,
+)  # noqa: E402
 from grokbot_session_provider.store import DispatchStore  # noqa: E402
 
 
@@ -107,6 +113,16 @@ class SigningTests(unittest.TestCase):
         self.assertFalse(verify_signature("wrong-secret", raw, sig))
         self.assertFalse(verify_signature("my-secret", raw + b" ", sig))
         self.assertFalse(verify_signature("my-secret", raw, "invalid"))
+
+    def test_stripe_style_webhook_sign_and_verify(self):
+        raw = b'{"dispatch_id":"gb-dsp-123","prompt":"hello"}'
+        header = sign_webhook_payload("my-secret", raw, 1735450000)
+        self.assertTrue(header.startswith("t=1735450000,v1="))
+        self.assertTrue(verify_webhook_signature("my-secret", raw, header))
+        self.assertFalse(verify_webhook_signature("wrong-secret", raw, header))
+        self.assertFalse(verify_webhook_signature("my-secret", raw + b" ", header))
+        self.assertFalse(verify_webhook_signature("my-secret", raw, "t=1735450001,v1=" + header.split("v1=")[1]))
+        self.assertFalse(verify_webhook_signature("my-secret", raw, "invalid"))
 
 
 class ConfigSecurityTests(unittest.TestCase):
@@ -184,8 +200,14 @@ class ServiceContractTests(unittest.TestCase):
                 self.assertTrue(
                     verify_signature("super-secret-hmac-key-test-only", raw_body, headers[SIGNATURE_HEADER])
                 )
+                self.assertTrue(
+                    verify_webhook_signature(
+                        "super-secret-hmac-key-test-only", raw_body, headers[WEBHOOK_SIGNATURE_HEADER]
+                    )
+                )
                 self.assertEqual(headers[DELIVERY_ID_HEADER], r1["dispatch_id"])
                 self.assertIn(TIMESTAMP_HEADER, headers)
+                self.assertTrue(headers[WEBHOOK_SIGNATURE_HEADER].startswith(f"t={headers[TIMESTAMP_HEADER]},v1="))
                 sent = json.loads(raw_body.decode("utf-8"))
                 self.assertEqual(sent["correlation_id"], "corr-99")
                 self.assertEqual(sent["idempotency_key"], "idem-dup-1")
@@ -391,7 +413,10 @@ class EndToEndLocalHTTPTest(unittest.TestCase):
                 length = int(self.headers.get("Content-Length", "0"))
                 raw = self.rfile.read(length)
                 sig = self.headers.get(SIGNATURE_HEADER, "")
-                valid = verify_signature(webhook_secret, raw, sig)
+                webhook_sig = self.headers.get(WEBHOOK_SIGNATURE_HEADER, "")
+                valid = verify_signature(webhook_secret, raw, sig) and verify_webhook_signature(
+                    webhook_secret, raw, webhook_sig
+                )
                 received.append(
                     {
                         "raw": raw,

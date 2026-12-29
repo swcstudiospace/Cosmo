@@ -15,10 +15,11 @@ from . import (
     PROVIDER_NAME,
     SIGNATURE_HEADER,
     TIMESTAMP_HEADER,
+    WEBHOOK_SIGNATURE_HEADER,
     VERSION,
 )
 from .config import Config
-from .signing import sign_payload
+from .signing import sign_payload, sign_webhook_payload
 from .store import DispatchStore, utc_now_iso
 
 HttpPostFn = Callable[[str, bytes, dict[str, str], float], tuple[int, str]]
@@ -93,12 +94,15 @@ def deliver_dispatch(
     max_attempts = config.retry_max_attempts
 
     for attempt in range(1, max_attempts + 1):
+        ts = str(int(time.time()))
+        webhook_signature = sign_webhook_payload(secret, raw_body, ts)
         headers = {
             "Content-Type": "application/json",
             "User-Agent": f"cosmo-grokbot-session-provider/{VERSION}",
             SIGNATURE_HEADER: signature,
+            WEBHOOK_SIGNATURE_HEADER: webhook_signature,
             DELIVERY_ID_HEADER: dispatch_id,
-            TIMESTAMP_HEADER: str(int(time.time())),
+            TIMESTAMP_HEADER: ts,
         }
 
         status: int | None = None

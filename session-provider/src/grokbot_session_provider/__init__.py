@@ -11,6 +11,7 @@ PROVIDER_ID = "grokbot-session-provider"
 PROVIDER_NAME = "grokbot"
 VERSION = "1.0.0"
 SIGNATURE_HEADER = "X-Cosmo-Signature-256"
+WEBHOOK_SIGNATURE_HEADER = "X-Cosmo-Webhook-Signature"
 DELIVERY_ID_HEADER = "X-Cosmo-Delivery-Id"
 TIMESTAMP_HEADER = "X-Cosmo-Timestamp"
 
@@ -20,6 +21,7 @@ __all__ = [
     "PROVIDER_NAME",
     "VERSION",
     "SIGNATURE_HEADER",
+    "WEBHOOK_SIGNATURE_HEADER",
     "DELIVERY_ID_HEADER",
     "TIMESTAMP_HEADER",
 ]
