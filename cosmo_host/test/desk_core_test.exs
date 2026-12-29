@@ -108,7 +108,7 @@ defmodule CosmoHost.DeskCoreTest do
       assert tool in KeptTools.tools(), "#{tool} missing from the served roster"
     end
 
-    assert length(KeptTools.tools()) == 129
+    assert length(KeptTools.tools()) == 130
 
     assert Enum.sort(KeptTools.approval_required_tools()) ==
              Enum.sort(@approval_required_all)
