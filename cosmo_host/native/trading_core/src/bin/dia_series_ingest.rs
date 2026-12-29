@@ -73,6 +73,17 @@ fn normalise(path: &Path) -> PathBuf {
 /// which resolves every symlink in it — and re-append the
 /// not-yet-existing remainder lexically.
 fn resolve_existing(path: &Path) -> PathBuf {
+    resolve_existing_bounded(path, 0)
+}
+
+/// Depth-bounded worker (PR #424 finding F-12): symlink following
+/// is capped at the kernel's own 40-hop limit — a symlink cycle
+/// degrades to the lexical path instead of recursing to a stack
+/// overflow.
+fn resolve_existing_bounded(path: &Path, depth: u32) -> PathBuf {
+    if depth > 40 {
+        return path.to_path_buf();
+    }
     let mut rest: Vec<std::ffi::OsString> = Vec::new();
     let mut cur = path.to_path_buf();
     loop {
@@ -87,7 +98,7 @@ fn resolve_existing(path: &Path) -> PathBuf {
                     } else {
                         cur.parent().map(|p| p.join(&target)).unwrap_or(target)
                     };
-                    let mut resolved = resolve_existing(&normalise(&joined));
+                    let mut resolved = resolve_existing_bounded(&normalise(&joined), depth + 1);
                     for part in rest.iter().rev() {
                         resolved.push(part);
                     }
@@ -152,23 +163,42 @@ fn refuse_symlinked_files(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// The single-writer lock for a poll run (PR #424 finding F-5):
-/// two concurrent poll processes on one archive dir could otherwise
-/// interleave appends and corrupt the log's sequence. Held for the
-/// whole run; removed on drop.
-struct PollLock(PathBuf);
+/// The single-writer lock for one archive dir (PR #424 findings
+/// F-5/F-9): poll, rebuild and verify all take it, so a rebuild can
+/// never read a half-appended log and two writers can never
+/// interleave. The lock file carries an ownership token (pid +
+/// nanosecond stamp); on drop the file is removed **only** if the
+/// token still matches (F-11) — a lock another process recreated
+/// after removing ours is theirs, never deleted by our drop.
+struct PollLock {
+    path: PathBuf,
+    token: String,
+}
 
 impl PollLock {
     fn acquire(dir: &Path) -> Result<Self, String> {
+        use std::io::Write;
         let path = dir.join(".poll.lock");
+        let token = format!(
+            "{}:{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        );
         match std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&path)
         {
-            Ok(_) => Ok(PollLock(path)),
+            Ok(mut file) => {
+                file.write_all(token.as_bytes())
+                    .map_err(|e| format!("write poll lock {}: {e}", path.display()))?;
+                Ok(PollLock { path, token })
+            }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(format!(
-                "another poll process holds {} — single-writer per archive dir; remove the lock only if no poll is running",
+                "another dia_series_ingest process holds {} — single-writer per archive dir; remove the lock only if no such process is running",
                 path.display()
             )),
             Err(e) => Err(format!("create poll lock {}: {e}", path.display())),
@@ -178,8 +208,32 @@ impl PollLock {
 
 impl Drop for PollLock {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        if let Ok(content) = std::fs::read_to_string(&self.path) {
+            if content == self.token {
+                let _ = std::fs::remove_file(&self.path);
+            }
+        }
     }
+}
+
+/// Write a series file without following symlinks (F-13/F-19):
+/// the open itself refuses a symlinked target (O_NOFOLLOW on unix),
+/// so a link swapped in after any earlier check fails the write
+/// instead of redirecting it.
+fn write_series_file(path: &Path, contents: &str) -> Result<(), String> {
+    use std::io::Write;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(0o400000); // O_NOFOLLOW
+    }
+    let mut file = options
+        .open(path)
+        .map_err(|e| format!("open {}: {e}", path.display()))?;
+    file.write_all(contents.as_bytes())
+        .map_err(|e| format!("write {}: {e}", path.display()))
 }
 
 /// One DIA poll via curl (the estate's transport, as in
@@ -245,11 +299,12 @@ fn poll(dir: &Path, polls: u64, interval_secs: u64) -> Result<(), String> {
     let dir = guard_archive_dir(dir)?;
     std::fs::create_dir_all(&dir)
         .map_err(|e| format!("create archive dir {}: {e}", dir.display()))?;
-    // Re-guard after creation (the created path now resolves fully)
-    // and refuse symlinked series files before writing anything.
+    // Re-guard after creation (the created path now resolves
+    // fully), take the single-writer lock, and run the symlinked-
+    // file check UNDER the lock (F-14), before writing anything.
     let dir = guard_archive_dir(&dir)?;
-    refuse_symlinked_files(&dir)?;
     let _lock = PollLock::acquire(&dir)?;
+    refuse_symlinked_files(&dir)?;
     let log_path = dir.join(POLL_LOG_FILE);
     let start_seq = if log_path.exists() {
         read_poll_log(&log_path)?.len() as u64
@@ -295,6 +350,11 @@ fn poll(dir: &Path, polls: u64, interval_secs: u64) -> Result<(), String> {
 
 fn rebuild(dir: &Path, write: bool) -> Result<(), String> {
     let dir = guard_archive_dir(dir)?;
+    // F-9/F-14: hold the single-writer lock for the whole
+    // read/build/write, and run the symlink check under it — a
+    // concurrent poll can no longer append mid-read, and the
+    // check-to-write window is closed to cooperating processes.
+    let _lock = PollLock::acquire(&dir)?;
     if write {
         refuse_symlinked_files(&dir)?;
     }
@@ -303,10 +363,8 @@ fn rebuild(dir: &Path, write: bool) -> Result<(), String> {
     let manifest_json =
         serde_json::to_string_pretty(&manifest).map_err(|e| format!("manifest serialise: {e}"))?;
     if write {
-        std::fs::write(dir.join(ARCHIVE_FILE), &bytes)
-            .map_err(|e| format!("write archive: {e}"))?;
-        std::fs::write(dir.join(MANIFEST_FILE), format!("{manifest_json}\n"))
-            .map_err(|e| format!("write manifest: {e}"))?;
+        write_series_file(&dir.join(ARCHIVE_FILE), &bytes)?;
+        write_series_file(&dir.join(MANIFEST_FILE), &format!("{manifest_json}\n"))?;
         // Verify what was actually written, not just what was built.
         let disk_bytes = std::fs::read_to_string(dir.join(ARCHIVE_FILE))
             .map_err(|e| format!("re-read archive: {e}"))?;
@@ -432,6 +490,46 @@ mod tests {
         let err = guard_archive_dir(&link).unwrap_err();
         assert!(err.contains("P3 artefact tree"), "{err}");
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_cycle_degrades_instead_of_overflowing() {
+        // F-12: a -> b -> a cycle must terminate (bounded depth).
+        let base =
+            std::env::temp_dir().join(format!("dia-series-cycle-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        std::os::unix::fs::symlink(base.join("b"), base.join("a")).unwrap();
+        std::os::unix::fs::symlink(base.join("a"), base.join("b")).unwrap();
+        let _ = guard_archive_dir(&base.join("a"));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn poll_lock_is_exclusive_and_token_owned() {
+        // F-5/F-11: a second acquire fails while held; drop removes
+        // only a lock whose token is still ours.
+        let dir = std::env::temp_dir().join(format!("dia-series-lock-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        {
+            let _lock = PollLock::acquire(&dir).unwrap();
+            assert!(PollLock::acquire(&dir).is_err());
+        }
+        assert!(!dir.join(".poll.lock").exists(), "drop removed our lock");
+        {
+            // If the lock file's token is replaced mid-hold (another
+            // process removed ours and created its own), our drop
+            // must NOT delete the foreign lock (F-11).
+            let _lock = PollLock::acquire(&dir).unwrap();
+            std::fs::write(dir.join(".poll.lock"), "999999:1").unwrap();
+        }
+        assert!(
+            dir.join(".poll.lock").exists(),
+            "drop left the foreign lock in place"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]

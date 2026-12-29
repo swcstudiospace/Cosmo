@@ -123,9 +123,20 @@ impl PollRecord {
 /// future wave, exactly as in [`crate::archive`].
 pub fn parse_poll_log(text: &str) -> Result<Vec<PollRecord>, String> {
     let mut records: Vec<PollRecord> = Vec::new();
+    let mut seen_blank = false;
     for (lineno, line) in text.lines().enumerate() {
         if line.trim().is_empty() {
+            // The writer never emits blank lines except the file's
+            // trailing newline (PR #424 finding F-15): a record after
+            // a blank line is a tampered or truncated log, refused.
+            seen_blank = true;
             continue;
+        }
+        if seen_blank {
+            return Err(format!(
+                "dia series: poll log line {}: record after a blank line (blank lines are only the trailing newline)",
+                lineno + 1
+            ));
         }
         if records.len() >= MAX_POLL_RECORDS {
             return Err(format!(
@@ -204,13 +215,24 @@ pub fn append_poll_record(path: &Path, record: &PollRecord) -> Result<(), String
             existing.len()
         ));
     }
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).append(true);
+    // F-13/F-19: never append through a symlink — if the log path
+    // has been swapped for a link since any earlier check, the open
+    // itself fails (O_NOFOLLOW) instead of following it.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(0o400000); // O_NOFOLLOW
+    }
+    let mut file = options
         .open(path)
         .map_err(|e| format!("dia series: open poll log {}: {e}", path.display()))?;
-    file.write_all(record.to_line()?.as_bytes())
-        .and_then(|()| file.write_all(b"\n"))
+    // F-9: the line and its newline go out in ONE write, so a
+    // concurrent reader can never observe a torn final line.
+    let mut line = record.to_line()?.into_bytes();
+    line.push(b'\n');
+    file.write_all(&line)
         .map_err(|e| format!("dia series: append poll log {}: {e}", path.display()))?;
     Ok(())
 }
@@ -275,6 +297,12 @@ pub fn series_events(records: &[PollRecord]) -> Result<SeriesBuild, String> {
             .price
             .as_ref()
             .ok_or("dia series: parsed event carries no price payload")?;
+        // Distinctness key (PR #424 finding F-16): it spans every
+        // field the normalised event itself carries — source
+        // timestamp, price, 24h volume. Payload fields the adapter
+        // drops (e.g. DIA's PriceYesterday) never enter the event
+        // schema, so two payloads differing only there produce the
+        // *same event* and are one observation by construction.
         let key = (
             event.event_ts,
             price.price.clone(),
@@ -498,6 +526,29 @@ mod tests {
         assert!(parse_poll_log(&log_of(&oversize))
             .unwrap_err()
             .contains("exceeds"));
+    }
+
+    #[test]
+    fn poll_log_rejects_record_after_blank_line() {
+        let records = [PollRecord::new(
+                0,
+                1_700_000_000,
+                200,
+                quotation("2026-12-30T00:00:00Z", "0.01", "100"),
+            ),
+            PollRecord::new(
+                1,
+                1_700_000_030,
+                200,
+                quotation("2026-12-30T00:02:00Z", "0.011", "101"),
+            )];
+        let mut text = records[0].to_line().unwrap();
+        text.push_str("\n\n");
+        text.push_str(&records[1].to_line().unwrap());
+        text.push('\n');
+        assert!(parse_poll_log(&text)
+            .unwrap_err()
+            .contains("after a blank line"));
     }
 
     #[test]
