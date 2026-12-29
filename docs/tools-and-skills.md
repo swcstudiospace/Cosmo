@@ -59,6 +59,15 @@ session. It takes only catalogued arguments and none that says who acted.
 `qua_receipt_approve`, `qua_contract_ack` and `store_tags_set` are not
 callable that way, because their records say a person approved or confirmed.
 
+### Agent protocols
+
+`mcp_tools` lists and `mcp_call` calls the tools of an MCP server named in
+`COSMO_MCP_SERVERS`. `a2a_discover`, `a2a_task` and `a2a_send` are a client of
+the Agent2Agent protocol (1.0) for the peers named in `COSMO_A2A_AGENTS`, a JSON
+object of name to `{"url", "token_env"}`. With neither set, none of them reaches
+anything. `mcp_tools`, `mcp_call` and `a2a_send` are approval-required. Cosmo
+does not serve A2A or ACP, and has no ACP client.
+
 ## Skills
 
 Cosmo's skills are **data**: `SKILL.json` files under

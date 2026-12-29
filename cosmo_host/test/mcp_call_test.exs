@@ -109,4 +109,31 @@ defmodule CosmoHost.McpCallTest do
     Application.delete_env(:cosmo_host, :mcp_servers)
     assert "mcp_call_not_configured" <> _ = refused(%{})
   end
+
+  test "mcp_tools lists a configured server's tools, once approved", %{dir: dir} do
+    path = Path.join(dir, "lister")
+
+    File.write!(path, """
+    #!/bin/sh
+    while IFS= read -r line; do
+      case "$line" in
+        *'"method":"initialize"'*) echo '{"jsonrpc":"2.0","id":1,"result":{}}' ;;
+        *'"method":"tools/list"'*)
+          echo '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"echo","extra":1}]}}' ;;
+      esac
+    done
+    """)
+
+    File.chmod!(path, 0o755)
+    Application.put_env(:cosmo_host, :mcp_servers, %{"fixture" => [path]})
+
+    assert {:error, %{"error" => "approval_required: " <> _}} =
+             KeptTools.run("mcp_tools", %{"server" => "fixture"})
+
+    assert {:ok, %{"result" => result}} =
+             KeptTools.run("mcp_tools", %{"server" => "fixture", "approved" => true})
+
+    assert result["tools"] == [%{"name" => "echo"}]
+    refute result["more"]
+  end
 end

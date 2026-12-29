@@ -162,6 +162,9 @@ defmodule CosmoHost.KeptTools do
       `infra_vps_units` (`CosmoHost.EstateOps`) and `web_preview_check`
       (`CosmoHost.Web`). Vercel and Railway answer only for the projects the
       operator names; promote, rollback and redeploy are approval-required.
+    * **Agent protocols:** `mcp_call` and `mcp_tools` use MCP servers the
+      operator names; `a2a_discover`, `a2a_task` and `a2a_send` talk to A2A
+      peers the operator names. `mcp_tools` and `a2a_send` are approval-required.
     * **Skill writing and harness entries:** `skill_manage`, `manage_skill`,
       `skill_view` (`CosmoHost.ManagedSkills`) and the six `harness_*`
       (`CosmoHost.HarnessState`). Writes are approval-required; carried skills
@@ -351,7 +354,11 @@ defmodule CosmoHost.KeptTools do
 
   # One tool call on an operator-named MCP server (CosmoHost.McpCall). It
   # starts a process and the remote tool may change things: approval-required.
-  @mcp ["mcp_call"]
+  @mcp ["mcp_call", "mcp_tools"]
+
+  # The A2A client (CosmoHost.A2a). Sending asks first.
+  @a2a_reads ~w(a2a_discover a2a_task)
+  @a2a @a2a_reads ++ ["a2a_send"]
 
   # Run a workspace program under an operator-named debug adapter to one
   # breakpoint (CosmoHost.DapStop). It executes the program: approval-required.
@@ -390,7 +397,14 @@ defmodule CosmoHost.KeptTools do
            @lsp_tools ++
            @books ++
            @storefront ++
-           @agentos ++ @web ++ @mcp ++ @dap ++ @ops ++ @authoring ++ @pack_machinery
+           @agentos ++
+           @web ++
+           @mcp ++
+           @dap ++
+           @ops ++
+           @authoring ++
+           @a2a ++
+           @pack_machinery
 
   # Approval-required in the Python originals (catalogue, tag
   # python-build-final-2026-12-23): these refuse without an
@@ -404,10 +418,8 @@ defmodule CosmoHost.KeptTools do
                        ~w(book_fulfil_submit) ++
                        ~w(store_listing_submit) ++
                        ~w(agentos_fs_write agentos_fs_move agentos_fs_remove agentos_exec) ++
-                       ~w(mcp_call dap_stop) ++
-                       @ops_writes ++
-                       @authoring_writes ++
-                       ~w(app_tools_load)
+                       ~w(mcp_call mcp_tools dap_stop a2a_send) ++
+                       @ops_writes ++ @authoring_writes ++ ~w(app_tools_load)
 
   @doc "The restored desk-core tools that require approval before they run."
   def approval_required_tools, do: @approval_required
@@ -460,7 +472,12 @@ defmodule CosmoHost.KeptTools do
                 lead_roster_status durable_status lead_brief ult_ship_assess lead_receipt_check) ++
                @desk_core_sensitive ++
                ["infra_db_health"] ++
-               @lsp_tools ++ @agentos_reads ++ @web ++ @ops_reads ++ @authoring_reads
+               @lsp_tools ++
+               @agentos_reads ++
+               @web ++
+               @ops_reads ++
+               @authoring_reads ++
+               @a2a_reads
 
   # The Wave 3 bounded-compute reads: the pure transforms, the
   # anchor pair and the mob compute four. `checkpoint` is a write
@@ -1870,6 +1887,30 @@ defmodule CosmoHost.KeptTools do
     else
       {:error,
        "approval_required: mcp_call requires approval — re-run with \"approved\" => true once the operator has approved; nothing was done"}
+    end
+  end
+
+  # A listing starts the server as a call does, so it asks too.
+  defp dispatch("mcp_tools", args) do
+    if args["approved"] == true do
+      CosmoHost.McpCall.list(args)
+    else
+      {:error,
+       "approval_required: mcp_tools requires approval — re-run with \"approved\" => true once the operator has approved; nothing was done"}
+    end
+  end
+
+  # The A2A client — work in CosmoHost.A2a
+
+  defp dispatch("a2a_discover", args), do: CosmoHost.A2a.discover(args)
+  defp dispatch("a2a_task", args), do: CosmoHost.A2a.task(args)
+
+  defp dispatch("a2a_send", args) do
+    if args["approved"] == true do
+      CosmoHost.A2a.send_message(args)
+    else
+      {:error,
+       "approval_required: a2a_send requires approval — re-run with \"approved\" => true once the operator has approved; nothing was done"}
     end
   end
 
