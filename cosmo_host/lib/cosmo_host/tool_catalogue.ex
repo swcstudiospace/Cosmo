@@ -544,6 +544,25 @@ defmodule CosmoHost.ToolCatalogue do
     {"store_status", "Show the storefront toolset's mode, credentials present and counts.", []},
 
     # Processes (CosmoHost.McpCall, CosmoHost.DapStop)
+    {"mcp_tools", "Start an MCP server that the operator configured and list its tools.",
+     [
+       {"server", "string", :req, "Configured server name."},
+       {"timeout_ms", "integer", :opt, "Most time to wait, at most 120000."}
+     ]},
+    {"a2a_discover", "List the configured A2A peers, or read one peer's agent card.",
+     [{"agent", "string", :opt, "Configured peer name; leave out to list peers."}]},
+    {"a2a_send", "Send a text message to a configured A2A peer agent and get its answer.",
+     [
+       {"agent", "string", :req, "Configured peer name."},
+       {"message", "string", :req, "The text to send; the peer receives it."},
+       {"context_id", "string", :opt, "Continue this conversation."},
+       {"task_id", "string", :opt, "Continue this task."}
+     ]},
+    {"a2a_task", "Read the state of a task held by a configured A2A peer.",
+     [
+       {"agent", "string", :req, "Configured peer name."},
+       {"task_id", "string", :req, "Id the peer gave the task."}
+     ]},
     {"mcp_call", "Start an MCP server that the operator configured and call one of its tools.",
      [
        {"server", "string", :req, "Name of the configured server."},

@@ -109,6 +109,7 @@ defmodule CosmoHost.KeptToolsTest do
              "web_extract",
              "web_search",
              "mcp_call",
+             "mcp_tools",
              "dap_stop",
              "web_preview_check",
              "web_vercel_deployments",
@@ -128,7 +129,10 @@ defmodule CosmoHost.KeptToolsTest do
              "harness_upsert",
              "harness_delete",
              "harness_refine",
-             "harness_rollback"
+             "harness_rollback",
+             "a2a_discover",
+             "a2a_task",
+             "a2a_send"
            ]
 
     assert {:error, why} = KeptTools.run("mob_device_list")

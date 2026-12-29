@@ -138,6 +138,11 @@ if config_env() != :test do
     config :cosmo_host, :mcp_servers, Jason.decode!(raw)
   end
 
+  # The A2A peers: a JSON object of name to {"url", "token_env"}.
+  if raw = System.get_env("COSMO_A2A_AGENTS") do
+    config :cosmo_host, :a2a_agents, Jason.decode!(raw)
+  end
+
   # The debug adapters dap_stop may start: a JSON object of name to argv list.
   if raw = System.get_env("COSMO_DAP_ADAPTERS") do
     config :cosmo_host, :dap_adapters, Jason.decode!(raw)

@@ -1,8 +1,9 @@
 defmodule CosmoHost.McpCall do
   @moduledoc """
-  `mcp_call`: one tool call on an MCP server over stdio. The server is started
-  for the call, given the initialize handshake and one `tools/call`, and its
-  whole process group is killed afterwards.
+  `mcp_call` and `mcp_tools`: one tool call, or one tool listing, on an MCP
+  server over stdio. The server is started for the request, given the
+  initialize handshake and one request, and its whole process group is killed
+  afterwards.
 
   Only servers the operator names can be started, so a caller chooses a name and
   never a command:
@@ -28,8 +29,39 @@ defmodule CosmoHost.McpCall do
     timeout = args |> Map.get("timeout_ms", @default_ms) |> clamp()
 
     with true <- is_map(arguments) || {:error, "arguments must be a map"},
-         {:ok, argv} <- argv(server),
-         {:ok, request} <- request(2, "tools/call", %{"name" => tool, "arguments" => arguments}) do
+         {:ok, result} <-
+           run(server, "tools/call", %{"name" => tool, "arguments" => arguments}, timeout) do
+      {:ok,
+       %{
+         "content" => result["content"] || [],
+         "structured" => result["structuredContent"],
+         "is_error" => result["isError"] == true
+       }}
+    end
+  end
+
+  def call(_args), do: {:error, "server and tool must be strings"}
+
+  @doc "The tools the configured server `server` offers (the first page)."
+  @spec list(map()) :: {:ok, map()} | {:error, String.t()}
+  def list(%{"server" => server} = args) when is_binary(server) do
+    timeout = args |> Map.get("timeout_ms", @default_ms) |> clamp()
+
+    with {:ok, result} <- run(server, "tools/list", %{}, timeout) do
+      tools =
+        for %{"name" => name} = tool when is_binary(name) <- List.wrap(result["tools"]) do
+          Map.take(tool, ["name", "description", "inputSchema"])
+        end
+
+      {:ok, %{"server" => server, "tools" => tools, "more" => result["nextCursor"] != nil}}
+    end
+  end
+
+  def list(_args), do: {:error, "server must be a string"}
+
+  defp run(server, method, params, timeout) do
+    with {:ok, argv} <- argv(server),
+         {:ok, request} <- request(2, method, params) do
       # Its own process: the port and any late output die with it.
       task = Task.async(fn -> session(argv, request, timeout) end)
 
@@ -39,8 +71,6 @@ defmodule CosmoHost.McpCall do
       end
     end
   end
-
-  def call(_args), do: {:error, "server and tool must be strings"}
 
   defp clamp(value) when is_integer(value), do: value |> max(1) |> min(@max_ms)
   defp clamp(_value), do: @default_ms
@@ -95,12 +125,7 @@ defmodule CosmoHost.McpCall do
       Port.command(port, call)
 
       with {:ok, result, _seen} <- await(port, 2, deadline, seen) do
-        {:ok,
-         %{
-           "content" => result["content"] || [],
-           "structured" => result["structuredContent"],
-           "is_error" => result["isError"] == true
-         }}
+        {:ok, result}
       end
     end
   end
