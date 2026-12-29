@@ -1,0 +1,100 @@
+{
+ "slug": "cosmo-logic-50-upgrades-2026-12-29",
+ "programme": "Cosmo 50 logic upgrades",
+ "goal_id": "goal_d10a8ee084d5",
+ "space_task": 144,
+ "status": "running — Wave 4 of 10 next",
+ "wave": "Wave 3 of 10 LANDED — 3 of 10 waves ticked",
+ "waves": {
+  "w1": {
+   "goal_id": "goal_54bf0a76b4bd",
+   "title": "W1 Census & the upgrade register",
+   "status": "done"
+  },
+  "w2": {
+   "goal_id": "goal_08a731929381",
+   "title": "W2 Logic-programme landing (A1) + canonical.rt (A3)",
+   "status": "done"
+  },
+  "w3": {
+   "goal_id": "goal_8ca51f8b6270",
+   "title": "W3 Host specialisation builds",
+   "status": "done"
+  },
+  "w4": {
+   "goal_id": "goal_e96516066bcc",
+   "title": "W4 Superpositions truth-alignment",
+   "status": "pending"
+  },
+  "w5": {
+   "goal_id": "goal_09ebdf2fda86",
+   "title": "W5 Inert-layer activations",
+   "status": "pending"
+  },
+  "w6": {
+   "goal_id": "goal_280bf6ffee45",
+   "title": "W6 CognitiveOS pack audit + activation readiness",
+   "status": "pending"
+  },
+  "w7": {
+   "goal_id": "goal_80fcb35164ed",
+   "title": "W7 Build Plan PARTIAL upgrades",
+   "status": "pending"
+  },
+  "w8": {
+   "goal_id": "goal_832cf4004d52",
+   "title": "W8 PLANNED features",
+   "status": "pending"
+  },
+  "w9": {
+   "goal_id": "goal_2c8a529e9ec9",
+   "title": "W9 Unverified resolutions",
+   "status": "pending"
+  },
+  "w10": {
+   "goal_id": "goal_48c7a534b646",
+   "title": "W10 Verification & close",
+   "status": "pending"
+  }
+ },
+ "current_activity": "W3 LANDED 2026-12-29 — Cosmo PR #351 merged 101bb8bd (all-green CI on final head ba197286: host + Bazel + kernel conformance PASS; reviewer 3/5, driver 0/5 recorded as achieved, no 5/5 claimed); L-04, L-05, L-06, L-07 all landed in full, no remainder; canonical checkout reconciled to merged main (HEAD == origin/main); W4 next when the main seat seats it",
+ "heartbeat": "2026-12-29T19:39:56+11:00",
+ "updated_at": "2026-12-29T19:39:56+11:00",
+ "scaffolded_by": "scaffold-programme.py (Wave 2, Agent Tasks SOTA)",
+ "space_follow": "000-000-128",
+ "plane": {
+  "parent": "COSMO-156",
+  "w1": "COSMO-157",
+  "w2": "COSMO-158",
+  "w3": "COSMO-159",
+  "w4": "COSMO-160",
+  "w5": "COSMO-161",
+  "w6": "COSMO-162",
+  "w7": "COSMO-163",
+  "w8": "COSMO-164",
+  "w9": "COSMO-165",
+  "w10": "COSMO-166"
+ },
+ "core_run": "run-20261228T230913Z-588175eb",
+ "core_run_note": "workbook-select fallback (exit 1); ci-ship dispatch refused same-tool-non-terminal-run (re-port run run-20261228T214536Z-9fef98e1 still running) — A2/L-01 re-fires at that run's close",
+ "register": {
+  "units": 39,
+  "commissioned": 50,
+  "file": "REGISTER.md"
+ },
+ "register_status": {
+  "L-01": "attempted — ci-ship refused same-tool-non-terminal-run; re-fires at re-port run close",
+  "L-03": "LANDED — Cosmo PR #346 merged bf25ffdd 2026-12-29; canonical crate proved under the Rattle checker, rattle_test 7/7 under QEMU, CI green, review 5/5 genuine",
+  "L-02": "LANDED (Cosmo PR #346 merged bf25ffdd 2026-12-29; supercompute#52 merged) — 5 of 7 kernel modules proved+tested; graphs+measures remainder held in the landing pack (proof-vocabulary bound, catalogued in the manifest addendum); BP U-05 stays open with the remainder",
+  "L-04": "LANDED — Cosmo PR #351 merged 101bb8bd 2026-12-29; CosmoHost.Continuum.States (take/read_back/relation + kernel decisions); states.jsonl 7 cases green; snapshot leg + graph-bound position leg added under review",
+  "L-05": "LANDED — Cosmo PR #351 merged 101bb8bd 2026-12-29; CosmoHost.Continuum.Branches + Ledger branch journal; continuums.jsonl 5 cases green; GATE-question digests under review",
+  "L-06": "LANDED — Cosmo PR #351 merged 101bb8bd 2026-12-29; Ledger.record_refusal/5 + Driver recording of machine and precheck refusals, best-effort by contract; id digests the canonical JSON detail",
+  "L-07": "LANDED — Cosmo PR #351 merged 101bb8bd 2026-12-29; CosmoHost.Spacetime (Canonical facade, Assembly §4.2 vector byte-for-byte, pure Store, §11 Tables, live facade); named gap: SPEC's referenced storage.sql absent from priv/spec/spacetime/, DDL authored from §11 columns"
+ },
+ "strengthened_order_2026_12_29_1020": "Main seat (owner-pressed): W2 landing fires THE MOMENT re-port W2 PR Cosmo#337 merges and the canonical Cosmo tree frees — no wave-boundary wait, no further staging. Coordinator watches the trigger (background watcher, 120s polls on PR state + tree dirtiness). ALL later waves build IN the Texas project directories on branches; the programme folder is records/manifests/sweeps only.",
+ "landing_trigger": {
+  "status": "watch stood down 10:23 AEDT — landing ownership moved to the dedicated seat",
+  "pr337": "still the re-port W2 gate for the Cosmo tree"
+ },
+ "owner_directive_2026_12_29_1022": "Ove: 'move all of our upgraded logic back into our programming directory' — a dedicated landing seat (main seat's lane) owns the PHYSICAL move of all staged artefacts into the Texas project directories, executing this programme's W2 landing pack. This programme keeps the register + bookkeeping only: L-02/L-03 marked landed from the landing seat's PRs; no duplication in this lane."
+}
