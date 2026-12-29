@@ -1,0 +1,16 @@
+//! Identity is the whole commitment: hash AND byte length (the
+//! verifier's skill CALL check pins the manifest's length, so a hash
+//! match with a length mismatch is not a match).
+
+use crate::identity_matches;
+
+#[test]
+fn identity_matches_only_on_hash_and_length_together()
+    panics_only_if { ⊤ }
+{
+    assert!(identity_matches(&[0; 32], 100, &[0; 32], 100));
+    assert!(identity_matches(&[255; 32], 0, &[255; 32], 0));
+    assert!(!identity_matches(&[0; 32], 100, &[0; 32], 101));
+    assert!(!identity_matches(&[0; 32], 100, &[1; 32], 100));
+    assert!(!identity_matches(&[0; 32], 100, &[1; 32], 101));
+}

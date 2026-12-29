@@ -62,3 +62,9 @@ coordinator.
 
 - Plane: COSMO project issue for this wave (id in the wave report).
 - This record PR is the only repo change of this wave (docs-only, like W2).
+
+## Phase 227 dispositions (2026-12-28)
+
+Against `main` `62fb624c`; full census: `.planning/phases/227-code-quality-census/227-SUMMARY.md`.
+
+- CQ227-33 JobsTest race that left a gate failure unnamed: **owned by 228** — naming fixed by 3c306ebf (#289); the flaky test itself is 228.2.

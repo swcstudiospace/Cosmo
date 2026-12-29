@@ -270,10 +270,10 @@ defmodule Mix.Tasks.Skills.Build do
       expected_command = "/omega-" <> doc["name"]
 
       pattern =
-        ~r/Call\s+the\s+`?omega_command`?\s+tool\s+of\s+the\s+`?omega-prime`?\s+MCP\s+server\s+with\s+`?command`?\s+set\s+to\s+`?#{Regex.escape(expected_command)}`?(?![A-Za-z0-9_-])/
+        ~r/Call\s+the\s+`?omega_command`?\s+tool\s+of\s+the\s+`?cosmo`?\s+MCP\s+server\s+with\s+`?command`?\s+set\s+to\s+`?#{Regex.escape(expected_command)}`?(?![A-Za-z0-9_-])/
 
       unless positive_command_call?(stripped, pattern) do
-        raise "skill at #{rel} is a commands-pack skill but its body does not call #{expected_command} on the omega-prime MCP server via the `omega_command` tool"
+        raise "skill at #{rel} is a commands-pack skill but its body does not call #{expected_command} on the cosmo MCP server via the `omega_command` tool"
       end
     end
 

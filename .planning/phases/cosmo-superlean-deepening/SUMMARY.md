@@ -152,3 +152,11 @@ LiveView target inside `omega_host` (Board domain in the
 `ctx.viewer` identity, the platform push channel, `app.db` in place),
 and owner decision points DP1–DP6 with recommended defaults. No
 console or host code changed in this tranche.
+
+## Phase 227 dispositions (2026-12-28)
+
+Against `main` `62fb624c`; full census: `.planning/phases/227-code-quality-census/227-SUMMARY.md`.
+
+- CQ227-27 W2: companion files of skills are not hashed by the manifest: **refused** — by design: `skill_read` serves only manifest (SKILL.json) entries; the generator and tests check that links resolve.
+- CQ227-28 W2-W4: 'production not relaunched' (unrun verification): **fixed** — superseded by later releases; the live release is d2747e4d7b05 and `/health` answers ok with native loaded.
+- CQ227-29 W5, W6, W7 (and console T2/T3) pending: **open** — planned v26 work: phases 224, 225, 226.

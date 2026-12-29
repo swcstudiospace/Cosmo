@@ -100,6 +100,7 @@ defmodule CosmoHost.Agent.Scheduler do
 
   alias CosmoHost.Agent
   alias CosmoHost.Agent.Scheduler.Store
+  alias CosmoHost.Telemetry
 
   require Logger
 
@@ -342,9 +343,15 @@ defmodule CosmoHost.Agent.Scheduler do
     schedule = %{schedule | "occurrences" => [Map.put(latest, "result", text) | rest]}
 
     case save(state, schedule) do
-      {:ok, state} -> state
-      # The claim is stored; only the outcome note is not.
-      {:error, _} -> put_in(state.schedules[schedule["id"]], schedule)
+      {:ok, state} ->
+        state
+
+      # The claim is stored; the outcome note goes with the next write.
+      {:error, reason} ->
+        detail = "result of #{schedule["id"]} not stored: #{inspect(reason)}"
+        correlation = "agent/" <> schedule["session_id"]
+        Telemetry.record_later("agent.store", "refused", detail, correlation)
+        put_in(state.schedules[schedule["id"]], schedule)
     end
   end
 

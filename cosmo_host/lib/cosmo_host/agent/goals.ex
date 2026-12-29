@@ -14,6 +14,7 @@ defmodule CosmoHost.Agent.Goals do
   alias CosmoHost.Agent
   alias CosmoHost.Agent.{Provider, Scheduler}
   alias CosmoHost.Agent.Scheduler.Store
+  alias CosmoHost.Telemetry
 
   require Logger
 
@@ -394,7 +395,7 @@ defmodule CosmoHost.Agent.Goals do
     with :ok <- state.store.put(@collection, id, goal), do: {:ok, put_in(state.goals[id], goal)}
   end
 
-  # Progress is kept in memory even when the store refuses it.
+  # Progress is kept in memory even when the store refuses it; the next write stores it.
   defp keep(state, goal) do
     case save(state, goal) do
       {:ok, state} ->
@@ -402,7 +403,10 @@ defmodule CosmoHost.Agent.Goals do
 
       {:error, reason} ->
         Logger.warning("agent goals: not persisted: #{inspect(reason)}")
-        put_in(state.goals[goal["session_id"]], goal)
+        id = goal["session_id"]
+        detail = "goal progress not stored: #{inspect(reason)}"
+        Telemetry.record_later("agent.store", "refused", detail, "agent/" <> id)
+        put_in(state.goals[id], goal)
     end
   end
 

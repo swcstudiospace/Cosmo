@@ -14,3 +14,9 @@
 
 ## Wanted config
 - `config/runtime.exs`: `config :cosmo_host, :agent_rules, System.get_env("COSMO_AGENT_RULES")` (unset means no rules file).
+
+## Phase 227 dispositions (2026-12-28)
+
+Against `main` `62fb624c`; full census: `.planning/phases/227-code-quality-census/227-SUMMARY.md`.
+
+- CQ227-42 `COSMO_AGENT_RULES` wiring wanted: **fixed** — 3488f59b (#319), `config/runtime.exs`.

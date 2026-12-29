@@ -43,11 +43,11 @@ defmodule CosmoHost.BoundedSurfaceTest do
     assert result["path"] == "commands/audit/SKILL.json"
     # Manifest spot-check: the sha256 recorded in
     # priv/skills/manifest.json for commands/audit.
-    assert result["sha256"] == "e8b1f808b0392350f357a2f2669ab37e85968f948f0fd93d0583b6836cad6d63"
-    assert result["bytes"] == 1034
+    assert result["sha256"] == "b044111bc99ad4fdf8fe5f75b755b9269278b91afdfc0fd0de650208d0d653b0"
+    assert result["bytes"] == 1028
     assert result["sha256_verified"] == true
     assert CosmoHost.Skills.sha256(result["content"]) == result["sha256"]
-    assert byte_size(result["content"]) == 1034
+    assert byte_size(result["content"]) == 1028
   end
 
   test "skill_read refuses an unknown id cleanly" do

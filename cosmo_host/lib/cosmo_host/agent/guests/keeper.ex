@@ -11,6 +11,7 @@ defmodule CosmoHost.Agent.Guests.Keeper do
   use GenServer, restart: :temporary
 
   alias CosmoHost.Agent.Guests.{Client, Nomad}
+  alias CosmoHost.Telemetry
 
   require Logger
 
@@ -160,7 +161,12 @@ defmodule CosmoHost.Agent.Guests.Keeper do
     case alive(config, found) do
       nil ->
         once = key <> "." <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
-        Nomad.dispatch(config.nomad, key, %{"session" => key, "kernel" => config.kernel}, once)
+        meta = %{"session" => key, "kernel" => config.kernel}
+
+        with {:ok, job} <- Nomad.dispatch(config.nomad, key, meta, once) do
+          receipt(key, "dispatched", "job=#{job}")
+          {:ok, job}
+        end
 
       job ->
         {:ok, job}
@@ -220,16 +226,28 @@ defmodule CosmoHost.Agent.Guests.Keeper do
     if ended?(config.nomad, job), do: :ok, else: empty_and_end(state)
   end
 
-  defp empty_and_end(%{config: config, job: job, allocation: allocation}) do
+  defp empty_and_end(%{config: config, key: key, job: job, allocation: allocation}) do
     wiped = inside(config, allocation, ["--sole", "--wipe", "--root", @scratch])
     # Its first process goes and takes this command with it, so its own exit says nothing.
     _ = inside(config, allocation, ["--sole", "--end"])
 
-    with :ok <- ended(config.nomad, job, now() + config.wait) do
-      with :error <- wiped,
-           do: {:error, "the guest has ended, but its work tree could not be emptied"}
+    result =
+      with :ok <- ended(config.nomad, job, now() + config.wait) do
+        with :error <- wiped,
+             do: {:error, "the guest has ended, but its work tree could not be emptied"}
+      end
+
+    case result do
+      :ok -> receipt(key, "discarded", "job=#{job} work tree emptied")
+      {:error, message} -> receipt(key, "discard_failed", "job=#{job}: #{message}")
     end
+
+    result
   end
+
+  # The keeper knows its session only by the key (`Guests.key/1`).
+  defp receipt(key, outcome, detail),
+    do: Telemetry.record_later("agent.guest", outcome, detail, "guest/" <> key)
 
   defp ended?(nomad, job) do
     case Nomad.allocations(nomad, job) do

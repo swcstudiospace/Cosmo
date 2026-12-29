@@ -348,6 +348,14 @@ pub(crate) fn event() -> io::Result<OwnedFd> {
     owned(unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) })
 }
 
+/// How many bytes a pipe holds that can be read without waiting.
+pub(crate) fn buffered(fd: RawFd) -> io::Result<usize> {
+    let mut held: libc::c_int = 0;
+    // SAFETY: FIONREAD writes one int, to a live one.
+    checked(unsafe { libc::ioctl(fd, libc::FIONREAD, &mut held) })?;
+    Ok(held as usize)
+}
+
 /// Makes an eventfd readable for good: nothing reads it.
 pub(crate) fn signal_event(fd: RawFd) {
     let one = 1u64;

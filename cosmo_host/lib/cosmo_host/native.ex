@@ -285,7 +285,7 @@ defmodule CosmoHost.Native do
   def turn_new, do: :erlang.nif_error(:nif_not_loaded)
 
   @doc """
-  Answers one protocol frame's payload (`kernel/docs/PROTOCOL.md`). `:reply`
+  Answers one protocol frame's payload (`docs/kernel.md`). `:reply`
   carries the core's frames in order, `:echo` the payload itself, `:fatal` the
   one error frame after which the turn cannot go on.
   """

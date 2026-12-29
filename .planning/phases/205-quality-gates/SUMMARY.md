@@ -31,3 +31,10 @@ Milestone v23. No issue tracking, by owner ruling.
 
 Not done: `Req` migration (all three `:httpc` callers reach loopback services
 with timeouts; the dependency was judged not worth the transport risk).
+
+## Phase 227 dispositions (2026-12-28)
+
+Against `main` `62fb624c`; full census: `.planning/phases/227-code-quality-census/227-SUMMARY.md`.
+
+- CQ227-36 Open minimatch/uuid dependency alerts: **fixed** — no open Dependabot alert for them (the only two open are in `witness_program`, trading code, out of scope); `omp-sandbox/package.json` overrides uuid.
+- CQ227-37 `Req` migration not done: **refused** — all `:httpc` callers reach loopback services with timeouts; the dependency is not worth the transport risk (record's own reason).

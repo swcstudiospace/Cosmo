@@ -24,7 +24,6 @@ defmodule CosmoHost.Cognitiveos.Tables do
   publishes.
   """
 
-  alias CosmoHost.Continuum
   alias CosmoHost.Continuum.Ledger
   alias CosmoHost.Cognitiveos.Canonical
 
@@ -38,8 +37,7 @@ defmodule CosmoHost.Cognitiveos.Tables do
         supersedes         VARCHAR,
         opened_at_cut_json VARCHAR,
         opened_seq         BIGINT,
-        branches_json      VARCHAR,
-        recorded_at        VARCHAR
+        branches_json      VARCHAR
     )
     """,
     """
@@ -105,7 +103,7 @@ defmodule CosmoHost.Cognitiveos.Tables do
   # plane disabled)
 
   @doc "Build a `continuum_cognitiveos_superpositions` row from a superposition artefact."
-  def superposition_row(sup, recorded_at \\ nil) do
+  def superposition_row(sup) do
     %{
       "superposition_id" => sup["superposition_id"],
       "graph_id" => sup["graph_id"],
@@ -114,8 +112,7 @@ defmodule CosmoHost.Cognitiveos.Tables do
       "supersedes" => sup["supersedes"],
       "opened_at_cut_json" => Canonical.encode(sup["opened_at_cut"]),
       "opened_seq" => sup["opened_seq"],
-      "branches_json" => Canonical.encode(opened_branches(sup)),
-      "recorded_at" => recorded_at || Continuum.iso_now()
+      "branches_json" => Canonical.encode(opened_branches(sup))
     }
   end
 
@@ -186,10 +183,10 @@ defmodule CosmoHost.Cognitiveos.Tables do
 
         Ledger.exec(
           "INSERT INTO continuum_cognitiveos_superpositions (superposition_id, graph_id, node_id, " <>
-            "generation, supersedes, opened_at_cut_json, opened_seq, branches_json, recorded_at) VALUES (" <>
+            "generation, supersedes, opened_at_cut_json, opened_seq, branches_json) VALUES (" <>
             "#{lit(row["superposition_id"])}, #{lit(row["graph_id"])}, #{lit(row["node_id"])}, " <>
             "#{num(row["generation"])}, #{lit(row["supersedes"])}, #{lit(row["opened_at_cut_json"])}, " <>
-            "#{num(row["opened_seq"])}, #{lit(row["branches_json"])}, #{lit(row["recorded_at"])})"
+            "#{num(row["opened_seq"])}, #{lit(row["branches_json"])})"
         )
         |> case do
           :ok -> :inserted
@@ -243,8 +240,32 @@ defmodule CosmoHost.Cognitiveos.Tables do
     end
   end
 
-  @doc "Insert an emergence row (insert-only; the caller has already refused duplicates in the store)."
+  @doc """
+  Insert an emergence row. A stored `emergence_id` is
+  `{:error, "duplicate_emergence"}` (I11).
+  """
   def insert_emergence(record) do
+    with :ok <- check_emergence_absent(record["emergence_id"]), do: write_emergence(record)
+  end
+
+  @doc """
+  `:ok` when the table holds no row for `emergence_id`. The in-memory
+  store does not survive a restart, so the table is asked (I11).
+  """
+  def check_emergence_absent(emergence_id) do
+    Ledger.query(
+      "SELECT emergence_id FROM continuum_cognitiveos_emergences " <>
+        "WHERE emergence_id = #{lit(emergence_id)}"
+    )
+    |> emergence_absent()
+  end
+
+  @doc "The duplicate decision over the emergence-id query result."
+  def emergence_absent({:ok, []}), do: :ok
+  def emergence_absent({:ok, [_ | _]}), do: {:error, "duplicate_emergence"}
+  def emergence_absent({:error, _} = error), do: error
+
+  defp write_emergence(record) do
     row = emergence_row(record)
 
     Ledger.exec(

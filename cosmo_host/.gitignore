@@ -33,6 +33,7 @@ cosmo_host-*.tar
 # Built by deploy/release.sh and host CI.
 /priv/native/cosmo_turn_port
 /priv/native/cosmo_verify_port
+/priv/native/cosmo_distro_port
 
 # Dialyzer PLTs
 /priv/plts/

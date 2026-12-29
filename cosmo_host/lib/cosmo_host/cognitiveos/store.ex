@@ -74,8 +74,8 @@ defmodule CosmoHost.Cognitiveos.Store do
   `%{"slug" => _, "candidate_state" => _, "label" => _,
   "seed_weight" => _}`. Writes the superposition row + snapshot 0
   (normalised seeds). Refusals, in check order: `node_landed`,
-  `superposition_already_open`, `branch_count`, `zero_seed_weight`,
-  `duplicate_branch`.
+  `superposition_already_open`, `branch_count`,
+  `unknown_candidate_state`, `zero_seed_weight`, `duplicate_branch`.
   """
   def open_superposition(store, view, node_id, graph_id, cut, opened_seq, branch_specs) do
     generation = next_generation(store, node_id)
@@ -102,6 +102,9 @@ defmodule CosmoHost.Cognitiveos.Store do
 
       length(branches) < 2 or length(branches) > 9 ->
         {:refusal, "branch_count"}
+
+      Enum.any?(branches, &(&1["candidate_state"] not in Kernel.kernel_states())) ->
+        {:refusal, "unknown_candidate_state"}
 
       Enum.any?(branches, &(&1["seed_weight"] < 1)) ->
         {:refusal, "zero_seed_weight"}
@@ -271,7 +274,8 @@ defmodule CosmoHost.Cognitiveos.Store do
   "provenance" => provenance}`. Returns the constructed
   `EvidenceItem` — it changes **no weight**; the item takes effect
   only inside a subsequent `AccrueEvidence` batch. Refusals:
-  `not_coupled`, `superposition_closed`, `unknown_branch`.
+  `superposition_not_found`, `not_coupled`, `superposition_closed`,
+  `degenerate_factor`, `unknown_branch`.
   """
   def propagate_coupling_evidence(store, view, sup_id, source, target_branch_id, factor) do
     coupled = Map.get(view, :coupled_sources, MapSet.new())
@@ -283,6 +287,9 @@ defmodule CosmoHost.Cognitiveos.Store do
 
         status(store, sup) in ["land_emerged", "resuperposed"] ->
           {:refusal, "superposition_closed"}
+
+        degenerate?(factor) ->
+          {:refusal, "degenerate_factor"}
 
         target_branch_id not in Enum.map(sup["branches"], & &1["branch_id"]) ->
           {:refusal, "unknown_branch"}
@@ -344,7 +351,8 @@ defmodule CosmoHost.Cognitiveos.Store do
   only — resolution is the kernel guard's, §5.3(a)), and the
   superposition must be **current** (`stale_superposition`) and
   **settled** (`unsettled_superposition`) at the LAND cut per the
-  driver-layer rule §5.3(b), read from the view.
+  driver-layer rule §5.3(b), read from the view. A superposition the
+  store does not hold is `superposition_not_recorded`.
   """
   def emerge_at_land(store, view, sup_id, %{"seq" => seq}, designated, spacetime, receipt_id) do
     with {:ok, sup} <- fetch_superposition(store, sup_id),
@@ -365,7 +373,7 @@ defmodule CosmoHost.Cognitiveos.Store do
           emerge(store, sup, "land", seq, nil, evidence_ref, designated, spacetime, receipt_id)
       end
     else
-      :error -> {:refusal, "superposition_not_found"}
+      :error -> {:refusal, "superposition_not_recorded"}
       :no_transition -> {:refusal, "no_such_transition"}
     end
   end
@@ -415,7 +423,12 @@ defmodule CosmoHost.Cognitiveos.Store do
 
             cond do
               bid == emerged_id and designated != nil ->
-                entry(bid, "designated", weights_by_id[bid], "designated by driver")
+                entry(
+                  bid,
+                  "designated",
+                  weights_by_id[bid],
+                  "designated by driver; argmax was branch " <> argmax_id
+                )
 
               bid == emerged_id ->
                 entry(bid, "emerged", weights_by_id[bid], "argmax")
@@ -425,8 +438,7 @@ defmodule CosmoHost.Cognitiveos.Store do
                   bid,
                   "not_emerged",
                   weights_by_id[bid],
-                  "designated branch " <>
-                    emerged_id <> " emerged; argmax was branch " <> argmax_id
+                  "designated branch was " <> emerged_id
                 )
 
               true ->
@@ -452,18 +464,21 @@ defmodule CosmoHost.Cognitiveos.Store do
           "emergence_receipt_id" => receipt_id
         }
 
-        detail =
-          "superposition_id=#{sup["superposition_id"]} emerged_branch_id=#{emerged_id} " <>
-            "transition_seq=#{seq}" <>
-            if(kind == "land", do: " evidence_ref=#{evidence_ref}", else: "")
-
         store =
           store
-          |> seed_receipt(receipt_id, "cognitiveos.emergence", kind, detail)
+          |> seed_receipt(receipt_id, "cognitiveos.emergence", kind, receipt_detail(record))
           |> put_in([Access.key(:emergences), emergence_id], record)
 
         {:ok, store, record}
     end
+  end
+
+  @doc "The `cognitiveos.emergence` receipt detail for an emergence record (§5.1, the twin's bytes)."
+  def receipt_detail(record) do
+    "superposition_id=#{record["superposition_id"]};" <>
+      "emerged_branch_id=#{record["emerged_branch_id"]};" <>
+      "transition_seq=#{record["transition_seq"]};emergence_id=#{record["emergence_id"]}" <>
+      if(record["kind"] == "land", do: ";evidence_ref=#{record["evidence_ref"]}", else: "")
   end
 
   defp entry(branch_id, kind, weight, reason) do
@@ -495,8 +510,10 @@ defmodule CosmoHost.Cognitiveos.Store do
   prior branch set, snapshot 0 restoring the prior generation's most
   recent snapshot weights exactly, then applies any recorded
   post-snapshot evidence batches in order, each producing its own
-  snapshot. Refusals: `no_such_transition`,
-  `no_prior_superposition`, `node_landed`.
+  snapshot. Snapshot 0 is stamped with the REPROPOSE cut, and one
+  `restored_trace` report row records a `restored` entry per branch.
+  Refusals: `no_such_transition`, `no_prior_superposition`,
+  `node_landed`.
   """
   def resuperpose(store, view, node_id, %{"seq" => seq}, extra_batches \\ []) do
     prior =
@@ -531,6 +548,13 @@ defmodule CosmoHost.Cognitiveos.Store do
           generation = prior["generation"] + 1
           sup_id = superposition_id(node_id, generation)
           restored = current_weights(store, prior["superposition_id"])
+          cut = repropose_cut(view, node_id, seq, prior)
+          reason = "restored from " <> prior["superposition_id"]
+
+          trace =
+            Enum.map(restored, fn {branch_id, weight} ->
+              entry(branch_id, "restored", weight, reason)
+            end)
 
           sup = %{
             "superposition_id" => sup_id,
@@ -538,7 +562,7 @@ defmodule CosmoHost.Cognitiveos.Store do
             "node_id" => node_id,
             "generation" => generation,
             "supersedes" => prior["superposition_id"],
-            "opened_at_cut" => repropose_cut(view, node_id, seq, prior),
+            "opened_at_cut" => cut,
             "opened_seq" => seq,
             "branches" => prior["branches"]
           }
@@ -546,7 +570,8 @@ defmodule CosmoHost.Cognitiveos.Store do
           store =
             store
             |> put_in([Access.key(:superpositions), sup_id], sup)
-            |> write_snapshot(sup_id, 0, prior["opened_at_cut"], [], restored)
+            |> write_snapshot(sup_id, 0, cut, [], restored)
+            |> record_report(sup_id, 0, "restored_trace", trace)
 
           {store, _seq} =
             Enum.reduce(extra_batches, {store, 0}, fn {cut, batch}, {st, s} ->
@@ -556,6 +581,38 @@ defmodule CosmoHost.Cognitiveos.Store do
 
           {:ok, store, sup}
         end
+    end
+  end
+
+  # ------------------------------------------------------------------
+  # Read operations by id (§9) — pure views, nothing is written.
+
+  @doc "`CoherenceReport(sup_id, snapshot_seq)` (§9): the §6.1 measures over one recorded snapshot."
+  def coherence_report(store, sup_id, snapshot_seq) do
+    with {:ok, _sup} <- fetch_superposition(store, sup_id),
+         {:ok, row} <- fetch_snapshot(store, sup_id, snapshot_seq) do
+      {:ok, Kernel.coherence_report(Kernel.weights_from_vector(row["weights"]))}
+    else
+      :error ->
+        if Map.has_key?(store.superpositions, sup_id),
+          do: {:refusal, "snapshot_not_found"},
+          else: {:refusal, "superposition_not_found"}
+    end
+  end
+
+  @doc "`LevelReadout(sup_id)` (§9): the §6.2 readout over the recorded snapshot history."
+  def level_readout(store, sup_id) do
+    case fetch_superposition(store, sup_id) do
+      {:ok, sup} ->
+        history =
+          Enum.map(snapshots_for(store, sup_id), fn row ->
+            %{row | "weights" => Kernel.weights_from_vector(row["weights"])}
+          end)
+
+        {:ok, Kernel.level_readout(history, sup["node_id"])}
+
+      :error ->
+        {:refusal, "superposition_not_found"}
     end
   end
 

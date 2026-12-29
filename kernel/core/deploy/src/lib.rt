@@ -1,0 +1,229 @@
+//! The rollout gate (BW1 design record: cosmo-distro-build-2026-12-29/BW1-DESIGN.md). It knows
+//! no target by name: every check reads the policy. `Ok(None)` is allowed, and `Err` is the
+//! first check that failed, in the design's fixed order. The gate is monotone: no policy can
+//! allow an image whose verdict is not `verified`; a policy can only restrict further.
+
+#![targets("x86_64-linux")]
+#![total]
+
+use cosmo_evidence::document::{self, Value};
+use cosmo_evidence::{Bad, equal, is_label, unhex};
+use forge_protocol::json::{Kind, Node};
+
+#[cfg(test)]
+mod tests;
+
+/// The most targets in a policy.
+const MAX_TARGETS: usize = 64;
+/// The most image digests one target may allow.
+const MAX_IMAGES: usize = 1024;
+/// The most principals one target may name.
+const MAX_PRINCIPALS: usize = 256;
+/// The most bytes of a target's or a principal's name.
+const MAX_NAME: usize = 128;
+
+/// Why a check failed. This library's own vocabulary: the landed `core/evidence` reasons belong
+/// to the verify stack and are not extended (BW1 design record, D-BW1-3).
+#[derive(Clone, Copy)]
+pub enum Reason {
+    Descriptor,
+    Target,
+    Unverified,
+    Image,
+    Principal,
+}
+
+/// One target of a policy: the image digests it may run, and the principals that may deploy
+/// them.
+#[derive(Drop)]
+pub struct Target {
+    name: Vec<u8>,
+    images: Vec<Vec<u8>>,
+    principals: Vec<Vec<u8>>,
+}
+
+/// A valid policy.
+#[derive(Drop)]
+pub struct Policy {
+    targets: Vec<Target>,
+}
+
+/// The digests that the array value names: at most `MAX_IMAGES`, each exactly 64 lowercase hex
+/// characters standing for 32 bytes.
+fn digests(input: &[u8], nodes: &[Node], value: Value) -> Option<Vec<Vec<u8>>> {
+    if !matches!(value.node.kind, Kind::Array) {
+        return None;
+    }
+    let places = document::children(nodes, value.at);
+    if places.len() > MAX_IMAGES {
+        return None;
+    }
+    let mut out = Vec::new();
+    for &place in &places {
+        let node = match nodes.get(place) {
+            Some(&node) => node,
+            None => return None,
+        };
+        let text = document::string(input, node)?;
+        let raw = unhex(&text)?;
+        if raw.len() != 32 {
+            return None;
+        }
+        out.push(text);
+    }
+    Some(out)
+}
+
+/// The labels that the array value names: at most `MAX_PRINCIPALS`, each label-like.
+fn labels(input: &[u8], nodes: &[Node], value: Value) -> Option<Vec<Vec<u8>>> {
+    if !matches!(value.node.kind, Kind::Array) {
+        return None;
+    }
+    let places = document::children(nodes, value.at);
+    if places.len() > MAX_PRINCIPALS {
+        return None;
+    }
+    let mut out = Vec::new();
+    for &place in &places {
+        let node = match nodes.get(place) {
+            Some(&node) => node,
+            None => return None,
+        };
+        let text = document::string(input, node)?;
+        if !is_label(&text, MAX_NAME) {
+            return None;
+        }
+        out.push(text);
+    }
+    Some(out)
+}
+
+/// The target made of these values, if it is valid.
+fn valid_target(
+    input: &[u8],
+    nodes: &[Node],
+    name: Option<Value>,
+    images: Option<Value>,
+    principals: Option<Value>,
+) -> Option<Target> {
+    let name = document::string(input, name?.node)?;
+    if !is_label(&name, MAX_NAME) {
+        return None;
+    }
+    let images = digests(input, nodes, images?)?;
+    let principals = labels(input, nodes, principals?)?;
+    Some(Target { name, images, principals })
+}
+
+/// One target of the policy, read at `at`. `Ok(None)` is a target that is not valid; a value
+/// that is not an object, or that repeats a key, is a bad request.
+fn target(input: &[u8], nodes: &[Node], at: usize) -> Result<Option<Target>, Bad> {
+    let fields = match document::members(input, nodes, at) {
+        Some(fields) => fields,
+        None => return Err(Bad::Request),
+    };
+    let name = document::only(&fields, b"name")?;
+    let images = document::only(&fields, b"images")?;
+    let principals = document::only(&fields, b"principals")?;
+    Ok(valid_target(input, nodes, name, images, principals))
+}
+
+/// The request's policy, which is the value at `at`. `Ok(None)` is a policy that is not valid:
+/// too many targets, or a target that is not valid. A value that is not an object, or that
+/// repeats a key, is a bad request.
+pub fn policy(input: &[u8], nodes: &[Node], at: usize) -> Result<Option<Policy>, Bad> {
+    let fields = match document::members(input, nodes, at) {
+        Some(fields) => fields,
+        None => return Err(Bad::Request),
+    };
+    let targets = match document::only(&fields, b"targets")? {
+        Some(value) => value,
+        None => return Ok(None),
+    };
+    if !matches!(targets.node.kind, Kind::Array) {
+        return Ok(None);
+    }
+    let places = document::children(nodes, targets.at);
+    if places.len() > MAX_TARGETS {
+        return Ok(None);
+    }
+    let mut out = Vec::new();
+    for &place in &places {
+        match target(input, nodes, place)? {
+            Some(target) => {
+                // Two targets of one name make the policy ambiguous: the gate would judge
+                // only the first, so the descriptor itself is invalid.
+                if has_target(&out, &target.name) {
+                    return Ok(None);
+                }
+                out.push(target);
+            }
+            None => return Ok(None),
+        }
+    }
+    Ok(Some(Policy { targets: out }))
+}
+
+/// Whether `wanted` is one of `list`.
+fn contains(list: &[Vec<u8>], wanted: &[u8]) -> bool {
+    for item in list {
+        if equal(item, wanted) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether `targets` already holds a target of this name.
+fn has_target(targets: &[Target], name: &[u8]) -> bool {
+    for target in targets {
+        if equal(&target.name, name) {
+            return true;
+        }
+    }
+    false
+}
+
+/// The policy's target of this name, if it has one.
+fn find<'a>(policy: &'a Policy, name: &[u8]) -> Option<&'a Target> {
+    for target in &policy.targets {
+        if equal(&target.name, name) {
+            return Some(target);
+        }
+    }
+    None
+}
+
+/// `GATE`: whether the deployment may proceed. The checks run in the design's fixed order: the
+/// policy, the target, the verdict, the image, the principal. Monotonicity: an allow requires
+/// the `verified` verdict — there is no path past an unverified one, and the verdict is read
+/// from the request, never from the policy — the image digest among the target's allowed
+/// digests, and the principal among the target's principals.
+pub fn gate(
+    policy: Option<&Policy>,
+    target: &[u8],
+    image: &[u8],
+    verdict: &[u8],
+    principal: &[u8],
+) -> Result<Option<usize>, Reason>
+    ensures verified { result ≡ Ok None → verdict.now ≡ b'v' ∷ b'e' ∷ b'r' ∷ b'i' ∷ b'f' ∷ b'i' ∷ b'e' ∷ b'd' ∷ [] }
+{
+    let policy = match policy {
+        Some(policy) => policy,
+        None => return Err(Reason::Descriptor),
+    };
+    let target = match find(policy, target) {
+        Some(target) => target,
+        None => return Err(Reason::Target),
+    };
+    if !equal(verdict, b"verified") {
+        return Err(Reason::Unverified);
+    }
+    if !contains(&target.images, image) {
+        return Err(Reason::Image);
+    }
+    if !contains(&target.principals, principal) {
+        return Err(Reason::Principal);
+    }
+    Ok(None)
+}

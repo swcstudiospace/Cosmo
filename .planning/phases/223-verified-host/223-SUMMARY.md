@@ -10,3 +10,9 @@ Shipped in PR #328; the close-out PR adds the F-8 and F-9 fixes and the remainin
 - CI: `mix verify.carried` (147 skills, 24 tools) and both ports on `verify.jsonl`;
   `deploy/release.sh` installs `priv/native/cosmo_verify_port`.
 - Not deployed: the live host runs the previous release until `deploy/release.sh` is run.
+
+## Phase 227 dispositions (2026-12-28)
+
+Against `main` `62fb624c`; full census: `.planning/phases/227-code-quality-census/227-SUMMARY.md`.
+
+- CQ227-48 v25: not deployed: **fixed** — live release d2747e4d7b05 contains 345961b1 and ships `cosmo_verify_port`.

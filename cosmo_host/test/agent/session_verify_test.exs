@@ -3,7 +3,23 @@ defmodule CosmoHost.Agent.SessionVerifyTest do
 
   alias CosmoHost.Agent
   alias CosmoHost.Agent.{Frame, Graph, Journal, Tools}
-  alias CosmoHost.Agent.Provider.Scripted
+
+  # Replies are kept per session. `Provider.Scripted` is one named process, so a session left
+  # over from another test (a compaction summary, say) can take a reply out of its script.
+  defmodule OwnScript do
+    @moduledoc false
+    @behaviour CosmoHost.Agent.Provider
+
+    @impl true
+    def request(%{session_id: id}, reply_to, ref) do
+      {entry, rest} =
+        List.pop_at(:persistent_term.get({__MODULE__, id}, []), 0, {:error, :script_exhausted})
+
+      :persistent_term.put({__MODULE__, id}, rest)
+      send(reply_to, {:agent_model, ref, entry})
+      :ok
+    end
+  end
 
   defp tool(name, class, decision, output) do
     test = self()
@@ -31,18 +47,17 @@ defmodule CosmoHost.Agent.SessionVerifyTest do
   end
 
   defp open(tools, call) do
-    start_supervised!(
-      {Scripted, [call, {:ok, %{stop: "end", text: "done", calls: [], usage: nil}}]}
-    )
-
     {:ok, id} =
       Agent.open_session(
-        provider: Scripted,
+        provider: OwnScript,
         tools: tools,
         journal: Journal.Memory,
         graph: Graph.Memory
       )
 
+    done = {:ok, %{stop: "end", text: "done", calls: [], usage: nil}}
+    :persistent_term.put({OwnScript, id}, [call, done])
+    on_exit(fn -> :persistent_term.erase({OwnScript, id}) end)
     :ok = Agent.subscribe(id)
     id
   end

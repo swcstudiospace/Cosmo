@@ -28,7 +28,7 @@ defmodule CosmoHost.Agent.Session do
   use GenServer, restart: :temporary
 
   alias CosmoHost.Agent.{Compaction, Effort, Frame, Hooks, Preparation, Provider, Tools, Words}
-  alias CosmoHost.Agent.{Core, Policy, Shown, Verifier, Warden}
+  alias CosmoHost.Agent.{Core, Policy, Redact, Shown, Verifier, Warden}
 
   require Logger
 
@@ -1135,7 +1135,7 @@ defmodule CosmoHost.Agent.Session do
     if state.turn.cancelled do
       state
     else
-      started = Enum.map(calls, &%{"kind" => "started", "id" => &1["id"]})
+      started = Enum.map(calls, &started_entry(&1, state.turn.rewritten))
       push_front(state, [{:persist, started}, {:launch, calls}])
     end
   end
@@ -1234,8 +1234,8 @@ defmodule CosmoHost.Agent.Session do
     state =
       case verdict do
         {:deny, _reason} -> state
-        {:allow, new_args} -> decided(state, id, new_args)
-        {:ask, _reason, new_args} -> decided(state, id, new_args)
+        {:allow, new_args} -> decided(state, id, args, new_args)
+        {:ask, _reason, new_args} -> decided(state, id, args, new_args)
       end
 
     case verdict do
@@ -1289,6 +1289,12 @@ defmodule CosmoHost.Agent.Session do
   defp effect(type, _body, state) do
     Logger.warning("agent #{state.id}: unexpected effect #{type}")
     state
+  end
+
+  # A call a guard rewrote says what ran: nothing else tells it from what was asked.
+  defp started_entry(%{"id" => id, "args" => args}, rewritten) do
+    entry = %{"kind" => "started", "id" => id}
+    if MapSet.member?(rewritten, id), do: Map.put(entry, "args", args), else: entry
   end
 
   defp row(%{"row" => "input", "id" => id, "lane" => lane, "source" => source}, state) do
@@ -1413,7 +1419,12 @@ defmodule CosmoHost.Agent.Session do
   defp verdict(id, args, args), do: %{"id" => id, "stop" => false}
   defp verdict(id, _args, rewritten), do: %{"id" => id, "stop" => false, "args" => rewritten}
 
-  defp decided(state, id, args), do: put_in(state.turn.decided[id], args)
+  defp decided(state, id, args, args), do: put_in(state.turn.decided[id], args)
+
+  defp decided(state, id, _asked, args) do
+    state = put_in(state.turn.decided[id], args)
+    update_in(state.turn.rewritten, &MapSet.put(&1, id))
+  end
 
   defp denied(state, id, reason),
     do: %{state | turn: %{state.turn | denials: Map.put(state.turn.denials, id, reason)}}
@@ -1862,6 +1873,12 @@ defmodule CosmoHost.Agent.Session do
   defp finish_call(state, %{id: id, call: call}, ok, output) do
     # The host keeps text only: invalid UTF-8 is replaced before anything is verified or cut.
     output = String.replace_invalid(output)
+
+    # Secrets are masked before anything is verified or cut. A carried skill file
+    # is reviewed repository content, checked byte for byte against the manifest.
+    output =
+      if match?(%{verify: "skill"}, call.tool), do: output, else: Redact.scrub(output)
+
     content = Frame.cap_result(output)
     mode = call.mode
     verdict = if mode != :off, do: verify_call(call, ok, output, content)
@@ -2103,6 +2120,8 @@ defmodule CosmoHost.Agent.Session do
       held_reason: nil,
       # The arguments each call was decided on, by id.
       decided: %{},
+      # The calls whose arguments a guard rewrote.
+      rewritten: MapSet.new(),
       denials: %{},
       reasons: %{},
       # The tools as the operator's rules have them this turn.

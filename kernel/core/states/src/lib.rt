@@ -1,0 +1,77 @@
+//! States: content-identified provenanced snapshots (Cosmo Logic
+//! Upgrade W2 model, W4 kernel module — STAGED, not yet compiled or
+//! proved; landing step compiles it under the standing scope:
+//! panic-freedom, termination, the ensures below).
+//!
+//! A State binds a snapshot to a position in a continuum record and to
+//! the receipts that prove it. This module specifies the two decisions
+//! the host counterpart must make identically (the correspondence
+//! harness pairs them on shared cases):
+//!   1. commitment — the identity of a snapshot's canonical bytes.
+//!      The commitment FUNCTION (SHA-256) is the evidence crate's, not
+//!      re-specified here: verification.md records that SHA-256's
+//!      standard-conformance is test-covered, NOT proved, and this
+//!      module claims nothing stronger. Here a commitment is an opaque
+//!      32-byte value compared for equality.
+//!   2. resolution — whether a State is accepted: its position must
+//!      resolve in the transition record and every receipt ref must
+//!      resolve in the receipt chain. An unresolvable State is refused,
+//!      and a refusal changes nothing — the phase crate's discipline
+//!      applied to snapshots (W2 model rows 8–11, novel extensions).
+
+#![targets("x86_64-linux")]
+#![total]
+
+#[cfg(test)]
+mod tests;
+
+/// A commitment is 32 opaque bytes (the evidence crate's SHA-256).
+#[derive(Clone, Copy)]
+pub struct Commitment {
+    pub bytes: [u8; 32],
+}
+
+/// The decision on one candidate State.
+#[derive(Clone, Copy)]
+pub struct Resolution {
+    pub accepted: bool,
+}
+
+/// Two States are equal iff their commitments are equal (W2 §3).
+pub fn commitments_equal(a: Commitment, b: Commitment) -> bool {
+    let mut same: bool = true;
+    for idx in 0..32 {
+        if a.bytes[idx] != b.bytes[idx] {
+            same = false;
+        }
+    }
+    same
+}
+
+/// Accept a State iff its position resolves in the transition record
+/// AND every receipt ref it names resolves in the receipt chain.
+/// `position_resolves` and `receipts_resolve` are the caller's ledger
+/// answers, taken as booleans exactly as the phase crate takes
+/// `evidence: bool` — the kernel judges the shape, the host holds the
+/// bytes and the rows.
+pub fn resolve(position_resolves: bool, receipts_resolve: bool) -> Resolution
+    ensures sound {
+        result.accepted ≡ true → (position_resolves ≡ true) × (receipts_resolve ≡ true)
+    }
+    ensures complete {
+        (position_resolves ≡ true) × (receipts_resolve ≡ true) → result.accepted ≡ true
+    }
+{
+    Resolution { accepted: position_resolves && receipts_resolve }
+}
+
+/// Supersession (W2 §3): a later State supersedes an earlier one for
+/// the same subject iff its position is strictly later. Equal
+/// positions never supersede — same subject, same position, different
+/// commitment is a provenance defect for the caller to surface, not a
+/// supersession.
+pub fn supersedes(later_seq: u64, earlier_seq: u64) -> bool
+    ensures strict { result ≡ true → earlier_seq < later_seq }
+{
+    later_seq > earlier_seq
+}

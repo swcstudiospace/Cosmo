@@ -22,3 +22,9 @@
 ## Remains
 - Phase 215.4: send `mode` to the kernel so guards and core agree.
 - Full `mix test` at the join (orchestrator).
+
+## Phase 227 dispositions (2026-12-28)
+
+Against `main` `62fb624c`; full census: `.planning/phases/227-code-quality-census/227-SUMMARY.md`.
+
+- CQ227-39 `mode` not sent to the kernel: **fixed** — 3488f59b (#319); `session.ex` sends `kernel_mode/1` at open and on switch.

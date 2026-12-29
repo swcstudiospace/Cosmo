@@ -1,0 +1,92 @@
+//! Every reason code of the rollout gate, and the allow path.
+
+use crate::{Policy, Reason, gate, policy};
+use cosmo_evidence::Bad;
+use forge_protocol::json;
+
+const IMG: &[u8] = b"e346432021b04179518d9614f3560ccd71354a4ee101ddcb893d6959a9d6301c";
+const OTHER_IMG: &[u8] = b"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
+const POLICY: &[u8] = b"{\"targets\":[{\"name\":\"guests\",\"images\":[\"e346432021b04179518d9614f3560ccd71354a4ee101ddcb893d6959a9d6301c\"],\"principals\":[\"cosmo\"]},{\"name\":\"appliance\",\"images\":[\"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\"],\"principals\":[\"ove\"]}]}";
+
+fn policied(text: &[u8]) -> Result<Option<Policy>, Bad> {
+    let nodes = match json::parse(text) {
+        Ok(nodes) => nodes,
+        Err(_) => return Err(Bad::Request),
+    };
+    policy(text, &nodes, 0)
+}
+
+/// What `GATE` says of a request against a policy text. A policy that cannot be read at all is
+/// reported here as a descriptor failure; the port refuses it as a bad request before judging.
+fn gated(policy_text: &[u8], target: &[u8], image: &[u8], verdict: &[u8], principal: &[u8]) -> Result<Option<usize>, Reason> {
+    let policy = match policied(policy_text) {
+        Ok(policy) => policy,
+        Err(_) => return Err(Reason::Descriptor),
+    };
+    gate(policy.as_ref(), target, image, verdict, principal)
+}
+
+#[test]
+fn policies_are_checked()
+    panics_only_if { ⊤ }
+{
+    assert!(matches!(policied(POLICY), Ok(Some(_))));
+    assert!(matches!(policied(b"[]"), Err(_)));
+    assert!(matches!(policied(b"{\"targets\":[],\"targets\":[]}"), Err(_)));
+    assert!(matches!(policied(b"{}"), Ok(None)));
+    assert!(matches!(policied(b"{\"targets\":{}}"), Ok(None)));
+    let truncated = b"{\"targets\":[{\"name\":\"guests\",\"images\":[\"e346\"],\"principals\":[\"cosmo\"]}]}";
+    assert!(matches!(policied(truncated), Ok(None)));
+    let no_principals = b"{\"targets\":[{\"name\":\"guests\",\"images\":[\"e346432021b04179518d9614f3560ccd71354a4ee101ddcb893d6959a9d6301c\"]}]}";
+    assert!(matches!(policied(no_principals), Ok(None)));
+    let bad_label = b"{\"targets\":[{\"name\":\"guests\",\"images\":[],\"principals\":[\"co\\\"smo\"]}]}";
+    assert!(matches!(policied(bad_label), Ok(None)));
+    // Two targets of one name: the descriptor is invalid, and the gate names it as such.
+    let duplicate = b"{\"targets\":[{\"name\":\"guests\",\"images\":[\"e346432021b04179518d9614f3560ccd71354a4ee101ddcb893d6959a9d6301c\"],\"principals\":[\"cosmo\"]},{\"name\":\"guests\",\"images\":[\"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\"],\"principals\":[\"ove\"]}]}";
+    assert!(matches!(policied(duplicate), Ok(None)));
+    assert!(matches!(gated(duplicate, b"guests", IMG, b"verified", b"cosmo"), Err(Reason::Descriptor)));
+}
+
+#[test]
+fn the_allow_path()
+    panics_only_if { ⊤ }
+{
+    assert!(matches!(gated(POLICY, b"guests", IMG, b"verified", b"cosmo"), Ok(None)));
+    assert!(matches!(gated(POLICY, b"appliance", OTHER_IMG, b"verified", b"ove"), Ok(None)));
+}
+
+#[test]
+fn gate_checks_run_in_order()
+    panics_only_if { ⊤ }
+{
+    // An invalid policy is named before the target is looked for.
+    assert!(matches!(gated(b"{}", b"nowhere", IMG, b"failed", b"nobody"), Err(Reason::Descriptor)));
+    // An unknown target is named before the verdict is read.
+    assert!(matches!(gated(POLICY, b"nowhere", IMG, b"failed", b"cosmo"), Err(Reason::Target)));
+    // An unverified image is never allowed, even when everything else is in order.
+    assert!(matches!(gated(POLICY, b"guests", IMG, b"failed", b"cosmo"), Err(Reason::Unverified)));
+    assert!(matches!(gated(POLICY, b"guests", IMG, b"truncated", b"cosmo"), Err(Reason::Unverified)));
+    assert!(matches!(gated(POLICY, b"guests", IMG, b"", b"cosmo"), Err(Reason::Unverified)));
+    // The verdict is named before the image: an unverified request for an unlisted image is
+    // still only unverified.
+    assert!(matches!(gated(POLICY, b"guests", OTHER_IMG, b"failed", b"cosmo"), Err(Reason::Unverified)));
+    // A verified image the target does not allow.
+    assert!(matches!(gated(POLICY, b"guests", OTHER_IMG, b"verified", b"cosmo"), Err(Reason::Image)));
+    // The image is named before the principal.
+    assert!(matches!(gated(POLICY, b"guests", OTHER_IMG, b"verified", b"nobody"), Err(Reason::Image)));
+    // A principal the target does not name.
+    assert!(matches!(gated(POLICY, b"guests", IMG, b"verified", b"nobody"), Err(Reason::Principal)));
+    assert!(matches!(gated(POLICY, b"appliance", OTHER_IMG, b"verified", b"cosmo"), Err(Reason::Principal)));
+}
+
+#[test]
+fn no_policy_relaxes_the_verdict()
+    panics_only_if { ⊤ }
+{
+    // Even a policy that lists the image and the principal cannot allow an unverified verdict,
+    // for any verdict string that is not exactly `verified`.
+    assert!(matches!(gated(POLICY, b"guests", IMG, b"Verified", b"cosmo"), Err(Reason::Unverified)));
+    assert!(matches!(gated(POLICY, b"guests", IMG, b"verified ", b"cosmo"), Err(Reason::Unverified)));
+    assert!(matches!(gated(POLICY, b"appliance", OTHER_IMG, b"ok", b"ove"), Err(Reason::Unverified)));
+}

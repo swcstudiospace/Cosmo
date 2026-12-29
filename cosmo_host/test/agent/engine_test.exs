@@ -176,6 +176,12 @@ defmodule CosmoHost.Agent.EngineTest do
              %{"status" => "ok", "content" => "rewritten"},
              %{"status" => "not_executed", "content" => "not executed: denied — not on a Friday"}
            ] = entries(id, "tool_result")
+
+    # What ran, which the reply of the model does not say.
+    assert {:ok, records} = Journal.Memory.load(id)
+
+    assert [%{"args" => %{"text" => "rewritten"}}] =
+             Enum.filter(records, &(&1["kind"] == "started"))
   end
 
   test "a stop or before_model verdict of the wrong shape is logged" do

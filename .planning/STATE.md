@@ -1,30 +1,36 @@
 ---
 gsd_state_version: "1.0"
-milestone: v25
-milestone_name: Verified calls
-current_phase: 223
-current_phase_name: Verified host
-status: v25 Verified calls shipped (PR #328); v26 open remainders planned
-stopped_at: v25 merged; live host not yet redeployed
-last_updated: "2026-12-28T20:00:00Z"
-state_head: 345961b1
+milestone: v26
+milestone_name: Open remainders
+current_phase: 230
+current_phase_name: Close-out
+status: v26 shipped (#338-#341 merged); owner-gated items open
+stopped_at: v26 close-out records written
+last_updated: "2026-12-29T00:30:00Z"
+state_head: 4b6dd21e
 progress:
-  total_phases: 4
-  completed_phases: 4
-  total_plans: 4
-  completed_plans: 4
-  percent: 100
-last_activity: 2026-12-28
-last_activity_desc: v25 phases 220-223 merged; audit in milestones/v25-MILESTONE-AUDIT.md
+  total_phases: 7
+  completed_phases: 3
+  total_plans: 12
+  completed_plans: 8
+  percent: 43
+last_activity: 2026-12-29
+last_activity_desc: v26 close-out records updated to the merged state
 ---
 
 # Project State
 
-## Current Position — v25 (2026-12-28)
+## Current Position — v26 (2026-12-29)
+
+v26 Open remainders is shipped: PRs #338 (224), #339 (228), #340 (226) and #341 (225) are merged
+(`main` `4b6dd21e`); nothing is deployed. Phases 224, 225 and 227 are complete; 226, 228, 229 and 230
+keep owner-gated tasks. Audit: `milestones/v26-MILESTONE-AUDIT.md`. Deploys, the DP3 export, owner rulings
+and the trading paper run stay owner-gated: `phases/230-close-out/230-REMAINDERS.md`.
+
+## Previous Position — v25 (2026-12-28)
 
 v25 Verified calls is merged (PR #328); audit: `milestones/v25-MILESTONE-AUDIT.md`. The live host
-still runs the previous release. Next planned: v26 open remainders
-(`milestones/v26-REQUIREMENTS.md`). The sections below are history from earlier programmes.
+still runs the previous release. The sections below are history from earlier programmes.
 
 ## Project Reference
 
