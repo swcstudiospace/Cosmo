@@ -564,14 +564,83 @@ defmodule CosmoHost.StorefrontW6Test do
         "no_mandatory_classes" => false
       })
 
-    {:ok, result} =
-      Compliance.check(%{
-        "candidate_id" => candidate_id,
-        "items" => [%{"class" => "", "item" => "", "result" => ""}]
-      })
+    # F-126: blank item fields are refused by name at validation.
+    assert {:error, malformed} =
+             Compliance.check(%{
+               "candidate_id" => candidate_id,
+               "items" => [%{"class" => "", "item" => "", "result" => ""}]
+             })
 
+    assert malformed =~ "items_malformed"
+
+    # And with no items recorded at all, the template checklist
+    # is unmet — the verdict is incomplete, never a pass.
+    {:ok, result} = Compliance.check(%{"candidate_id" => candidate_id, "items" => []})
     assert result["verdict"] == "incomplete"
     assert result["missing"] != []
+  end
+
+  test "F-124 (round 3): a whitespace-only checker identity is refused" do
+    assert {:error, error} =
+             Gates.check(%{
+               "subject" => "B0W6WS0001",
+               "gate_kind" => "asin",
+               "state" => "approved",
+               "checker" => "   "
+             })
+
+    assert error =~ "checker_required"
+  end
+
+  test "F-125 (round 3): blank class names do not account for a candidate's classes" do
+    assert {:error, error} =
+             Scope.add(%{
+               "source_lane" => "alibaba",
+               "source_ref" => "w6-blankclass",
+               "title_claim" => "Blank-class candidate",
+               "asin" => "B0W6BLNK02",
+               "lot_ref" => "lot-bc",
+               "classes" => [""],
+               "no_mandatory_classes" => false
+             })
+
+    assert error =~ "classes_required"
+  end
+
+  test "F-127 (round 3): a stored New assertion with no recorded source facts fails validation closed" do
+    candidate_id = landed_candidate(%{"asin" => "B0W6LEG001", "lot_ref" => "lot-leg"})
+
+    # A legacy-shaped draft, stored directly: New asserted, no
+    # condition source facts in the draft payload.
+    listing_id = "lst-w6-legacy"
+
+    {:ok, _} =
+      CosmoHost.Storefront.Ledger.put("storefront_listings", %{
+        "listing_id" => listing_id,
+        "node_id" => CosmoHost.Storefront.Nodes.listing_node(listing_id),
+        "candidate_id" => candidate_id,
+        "asin" => "B0W6LEG001",
+        "kind" => "offer_existing",
+        "condition_assertion" => "New ",
+        "lot_ref" => "lot-leg",
+        "price_aud" => 4999,
+        "mode" => "paper"
+      })
+
+    {:ok, _} =
+      CosmoHost.Storefront.Ledger.insert("storefront_listing_events", %{
+        "event_id" => "evt-w6-legacy",
+        "listing_id" => listing_id,
+        "seq" => 1,
+        "kind" => "drafted",
+        "payload" => %{"title" => "Legacy widget"},
+        "at" => "2026-12-20T00:00:00Z",
+        "actor" => "w6"
+      })
+
+    {:ok, validated} = Listing.validate(%{"listing_id" => listing_id})
+    assert validated["checks"]["condition_guard"]["result"] == "fail"
+    assert validated["checks"]["condition_guard"]["detail"] =~ "cannot be re-verified"
   end
 
   # ------------------------------------------------------------------

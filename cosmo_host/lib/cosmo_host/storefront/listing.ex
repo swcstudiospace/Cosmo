@@ -409,19 +409,36 @@ defmodule CosmoHost.Storefront.Listing do
   end
 
   defp condition_check_asserted(listing, draft) do
-    args = %{
-      "condition_assertion" => listing["condition_assertion"],
-      "condition_source_kind" => draft["condition_source_kind"],
-      "condition_opened" => draft["condition_opened"],
-      "condition_damaged" => draft["condition_damaged"]
-    }
+    assertion = listing["condition_assertion"]
 
-    case check_condition(args) do
-      :ok ->
-        %{"result" => "pass", "detail" => "condition guard re-checked at validation (F-115)"}
+    if is_binary(assertion) and String.downcase(String.trim(assertion)) == "new" and
+         not (is_binary(draft["condition_source_kind"]) and
+                String.trim(draft["condition_source_kind"]) != "") do
+      # F-127: a New assertion whose source facts were never
+      # recorded (a draft stored before the facts were stamped)
+      # cannot be re-verified — fail closed rather than letting
+      # check_condition's defaults (unknown source, unopened,
+      # undamaged) stand in for evidence.
+      %{
+        "result" => "fail",
+        "detail" =>
+          "condition source facts not recorded on the draft — the New assertion cannot be re-verified at validation (F-115/F-127)"
+      }
+    else
+      args = %{
+        "condition_assertion" => assertion,
+        "condition_source_kind" => draft["condition_source_kind"],
+        "condition_opened" => draft["condition_opened"],
+        "condition_damaged" => draft["condition_damaged"]
+      }
 
-      {:error, error} ->
-        %{"result" => "fail", "detail" => error}
+      case check_condition(args) do
+        :ok ->
+          %{"result" => "pass", "detail" => "condition guard re-checked at validation (F-115)"}
+
+        {:error, error} ->
+          %{"result" => "fail", "detail" => error}
+      end
     end
   end
 

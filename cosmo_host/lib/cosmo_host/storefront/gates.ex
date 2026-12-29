@@ -88,10 +88,11 @@ defmodule CosmoHost.Storefront.Gates do
   # recorded on the F-5 ledger column.
   defp check_checker(args, "seller_central_manual") do
     cond do
-      is_binary(args["checker"]) and args["checker"] != "" ->
+      # F-124: whitespace-only is not an identity either.
+      is_binary(args["checker"]) and String.trim(args["checker"]) != "" ->
         :ok
 
-      is_binary(args["actor"]) and args["actor"] != "" ->
+      is_binary(args["actor"]) and String.trim(args["actor"]) != "" ->
         :ok
 
       true ->
@@ -204,5 +205,10 @@ defmodule CosmoHost.Storefront.Gates do
   end
 
   @doc "The actor name a manual check is recorded under (paper mode names its checker)."
-  def checker(args), do: args["checker"] || actor(args)
+  def checker(args) do
+    case args["checker"] || actor(args) do
+      value when is_binary(value) -> String.trim(value)
+      value -> value
+    end
+  end
 end

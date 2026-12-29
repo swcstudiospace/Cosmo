@@ -156,8 +156,13 @@ defmodule CosmoHost.Storefront.Scope do
     asserted = args["no_mandatory_classes"] == true
 
     cond do
-      is_list(classes) and classes != [] and Enum.all?(classes, &is_binary/1) ->
+      is_list(classes) and classes != [] and
+          Enum.all?(classes, fn class -> is_binary(class) and String.trim(class) != "" end) ->
         :ok
+
+      is_list(classes) and classes != [] ->
+        {:error,
+         "classes_required: every mandatory-standard class must be a non-blank class name — blank or whitespace entries do not account for a class (F-32/F-125)"}
 
       (is_nil(classes) or classes == []) and asserted ->
         :ok

@@ -112,13 +112,14 @@ defmodule CosmoHost.Storefront.Compliance do
 
       items when is_list(items) ->
         if Enum.all?(items, fn item ->
-             is_map(item) and is_binary(item["class"]) and is_binary(item["item"]) and
-               is_binary(item["result"])
+             is_map(item) and is_binary(item["class"]) and String.trim(item["class"]) != "" and
+               is_binary(item["item"]) and String.trim(item["item"]) != "" and
+               is_binary(item["result"]) and String.trim(item["result"]) != ""
            end) do
           :ok
         else
           {:error,
-           "items_malformed: every compliance item must be an object with string class, item and result (F-103)"}
+           "items_malformed: every compliance item must be an object with non-blank string class, item and result (F-103/F-126)"}
         end
 
       _ ->

@@ -89,8 +89,18 @@ defmodule CosmoHost.Storefront.Margin do
         "mandatory-standard classes not accounted for (F-32): the candidate carries no classes and no no_mandatory_classes assertion — record its §3.3 classes or assert none apply"
 
       case Nodes.transition(candidate["node_id"], %{"type" => "GATE", "question" => question}) do
-        {:ok, _} -> Scope.set_stage(candidate["candidate_id"], "gated")
-        _ -> :ok
+        {:ok, _} ->
+          Scope.set_stage(candidate["candidate_id"], "gated")
+
+        _ ->
+          # F-128: a refused GATE most often means the node is
+          # already gated (a repeat evaluation) — its stage mirror
+          # must still read gated; any other state is left alone.
+          if Nodes.state(candidate["node_id"]) == {:ok, "gated"} do
+            Scope.set_stage(candidate["candidate_id"], "gated")
+          end
+
+          :ok
       end
 
       {:error, "gated: #{question}"}
@@ -194,8 +204,18 @@ defmodule CosmoHost.Storefront.Margin do
       question = "margin evaluation needs an input with no default: #{error}"
 
       case Nodes.transition(candidate["node_id"], %{"type" => "GATE", "question" => question}) do
-        {:ok, _} -> Scope.set_stage(candidate["candidate_id"], "gated")
-        _ -> :ok
+        {:ok, _} ->
+          Scope.set_stage(candidate["candidate_id"], "gated")
+
+        _ ->
+          # F-128: a refused GATE most often means the node is
+          # already gated (a repeat evaluation) — its stage mirror
+          # must still read gated; any other state is left alone.
+          if Nodes.state(candidate["node_id"]) == {:ok, "gated"} do
+            Scope.set_stage(candidate["candidate_id"], "gated")
+          end
+
+          :ok
       end
 
       {:ok,
