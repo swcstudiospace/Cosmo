@@ -243,6 +243,7 @@ defmodule CosmoHost.StructuredOutputTest do
     "mob_entitlements_diff" => %{"base_ref" => "HEAD", "head_ref" => "HEAD"},
     "mob_review_risk_check" => %{"base_ref" => "HEAD", "head_ref" => "HEAD"},
     "lsp_diagnostics" => %{"path" => "/nonexistent/file.rs"},
+    "sys_lsp_diagnostics" => %{"path" => "/nonexistent/file.rs"},
     "lsp_definition" => %{"path" => "/nonexistent/file.rs", "line" => 0, "character" => 0},
     "lsp_references" => %{"path" => "/nonexistent/file.rs"},
     "lsp_hover" => %{"path" => "/nonexistent/file.rs", "line" => 0, "character" => 0},
