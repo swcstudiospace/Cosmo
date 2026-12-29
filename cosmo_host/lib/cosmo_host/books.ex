@@ -1,0 +1,485 @@
+defmodule CosmoHost.Books do
+  @moduledoc """
+  The Personalised Books toolset surface (DESIGN §7): the 15
+  `book_*` tools — 6 reads, 8 paper-writes, 1 approval-write
+  (`book_fulfil_submit`). Paper mode is the default operating mode:
+  renders, proofs, preflight verdicts and fulfilment *plans* are
+  produced; nothing is submitted to KDP, a POD partner, or Amazon
+  until the W5 owner Decision and an explicit mode flip.
+
+  W3 scope (DESIGN §10): the personalisation engine + print-ready
+  composer land here — story registration with the §2.2 structural
+  variation rule, `books_compose` layout + preflight, seeded print
+  profiles, and one sample title rendered end-to-end in paper mode.
+  The colouring assembler (§1.4/§5) and the catalogue consumer
+  (§1.6) are present at their design contracts; their deepening is
+  W4/W5 work.
+  """
+
+  alias CosmoHost.Books.{
+    Catalogue,
+    Colouring,
+    Compliance,
+    Compose,
+    Orders,
+    Profiles,
+    Store,
+    Story
+  }
+
+  # §7 counts the get/list pairs as one tool each (one table row):
+  # book_title_get lists when no title_id is given; book_order_get
+  # lists when no order_id is given. 6 reads, 8 paper-writes,
+  # 1 approval-write — 15 tools.
+  @reads ~w(book_title_get book_asset_list book_profile_list
+            book_preflight_get book_order_get book_status)
+  @paper_writes ~w(book_title_register book_asset_ingest book_render_personalised
+                   book_render_catalogue book_colouring_assemble book_order_intake
+                   book_fulfil_plan book_catalogue_sync)
+  @tools @reads ++ @paper_writes ++ ["book_fulfil_submit"]
+
+  def tools, do: @tools
+  def read_tools, do: @reads
+
+  # ------------------------------------------------------------------
+  # Titles (§1.1, §2)
+
+  @doc "Register a title + story source version; validates budgets and slot schema."
+  def title_register(args) do
+    title_id = args["title_id"]
+    source = args["story_source"] || %{}
+
+    cond do
+      not is_binary(title_id) or title_id == "" ->
+        {:error, "title_id is required"}
+
+      true ->
+        case Story.validate_source(source) do
+          {:error, reasons} ->
+            {:error, "invalid story source: #{Enum.join(reasons, "; ")}"}
+
+          {:ok, source} ->
+            case Store.get_title(title_id) do
+              {:ok, existing} ->
+                if is_binary(args["catalogue_sku"]) and
+                     args["catalogue_sku"] != existing["catalogue_sku"] do
+                  {:error,
+                   "title #{title_id} is already registered under catalogue_sku #{existing["catalogue_sku"]} — re-registration may not move a title to a different SKU (§1.6)"}
+                else
+                  register_title(title_id, source, args)
+                end
+
+              :error ->
+                register_title(title_id, source, args)
+            end
+        end
+    end
+  end
+
+  defp register_title(title_id, source, args) do
+    version =
+      case Store.get_title(title_id) do
+        {:ok, existing} -> (existing["story_source_version"] || 0) + 1
+        :error -> 1
+      end
+
+    title = %{
+      "title_id" => title_id,
+      "node_id" => Store.new_id("node"),
+      "format_class" => source["format_class"],
+      "age_band" => source["age_band"],
+      "story_source" => source,
+      "story_source_version" => version,
+      "catalogue_sku" => args["catalogue_sku"] || "BK-#{String.upcase(title_id)}",
+      "state" => "proposed"
+    }
+
+    :ok = Store.put_title(title)
+    {:ok, public_title(title)}
+  end
+
+  @doc "One title with its render history; without a title_id, lists all titles (§7 get/list pair)."
+  def title_get(args) do
+    case args["title_id"] do
+      nil ->
+        {:ok, %{"titles" => Enum.map(Store.list_titles(), &public_title/1)}}
+
+      title_id ->
+        case Store.get_title(title_id) do
+          {:ok, title} ->
+            renders =
+              Store.list_renders()
+              |> Enum.filter(&(&1["title_id"] == title["title_id"]))
+              |> Enum.map(&Compose.public/1)
+
+            {:ok, public_title(title) |> Map.put("renders", renders)}
+
+          :error ->
+            {:error, "unknown title: #{title_id}"}
+        end
+    end
+  end
+
+  # ------------------------------------------------------------------
+  # Assets (§1.2, §4)
+
+  @doc """
+  Register an illustration/line-art asset with origin + rights basis
+  + QA state. Refuses §4 violations: missing rights basis, a
+  licensed character property without a licence record, stock packs
+  without resale-end-product permission.
+  """
+  def asset_ingest(args) do
+    asset = %{
+      "asset_id" => args["asset_id"] || Store.new_id("asset"),
+      "title_id" => args["title_id"],
+      "kind" => args["kind"],
+      "origin" => args["origin"],
+      "rights_basis" => args["rights_basis"],
+      "qa_state" => args["qa_state"] || "pending",
+      "file_ref" => args["file_ref"],
+      "supersedes_id" => args["supersedes_id"]
+    }
+
+    with :ok <- check_asset(asset),
+         {:ok, _title} <- fetch_title(asset["title_id"]) do
+      asset =
+        Map.put(asset, "disclosure_flag", asset["origin"] in ["ai_generated", "ai_assisted"])
+
+      :ok = Store.put_asset(asset)
+      {:ok, asset}
+    end
+  end
+
+  defp check_asset(asset) do
+    cond do
+      asset["title_id"] in [nil, ""] ->
+        {:error, "title_id is required"}
+
+      asset["kind"] not in ["character_sheet", "scene", "avatar_layer", "line_art", "cover"] ->
+        {:error, "kind must be one of character_sheet, scene, avatar_layer, line_art, cover"}
+
+      asset["origin"] not in ["commissioned", "licensed", "ai_generated", "ai_assisted"] ->
+        {:error, "origin must be one of commissioned, licensed, ai_generated, ai_assisted"}
+
+      asset["rights_basis"] in [nil, ""] ->
+        {:error,
+         "rights_basis is required — an asset without a rights basis cannot enter a render (§1.2)"}
+
+      not is_binary(asset["rights_basis"]) ->
+        {:error, "rights_basis must be a string naming the rights basis"}
+
+      licensed_character_without_licence?(asset) ->
+        {:error,
+         "no licensed characters, ever: the rights basis names a third-party character property without a licence record (§4)"}
+
+      stock_without_resale?(asset) ->
+        {:error,
+         "stock packs are inadmissible unless the licence explicitly permits resale end-products (§4)"}
+
+      true ->
+        :ok
+    end
+  end
+
+  defp licensed_character_without_licence?(asset) do
+    basis = String.downcase(asset["rights_basis"] || "")
+    names_property = Compliance.scan_text(basis) != []
+    names_property and not licence_recorded?(basis)
+  end
+
+  # A licence record is an AFFIRMATIVE grant. Negations —
+  # "unlicensed", "no licence held", "not licensed", "without a
+  # licence" — contain the substring but record the opposite, and
+  # must never satisfy the check.
+  defp licence_recorded?(basis) do
+    (String.contains?(basis, "licence") or String.contains?(basis, "license")) and
+      not String.contains?(basis, "unlicen") and
+      not Regex.match?(~r/\b(no|not|without|never)\s+(a\s+)?(licence|license)\b/, basis)
+  end
+
+  defp stock_without_resale?(asset) do
+    basis = String.downcase(asset["rights_basis"] || "")
+
+    String.contains?(basis, "stock") and not resale_permitted?(basis)
+  end
+
+  # Same negation rule for the resale grant: "no resale
+  # end-products permitted" and "resale end-products not
+  # permitted" record a prohibition, not a permission.
+  defp resale_permitted?(basis) do
+    String.contains?(basis, "resale end-products permitted") and
+      not Regex.match?(~r/\b(no|not|never)\s+resale end-products permitted/, basis) and
+      not String.contains?(basis, "resale end-products not permitted")
+  end
+
+  def asset_list(args) do
+    filter = %{"title_id" => args["title_id"], "kind" => args["kind"]}
+    {:ok, %{"assets" => Store.list_assets(filter)}}
+  end
+
+  # ------------------------------------------------------------------
+  # Profiles (§3)
+
+  def profile_list(_args) do
+    {:ok, %{"profiles" => Profiles.list()}}
+  end
+
+  # ------------------------------------------------------------------
+  # Renders (§1.1, §1.3)
+
+  @doc "Render one personalised order payload → print PDF + preflight verdict (paper mode: proof only)."
+  def render_personalised(args) do
+    payload = args["personalisation"] || %{}
+    profile_id = args["profile_id"] || "bookvault_au_pb_85x85"
+
+    with {:ok, title} <- fetch_title(args["title_id"]),
+         {:ok, scan} <- Story.validate_payload(payload),
+         {:ok, editions} <- Story.resolve_editions(title["story_source"], payload),
+         {:ok, render} <-
+           Compose.render(editions.personalised, title, profile_id, nil, editions.distance) do
+      {:ok,
+       %{
+         "render" => Compose.public(render),
+         "variation_distance" => editions.distance,
+         "variation_threshold" => title["story_source"]["variation_threshold"],
+         "review_flags" => scan["flags"]
+       }}
+    else
+      {:error, {:variation_too_shallow, distance, threshold}} ->
+        {:error,
+         "variation_too_shallow: personalised interior distance #{Float.round(distance, 3)} is below the title threshold #{threshold} — string-swap personalisation is refused (§2.2)"}
+
+      {:error, reasons} when is_list(reasons) ->
+        {:error, Enum.join(reasons, "; ")}
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  @doc "Render a catalogue edition → KDP publishing pack (PDF + metadata sheet + checklist)."
+  def render_catalogue(args) do
+    profile_id = args["profile_id"] || "kdp_premium_85x85"
+
+    resolution = fn title ->
+      Story.resolve(title["story_source"], catalogue_payload(title), "catalogue")
+    end
+
+    with {:ok, title} <- fetch_title(args["title_id"]),
+         :ok <- check_catalogue_metadata(title, args),
+         :ok <- check_duplicate_catalogue(title, resolution.(title)),
+         {:ok, render} <- Compose.render(resolution.(title), title, profile_id) do
+      assets = Store.list_assets(%{"title_id" => title["title_id"], "kind" => nil})
+
+      pack = %{
+        "render" => Compose.public(render),
+        "metadata_sheet" => %{
+          "title_id" => title["title_id"],
+          "sku" => title["catalogue_sku"],
+          "age_band" => title["age_band"],
+          "profile_id" => profile_id,
+          "disclosure" => Compliance.disclosure(assets)
+        },
+        "checklist" => [
+          "Upload the interior PDF and a cover PDF in KDP (manual boundary, §1.6)",
+          "Answer the AI-content disclosure questions from metadata_sheet.disclosure",
+          "Confirm the keyword set passed the §6 metadata scan",
+          "Preview in KDP Print Previewer before publishing"
+        ]
+      }
+
+      {:ok, pack}
+    else
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  defp check_catalogue_metadata(title, args) do
+    if not is_nil(args["metadata"]) and not is_map(args["metadata"]) do
+      {:error, "metadata must be a map of title, keywords and description fields"}
+    else
+      check_catalogue_metadata_map(title, args)
+    end
+  end
+
+  defp check_catalogue_metadata_map(title, args) do
+    metadata =
+      args["metadata"] || %{"title" => title["title_id"], "age_band" => title["age_band"]}
+
+    with {:ok, []} <- Compliance.scan_metadata(metadata),
+         :ok <-
+           Compliance.check_age_band(title["age_band"], metadata["age_band"] || title["age_band"]) do
+      :ok
+    else
+      {:error, hits} when is_list(hits) ->
+        {:error, "metadata scan refused the pack — blocklist hits: #{inspect(hits)} (§6.1)"}
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  # §6.4: the same story source may not spawn two catalogue editions
+  # with identical interiors. Checked on the resolved fingerprint
+  # BEFORE rendering, so a refused edition is never persisted.
+  defp check_duplicate_catalogue(_title, resolution) do
+    duplicate? =
+      Store.list_renders()
+      |> Enum.filter(&(&1["edition_class"] == "catalogue"))
+      |> Enum.any?(&(&1["variation_fingerprint"] == resolution.fingerprint))
+
+    if duplicate? do
+      {:error,
+       "duplicate-content guard: this story source already has a catalogue edition with an identical interior (§6.4)"}
+    else
+      :ok
+    end
+  end
+
+  def preflight_get(args) do
+    case Store.get_render(args["render_id"]) do
+      {:ok, render} ->
+        {:ok,
+         %{
+           "render_id" => render["render_id"],
+           "profile_id" => render["profile_id"],
+           "preflight" => render["preflight"],
+           "state" => render["state"]
+         }}
+
+      :error ->
+        {:error, "unknown render: #{args["render_id"]}"}
+    end
+  end
+
+  # ------------------------------------------------------------------
+  # Colouring (§1.4, §5)
+
+  @doc """
+  Assemble a colouring title. Accepts a `set_id` for a set already
+  on record, or a full set definition (`set_id`, `title_id`,
+  `designs`, `niche`) which is registered first — set registration
+  is part of this tool, not a sixteenth tool (§7's count is exact).
+  """
+  def colouring_assemble(args) do
+    cond do
+      not is_nil(args["niche"]) and not is_map(args["niche"]) ->
+        {:error, "niche must be a map of theme, age_band, difficulty and line"}
+
+      not is_nil(args["designs"]) and
+          not (is_list(args["designs"]) and Enum.all?(args["designs"], &is_binary/1)) ->
+        {:error, "designs must be a list of asset id strings"}
+
+      args["designs"] || args["niche"] ->
+        set = %{
+          "set_id" => args["set_id"] || Store.new_id("set"),
+          "title_id" => args["title_id"],
+          "title" => args["title"],
+          "version" => 1,
+          "designs" => args["designs"] || [],
+          "niche" => args["niche"],
+          "state" => "proposed"
+        }
+
+        :ok = Store.put_set(set)
+        Colouring.assemble(set["set_id"])
+
+      true ->
+        Colouring.assemble(args["set_id"])
+    end
+  end
+
+  # ------------------------------------------------------------------
+  # Orders (§1.5)
+
+  def order_intake(args), do: Orders.intake(args)
+
+  @doc "One order; without an order_id, lists all orders (§7 get/list pair)."
+  def order_get(args) do
+    case args["order_id"] do
+      nil ->
+        {:ok, %{"orders" => Enum.map(Store.list_orders(), &public_order/1)}}
+
+      order_id ->
+        case Store.get_order(order_id) do
+          {:ok, order} -> {:ok, order}
+          :error -> {:error, "unknown order: #{order_id}"}
+        end
+    end
+  end
+
+  def fulfil_plan(args), do: Orders.fulfil_plan(args["order_id"], args)
+  def fulfil_submit(args), do: Orders.fulfil_submit(args["order_id"], args)
+
+  # ------------------------------------------------------------------
+  # Catalogue (§1.6) + status (§7)
+
+  def catalogue_sync(args), do: Catalogue.sync(args["title_id"])
+
+  def status(_args) do
+    {:ok,
+     %{
+       "mode" => Orders.mode(),
+       "tools" => length(@tools),
+       "reads" => length(@reads),
+       "paper_writes" => length(@paper_writes),
+       "approval_writes" => 1,
+       "profiles" =>
+         Enum.map(Profiles.list(), fn p ->
+           %{"profile_id" => p["profile_id"], "verified_against" => p["verified_against"]}
+         end),
+       "pod_credentials" =>
+         if(Orders.pod_decision_landed?(),
+           do: "present",
+           else: "absent — W5 Decision outstanding"
+         ),
+       "open_gates" => [
+         "w5_pod_partner_credentials",
+         "amazon_custom_au_verification",
+         "live_au_print_quotes"
+       ],
+       "store" => Store.status()
+     }}
+  end
+
+  # The list view of an order never carries the personalisation
+  # payload (§6.5 data minimisation): a child's name and dedication
+  # are visible only on the single-order read the fulfilment flow
+  # uses, never in bulk.
+  defp public_order(order) do
+    personalisation = order["personalisation"] || %{}
+
+    Map.put(order, "personalisation", %{
+      "child_name_present" => is_binary(personalisation["child_name"]),
+      "dedication_present" => is_binary(personalisation["dedication"]),
+      "avatar_variant" => personalisation["avatar_variant"],
+      "fields" => personalisation |> Map.keys() |> Enum.sort()
+    })
+  end
+
+  # ------------------------------------------------------------------
+
+  defp catalogue_payload(title) do
+    %{
+      "child_name" => title["story_source"]["catalogue_hero"],
+      "avatar_variant" => title["story_source"]["catalogue_avatar"],
+      "dedication" => ""
+    }
+  end
+
+  defp fetch_title(nil), do: {:error, "title_id is required"}
+
+  defp fetch_title(title_id) do
+    case Store.get_title(title_id) do
+      {:ok, title} -> {:ok, title}
+      :error -> {:error, "unknown title: #{title_id}"}
+    end
+  end
+
+  defp public_title(title),
+    do:
+      Map.drop(title, ["story_source"])
+      |> Map.put("story_source_version", title["story_source_version"])
+end

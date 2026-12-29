@@ -203,7 +203,8 @@ defmodule CosmoHost.Storefront.Tags do
         "provenance" => provenance,
         "evidence_ref" => evidence_ref,
         "at" => now(),
-        "supersedes_id" => supersedes_id
+        "supersedes_id" => supersedes_id,
+        "removed" => false
       }
 
       {:ok, _} = Ledger.insert("storefront_tag_assignments", row)
@@ -247,7 +248,8 @@ defmodule CosmoHost.Storefront.Tags do
               "provenance" => provenance,
               "evidence_ref" => nil,
               "at" => now(),
-              "supersedes_id" => existing["assignment_id"]
+              "supersedes_id" => existing["assignment_id"],
+              "removed" => true
             }
 
             {:ok, _} = Ledger.insert("storefront_tag_assignments", row)
@@ -284,7 +286,7 @@ defmodule CosmoHost.Storefront.Tags do
     end
   end
 
-  @doc "The current (unsuperseded, non-superseding) assignment for one (subject, facet, tag)."
+  @doc "The current assignment for one (subject, facet, tag), or nil."
   def current_assignment(subject, facet, tag) do
     current_assignments()
     |> Enum.find(fn row ->
@@ -299,8 +301,9 @@ defmodule CosmoHost.Storefront.Tags do
     superseded_ids =
       MapSet.new(Enum.map(all, fn row -> row["supersedes_id"] end) |> Enum.reject(&is_nil/1))
 
+    # A row is current when nothing supersedes it and it is not itself a removal.
     all
-    |> Enum.reject(fn row -> not is_nil(row["supersedes_id"]) end)
+    |> Enum.reject(fn row -> row["removed"] == true end)
     |> Enum.reject(fn row -> MapSet.member?(superseded_ids, row["assignment_id"]) end)
     |> Enum.filter(fn row -> is_nil(subject) or row["subject"] == subject end)
   end

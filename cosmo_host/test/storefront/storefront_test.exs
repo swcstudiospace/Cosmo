@@ -1103,9 +1103,8 @@ defmodule CosmoHost.StorefrontTest do
       })
 
     listing_id = drafted["listing"]["listing_id"]
-    {:ok, query} = Tags.query(%{"subject" => listing_id, "facet" => "risk"})
-    tags = Enum.map(query["assignments"], fn a -> a["tag"] end)
-    assert "receipt_only_stock" in tags
+    tags = Enum.map(Tags.current_assignments(listing_id), &{&1["facet"], &1["tag"]})
+    assert {"risk", "receipt_only_stock"} in tags
   end
 
   test "a repeat tag assignment supersedes the previous one (F-76)" do
@@ -1116,6 +1115,20 @@ defmodule CosmoHost.StorefrontTest do
       Tags.set(%{"subject" => "lst-sup", "facet" => "offer", "tag" => "sns_eligible"})
 
     assert second["assignment"]["supersedes_id"] == first["assignment"]["assignment_id"]
+
+    # Exactly the newest row is current, and a removal clears the tag.
+    assert [current] = Tags.current_assignments("lst-sup")
+    assert current["assignment_id"] == second["assignment"]["assignment_id"]
+
+    {:ok, _} =
+      Tags.set(%{
+        "subject" => "lst-sup",
+        "facet" => "offer",
+        "tag" => "sns_eligible",
+        "remove" => true
+      })
+
+    assert Tags.current_assignments("lst-sup") == []
   end
 
   test "a known-class fail is not downgraded by an unknown class (F-80)" do

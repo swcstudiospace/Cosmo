@@ -67,7 +67,7 @@ defmodule CosmoHost.BoundedComputeTest do
       assert tool in KeptTools.tools(), "#{tool} missing from the served roster"
     end
 
-    assert length(KeptTools.tools()) == 72
+    assert length(KeptTools.tools()) == 93
     assert "checkpoint" in KeptTools.approval_required_tools()
 
     for tool <- @reads do

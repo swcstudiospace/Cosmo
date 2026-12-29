@@ -33,6 +33,7 @@ defmodule CosmoHost.DeskCoreTest do
                               ult_session_mark substrate_graph_claim substrate_graph_release
                               substrate_graph_complete) ++
                            ~w(checkpoint) ++
+                           ~w(book_fulfil_submit) ++
                            ~w(store_listing_submit)
 
   setup do
@@ -101,7 +102,7 @@ defmodule CosmoHost.DeskCoreTest do
       assert tool in KeptTools.tools(), "#{tool} missing from the served roster"
     end
 
-    assert length(KeptTools.tools()) == 72
+    assert length(KeptTools.tools()) == 93
 
     assert Enum.sort(KeptTools.approval_required_tools()) ==
              Enum.sort(@approval_required_all)

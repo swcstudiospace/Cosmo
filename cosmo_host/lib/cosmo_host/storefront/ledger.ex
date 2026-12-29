@@ -180,7 +180,8 @@ defmodule CosmoHost.Storefront.Ledger do
         {"provenance", :string},
         {"evidence_ref", :string},
         {"at", :string},
-        {"supersedes_id", :string}
+        {"supersedes_id", :string},
+        {"removed", :bool}
       ]
     },
     "storefront_tag_vocabulary" => %{

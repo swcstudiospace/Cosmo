@@ -200,7 +200,32 @@ defmodule CosmoHost.StructuredOutputTest do
       "head_ref" => "HEAD"
     },
     "mob_entitlements_diff" => %{"base_ref" => "HEAD", "head_ref" => "HEAD"},
-    "mob_review_risk_check" => %{"base_ref" => "HEAD", "head_ref" => "HEAD"}
+    "mob_review_risk_check" => %{"base_ref" => "HEAD", "head_ref" => "HEAD"},
+    "lsp_diagnostics" => %{"path" => "/nonexistent/file.rs"},
+    "lsp_definition" => %{"path" => "/nonexistent/file.rs", "line" => 0, "character" => 0},
+    "lsp_references" => %{"path" => "/nonexistent/file.rs"},
+    "lsp_hover" => %{"path" => "/nonexistent/file.rs", "line" => 0, "character" => 0},
+    "lsp_symbols" => %{"path" => "/nonexistent/file.rs"},
+    "lsp_status" => %{},
+    # Books personalisation engine: fulfil_submit is exercised
+    # unapproved here — the refusal is itself an enveloped outcome.
+    # The remaining probes take refusal/list paths (unknown ids,
+    # empty registrations), which are enveloped outcomes too.
+    "book_title_register" => %{"title_id" => "w4-probe", "story_source" => %{}},
+    "book_title_get" => %{},
+    "book_asset_ingest" => %{},
+    "book_asset_list" => %{},
+    "book_profile_list" => %{},
+    "book_render_personalised" => %{"title_id" => "no-such-title"},
+    "book_render_catalogue" => %{"title_id" => "no-such-title"},
+    "book_preflight_get" => %{"render_id" => "no-such-render"},
+    "book_colouring_assemble" => %{},
+    "book_order_intake" => %{},
+    "book_order_get" => %{},
+    "book_fulfil_plan" => %{"order_id" => "no-such-order"},
+    "book_fulfil_submit" => %{"order_id" => "no-such-order"},
+    "book_catalogue_sync" => %{"title_id" => "no-such-title"},
+    "book_status" => %{}
   }
 
   setup do

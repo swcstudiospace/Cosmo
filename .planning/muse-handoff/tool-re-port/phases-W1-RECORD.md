@@ -1,0 +1,2 @@
+# W1 — ELIXIR desk core: LANDED 2026-12-29
+18/18 tools in CosmoHost.DeskCore, roster 17→35. PR #332 merged 07fc8465 (CI green; review 3/5 recorded). Host suite 1267 passed. Behavioural checks incl. live receipt loop proven. Leverage: secret scan ok, supply chain ok; qua_gates_run ok:false solely from pre-existing cosmo_executor Rust failures (10 tests, production checkout, outside diff/lane). Full record: wave1/W1-RECORD.md.

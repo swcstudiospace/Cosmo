@@ -97,9 +97,23 @@ defmodule CosmoHost.Application do
       # admitted scope.
       {Registry, keys: :unique, name: CosmoHost.Connections.Registry},
       CosmoHost.Connections.Supervisor,
+      # The LSP broker (Cosmo LSP B1): the ETS cache that outlives
+      # any one session, the session registry, and the dynamic
+      # supervisor over one GenServer per (workspace, server) pair.
+      # Sessions start lazily on first use; an idle or crashed
+      # server never counts against this supervisor's other
+      # children beyond its own restart.
+      CosmoHost.Lsp.Cache,
+      {Registry, keys: :unique, name: CosmoHost.Lsp.ProcessRegistry},
+      {DynamicSupervisor,
+       name: CosmoHost.Lsp.ServerSupervisor, strategy: :one_for_one, max_children: 64},
       # The dispatch-wait surface (Wave 5): supervised waits on
       # bridge dispatches, surfaced as continuum events.
       CosmoHost.DispatchWait,
+      # The Personalised Books toolset (Books W3): the operational
+      # store behind the book_* tools, mirroring into the books_*
+      # ledger tables whenever the plane is enabled.
+      CosmoHost.Books.Store,
       # The Storefront toolset (Storefront W3): its host-local ETS
       # ledger keeper and the Keepa token bucket (rate pacing for
       # the one external history feed; DESIGN §7/§8).
