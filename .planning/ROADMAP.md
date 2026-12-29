@@ -54,10 +54,10 @@ with phase directories under `milestones/v1-phases/` through
 - [x] Phase 224: Quantum Rainforest full spec — wave A — PR #338 (merged)
 - [x] Phase 225: Agent-logic port — wave A — PR #341 (merged)
 - [ ] Phase 226: Rust bulk-up — wave B, after 225 and 228 — PR #340 (merged); owner-gated: live mirror parity (BULK-02), release run (BULK-03)
-- [x] Phase 227: SI Waves W4 code quality — wave A — records in the close-out PR
+- [x] Phase 227: SI Waves W4 code quality — wave A — #343
 - [ ] Phase 228: v23/v24 audit open items — wave A — PR #339 (merged); owner-gated: 228.1, 228.3, 228.4
 - [ ] Phase 229: Trading hardening record and paper run (owner-gated) — wave A — records only; owner-gated: P3, P4
-- [ ] Phase 230: Close-out — wave C, after 224–229 — records written; owner-gated: release and production verification (230.2); Plane completion after the close-out PR (230.1)
+- [ ] Phase 230: Close-out — wave C, after 224–229 — records and Plane reconciled (#343); owner-gated: release and production verification (230.2)
 
 ### v25 Verified calls (Phases 220–223) — shipped 2026-12-28
 
