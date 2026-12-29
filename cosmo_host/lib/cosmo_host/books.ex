@@ -187,7 +187,8 @@ defmodule CosmoHost.Books do
     }
 
     with :ok <- check_asset(asset),
-         {:ok, _title} <- fetch_title(asset["title_id"]) do
+         {:ok, title} <- fetch_title(asset["title_id"]),
+         :ok <- check_scene_binding(asset, title) do
       asset =
         Map.put(asset, "disclosure_flag", asset["origin"] in ["ai_generated", "ai_assisted"])
 
@@ -250,6 +251,45 @@ defmodule CosmoHost.Books do
     else
       :ok
     end
+  end
+
+  # A declared scene binding must name a scene the title's
+  # story source can actually select (review F-9): a typo'd
+  # binding would otherwise never enter any render and the
+  # §1.2 gate would silently never apply to that asset. Avatar
+  # layers are exempt — variant ids are named by the
+  # personalisation payload, not enumerated in the source. When
+  # the source names no scenes at all there is nothing to judge
+  # against and the binding is accepted as declared.
+  defp check_scene_binding(asset, title) do
+    scene_id = asset["scene_id"]
+
+    cond do
+      is_nil(scene_id) or asset["kind"] == "avatar_layer" ->
+        :ok
+
+      true ->
+        known = known_scenes(title["story_source"])
+
+        if known == [] or scene_id in known do
+          :ok
+        else
+          {:error,
+           "scene_id #{inspect(scene_id)} names no scene in title #{title["title_id"]}'s story source — a binding that can never enter a render cannot be gated (§1.2); known scenes: #{inspect(known)}"}
+        end
+    end
+  end
+
+  defp known_scenes(source) do
+    page_scenes = Enum.map(source["pages"] || [], & &1["scene"])
+    letter_scenes = (source["letter_scenes"] || %{}) |> Map.values() |> List.flatten()
+
+    (page_scenes ++
+       letter_scenes ++
+       (source["journey_scenes"] || []) ++
+       (source["setting_pool"] || []) ++ (source["companion_pool"] || []))
+    |> Enum.filter(&is_binary/1)
+    |> Enum.uniq()
   end
 
   defp licensed_character_without_licence?(asset) do
@@ -337,16 +377,15 @@ defmodule CosmoHost.Books do
       Story.resolve(title["story_source"], catalogue_payload(title), "catalogue")
     end
 
+    # The resolution is computed once (review F-6): the gate
+    # judges exactly the edition the composer renders.
     with {:ok, title} <- fetch_title(args["title_id"]),
+         {:ok, resolved} <- {:ok, resolution.(title)},
          :ok <- check_catalogue_metadata(title, args),
-         :ok <- check_duplicate_catalogue(title, resolution.(title)),
+         :ok <- check_duplicate_catalogue(title, resolved),
          :ok <-
-           RenderGate.check(
-             title,
-             resolution.(title),
-             title["story_source"]["catalogue_avatar"]
-           ),
-         {:ok, render} <- Compose.render(resolution.(title), title, profile_id),
+           RenderGate.check(title, resolved, title["story_source"]["catalogue_avatar"]),
+         {:ok, render} <- Compose.render(resolved, title, profile_id),
          {:ok, pack} <- Pack.build(title, render, args) do
       {:ok, pack}
     else

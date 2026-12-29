@@ -45,9 +45,11 @@ defmodule CosmoHost.Books.RenderGate do
     scenes = resolution.pages |> Enum.map(& &1.scene) |> Enum.uniq()
     assets = Store.list_assets(%{"title_id" => title["title_id"]})
 
+    keys = superseded_keys(assets)
+
     blockers =
       assets
-      |> Enum.reject(&superseded?(&1, assets))
+      |> Enum.reject(&superseded?(&1, keys))
       |> Enum.filter(&enters_render?(&1, scenes, avatar_variant))
       |> Enum.reject(&renderable?/1)
 
@@ -71,13 +73,19 @@ defmodule CosmoHost.Books.RenderGate do
   # supersedes it AND declares the same scene_id and kind. The
   # superseding asset is itself judged by this gate, so retiring
   # a pending asset behind a pending replacement still blocks.
-  defp superseded?(asset, assets) do
-    Enum.any?(assets, fn other ->
-      other["asset_id"] != asset["asset_id"] and
-        other["supersedes_id"] == asset["asset_id"] and
-        other["scene_id"] == asset["scene_id"] and
-        other["kind"] == asset["kind"]
-    end)
+  # Computed as a set of {scene_id, kind, superseded asset_id}
+  # triples (review F-11) — one pass over the title's assets,
+  # not a pairwise scan on the render path.
+  defp superseded_keys(assets) do
+    MapSet.new(
+      assets,
+      &{&1["scene_id"], &1["kind"], &1["supersedes_id"]}
+    )
+  end
+
+  defp superseded?(asset, keys) do
+    not is_nil(asset["scene_id"]) and
+      MapSet.member?(keys, {asset["scene_id"], asset["kind"], asset["asset_id"]})
   end
 
   # An asset enters a render through exactly one namespace

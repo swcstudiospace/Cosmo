@@ -257,4 +257,25 @@ defmodule CosmoHost.BooksW6Test do
 
     assert msg =~ "scene_id must be a non-empty string"
   end
+
+  test "a scene binding naming no scene in the source is refused at ingest (review F-9)" do
+    register!()
+
+    assert {:error, msg} = ingest_scene!("rom", "passed")
+    assert msg =~ "names no scene"
+    assert msg =~ "§1.2"
+
+    # Pool scenes are real selectable scenes too.
+    assert {:ok, _} = ingest_scene!("cat", "passed")
+  end
+
+  test "a supersession chain is judged by its latest record (review F-8)" do
+    register!()
+    assert {:ok, a} = ingest_scene!("room", "passed")
+    assert {:ok, b} = ingest_scene!("room", "pending", %{"supersedes_id" => a["asset_id"]})
+    assert {:error, _} = render_ava()
+
+    assert {:ok, _} = ingest_scene!("room", "passed", %{"supersedes_id" => b["asset_id"]})
+    assert {:ok, _} = render_ava()
+  end
 end
