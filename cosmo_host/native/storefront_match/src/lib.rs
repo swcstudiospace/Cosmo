@@ -280,12 +280,25 @@ mod engine {
         let actual_g = field(&req, "weight_grams", "weight")?
             .as_i64()
             .ok_or("invalid input: weight.weight_grams (integer expected)")?;
+        if actual_g <= 0 {
+            return Err("invalid input: weight.weight_grams (positive integer expected)".into());
+        }
         let mode = field(&req, "mode", "weight")?
             .as_str()
             .ok_or("invalid input: weight.mode (string expected)")?;
         let volumetric_g = match req.get("dims_cm") {
             Some(Value::Array(dims)) if dims.len() == 3 => {
-                let vol: i64 = dims.iter().filter_map(|d| d.as_i64()).product();
+                // Validated like the margin engine: a non-integer
+                // entry is an error, never a silently smaller box.
+                let mut vol: i64 = 1;
+                for d in dims {
+                    match d.as_i64() {
+                        Some(v) if v > 0 => vol *= v,
+                        _ => {
+                            return Err("invalid input: weight.dims_cm (array of 3 positive integers expected)".into())
+                        }
+                    }
+                }
                 match mode {
                     "air" => Some(vol / 6),
                     "courier" => Some(vol / 5),
@@ -438,6 +451,18 @@ mod tests {
         assert_eq!(v["effective_moq"], json!(600));
         assert_eq!(v["multiplication_flag"], json!(true));
         assert_eq!(v["effective_order_value_cents"], json!(150_000));
+    }
+
+    #[test]
+    #[test]
+    fn chargeable_weight_rejects_non_integer_dims() {
+        // F-54/F-68: same discipline as the margin engine — a
+        // string dim is an error, not a silently smaller box.
+        let err = engine::chargeable_weight(
+            &json!({"weight_grams": 400, "mode": "air", "dims_cm": ["30", 20, 10]}).to_string(),
+        )
+        .unwrap_err();
+        assert!(err.contains("dims_cm"), "{err}");
     }
 
     #[test]

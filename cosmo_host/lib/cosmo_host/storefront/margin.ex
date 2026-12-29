@@ -148,7 +148,11 @@ defmodule CosmoHost.Storefront.Margin do
     |> Map.put_new("dims_cm", candidate["dims_cm"])
     |> Map.put("provenance_sufficient", sufficient)
     |> Map.put("mandatory_standard_class", (candidate["classes"] || []) != [])
-    |> Map.put_new("thresholds", Config.get("kill_thresholds"))
+    # The kill thresholds are owner-controlled configuration
+    # (§2.4/§3.2 configurables), never caller input: a caller who
+    # could set min_net_cents in the evaluate params could switch
+    # the kill rules off. Forced from Config, overriding params.
+    |> Map.put("thresholds", Config.get("kill_thresholds"))
     |> Map.reject(fn {_k, v} -> is_nil(v) end)
   end
 

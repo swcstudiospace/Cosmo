@@ -275,3 +275,33 @@ fn non_integer_dims_are_rejected_not_dropped() {
     let err = engine::evaluate(&req.to_string()).unwrap_err();
     assert!(err.contains("dims_cm"), "{err}");
 }
+
+#[test]
+fn negative_goods_price_and_zero_fx_are_named_errors() {
+    // F-40/F-49: money inputs are range-validated before any
+    // arithmetic.
+    let mut req = example_a();
+    req["goods"]["price_cents"] = json!(-5);
+    let err = engine::evaluate(&req.to_string()).unwrap_err();
+    assert!(err.contains("goods.price_cents"), "{err}");
+
+    let mut req = example_a();
+    req["fx"]["rate_micros"] = json!(0);
+    let err = engine::evaluate(&req.to_string()).unwrap_err();
+    assert!(err.contains("fx.rate_micros"), "{err}");
+
+    let mut req = example_a();
+    req["payment_fee_bp"] = json!(10_001);
+    let err = engine::evaluate(&req.to_string()).unwrap_err();
+    assert!(err.contains("payment_fee_bp"), "{err}");
+}
+
+#[test]
+fn malformed_dims_length_is_an_error_not_a_fallback() {
+    // F-77: dims present with the wrong shape must not silently
+    // fall back to actual weight.
+    let mut req = example_a();
+    req["dims_cm"] = json!([30, 20]);
+    let err = engine::evaluate(&req.to_string()).unwrap_err();
+    assert!(err.contains("dims_cm"), "{err}");
+}

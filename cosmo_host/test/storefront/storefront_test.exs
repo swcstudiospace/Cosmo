@@ -1028,4 +1028,140 @@ defmodule CosmoHost.StorefrontTest do
       refute Enum.any?(events, fn e -> e["kind"] == "accepted" end)
     end)
   end
+
+  # ------------------------------------------------------------------
+  # Review round 2 regressions (PR #354, F-33..F-83)
+
+  test "caller-supplied thresholds cannot switch the kill rules off (F-33/F-62)" do
+    candidate_id = add_candidate(%{"weight_kg" => 0.6})
+    record_invoice_grade("B0PASS0001")
+
+    # Example A kills by rule 4 under the configured thresholds.
+    # A caller passing permissive thresholds in the params must
+    # not change that: thresholds come from Config, forced.
+    permissive =
+      Map.put(example_a_params(), "thresholds", %{
+        "min_net_cents" => -100_000,
+        "min_per_kg_cents" => -100_000,
+        "margin_floor_bp" => 0,
+        "shape_price_cents" => 6000,
+        "shape_gap_bp" => 2500,
+        "stress_bp" => 0,
+        "freight_near_zero_cents" => 100
+      })
+
+    {:ok, killed} = Margin.evaluate(%{"candidate_id" => candidate_id, "params" => permissive})
+    assert killed["verdict"] == "kill"
+    assert killed["kill_rule"] == 4
+  end
+
+  test "a draft for a different ASIN than the candidate's is refused (F-74)" do
+    candidate_id = landed_candidate()
+
+    assert {:error, error} =
+             Listing.draft(%{
+               "candidate_id" => candidate_id,
+               "asin" => "B0DIFFERENT",
+               "kind" => "offer_existing",
+               "title" => "Fixture offer",
+               "price_cents" => 7900
+             })
+
+    assert error =~ "asin mismatch"
+
+    {:ok, drafted} =
+      Listing.draft(%{
+        "candidate_id" => candidate_id,
+        "kind" => "offer_existing",
+        "title" => "Fixture offer",
+        "price_cents" => 7900
+      })
+
+    assert drafted["listing"]["asin"] == "B0PASS0001"
+  end
+
+  test "the receipt-only risk tag follows the ASIN onto later drafts (F-75)" do
+    candidate_id = landed_candidate()
+
+    # Provenance for the ASIN is downgraded to receipt-only AFTER
+    # the candidate landed; a draft created now must still carry
+    # the risk tag.
+    {:ok, _} =
+      Provenance.record(%{
+        "asin" => "B0PASS0001",
+        "lot_ref" => "lot-later",
+        "doc_kind" => "receipt",
+        "doc_date" => "2026-12-21"
+      })
+
+    {:ok, drafted} =
+      Listing.draft(%{
+        "candidate_id" => candidate_id,
+        "kind" => "offer_existing",
+        "title" => "Fixture offer",
+        "price_cents" => 7900
+      })
+
+    listing_id = drafted["listing"]["listing_id"]
+    {:ok, query} = Tags.query(%{"subject" => listing_id, "facet" => "risk"})
+    tags = Enum.map(query["assignments"], fn a -> a["tag"] end)
+    assert "receipt_only_stock" in tags
+  end
+
+  test "a repeat tag assignment supersedes the previous one (F-76)" do
+    {:ok, first} =
+      Tags.set(%{"subject" => "lst-sup", "facet" => "offer", "tag" => "sns_eligible"})
+
+    {:ok, second} =
+      Tags.set(%{"subject" => "lst-sup", "facet" => "offer", "tag" => "sns_eligible"})
+
+    assert second["assignment"]["supersedes_id"] == first["assignment"]["assignment_id"]
+  end
+
+  test "a known-class fail is not downgraded by an unknown class (F-80)" do
+    candidate_id = add_candidate(%{"classes" => ["button_coin_batteries", "hoverboard"]})
+    item = Compliance.template()["button_coin_batteries"] |> hd()
+
+    {:ok, result} =
+      Compliance.check(%{
+        "candidate_id" => candidate_id,
+        "items" => [
+          %{
+            "class" => "button_coin_batteries",
+            "item" => item,
+            "result" => "fail",
+            "evidence_ref" => "lab://y"
+          }
+        ]
+      })
+
+    assert result["verdict"] == "fail"
+    assert Enum.any?(result["missing"], fn m -> m =~ "unknown mandatory class hoverboard" end)
+  end
+
+  test "a second live submit is refused as already submitted (F-78)" do
+    with_live_spapi(fn ->
+      candidate_id = landed_candidate()
+
+      {:ok, drafted} =
+        Listing.draft(%{
+          "candidate_id" => candidate_id,
+          "kind" => "offer_existing",
+          "title" => "Fixture offer",
+          "price_cents" => 7900
+        })
+
+      listing_id = drafted["listing"]["listing_id"]
+
+      {:ok, _} =
+        Gates.check(%{"subject" => "B0PASS0001", "gate_kind" => "asin", "state" => "approved"})
+
+      {:ok, _} = Listing.validate(%{"listing_id" => listing_id})
+      assert {:ok, submitted} = Listing.submit(%{"listing_id" => listing_id})
+      assert submitted["landed"] == true
+
+      assert {:error, error} = Listing.submit(%{"listing_id" => listing_id})
+      assert error =~ "already submitted"
+    end)
+  end
 end

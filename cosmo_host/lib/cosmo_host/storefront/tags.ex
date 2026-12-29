@@ -186,6 +186,15 @@ defmodule CosmoHost.Storefront.Tags do
     ensure_vocabulary()
 
     if in_vocabulary?(facet, tag) do
+      # A fresh assignment supersedes the current one for the
+      # same (subject, facet, tag) — the chain is linked, so
+      # exactly one current assignment exists per tuple.
+      supersedes_id =
+        case current_assignment(subject, facet, tag) do
+          nil -> nil
+          existing -> existing["assignment_id"]
+        end
+
       row = %{
         "assignment_id" => unique_id("tag"),
         "subject" => subject,
@@ -194,7 +203,7 @@ defmodule CosmoHost.Storefront.Tags do
         "provenance" => provenance,
         "evidence_ref" => evidence_ref,
         "at" => now(),
-        "supersedes_id" => nil
+        "supersedes_id" => supersedes_id
       }
 
       {:ok, _} = Ledger.insert("storefront_tag_assignments", row)

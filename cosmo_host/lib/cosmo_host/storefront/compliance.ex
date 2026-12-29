@@ -119,16 +119,31 @@ defmodule CosmoHost.Storefront.Compliance do
     # Fail closed on unknown classes: a class with no template
     # yields an empty item list, which the crate would evaluate as
     # a pass — a misspelled mandatory class must be `incomplete`,
-    # never a silent pass.
+    # never a silent pass. But an unknown class must not downgrade
+    # a recorded FAIL for a known class either: the known classes
+    # are evaluated first, and a fail stands.
     unknown = Enum.reject(classes, fn class -> Map.has_key?(template, class) end)
+    known = classes -- unknown
 
-    if unknown != [] do
-      {"incomplete", [],
-       Enum.map(unknown, fn class ->
-         "unknown mandatory class #{class} — no checklist template; fail closed"
-       end)}
-    else
-      verdict_over_template(candidate_id, classes, template)
+    {verdict, failing, missing} = verdict_over_template(candidate_id, known, template)
+
+    cond do
+      unknown == [] ->
+        {verdict, failing, missing}
+
+      verdict == "fail" ->
+        {"fail", failing,
+         missing ++
+           Enum.map(unknown, fn class ->
+             "unknown mandatory class #{class} — no checklist template"
+           end)}
+
+      true ->
+        {"incomplete", failing,
+         missing ++
+           Enum.map(unknown, fn class ->
+             "unknown mandatory class #{class} — no checklist template; fail closed"
+           end)}
     end
   end
 

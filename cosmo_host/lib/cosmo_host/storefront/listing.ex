@@ -58,6 +58,7 @@ defmodule CosmoHost.Storefront.Listing do
     with {:ok, candidate_id} <- req_string(args, "candidate_id"),
          {:ok, candidate} <- fetch_candidate(candidate_id),
          :ok <- require_landed(candidate),
+         :ok <- check_asin(args, candidate),
          {:ok, kind} <- fetch_kind(args),
          :ok <- screen_content(args),
          :ok <- check_condition(args) do
@@ -69,7 +70,7 @@ defmodule CosmoHost.Storefront.Listing do
         "listing_id" => listing_id,
         "node_id" => node_id,
         "candidate_id" => candidate_id,
-        "asin" => args["asin"] || candidate["asin"],
+        "asin" => candidate["asin"],
         "sku" => args["sku"],
         "kind" => kind,
         "condition_assertion" => args["condition_assertion"],
@@ -103,6 +104,18 @@ defmodule CosmoHost.Storefront.Listing do
 
       {:ok, _} = Nodes.ensure(node_id, args["title"] || listing_id, actor(args))
 
+      # The receipt-only risk tag follows the ASIN, not the
+      # moment provenance was recorded: a listing drafted after
+      # the record must carry it too (the hook scans by ASIN and
+      # assigns where missing).
+      if provenance && provenance["tier"] == "receipt_only" do
+        CosmoHost.Storefront.Tags.apply_provenance_risk(
+          candidate["asin"],
+          "receipt_only",
+          provenance["provenance_id"]
+        )
+      end
+
       {:ok,
        %{
          "tool" => "store_listing_draft",
@@ -112,6 +125,24 @@ defmodule CosmoHost.Storefront.Listing do
          "note" =>
            "a draft is Cosmo's own ledger record — nothing is submitted in paper mode (DESIGN §1.4)"
        }}
+    end
+  end
+
+  # The draft's ASIN is the candidate's — never a caller-supplied
+  # substitute. A mismatched asin argument is refused outright:
+  # a landed candidate for one ASIN must not produce a draft (or
+  # a submission payload) for another.
+  defp check_asin(args, candidate) do
+    case args["asin"] do
+      nil ->
+        :ok
+
+      asin ->
+        if asin == candidate["asin"] do
+          :ok
+        else
+          {:error, "asin mismatch: the candidate's ASIN is #{candidate["asin"]}, not #{asin}"}
+        end
     end
   end
 
@@ -414,13 +445,24 @@ defmodule CosmoHost.Storefront.Listing do
   """
   def submit(args) do
     with {:ok, listing_id} <- req_string(args, "listing_id"),
-         {:ok, listing} <- fetch_listing(listing_id) do
+         {:ok, listing} <- fetch_listing(listing_id),
+         :ok <- not_already_submitted(listing) do
       if SpApi.mode() == "paper" do
         {:error,
          "refused_paper_mode: store_listing_submit cannot submit while the SP-API credential placeholder is empty — filling it is Ove's W4 Decision (DESIGN §6). Nothing was submitted."}
       else
         do_submit(listing, args)
       end
+    end
+  end
+
+  # Submission is not repeatable: a listing that already carries
+  # a submission ref has been submitted — a second call must not
+  # send a second external submission.
+  defp not_already_submitted(listing) do
+    case listing["spapi_submission_ref"] do
+      nil -> :ok
+      ref -> {:error, "already submitted (#{ref}) — a repeat submission is refused"}
     end
   end
 

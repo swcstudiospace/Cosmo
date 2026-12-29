@@ -235,21 +235,61 @@ mod engine {
         "tobacco", "e-cigarette", "vape", "surveillance camera hidden", "pepper spray",
     ];
 
+    /// Word-sequence matching for the screens: bare substring
+    /// matching refuses benign copy ("cures" inside "manicures")
+    /// and misses joined variants ("anticancer"). A term matches
+    /// when its words appear contiguously in the text's words, or
+    /// when its words joined equal one whole text word.
+    fn term_matches(text_words: &[String], term: &str) -> bool {
+        let term_words: Vec<String> = term
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(|w| w.to_string())
+            .collect();
+        if term_words.is_empty() || term_words.len() > text_words.len() {
+            // A single-word term also matches its joined form
+            // against one whole word (handled below for len 1);
+            // longer terms need a window.
+            if term_words.len() != 1 {
+                return false;
+            }
+        }
+        if term_words.len() == 1 {
+            let joined = &term_words[0];
+            return text_words.iter().any(|w| w == joined);
+        }
+        if text_words
+            .windows(term_words.len())
+            .any(|window| window == term_words.as_slice())
+        {
+            return true;
+        }
+        // Joined variant: "anti cancer" / "anti-cancer" written
+        // as one word ("anticancer").
+        let joined: String = term_words.concat();
+        text_words.iter().any(|w| w == &joined)
+    }
+
     pub fn screen_text(request_json: &str) -> Result<String, String> {
         let req = parse(request_json)?;
         let text = field(&req, "text", "screen")?
             .as_str()
             .ok_or("invalid input: screen.text (string expected)")?
             .to_lowercase();
+        let text_words: Vec<String> = text
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(|w| w.to_string())
+            .collect();
         let mut findings = vec![];
         for claim in DISEASE_CLAIMS {
-            if text.contains(claim) {
+            if term_matches(&text_words, claim) {
                 findings.push(json!({"kind": "disease_claim", "matched": claim,
                     "rule": "Amazon AU bans disease claims in listing or on packaging; therapeutic claims are TGA territory (§3.3)"}));
             }
         }
         for kw in RESTRICTED_KEYWORDS {
-            if text.contains(kw) {
+            if term_matches(&text_words, kw) {
                 findings.push(json!({"kind": "restricted_keyword", "matched": kw,
                     "rule": "restricted-products / hard-line screen (§3.3, §3.4.4)"}));
             }
@@ -407,6 +447,36 @@ mod tests {
         assert_eq!(v["tier"], json!("receipt_only"));
         let reasons = v["reasons"].to_string();
         assert!(reasons.contains("unit coverage"), "{reasons}");
+    }
+
+    #[test]
+    fn screen_matches_words_not_substrings() {
+        // F-67: "cures" inside "manicures" is not a disease
+        // claim; the joined variant "anticancer" is one.
+        let clear = engine::screen_text(
+            &json!({"text": "Professional manicures and pedicures kit"}).to_string(),
+        )
+        .unwrap();
+        let v: serde_json::Value = serde_json::from_str(&clear).unwrap();
+        assert_eq!(v["clear"], json!(true), "screen output: {v}");
+
+        let flagged = engine::screen_text(
+            &json!({"text": "Anticancer miracle tonic — cures migraines"}).to_string(),
+        )
+        .unwrap();
+        let v: serde_json::Value = serde_json::from_str(&flagged).unwrap();
+        assert_eq!(v["clear"], json!(false), "screen output: {v}");
+        let matched: Vec<&str> = v["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|f| f["matched"].as_str())
+            .collect();
+        assert!(matched.contains(&"cures"), "screen output: {v}");
+        assert!(
+            matched.iter().any(|m| m.contains("cancer")),
+            "screen output: {v}"
+        );
     }
 
     #[test]

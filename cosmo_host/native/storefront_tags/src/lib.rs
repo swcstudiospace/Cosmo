@@ -94,8 +94,17 @@ mod engine {
             if !tags.iter().any(|t| t == "bundle_role:bundle_anchor") {
                 continue;
             }
+            // An ineligible anchor forms no pairs at all — the
+            // eligibility check applies to BOTH sides of the pair.
+            if tags.iter().any(|t| t == "bundle_role:bundle_ineligible") {
+                continue;
+            }
             for tag in tags {
                 if let Some(other) = tag.strip_prefix("bundle_role:complementary_pair:") {
+                    // A listing never pairs with itself.
+                    if other == subject.as_str() {
+                        continue;
+                    }
                     let Some(other_tags) = map.get(other) else {
                         continue;
                     };
@@ -228,6 +237,23 @@ mod tests {
         let out = engine::bundle_pairs(&assignments().to_string()).unwrap();
         let v: serde_json::Value = serde_json::from_str(&out).unwrap();
         assert_eq!(v["pairs"], json!([{"a": "lst-3", "b": "lst-4"}]));
+    }
+
+    #[test]
+    fn bundle_pairs_respect_anchor_ineligibility_and_self_pairs() {
+        // F-56/F-69/F-79: an ineligible ANCHOR forms no pairs, and
+        // a listing never pairs with itself.
+        let req = json!({"assignments": [
+            {"subject": "lst-a", "facet": "bundle_role", "tag": "bundle_anchor"},
+            {"subject": "lst-a", "facet": "bundle_role", "tag": "bundle_ineligible"},
+            {"subject": "lst-a", "facet": "bundle_role", "tag": "complementary_pair:lst-b"},
+            {"subject": "lst-b", "facet": "bundle_role", "tag": "bundle_addon"},
+            {"subject": "lst-c", "facet": "bundle_role", "tag": "bundle_anchor"},
+            {"subject": "lst-c", "facet": "bundle_role", "tag": "complementary_pair:lst-c"}
+        ]});
+        let out = engine::bundle_pairs(&req.to_string()).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["pairs"], json!([]), "pairs output: {v}");
     }
 
     #[test]

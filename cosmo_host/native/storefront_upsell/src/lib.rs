@@ -226,6 +226,11 @@ mod engine {
         let per_order = contribution(econ, "coupon.economics")?;
         let attributed_orders = gi(&req, "attributed_orders", "coupon")?;
         let discount_bp = gi(&req, "discount_bp", "coupon")?;
+        if !(0..=10_000).contains(&discount_bp) {
+            return Err(
+                "invalid input: coupon.discount_bp (basis points in 0..=10000 expected)".into(),
+            );
+        }
         let price = gi(econ, "price_cents", "coupon.economics")?;
         let discount_per_order = round_div(price as i128 * discount_bp as i128, 10_000);
         let fee = fee_fixed + round_div(attributed_sales as i128 * fee_bp as i128, 10_000);
@@ -259,6 +264,12 @@ mod engine {
         let mut names: Vec<String> = vec![];
         for v in vehicles {
             let d = gi(v, "discount_bp", "overlap.vehicles")?;
+            if !(0..=10_000).contains(&d) {
+                return Err(
+                    "invalid input: overlap.vehicles.discount_bp (basis points in 0..=10000 expected)"
+                        .into(),
+                );
+            }
             let kind = v
                 .get("kind")
                 .and_then(|k| k.as_str())
@@ -442,6 +453,22 @@ mod tests {
         // 5400; costs 772 referral + 2 x (600 + 1200 + 100).
         assert_eq!(v["bundle_contribution_cents"], json!(828), "bundle output: {v}");
         assert_eq!(v["separate_contribution_cents"], json!(874), "bundle output: {v}");
+    }
+
+    #[test]
+    fn overlap_rejects_a_negative_discount() {
+        // F-57: a negative discount_bp would multiply the
+        // remaining margin above 100% and invert the guard.
+        let err = engine::overlap_check(
+            &json!({
+                "vehicles": [{"kind": "coupon", "discount_bp": -500}],
+                "margin_floor_bp": 1000,
+                "current_margin_bp": 3000
+            })
+            .to_string(),
+        )
+        .unwrap_err();
+        assert!(err.contains("discount_bp"), "{err}");
     }
 
     #[test]

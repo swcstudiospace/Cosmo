@@ -87,6 +87,97 @@ fn convert(src_cents: i64, rate_micros: i64) -> i64 {
 /// Chargeable weight per unit in grams: max(actual, volumetric) for
 /// air (÷6,000) and courier (÷5,000) when dims are known (F2);
 /// otherwise the actual weight.
+fn check_bp(value: i64, path: &str) -> Result<(), String> {
+    if (0..=10_000).contains(&value) {
+        Ok(())
+    } else {
+        Err(format!(
+            "invalid input: {path} (basis points in 0..=10000 expected)"
+        ))
+    }
+}
+
+fn check_non_negative(value: i64, path: &str) -> Result<(), String> {
+    if value >= 0 {
+        Ok(())
+    } else {
+        Err(format!(
+            "invalid input: {path} (non-negative integer expected)"
+        ))
+    }
+}
+
+/// The money-input ranges for one evaluation (DESIGN §2.1 inputs
+/// are money and rates; negative prices/fees and impossible
+/// rates are invalid input, not arithmetic).
+fn validate_ranges(req: &Map<String, Value>, rate_micros: i64, rail_bp: i64) -> Result<(), String> {
+    if rate_micros <= 0 {
+        return Err("invalid input: fx.rate_micros (positive integer expected)".into());
+    }
+    check_bp(rail_bp, "fx.rail_bp")?;
+
+    let goods = obj(field(req, "goods", "request")?, "goods")?;
+    let goods_price = req_i64(goods, "price_cents", "goods")?;
+    if goods_price <= 0 {
+        return Err("invalid input: goods.price_cents (positive integer expected)".into());
+    }
+    check_bp(req_i64(req, "payment_fee_bp", "request")?, "request.payment_fee_bp")?;
+    check_bp(
+        req_i64(req, "agent_commission_bp", "request")?,
+        "request.agent_commission_bp",
+    )?;
+    check_bp(req_i64(req, "insurance_bp", "request")?, "request.insurance_bp")?;
+    check_non_negative(req_i64(req, "qc_total_cents", "request")?, "request.qc_total_cents")?;
+
+    let duty = obj(field(req, "duty", "request")?, "duty")?;
+    check_bp(req_i64(duty, "rate_bp", "duty")?, "duty.rate_bp")?;
+    check_bp(
+        req_i64(duty, "anti_dumping_bp", "duty")?,
+        "duty.anti_dumping_bp",
+    )?;
+
+    let border = obj(field(req, "border", "request")?, "border")?;
+    check_non_negative(req_i64(border, "broker_cents", "border")?, "border.broker_cents")?;
+    check_non_negative(
+        req_i64(border, "port_local_cents", "border")?,
+        "border.port_local_cents",
+    )?;
+
+    let fq = obj(field(req, "freight_quote", "request")?, "freight_quote")?;
+    check_non_negative(
+        req_i64(fq, "amount_cents", "freight_quote")?,
+        "freight_quote.amount_cents",
+    )?;
+
+    if let Some(Value::Object(sell)) = req.get("sell") {
+        check_non_negative(
+            req_i64(sell, "prep_cents_per_unit", "sell")?,
+            "sell.prep_cents_per_unit",
+        )?;
+        check_non_negative(
+            req_i64(sell, "removal_cents_per_unit", "sell")?,
+            "sell.removal_cents_per_unit",
+        )?;
+        check_non_negative(
+            req_i64(sell, "disposal_cents_per_unit", "sell")?,
+            "sell.disposal_cents_per_unit",
+        )?;
+        check_bp(
+            req_i64(sell, "returns_allowance_bp", "sell")?,
+            "sell.returns_allowance_bp",
+        )?;
+        if let Some(Value::Object(compliance)) = sell.get("compliance") {
+            // The compliance cost is optional in the input (an
+            // unchecked state carries none); when present it is
+            // range-checked like every other money input.
+            if let Some(cost) = opt_i64(compliance, "cost_cents_per_unit", "sell.compliance")? {
+                check_non_negative(cost, "sell.compliance.cost_cents_per_unit")?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The dims product, validated: every entry must be an integer.
 /// Silently dropping a non-integer entry (a string, a float)
 /// would understate the volumetric weight and the freight charge
@@ -126,7 +217,15 @@ fn chargeable_grams(req: &Map<String, Value>, mode: &str) -> Result<i64, String>
                 _ => None,
             }
         }
-        _ => None,
+        // Present but malformed (not exactly 3 entries) is an
+        // error, not a silent fall back to actual weight.
+        Some(_) => {
+            return Err(
+                "invalid input: request.dims_cm (array of 3 positive integers expected)"
+                    .to_string(),
+            )
+        }
+        None => None,
     };
     Ok(match volumetric {
         Some(v) => actual.max(v),
@@ -345,7 +444,14 @@ fn sell_side(
                     let vol = dims_product(dims)?;
                     actual_g.max(vol * 1_000 / 4_000)
                 }
-                _ => actual_g,
+                Some(Value::Array(dims)) if dims.len() == 3 => actual_g,
+                Some(_) => {
+                    return Err(
+                        "invalid input: request.dims_cm (array of 3 positive integers expected)"
+                            .to_string(),
+                    )
+                }
+                None => actual_g,
             };
             match tables::fba_fee_cents(tier, shipping_g, price) {
                 Some(fee) => (fee, "fee_table".to_string()),
@@ -483,6 +589,11 @@ pub fn evaluate(request_json: &str) -> Result<String, String> {
     let fx_o = obj(field(req, "fx", "request")?, "fx")?;
     let rate_micros = req_i64(fx_o, "rate_micros", "fx")?;
     let rail_bp = req_i64(fx_o, "rail_bp", "fx")?;
+    // Range discipline: an FX rate of zero (or negative) and
+    // out-of-range basis points silently corrupt every downstream
+    // figure. All money inputs are validated by name here, before
+    // any arithmetic.
+    validate_ranges(req, rate_micros, rail_bp)?;
     let provenance_sufficient = req_bool(req, "provenance_sufficient", "request")?;
     let mandatory_class = req_bool(req, "mandatory_standard_class", "request")?;
     let gst_registered = req_bool(req, "gst_registered", "request")?;
