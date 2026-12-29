@@ -253,8 +253,10 @@ defmodule CosmoHost.Continuum.Machine do
   # no parent). An all-default ACTIVATE carries no note, exactly as
   # before 1.2.0.
   defp activate_payload(context, event) do
+    holder = if non_empty?(event["holder"]), do: event["holder"], else: context["owner"]
+
     %{}
-    |> put_unless("holder", event["holder"] || context["owner"], context["owner"])
+    |> put_unless("holder", holder, context["owner"])
     |> put_unless("leaseSlaSeconds", lease_sla(event, nil), @default_lease_sla_seconds)
     |> put_if_present("parent", event)
   end
@@ -279,13 +281,19 @@ defmodule CosmoHost.Continuum.Machine do
   defp lease_note(payload), do: Jason.encode!(payload)
 
   # The SLA an event declares, else the context's, else the default.
+  # A declared SLA outside 1 s..30 days is not a lease, it is a way to
+  # never expire: it falls back to the default (review F-42 on
+  # PR #418).
+  @max_lease_sla_seconds 30 * 24 * 3_600
+
   defp lease_sla(event, context) do
     cond do
-      is_integer(event["leaseSlaSeconds"]) and event["leaseSlaSeconds"] > 0 ->
+      is_integer(event["leaseSlaSeconds"]) and
+          event["leaseSlaSeconds"] in 1..@max_lease_sla_seconds ->
         event["leaseSlaSeconds"]
 
       is_map(context) and is_integer(context["leaseSlaSeconds"]) and
-          context["leaseSlaSeconds"] > 0 ->
+          context["leaseSlaSeconds"] in 1..@max_lease_sla_seconds ->
         context["leaseSlaSeconds"]
 
       true ->
@@ -418,16 +426,18 @@ defmodule CosmoHost.Continuum.Machine do
       ])
 
   defp update_context(context, "ACTIVATE", _origin, event) do
+    holder = if non_empty?(event["holder"]), do: event["holder"], else: context["owner"]
+
     context =
       issue_lease(
         context,
-        event["holder"] || context["owner"],
+        holder,
         lease_sla(event, nil),
         event["at"] || ""
       )
 
-    if Map.has_key?(event, "parent") do
-      if event["parent"] in [nil, ""],
+    if Map.has_key?(event, "parent") and is_binary(event["parent"]) do
+      if event["parent"] == "",
         do: Map.delete(context, "parent"),
         else: Map.put(context, "parent", event["parent"])
     else
@@ -451,17 +461,26 @@ defmodule CosmoHost.Continuum.Machine do
 
   defp update_context(context, "ADOPT", _origin, event) do
     context
-    |> Map.drop(["lastHolder", "orphanedAt"])
+    |> Map.drop(["lastHolder", "orphanedAt", "transferredFrom", "transferReason"])
     |> issue_lease(event["holder"], lease_sla(event, nil), event["at"] || "")
   end
 
   defp update_context(context, "TRANSFER", _origin, event) do
-    context
-    |> Map.merge(%{
-      "transferredFrom" => context["holder"] || context["owner"],
-      "transferReason" => event["reason"] || ""
-    })
-    |> issue_lease(event["newHolder"], lease_sla(event, context), event["at"] || "")
+    context =
+      Map.merge(context, %{
+        "transferredFrom" => context["holder"] || context["owner"],
+        "transferReason" => event["reason"] || ""
+      })
+
+    # Only an active node has a live lease window to re-issue; a
+    # gated node's lease is suspended (GATE dropped the window), so
+    # a transfer there changes the recorded holder and nothing else
+    # (review F-48 on PR #418).
+    if Map.has_key?(context, "leaseExpiresAt") do
+      issue_lease(context, event["newHolder"], lease_sla(event, context), event["at"] || "")
+    else
+      Map.put(context, "holder", event["newHolder"])
+    end
   end
 
   defp update_context(context, "REPARENT", _origin, event) do

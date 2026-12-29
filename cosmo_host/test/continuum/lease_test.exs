@@ -175,6 +175,11 @@ defmodule CosmoHost.Continuum.LeaseTest do
     mirror = recording_mirror()
     opts = [mirror: mirror]
 
+    # `at` is the host's now, computed dynamically: the Driver
+    # refuses lease-issuing events stamped in the future (review
+    # F-42 on PR #418), so a hard-coded date would rot.
+    now = DateTime.utc_now() |> DateTime.truncate(:second) |> DateTime.to_iso8601()
+
     assert {:ok, _} =
              Driver.transition(
                id,
@@ -182,7 +187,7 @@ defmodule CosmoHost.Continuum.LeaseTest do
                  "type" => "ACTIVATE",
                  "holder" => "seat-a",
                  "leaseSlaSeconds" => 300,
-                 "at" => "2026-12-30T00:00:00.000Z"
+                 "at" => now
                },
                opts
              )

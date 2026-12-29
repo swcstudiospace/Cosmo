@@ -369,6 +369,33 @@ defmodule CosmoHost.Continuum.Lease do
   end
 
   @doc """
+  The ancestry walk with its evidence: `{:error, reason}` when the
+  chain cannot be read (or runs past the 32-hop bound), so a caller
+  that must not guess can fail closed (review F-47 on PR #418).
+  """
+  @spec ancestor_check(String.t(), String.t(), non_neg_integer()) ::
+          {:ok, boolean()} | {:error, term()}
+  def ancestor_check(node_id, candidate, depth \\ 32)
+  def ancestor_check(_node_id, _candidate, 0), do: {:error, :ancestry_too_deep}
+
+  def ancestor_check(node_id, candidate, depth) do
+    case Ledger.fetch_snapshot(node_id) do
+      {:ok, snapshot} ->
+        case parent(Machine.from_persisted_snapshot(snapshot)) do
+          nil -> {:ok, false}
+          ^candidate -> {:ok, true}
+          next -> ancestor_check(next, candidate, depth - 1)
+        end
+
+      :none ->
+        {:error, {:snapshot_missing, node_id}}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  @doc """
   Reparent one child: a recorded REPARENT to `new_parent` (nil or
   \"\" clears the parent). The step the parent-close rule requires
   before a node with live children can close.
@@ -404,15 +431,23 @@ defmodule CosmoHost.Continuum.Lease do
           # surface reads): a node process is started only for a node
           # whose lease has actually lapsed, never for the whole
           # ledger. When the ledger is disabled the read seam decides.
-          if snapshot_expired?(node_id, now, opts) do
-            case expire(node_id, opts) do
-              {:ok, record} -> [{:expired, node_id, record}]
-              {:not_expired, _status} -> []
-              {:refused, why} -> [{:error, node_id, {:refused, why}}]
-              {:error, reason} -> [{:error, node_id, reason}]
-            end
-          else
-            []
+          # An enumerated record whose snapshot cannot be read is
+          # reported as an error outcome, never silently skipped
+          # (review F-45 on PR #418).
+          case snapshot_expired?(node_id, now, opts) do
+            true ->
+              case expire(node_id, opts) do
+                {:ok, record} -> [{:expired, node_id, record}]
+                {:not_expired, _status} -> []
+                {:refused, why} -> [{:error, node_id, {:refused, why}}]
+                {:error, reason} -> [{:error, node_id, reason}]
+              end
+
+            {:error, reason} ->
+              [{:error, node_id, {:snapshot_unreadable, reason}}]
+
+            false ->
+              []
           end
         end)
 
@@ -424,7 +459,8 @@ defmodule CosmoHost.Continuum.Lease do
     if Ledger.enabled?() do
       case Ledger.fetch_snapshot(node_id) do
         {:ok, snapshot} -> expired?(Machine.from_persisted_snapshot(snapshot), now)
-        _ -> false
+        :none -> false
+        {:error, reason} -> {:error, reason}
       end
     else
       case read(node_id, opts) do
@@ -447,11 +483,27 @@ defmodule CosmoHost.Continuum.Lease do
       end
 
     # A tick is bounded (review F-30 on PR #418): at most
-    # `opts[:max_nodes]` (default 500) enumerated nodes per sweep;
-    # the rest wait for the next tick.
+    # `opts[:max_nodes]` (default 500) enumerated nodes per sweep.
+    # The window rotates by `opts[:offset]` so nodes past the bound
+    # are reached on later ticks instead of starved (review F-43/
+    # F-52 on PR #418).
     case nodes do
-      {:ok, node_ids} -> {:ok, Enum.take(node_ids, Keyword.get(opts, :max_nodes, 500))}
+      {:ok, node_ids} -> {:ok, rotate_take(node_ids, opts)}
       error -> error
+    end
+  end
+
+  defp rotate_take(node_ids, opts) do
+    max_nodes = Keyword.get(opts, :max_nodes, 500)
+
+    case node_ids do
+      [] ->
+        []
+
+      _ ->
+        offset = rem(Keyword.get(opts, :offset, 0), length(node_ids))
+        rotated = Enum.drop(node_ids, offset) ++ Enum.take(node_ids, offset)
+        Enum.take(rotated, max_nodes)
     end
   end
 end

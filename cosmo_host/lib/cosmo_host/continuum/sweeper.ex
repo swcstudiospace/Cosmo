@@ -37,13 +37,23 @@ defmodule CosmoHost.Continuum.Sweeper do
   def sweep_now(opts \\ []) do
     opts = Keyword.put_new(opts, :prefix, sweep_prefix())
 
-    # A failed enumeration is a logged outcome, never a crash: the
-    # tick reschedules regardless, so a ledger outage cannot
-    # crash-loop the sweeper under its supervisor (review F-5 on
-    # PR #418).
-    with {:ok, expired} <- Lease.sweep(opts),
-         {:ok, reaped} <- Reaper.sweep(opts) do
-      {:ok, %{expired: expired, reaped: reaped}}
+    # The two sweeps run independently: one failing must not discard
+    # the other's already-recorded outcomes (review F-46 on
+    # PR #418). Only when both fail does the caller see an error.
+    case {Lease.sweep(opts), Reaper.sweep(opts)} do
+      {{:ok, expired}, {:ok, reaped}} ->
+        {:ok, %{expired: expired, reaped: reaped}}
+
+      {{:ok, expired}, {:error, reason}} ->
+        Logger.warning("continuum sweeper: reaper sweep failed: #{inspect(reason)}")
+        {:ok, %{expired: expired, reaped: []}}
+
+      {{:error, reason}, {:ok, reaped}} ->
+        Logger.warning("continuum sweeper: lease sweep failed: #{inspect(reason)}")
+        {:ok, %{expired: [], reaped: reaped}}
+
+      {{:error, lease_reason}, {:error, reaper_reason}} ->
+        {:error, {:sweeps_failed, lease_reason, reaper_reason}}
     end
   end
 
@@ -59,7 +69,7 @@ defmodule CosmoHost.Continuum.Sweeper do
 
   @impl true
   def init(_arg) do
-    {:ok, %{interval_ms: interval_ms()}, {:continue, :schedule}}
+    {:ok, %{interval_ms: interval_ms(), offset: 0}, {:continue, :schedule}}
   end
 
   @impl true
@@ -70,7 +80,7 @@ defmodule CosmoHost.Continuum.Sweeper do
 
   @impl true
   def handle_info(:sweep, state) do
-    case sweep_now() do
+    case sweep_now(offset: state.offset) do
       {:ok, %{expired: expired, reaped: reaped}} ->
         log_outcomes("lease expiry", expired)
         log_outcomes("reaper close", reaped)
@@ -80,10 +90,19 @@ defmodule CosmoHost.Continuum.Sweeper do
     end
 
     Process.send_after(self(), :sweep, state.interval_ms)
-    {:noreply, state}
+    # The enumeration window advances each tick so the bounded
+    # sweep reaches every node over time (review F-43 on PR #418).
+    {:noreply, %{state | offset: state.offset + sweep_max_nodes()}}
   end
 
   def handle_info(_other, state), do: {:noreply, state}
+
+  defp sweep_max_nodes do
+    case Application.get_env(:cosmo_host, :continuum_sweep_max_nodes, 500) do
+      n when is_integer(n) and n > 0 -> n
+      _ -> 500
+    end
+  end
 
   defp interval_ms do
     case Application.get_env(:cosmo_host, :continuum_sweep_ms, @default_interval_ms) do

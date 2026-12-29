@@ -144,6 +144,22 @@ defmodule CosmoHost.Continuum.Reaper do
       "phase #{Machine.state(machine)}"
   end
 
+  # The bounded window rotates by `opts[:offset]` (see
+  # Lease.rotate_take; review F-43/F-52 on PR #418).
+  defp rotate_take(node_ids, opts) do
+    max_nodes = Keyword.get(opts, :max_nodes, 500)
+
+    case node_ids do
+      [] ->
+        []
+
+      _ ->
+        offset = rem(Keyword.get(opts, :offset, 0), length(node_ids))
+        rotated = Enum.drop(node_ids, offset) ++ Enum.take(node_ids, offset)
+        Enum.take(rotated, max_nodes)
+    end
+  end
+
   defp sweep_nodes(opts) do
     nodes =
       case Keyword.get(opts, :nodes) do
@@ -157,7 +173,7 @@ defmodule CosmoHost.Continuum.Reaper do
       end
 
     case nodes do
-      {:ok, node_ids} -> {:ok, Enum.take(node_ids, Keyword.get(opts, :max_nodes, 500))}
+      {:ok, node_ids} -> {:ok, rotate_take(node_ids, opts)}
       error -> error
     end
   end

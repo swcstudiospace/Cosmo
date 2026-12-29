@@ -106,6 +106,7 @@ defmodule CosmoHost.Continuum.Driver do
            {:ok, _pid} <- Node.ensure_node(node_id),
            :ok <- close_legality(event, node_id),
            :ok <- close_precheck(event, node_id, opts, mirror),
+           :ok <- future_at_check(event),
            :ok <- lease_precheck(event, node_id) do
         case Node.transition(node_id, event, &mirror(mirror, node_id, event, &1, &2)) do
           {:refused, state} ->
@@ -216,7 +217,10 @@ defmodule CosmoHost.Continuum.Driver do
                "#{node_id}: it is the closing node or one of those children"}
 
           true ->
-            reparent_children(children, target || "", node_id, opts, mirror)
+            case reparent_target_check(target, node_id) do
+              :ok -> reparent_children(children, target || "", node_id, opts, mirror)
+              refused -> refused
+            end
         end
 
       {:error, reason} ->
@@ -233,6 +237,27 @@ defmodule CosmoHost.Continuum.Driver do
   # only when the lease has actually lapsed at the event's `at`;
   # TRANSFER, when it names its caller in `holder`, must name the
   # recorded holder. Other events pass.
+  # Lease-issuing events may not carry a timestamp more than two
+  # minutes in the future: a forged future `at` would push the lease
+  # expiry (and the record's last activity, for the reaper) beyond
+  # every sweeper's reach (review F-42/F-50 on PR #418).
+  defp future_at_check(%{"type" => type} = event)
+       when type in ["ACTIVATE", "ADOPT", "TRANSFER", "HEARTBEAT", "GATE_APPROVE", "RESUME"] do
+    case DateTime.from_iso8601(event["at"] || "") do
+      {:ok, at, _offset} ->
+        if DateTime.compare(at, DateTime.add(DateTime.utc_now(), 120, :second)) == :gt do
+          {:refused, "event timestamp #{event["at"]} is in the future; refused"}
+        else
+          :ok
+        end
+
+      _ ->
+        :ok
+    end
+  end
+
+  defp future_at_check(_event), do: :ok
+
   defp lease_precheck(%{"type" => "HEARTBEAT"} = event, node_id) do
     with {:ok, machine} <- Node.read(node_id) do
       cond do
@@ -286,15 +311,52 @@ defmodule CosmoHost.Continuum.Driver do
   defp lease_precheck(%{"type" => "REPARENT"} = event, node_id) do
     new_parent = event["newParent"]
 
-    if is_binary(new_parent) and new_parent != "" and
-         Lease.ancestor?(new_parent, node_id) do
-      {:refused, "reparenting #{node_id} under #{new_parent} would close a parent cycle"}
-    else
-      :ok
+    cond do
+      not (is_binary(new_parent) and new_parent != "") ->
+        :ok
+
+      not Ledger.enabled?() ->
+        :ok
+
+      true ->
+        case Lease.ancestor_check(new_parent, node_id) do
+          {:ok, true} ->
+            {:refused, "reparenting #{node_id} under #{new_parent} would close a parent cycle"}
+
+          {:ok, false} ->
+            :ok
+
+          # An ancestry that cannot be read cannot be proven
+          # acyclic: fail closed (review F-47 on PR #418).
+          {:error, reason} ->
+            {:error, {:ancestry_unreadable, new_parent, reason}}
+        end
     end
   end
 
   defp lease_precheck(_event, _node_id), do: :ok
+
+  # The named new parent must be a node in the same graph, and —
+  # when the ledger can say — an existing record (review F-36 on
+  # PR #418).
+  defp reparent_target_check(target, node_id) do
+    cond do
+      not is_binary(target) or target == "" ->
+        :ok
+
+      Continuum.graph_of(target) != Continuum.graph_of(node_id) ->
+        {:refused, "reparentTo #{target} is not in the graph of #{node_id}"}
+
+      Ledger.enabled?() ->
+        case Ledger.fetch_snapshot(target) do
+          {:ok, _snapshot} -> :ok
+          _other -> {:refused, "reparentTo #{target} does not name a known node"}
+        end
+
+      true ->
+        :ok
+    end
+  end
 
   defp reparent_children(children, new_parent, parent_id, opts, mirror) do
     child_opts = Keyword.put(opts, :mirror, mirror)
