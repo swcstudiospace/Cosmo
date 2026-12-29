@@ -67,7 +67,7 @@ defmodule CosmoHost.BoundedComputeTest do
       assert tool in KeptTools.tools(), "#{tool} missing from the served roster"
     end
 
-    assert length(KeptTools.tools()) == 100
+    assert length(KeptTools.tools()) == 103
     assert "checkpoint" in KeptTools.approval_required_tools()
 
     for tool <- @reads do
@@ -442,7 +442,7 @@ defmodule CosmoHost.BoundedComputeTest do
                "after_path" => "app-v2.apk"
              })
 
-    assert result["before_bytes"] == 100
+    assert result["before_bytes"] == 103
     assert result["after_bytes"] == 150
     assert result["delta_bytes"] == 50
     assert result["delta_pct"] == 50.0
@@ -707,7 +707,7 @@ defmodule CosmoHost.BoundedComputeTest do
 
     assert result["count"] == 10_000
     assert result["truncated"] == true
-    assert length(result["matches"]) == 100
+    assert length(result["matches"]) == 103
   end
 
   test "ast_grep: a symlinked path out of the root is refused", %{workspace: workspace} do

@@ -94,6 +94,18 @@ if config_env() != :test do
       software: "COSMO_AGENTOS_SOFTWARE" |> System.get_env("") |> String.split(":", trim: true)
   end
 
+  # The web_search provider, opt-in: a SearXNG instance or a Brave Search key.
+  web_search =
+    [
+      searxng_url: System.get_env("COSMO_SEARXNG_URL"),
+      brave_key: System.get_env("COSMO_BRAVE_SEARCH_KEY")
+    ]
+    |> Enum.reject(fn {_key, value} -> value in [nil, ""] end)
+
+  if web_search != [] do
+    config :cosmo_host, :web_search, web_search
+  end
+
   # The Wanda connector client (COSMO-35): endpoint, access posture and
   # the OAuth material the runbook's install prints once, held in the
   # Secure Vault and injected through the host's env file — never in

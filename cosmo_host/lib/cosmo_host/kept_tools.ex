@@ -132,6 +132,10 @@ defmodule CosmoHost.KeptTools do
       `agentos_exec` (approval-required) over `CosmoHost.AgentOs`. Paths
       are inside the shared folder. Unconfigured hosts refuse by name.
 
+    * **The web tools:** `web_fetch`, `web_extract` and `web_search` over
+      `CosmoHost.Web` (public addresses only; sensitive). `web_search`
+      refuses by name until a provider is configured.
+
   Every invocation writes invocation telemetry (K13) before it
   returns — the census defect (no usage evidence) is not repeated.
 
@@ -310,12 +314,17 @@ defmodule CosmoHost.KeptTools do
   # change and every command needs approval.
   @agentos_reads ~w(agentos_fs_list agentos_fs_read agentos_fs_stat)
 
+  # The web tools, implemented in CosmoHost.Web. Each sends a request off the
+  # host, so they are sensitive reads.
+  @web ["web_fetch", "web_extract", "web_search"]
+
   @tools @gate_trio ++
            @desk_reads ++
            @ult_reads ++
            @bounded_actions ++
            @desk_core ++
-           @state_writes ++ @bounded_compute ++ @lsp_tools ++ @books ++ @storefront ++ @agentos
+           @state_writes ++
+           @bounded_compute ++ @lsp_tools ++ @books ++ @storefront ++ @agentos ++ @web
 
   # Approval-required in the Python originals (catalogue, tag
   # python-build-final-2026-12-23): these refuse without an
@@ -351,7 +360,7 @@ defmodule CosmoHost.KeptTools do
   # which includes memory notes and agent journals.
   @sensitive ~w(qua_secret_scan lead_doctor ult_session_get ult_sessions_list ult_status
                 lead_roster_status durable_status lead_brief ult_ship_assess lead_receipt_check) ++
-               @desk_core_sensitive ++ ["infra_db_health"] ++ @lsp_tools ++ @agentos_reads
+               @desk_core_sensitive ++ ["infra_db_health"] ++ @lsp_tools ++ @agentos_reads ++ @web
 
   # The Wave 3 bounded-compute reads: the pure transforms, the
   # anchor pair and the mob compute four. `checkpoint` is a write
@@ -381,7 +390,8 @@ defmodule CosmoHost.KeptTools do
                  @lsp_tools ++
                  @books_reads ++
                  @storefront_reads ++
-                 @agentos_reads) --
+                 @agentos_reads ++
+                 @web) --
                 @sensitive
 
   @doc "The read tools that need more than a plain read grant."
@@ -1711,6 +1721,12 @@ defmodule CosmoHost.KeptTools do
       dispatch_compute(tool, args)
     end
   end
+
+  # The web tools — work in CosmoHost.Web
+
+  defp dispatch("web_fetch", args), do: CosmoHost.Web.fetch(args)
+  defp dispatch("web_extract", args), do: CosmoHost.Web.extract(args)
+  defp dispatch("web_search", args), do: CosmoHost.Web.search(args)
 
   # The AgentOS tools — work in CosmoHost.AgentOs
 

@@ -104,7 +104,10 @@ defmodule CosmoHost.KeptToolsTest do
              "agentos_fs_write",
              "agentos_fs_move",
              "agentos_fs_remove",
-             "agentos_exec"
+             "agentos_exec",
+             "web_fetch",
+             "web_extract",
+             "web_search"
            ]
 
     assert {:error, why} = KeptTools.run("mob_device_list")
