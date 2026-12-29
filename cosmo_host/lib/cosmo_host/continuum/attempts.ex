@@ -225,11 +225,19 @@ defmodule CosmoHost.Continuum.Attempts do
   # a state written behind the machine's back. HOLD is the verb
   # from every live phase except `proposed`, where STOP is the
   # close the machine accepts; both land in `held`.
+  #
+  # The close is driven with `attempts: false`: if the close itself
+  # fails at the mirror, the Driver must NOT record an attempt for
+  # it — that recording is what brought us here, and re-entering it
+  # from inside the forced close would recurse on a persistent
+  # mirror failure until the caller died (review F-1/F-8 on
+  # PR #423). A failed forced close is returned to the caller as
+  # the hold result, loud and final for this attempt.
   defp force_hold(node_id, state, step, fp, n, opts) do
     verb = if state == "proposed", do: "STOP", else: "HOLD"
     event = %{"type" => verb, "reason" => budget_reason(step, fp, n)}
     transition = Keyword.get(opts, :transition, &Driver.transition/3)
-    transition.(node_id, event, opts)
+    transition.(node_id, event, Keyword.put(opts, :attempts, false))
   end
 
   # The node's current machine: the live process when there is one

@@ -101,9 +101,10 @@ the host layers around it, where W1 put the lease prechecks.
 - `CosmoHost.Continuum.Attempts` — attempt budget with failure
   fingerprinting (EC-2). Every failed attempt of a step against a node
   is a ledger receipt (`Ledger.record_attempt/5`, tool
-  `continuum.attempts`): (node, step, fingerprint, attempt n), the id
-  deterministic over (node, fingerprint, n) so a retried write never
-  double-counts. The fingerprint is SHA-256 over
+  `continuum.attempts`): (node, step, fingerprint, attempt n); the id
+  carries the (node, fingerprint) digest plus a unique suffix per
+  call, so concurrent recorders can never collapse into one row and
+  the count is exact (round-2 review fix, F-4). The fingerprint is SHA-256 over
   `step <> <<0>> <> normalised error`, 16 hex chars — byte-identical
   to the W4 Muse-side core's construction, so one failure names one
   fingerprint in every layer. Identical fingerprint at budget
@@ -120,9 +121,11 @@ the host layers around it, where W1 put the lease prechecks.
   against every writer: `Ledger.terminal_write_check/2` guards
   `Ledger.upsert_snapshot/3` — the one chokepoint every snapshot
   write passes through. Over a terminal snapshot only the identical
-  resave, or (held only) a strict extension of the stored history —
-  the node's own recorded RESUME/REPROPOSE — is accepted; any other
-  write is refused `{:terminal_snapshot_write_refused, node, state}`,
+  resave, or (held only) a strict extension of the stored history
+  whose appended records stand in the ledger as transition rows —
+  the node's own recorded RESUME/REPROPOSE (a locally fabricated
+  extension is refused; round-2 review fix, F-3/F-6) — is accepted;
+  any other write is refused `{:terminal_snapshot_write_refused, node, state}`,
   the conformance failure a mutating writer fails by. The attempt
   recorder skips terminal nodes without incrementing.
 - Single-writer convergence (EC-3). The host (through the Driver)
@@ -156,3 +159,26 @@ attempting to mutate a held node's snapshot fails the conformance
 check; a parent whose children all land is closed by the closure
 sweep on their evidence. Receipts are filed in the wave record on
 the VM programme folder.
+
+Round-2 addendum (PR #423 review, round 1: 3/5, 8 findings — five
+real, fixed in the fix-up commit; F-2 dispositioned not-real on the
+PR with the code path cited; F-5 fixed by construction):
+
+- F-1/F-8 (blocker/minor, recursion): the forced budget close is
+  now driven with `attempts: false`, so a mirror failure of the
+  close itself is returned, never re-recorded — the recursion is
+  impossible by construction, pinned by a unit test.
+- F-3/F-6 (major/minor, guard strength): `terminal_write_check`
+  now verifies a held extension's appended records against the
+  ledger's transition rows, seq by seq — a locally fabricated
+  extension is refused; unit-tested both ways, and the live proof
+  now refuses the unrecorded continuation and accepts the driven
+  one (proof4: 25/25 checks PASS, graph `w2proof1798585537`).
+- F-4 (major, counter race): attempt receipt ids carry a unique
+  suffix per record call — concurrent recorders cannot collapse
+  into one row; the count is the exact row count.
+- F-5 (minor, sweep cost): the closure leg reads children through
+  `Lease.children_map/2` — one pass over the prefix's snapshots per
+  sweep instead of a per-parent graph scan.
+- F-7 (minor, unmirrored RESUME): `Node.send_event` refuses a
+  RESUME on a budget-held node identically to the Driver.

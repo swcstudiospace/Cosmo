@@ -77,7 +77,9 @@ is not evidence.
 
 The guard has no bypass (W2): the node's unmirrored `send_event` path, which
 never reaches the driver, applies the same ledger resolution itself before
-the machine sees a `LAND`. Missing and unresolvable references are both
+the machine sees a `LAND` — and refuses a `RESUME` on a budget-held node
+identically to the driver, so the budget's only-return rule holds on every
+path. Missing and unresolvable references are both
 refused, and a refusal changes nothing.
 
 ## Attempt budgets, sticky held and closure (W2)
@@ -97,7 +99,9 @@ fingerprint re-holds on its next failure.
 ledger's snapshot write — the one chokepoint every projection passes
 through — refuses any write that would mutate a terminal node
 (`Ledger.terminal_write_check/2`): only the identical resave, or for a held
-node the recorded continuation of its own history, is accepted. Writers
+node a continuation whose appended records stand in the ledger as transition
+rows — the host's own recorded `RESUME`/`REPROPOSE`, never a locally
+fabricated extension — is accepted. Writers
 that meet a held or landed node skip it entirely; the attempt recorder does
 the same (`{:skipped, state}`, nothing incremented), so a drain that keeps
 meeting a held node cannot move its counters.

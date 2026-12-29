@@ -357,12 +357,18 @@ defmodule CosmoHost.Continuum.Ledger do
   @doc """
   Record one failed attempt of a step against a node as a receipt:
   tool `continuum.attempts`, outcome `attempt`, detail the attempt
-  (node, step, fingerprint, error, n) as JSON. The receipt id is
-  deterministic over `(node, fingerprint, n)`, so recording the
-  same attempt twice is one row — the counter can never be
-  double-incremented by a retried write. The fingerprint keys on
-  step + error (see `CosmoHost.Continuum.Attempts.fingerprint/2`),
-  never on the step alone.
+  (node, step, fingerprint, error, n) as JSON. The receipt id
+  carries the `(node, fingerprint)` digest as a prefix and a
+  unique suffix per call: two concurrent recorders of the same
+  step can never collapse into one row (a deterministic id +
+  REPLACE would lose attempts under exactly the concurrent-drain
+  load the counter exists for — review F-4 on PR #423), so
+  `count_attempts/2` — the row count under the prefix — is the
+  exact number of recorded attempts. The `n` in the detail is the
+  recorder's observed count + 1, informational only. The
+  fingerprint keys on step + error (see
+  `CosmoHost.Continuum.Attempts.fingerprint/2`), never on the step
+  alone.
   """
   @spec record_attempt(String.t(), String.t(), String.t(), String.t(), pos_integer()) ::
           :ok | {:error, term()}
@@ -428,7 +434,10 @@ defmodule CosmoHost.Continuum.Ledger do
   end
 
   defp attempt_receipt_id(node_id, fingerprint, n),
-    do: attempt_receipt_prefix(node_id, fingerprint) <> "-" <> Integer.to_string(n)
+    do:
+      attempt_receipt_prefix(node_id, fingerprint) <>
+        "-" <>
+        Integer.to_string(n) <> "-" <> Integer.to_string(System.unique_integer([:positive]))
 
   # ------------------------------------------------------------------
   # Transitions + snapshots (SPEC §6)
@@ -548,9 +557,15 @@ defmodule CosmoHost.Continuum.Ledger do
     * the identical snapshot (a resave of the state the node
       already stands in — the node's repair loop, not a mutation);
     * for a `held` node, a machine whose history **strictly
-      extends** the stored history — the recorded RESUME /
-      REPROPOSE transition the host itself drove. A `landed` node
-      has no legal exit, so no extension is ever accepted for it.
+      extends** the stored history **by records that stand in the
+      ledger as transition rows** — the recorded RESUME /
+      REPROPOSE transition the host itself drove. A locally
+      fabricated extension (a record appended in memory, with no
+      row behind it) is a foreign mutation, not a continuation:
+      the appended records must agree, seq by seq, with
+      `continuum_transitions` (review F-3/F-6 on PR #423). A
+      `landed` node has no legal exit, so no extension is ever
+      accepted for it.
 
   Anything else — a recomputed phase, a truncated or rewritten
   history, a context edited without a transition — is a foreign
@@ -599,16 +614,20 @@ defmodule CosmoHost.Continuum.Ledger do
         :ok
 
       stored_state == "held" and strict_extension?(stored_history, incoming_history) ->
-        :ok
+        recorded_extension(node_id, stored_history, incoming_history)
 
       true ->
-        Logger.warning(
-          "continuum ledger: refused a snapshot write mutating #{stored_state} node " <>
-            "#{node_id} (sticky terminal, EC-10)"
-        )
-
-        {:error, {:terminal_snapshot_write_refused, node_id, stored_state}}
+        refuse_terminal_write(node_id, stored_state)
     end
+  end
+
+  defp refuse_terminal_write(node_id, stored_state) do
+    Logger.warning(
+      "continuum ledger: refused a snapshot write mutating #{stored_state} node " <>
+        "#{node_id} (sticky terminal, EC-10)"
+    )
+
+    {:error, {:terminal_snapshot_write_refused, node_id, stored_state}}
   end
 
   # The incoming history continues the stored one: every stored
@@ -617,6 +636,44 @@ defmodule CosmoHost.Continuum.Ledger do
   defp strict_extension?(stored_history, incoming_history) do
     length(incoming_history) > length(stored_history) and
       Enum.take(incoming_history, length(stored_history)) == stored_history
+  end
+
+  # …and the records past the stored prefix are the host's own:
+  # each one must stand in the ledger as the transition row of its
+  # seq, agreeing on (from, to, event). The host's write order
+  # (row first, snapshot second) means a genuine continuation
+  # always satisfies this; a fabricated one cannot, short of
+  # writing the row itself through the append-only, seq-checked
+  # insert — at which point the transition is recorded and the
+  # reconciler, not this guard, is its judge. An unreadable
+  # transition record fails closed.
+  defp recorded_extension(node_id, stored_history, incoming_history) do
+    case transitions(node_id) do
+      {:ok, rows} ->
+        by_seq = Map.new(rows, fn row -> {row["seq"], row} end)
+
+        appended =
+          incoming_history
+          |> Enum.with_index(1)
+          |> Enum.drop(length(stored_history))
+
+        if Enum.all?(appended, fn {record, seq} ->
+             case by_seq[seq] do
+               %{"from" => from, "to" => to, "event" => event} ->
+                 from == record["from"] and to == record["to"] and event == record["event"]
+
+               _ ->
+                 false
+             end
+           end) do
+          :ok
+        else
+          refuse_terminal_write(node_id, "held")
+        end
+
+      {:error, _} = error ->
+        error
+    end
   end
 
   @doc "The persisted snapshot map for a node: `{:ok, map} | :none | {:error, _}`."

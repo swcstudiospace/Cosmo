@@ -32,8 +32,10 @@ defmodule CosmoHost.Continuum.TerminalWriteTest do
   end
 
   # Start the stand-in serving `stored` (a machine, or nil for no
-  # row) as the one snapshot row.
-  defp serve_snapshot(tmp, stored) do
+  # row) as the one snapshot row, and transition rows built from
+  # `rows_machine`'s history (default: `stored` itself) — the rows
+  # a held extension must agree with.
+  defp serve_snapshot(tmp, stored, rows_machine \\ nil) do
     test = self()
 
     row =
@@ -46,9 +48,26 @@ defmodule CosmoHost.Continuum.TerminalWriteTest do
           [[machine["state"], snapshot]]
       end
 
+    transition_rows =
+      case rows_machine || stored do
+        nil ->
+          []
+
+        machine ->
+          machine
+          |> Machine.history()
+          |> Enum.with_index(1)
+          |> Enum.map(fn {record, seq} ->
+            [seq, record["from"], record["to"], record["event"], "", "", record["at"], ""]
+          end)
+      end
+
     TestDatabend.start!(tmp, fn
       "SELECT state, snapshot FROM continuum_snapshots" <> _ ->
         row
+
+      "SELECT seq, from_state, to_state, event" <> _ ->
+        transition_rows
 
       sql ->
         send(test, {:write_sql, sql})
@@ -81,15 +100,37 @@ defmodule CosmoHost.Continuum.TerminalWriteTest do
   } do
     id = "test-terminal/held-own"
     stored = held_machine(id)
-    serve_snapshot(tmp, stored)
+    {:ok, resumed, _} = Machine.send(stored, %{"type" => "RESUME"})
+
+    # The stand-in serves the RESUME row the host's write order
+    # (row first, snapshot second) would have inserted.
+    serve_snapshot(tmp, stored, resumed)
 
     assert :ok = Ledger.terminal_write_check(id, stored)
+    assert :ok = Ledger.terminal_write_check(id, resumed)
+  end
+
+  test "a held node's recorded REPROPOSE is likewise accepted", %{tmp_dir: tmp} do
+    id = "test-terminal/held-repropose"
+    stored = held_machine(id)
+    {:ok, reproposed, _} = Machine.send(stored, %{"type" => "REPROPOSE"})
+    serve_snapshot(tmp, stored, reproposed)
+
+    assert :ok = Ledger.terminal_write_check(id, reproposed)
+  end
+
+  test "a fabricated extension — history appended with no transition row behind it — is refused",
+       %{tmp_dir: tmp} do
+    id = "test-terminal/held-forged"
+    stored = held_machine(id)
+    # Rows served are only the stored history's: the RESUME below
+    # was computed locally and never recorded (review F-3/F-6).
+    serve_snapshot(tmp, stored)
 
     {:ok, resumed, _} = Machine.send(stored, %{"type" => "RESUME"})
-    assert :ok = Ledger.terminal_write_check(id, resumed)
 
-    {:ok, reproposed, _} = Machine.send(stored, %{"type" => "REPROPOSE"})
-    assert :ok = Ledger.terminal_write_check(id, reproposed)
+    assert {:error, {:terminal_snapshot_write_refused, ^id, "held"}} =
+             Ledger.terminal_write_check(id, resumed)
   end
 
   test "a context edited without a transition is a mutation, even at the same history length", %{

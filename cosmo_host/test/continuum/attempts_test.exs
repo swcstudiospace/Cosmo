@@ -3,7 +3,7 @@ defmodule CosmoHost.Continuum.AttemptsTest do
   # stand-in, which rewrites the Ledger app env for its duration.
   use ExUnit.Case, async: false
 
-  alias CosmoHost.Continuum.{Attempts, Driver, Machine}
+  alias CosmoHost.Continuum.{Attempts, Driver, Machine, Node}
   alias CosmoHost.TestDatabend
   alias CosmoHost.Continuum.Ledger
 
@@ -16,8 +16,8 @@ defmodule CosmoHost.Continuum.AttemptsTest do
   defp unique_id(tag), do: "test-attempts/#{tag}-#{System.unique_integer([:positive])}"
 
   # An Agent holding %{ {node_id, fingerprint} => count }, with the
-  # record seam writing the attempt number it is handed — the same
-  # deterministic-id semantics the ledger receipts carry.
+  # record seam standing in for the ledger's one-row-per-call
+  # receipts (the count is the rows under the fingerprint).
   defp counter_seams do
     {:ok, agent} = Agent.start_link(fn -> %{} end)
 
@@ -234,6 +234,45 @@ defmodule CosmoHost.Continuum.AttemptsTest do
     assert record["to"] == "proposed"
   end
 
+  test "the forced hold is driven with attempts: false — its own mirror failure cannot recurse" do
+    id = unique_id("norecurse")
+    seams = counter_seams()
+    test = self()
+
+    transition = fn _node_id, _event, opts ->
+      send(test, {:hold_opts, Keyword.get(opts, :attempts)})
+      {:error, {:mirror_failed, "HOLD", :down}}
+    end
+
+    opts = seams ++ [read: read_of(machine_in("active", id)), budget: 1, transition: transition]
+
+    # The hold fails; the result is returned, not re-entered —
+    # with the seam honouring `attempts: false` the way the Driver
+    # does, no second forced hold is attempted (review F-1/F-8).
+    assert {:budget_exhausted, _fp, 1, {:error, {:mirror_failed, "HOLD", :down}}} =
+             Attempts.record(id, "deploy", "boom", opts)
+
+    assert_received {:hold_opts, false}
+    refute_received {:hold_opts, _}
+  end
+
+  test "a budget hold refuses RESUME on the unmirrored path too; REPROPOSE is the way back" do
+    id = unique_id("send-event")
+    fp = Attempts.fingerprint("deploy", "boom")
+    reason = Attempts.budget_reason("deploy", fp, 25)
+
+    assert {:ok, _} = Driver.transition(id, %{"type" => "ACTIVATE"}, mirror: mirror())
+
+    assert {:ok, _} =
+             Driver.transition(id, %{"type" => "HOLD", "reason" => reason}, mirror: mirror())
+
+    # Node.send_event never reaches the Driver — its own guard
+    # carries the budget rule (review F-7).
+    assert {:refused, "held"} = Node.send_event(id, %{"type" => "RESUME"})
+    assert {:ok, record} = Node.send_event(id, %{"type" => "REPROPOSE"})
+    assert record["to"] == "proposed"
+  end
+
   test "an ordinary hold still RESUMEs — the budget guard does not overreach" do
     id = unique_id("ordinary")
 
@@ -267,7 +306,7 @@ defmodule CosmoHost.Continuum.AttemptsTest do
   # ----------------------------------------------------------------
   # The real ledger path (Databend stand-in)
 
-  test "attempt receipts count through the ledger and never double-count", %{tmp_dir: tmp} do
+  test "attempt receipts count through the ledger, one row per record call", %{tmp_dir: tmp} do
     {:ok, store} = Agent.start_link(fn -> MapSet.new() end)
     test = self()
 
@@ -294,15 +333,19 @@ defmodule CosmoHost.Continuum.AttemptsTest do
     assert {:ok, 0} = Ledger.count_attempts(id, fp)
     assert :ok = Ledger.record_attempt(id, "deploy", fp, "boom", 1)
     assert :ok = Ledger.record_attempt(id, "deploy", fp, "boom", 2)
-    # Recording attempt 2 again is the same receipt id: one row.
+    # A third record call — even one whose recorder observed the
+    # same count as the second (two drains racing) — is a third
+    # row: receipt ids carry a unique suffix per call, so
+    # concurrent attempts can never collapse into one row and slip
+    # the budget (review F-4).
     assert :ok = Ledger.record_attempt(id, "deploy", fp, "boom", 2)
-    assert {:ok, 2} = Ledger.count_attempts(id, fp)
+    assert {:ok, 3} = Ledger.count_attempts(id, fp)
 
     # A different fingerprint on the same node counts separately.
     other = Attempts.fingerprint("deploy", "a different failure")
     assert :ok = Ledger.record_attempt(id, "deploy", other, "a different failure", 1)
     assert {:ok, 1} = Ledger.count_attempts(id, other)
-    assert {:ok, 2} = Ledger.count_attempts(id, fp)
+    assert {:ok, 3} = Ledger.count_attempts(id, fp)
 
     refute_received {:unexpected_sql, _}
   end

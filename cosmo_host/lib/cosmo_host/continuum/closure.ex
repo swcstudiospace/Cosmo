@@ -54,7 +54,8 @@ defmodule CosmoHost.Continuum.Closure do
   """
   @spec sweep(keyword()) :: {:ok, [tuple()]} | {:error, term()}
   def sweep(opts \\ []) do
-    with {:ok, node_ids} <- sweep_nodes(opts) do
+    with {:ok, node_ids} <- sweep_nodes(opts),
+         {:ok, opts} <- with_children_map(opts) do
       outcomes =
         Enum.flat_map(node_ids, fn node_id ->
           case close_one(node_id, opts) do
@@ -65,6 +66,25 @@ defmodule CosmoHost.Continuum.Closure do
         end)
 
       {:ok, outcomes}
+    end
+  end
+
+  # On the default (unseamed) path the children of every candidate
+  # parent come from ONE pass over the prefix's snapshots
+  # (Lease.children_map/2), not a per-parent graph scan — the
+  # per-parent read is O(parents × graph) per tick (review F-5 on
+  # PR #423). An unreadable snapshot anywhere under the prefix
+  # fails the sweep loudly rather than closing a parent on partial
+  # knowledge. Seamed calls (tests, the proof) keep the per-parent
+  # seam untouched.
+  defp with_children_map(opts) do
+    if Keyword.has_key?(opts, :children) or Keyword.has_key?(opts, :children_map) do
+      {:ok, opts}
+    else
+      case Lease.children_map(Keyword.get(opts, :prefix, "")) do
+        {:ok, grouped} -> {:ok, Keyword.put(opts, :children_map, grouped)}
+        {:error, _} = error -> error
+      end
     end
   end
 
@@ -215,14 +235,23 @@ defmodule CosmoHost.Continuum.Closure do
   end
 
   # The opts handed to a transition never carry this module's own
-  # :children seam: the Driver reads opts[:children] as the
-  # live-children seam (a list of ids), a different shape.
-  defp transition_opts(opts), do: Keyword.delete(opts, :children)
+  # children seams: the Driver reads opts[:children] as the
+  # live-children seam (a list of ids), a different shape, and the
+  # grouped map is this sweep's working set, not a transition
+  # input.
+  defp transition_opts(opts),
+    do: opts |> Keyword.delete(:children) |> Keyword.delete(:children_map)
 
   defp children(node_id, opts) do
-    case Keyword.get(opts, :children) do
-      nil -> Lease.children(node_id, opts)
-      seam -> seam.(node_id)
+    cond do
+      seam = Keyword.get(opts, :children) ->
+        seam.(node_id)
+
+      grouped = Keyword.get(opts, :children_map) ->
+        {:ok, Map.get(grouped, node_id, [])}
+
+      true ->
+        Lease.children(node_id, opts)
     end
   end
 
