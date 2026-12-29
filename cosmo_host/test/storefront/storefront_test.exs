@@ -147,7 +147,8 @@ defmodule CosmoHost.StorefrontTest do
           "brand" => "Acme",
           "category" => "home_and_kitchen",
           "weight_kg" => 0.2,
-          "classes" => []
+          "classes" => [],
+          "no_mandatory_classes" => true
         },
         extra
       )
