@@ -84,7 +84,16 @@ defmodule CosmoHost.Storefront.Margin do
   # checklist. Scope.add refuses such candidates at scope time;
   # this catches records written before that check existed.
   defp classes_gate(candidate) do
-    if (candidate["classes"] || []) == [] and candidate["no_mandatory_classes"] != true do
+    # F-134: a class list carrying blank or non-string entries
+    # (a record written before Scope.add validated them, F-125)
+    # is as unaccounted as an empty list.
+    classes = candidate["classes"] || []
+
+    accounted? =
+      classes != [] and
+        Enum.all?(classes, fn class -> is_binary(class) and String.trim(class) != "" end)
+
+    if not accounted? and candidate["no_mandatory_classes"] != true do
       question =
         "mandatory-standard classes not accounted for (F-32): the candidate carries no classes and no no_mandatory_classes assertion — record its §3.3 classes or assert none apply"
 
@@ -307,7 +316,11 @@ defmodule CosmoHost.Storefront.Margin do
 
   defp land(candidate, record) do
     candidate_id = candidate["candidate_id"]
-    provenance = Provenance.latest_for(candidate["asin"], candidate["lot_ref"])
+    # F-131: the LAND receipt's evidence is the candidate's OWN
+    # lot record — never an ASIN-wide latest (the sufficiency
+    # decision itself is made lot-scoped at evaluation time via
+    # Provenance.sufficient_for?/1).
+    provenance = Provenance.latest_for_candidate(candidate)
     provenance_id = if provenance, do: provenance["provenance_id"], else: ""
 
     with {:ok, evidence_ref} <-

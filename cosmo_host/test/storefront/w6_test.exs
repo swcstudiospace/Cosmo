@@ -643,6 +643,102 @@ defmodule CosmoHost.StorefrontW6Test do
     assert validated["checks"]["condition_guard"]["detail"] =~ "cannot be re-verified"
   end
 
+  test "F-130 (round 5): a blank checker does not shadow a real actor in the stored identity" do
+    {:ok, result} =
+      Gates.check(%{
+        "subject" => "B0W6SHDW01",
+        "gate_kind" => "asin",
+        "state" => "approved",
+        "checker" => "   ",
+        "actor" => "sam"
+      })
+
+    assert result["gate_check"]["checker"] == "sam"
+  end
+
+  test "F-132 (round 5): whitespace-only lot_ref names no lot, on either side of the record" do
+    assert {:error, error} =
+             Scope.add(%{
+               "source_lane" => "alibaba",
+               "source_ref" => "w6-wslot",
+               "title_claim" => "Whitespace-lot candidate",
+               "asin" => "B0W6WSLOT1",
+               "lot_ref" => "   ",
+               "classes" => [],
+               "no_mandatory_classes" => true
+             })
+
+    assert error =~ "lot_ref"
+
+    assert {:error, prov_error} =
+             Provenance.record(%{
+               "asin" => "B0W6WSLOT1",
+               "lot_ref" => "   ",
+               "doc_kind" => "invoice",
+               "doc_date" => "2026-12-20"
+             })
+
+    assert prov_error =~ "lot_ref"
+  end
+
+  test "F-133 (round 5): provenance ordering follows record order, not millisecond ties" do
+    {:ok, _} =
+      Provenance.record(%{
+        "asin" => "B0W6SEQ001",
+        "lot_ref" => "lot-seq",
+        "doc_kind" => "receipt",
+        "doc_date" => "2026-12-20"
+      })
+
+    record_invoice_grade("B0W6SEQ001", "lot-seq")
+    assert Provenance.latest_for("B0W6SEQ001", "lot-seq")["tier"] == "invoice_grade"
+
+    {:ok, _} =
+      Provenance.record(%{
+        "asin" => "B0W6SEQ001",
+        "lot_ref" => "lot-seq",
+        "doc_kind" => "receipt",
+        "doc_date" => "2026-12-21"
+      })
+
+    assert Provenance.latest_for("B0W6SEQ001", "lot-seq")["tier"] == "receipt_only"
+  end
+
+  test "F-134 (round 5): Margin's classes gate also refuses blank class entries on legacy records" do
+    candidate_id = "cand-w6-legacy-classes"
+    node_id = CosmoHost.Storefront.Nodes.candidate_node(candidate_id)
+
+    {:ok, _} =
+      CosmoHost.Storefront.Ledger.put("storefront_candidates", %{
+        "candidate_id" => candidate_id,
+        "node_id" => node_id,
+        "asin" => "B0W6LEGCLS",
+        "stage" => "scoped",
+        "source_lane" => "alibaba"
+      })
+
+    {:ok, _} =
+      CosmoHost.Storefront.Ledger.insert("storefront_candidate_events", %{
+        "event_id" => "evt-w6-legacy-classes",
+        "candidate_id" => candidate_id,
+        "seq" => 1,
+        "kind" => "scoped",
+        "payload" => %{
+          "classes" => [""],
+          "no_mandatory_classes" => false,
+          "lot_ref" => "lot-legacy",
+          "asin" => "B0W6LEGCLS"
+        },
+        "at" => "2026-12-20T00:00:00Z",
+        "actor" => "w6"
+      })
+
+    assert {:error, error} =
+             Margin.evaluate(%{"candidate_id" => candidate_id, "params" => pass_params()})
+
+    assert error =~ "gated"
+  end
+
   # ------------------------------------------------------------------
   # W6.1 — the paper dry run, end-to-end through KeptTools (all 19 tools)
 

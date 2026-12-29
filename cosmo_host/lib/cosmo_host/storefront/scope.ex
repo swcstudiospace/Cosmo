@@ -53,6 +53,7 @@ defmodule CosmoHost.Storefront.Scope do
 
       moq = moq_reality(args["moq"])
       score = scope_score(args)
+      lot_ref = if is_binary(args["lot_ref"]), do: String.trim(args["lot_ref"])
 
       payload = %{
         "source_lane" => lane,
@@ -63,7 +64,7 @@ defmodule CosmoHost.Storefront.Scope do
         "brand" => args["brand"],
         "category" => args["category"],
         "classes" => args["classes"] || [],
-        "lot_ref" => args["lot_ref"],
+        "lot_ref" => lot_ref,
         "no_mandatory_classes" => args["no_mandatory_classes"] == true,
         "moq" => moq,
         "demand_signal" => args["demand_signal"],
@@ -98,7 +99,7 @@ defmodule CosmoHost.Storefront.Scope do
         "stage" => "scoped",
         "brand" => args["brand"],
         "category" => args["category"],
-        "lot_ref" => args["lot_ref"],
+        "lot_ref" => lot_ref,
         "updated_at" => now()
       }
 
@@ -110,7 +111,7 @@ defmodule CosmoHost.Storefront.Scope do
       # must still land its risk tier on the candidate — the
       # receipt-only tag follows the (ASIN, lot), not the moment
       # the provenance record happened to be written.
-      apply_existing_provenance_risk(args["asin"], args["lot_ref"], candidate_id)
+      apply_existing_provenance_risk(args["asin"], lot_ref, candidate_id)
 
       {:ok,
        %{
@@ -136,11 +137,11 @@ defmodule CosmoHost.Storefront.Scope do
   # string. Candidates not yet matched to an ASIN need no lot.
   defp check_lot_ref(args) do
     cond do
-      is_binary(args["lot_ref"]) and args["lot_ref"] != "" ->
+      is_binary(args["lot_ref"]) and String.trim(args["lot_ref"]) != "" ->
         :ok
 
       not is_nil(args["lot_ref"]) ->
-        {:error, "lot_ref must be a non-empty string (F-118)"}
+        {:error, "lot_ref must be a non-blank string (F-118/F-132)"}
 
       is_binary(args["asin"]) and args["asin"] != "" ->
         {:error,

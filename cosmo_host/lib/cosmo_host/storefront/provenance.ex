@@ -49,7 +49,10 @@ defmodule CosmoHost.Storefront.Provenance do
     with :ok <- refuse_fabrication(args),
          {:ok, asin} <- req_string(args, "asin"),
          {:ok, lot_ref} <- req_string(args, "lot_ref"),
+         :ok <- check_lot_ref(lot_ref),
          {:ok, doc_kind} <- req_string(args, "doc_kind") do
+      lot_ref = String.trim(lot_ref)
+
       derive_args = %{
         "doc_kind" => doc_kind,
         "supplier_identity_visible" => args["supplier_identity_visible"] || false,
@@ -65,6 +68,7 @@ defmodule CosmoHost.Storefront.Provenance do
         {:ok, %{"tier" => tier, "reasons" => reasons}} ->
           record = %{
             "provenance_id" => unique_id("prov"),
+            "seq" => Ledger.next_seq("storefront_provenance_records", "asin", asin),
             "asin" => asin,
             "lot_ref" => lot_ref,
             "tier" => tier,
@@ -126,7 +130,7 @@ defmodule CosmoHost.Storefront.Provenance do
     Ledger.filter("storefront_provenance_records", fn r ->
       r["asin"] == asin and (is_nil(lot_ref) or r["lot_ref"] == lot_ref)
     end)
-    |> Enum.max_by(fn r -> r["verified_at"] || "" end, fn -> nil end)
+    |> Enum.max_by(fn r -> {r["verified_at"] || "", r["seq"] || 0} end, fn -> nil end)
   end
 
   @doc """
@@ -149,8 +153,11 @@ defmodule CosmoHost.Storefront.Provenance do
   """
   def latest_for_candidate(candidate) do
     case candidate["lot_ref"] do
-      lot when is_binary(lot) and lot != "" -> latest_for(candidate["asin"], lot)
-      _ -> nil
+      lot when is_binary(lot) and lot != "" ->
+        if String.trim(lot) == "", do: nil, else: latest_for(candidate["asin"], String.trim(lot))
+
+      _ ->
+        nil
     end
   end
 
@@ -172,11 +179,20 @@ defmodule CosmoHost.Storefront.Provenance do
     Ledger.filter("storefront_provenance_records", fn r -> r["asin"] == asin end)
     |> Enum.group_by(fn r -> r["lot_ref"] end)
     |> Enum.map(fn {_lot, records} ->
-      Enum.max_by(records, fn r -> r["verified_at"] || "" end, fn -> nil end)
+      Enum.max_by(records, fn r -> {r["verified_at"] || "", r["seq"] || 0} end, fn -> nil end)
     end)
     |> Enum.reject(&is_nil/1)
     |> Enum.filter(fn r -> r["tier"] == tier end)
-    |> Enum.max_by(fn r -> r["verified_at"] || "" end, fn -> nil end)
+    |> Enum.max_by(fn r -> {r["verified_at"] || "", r["seq"] || 0} end, fn -> nil end)
+  end
+
+  # F-132: a whitespace-only lot_ref names no lot.
+  defp check_lot_ref(lot_ref) do
+    if String.trim(lot_ref) == "" do
+      {:error, "lot_ref must be a non-blank string (F-132)"}
+    else
+      :ok
+    end
   end
 
   @doc """

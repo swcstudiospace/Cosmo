@@ -206,9 +206,18 @@ defmodule CosmoHost.Storefront.Gates do
 
   @doc "The actor name a manual check is recorded under (paper mode names its checker)."
   def checker(args) do
-    case args["checker"] || actor(args) do
-      value when is_binary(value) -> String.trim(value)
-      value -> value
+    # F-130: the recorded identity is the first non-blank of
+    # checker/actor — a blank checker must not shadow a real
+    # actor and be stored as an empty checker.
+    cond do
+      is_binary(args["checker"]) and String.trim(args["checker"]) != "" ->
+        String.trim(args["checker"])
+
+      is_binary(args["actor"]) and String.trim(args["actor"]) != "" ->
+        String.trim(args["actor"])
+
+      true ->
+        actor(args)
     end
   end
 end
