@@ -125,7 +125,8 @@ defmodule CosmoHost.Books do
       "supersedes_id" => args["supersedes_id"]
     }
 
-    with :ok <- check_asset(asset) do
+    with :ok <- check_asset(asset),
+         {:ok, _title} <- fetch_title(asset["title_id"]) do
       asset =
         Map.put(asset, "disclosure_flag", asset["origin"] in ["ai_generated", "ai_assisted"])
 
@@ -148,6 +149,9 @@ defmodule CosmoHost.Books do
       asset["rights_basis"] in [nil, ""] ->
         {:error,
          "rights_basis is required — an asset without a rights basis cannot enter a render (§1.2)"}
+
+      not is_binary(asset["rights_basis"]) ->
+        {:error, "rights_basis must be a string naming the rights basis"}
 
       licensed_character_without_licence?(asset) ->
         {:error,
@@ -197,14 +201,16 @@ defmodule CosmoHost.Books do
     profile_id = args["profile_id"] || "bookvault_au_pb_85x85"
 
     with {:ok, title} <- fetch_title(args["title_id"]),
-         {:ok, _scan} <- Story.validate_payload(payload),
+         {:ok, scan} <- Story.validate_payload(payload),
          {:ok, editions} <- Story.resolve_editions(title["story_source"], payload),
-         {:ok, render} <- Compose.render(editions.personalised, title, profile_id) do
+         {:ok, render} <-
+           Compose.render(editions.personalised, title, profile_id, nil, editions.distance) do
       {:ok,
        %{
          "render" => Compose.public(render),
          "variation_distance" => editions.distance,
-         "variation_threshold" => title["story_source"]["variation_threshold"]
+         "variation_threshold" => title["story_source"]["variation_threshold"],
+         "review_flags" => scan["flags"]
        }}
     else
       {:error, {:variation_too_shallow, distance, threshold}} ->
@@ -319,21 +325,27 @@ defmodule CosmoHost.Books do
   is part of this tool, not a sixteenth tool (§7's count is exact).
   """
   def colouring_assemble(args) do
-    if args["designs"] || args["niche"] do
-      set = %{
-        "set_id" => args["set_id"] || Store.new_id("set"),
-        "title_id" => args["title_id"],
-        "title" => args["title"],
-        "version" => 1,
-        "designs" => args["designs"] || [],
-        "niche" => args["niche"],
-        "state" => "proposed"
-      }
+    cond do
+      not is_nil(args["designs"]) and
+          not (is_list(args["designs"]) and Enum.all?(args["designs"], &is_binary/1)) ->
+        {:error, "designs must be a list of asset id strings"}
 
-      :ok = Store.put_set(set)
-      Colouring.assemble(set["set_id"])
-    else
-      Colouring.assemble(args["set_id"])
+      args["designs"] || args["niche"] ->
+        set = %{
+          "set_id" => args["set_id"] || Store.new_id("set"),
+          "title_id" => args["title_id"],
+          "title" => args["title"],
+          "version" => 1,
+          "designs" => args["designs"] || [],
+          "niche" => args["niche"],
+          "state" => "proposed"
+        }
+
+        :ok = Store.put_set(set)
+        Colouring.assemble(set["set_id"])
+
+      true ->
+        Colouring.assemble(args["set_id"])
     end
   end
 

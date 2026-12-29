@@ -42,7 +42,8 @@ defmodule CosmoHost.Books.Orders do
     with {:ok, title} <- fetch_title(title_id),
          {:ok, scan} <- Story.validate_payload(payload),
          {:ok, editions} <- Story.resolve_editions(title["story_source"], payload),
-         {:ok, render} <- Compose.render(editions.personalised, title, profile_id) do
+         {:ok, render} <-
+           Compose.render(editions.personalised, title, profile_id, nil, editions.distance) do
       order = %{
         "order_id" => Store.new_id("order"),
         "node_id" => Store.new_id("node"),

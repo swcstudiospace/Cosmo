@@ -15,8 +15,9 @@ defmodule CosmoHost.Books.Compose do
   ref, the preflight verdict and state (`landed` on pass, `held` on
   a failed preflight).
   """
-  @spec render(map(), map(), String.t(), String.t() | nil) :: {:ok, map()} | {:error, term()}
-  def render(resolution, title, profile_id, order_id \\ nil) do
+  @spec render(map(), map(), String.t(), String.t() | nil, float() | nil) ::
+          {:ok, map()} | {:error, term()}
+  def render(resolution, title, profile_id, order_id \\ nil, distance \\ nil) do
     with {:ok, profile} <- Profiles.get(profile_id) do
       {page_w, page_h} = Profiles.page_pt(profile)
 
@@ -50,7 +51,7 @@ defmodule CosmoHost.Books.Compose do
         "profile_id" => profile_id,
         "profile_version" => profile["profile_version"],
         "variation_fingerprint" => resolution.fingerprint,
-        "variation_distance" => resolution[:distance],
+        "variation_distance" => distance || resolution[:distance],
         "page_count" => verdict["page_count"],
         "pdf_ref" => Store.content_ref(pdf),
         "pdf_bytes" => byte_size(pdf),

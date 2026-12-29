@@ -49,7 +49,25 @@ defmodule CosmoHost.Books.Story do
         is_list(source["pages"]) and source["pages"] != [],
         "pages must be a non-empty list"
       )
+      |> check(
+        not is_list(source["pages"]) or Enum.all?(source["pages"], &is_map/1),
+        "every page must be a map"
+      )
+      |> check(
+        not is_map(source["letter_scenes"]) or
+          Enum.all?(source["letter_scenes"], fn {_letter, variants} ->
+            is_list(variants) and Enum.all?(variants, &is_binary/1)
+          end),
+        "letter_scenes must map each letter to a list of scene id strings"
+      )
+      |> check(
+        Enum.all?(["setting_pool", "companion_pool", "journey_scenes"], fn key ->
+          not is_list(source[key]) or Enum.all?(source[key], &is_binary/1)
+        end),
+        "scene pools must be lists of scene id strings"
+      )
       |> check_budget(source)
+      |> check_page_count(source)
       |> check_slots(source)
       |> check_class(source)
 
@@ -80,6 +98,32 @@ defmodule CosmoHost.Books.Story do
 
       _ ->
         check(errors, false, "page_target (integer) is required")
+    end
+  end
+
+  # The declared page_target is not the only bound: an authored
+  # book's actual page count must fit its age band too (letter
+  # books generate their interiors, so they are exempt — their
+  # count is the target by construction).
+  defp check_page_count(errors, source) do
+    budget = Map.get(@age_budgets, source["age_band"])
+    pages = source["pages"]
+
+    cond do
+      source["format_class"] in ["letter_quest", "search_and_find"] ->
+        errors
+
+      budget == nil or not is_list(pages) ->
+        errors
+
+      true ->
+        {_min, max} = budget
+
+        check(
+          errors,
+          length(pages) <= max,
+          "authored pages (#{length(pages)}) exceed the #{source["age_band"]} band maximum of #{max} pages"
+        )
     end
   end
 
@@ -161,6 +205,14 @@ defmodule CosmoHost.Books.Story do
       |> check(
         not is_binary(payload["dedication"]) or String.length(payload["dedication"]) <= 200,
         "dedication is capped at 200 chars"
+      )
+      |> check(
+        is_nil(payload["dedication"]) or is_binary(payload["dedication"]),
+        "dedication must be a string"
+      )
+      |> check(
+        is_nil(payload["avatar_variant"]) or is_binary(payload["avatar_variant"]),
+        "avatar_variant must be a string"
       )
 
     scan =

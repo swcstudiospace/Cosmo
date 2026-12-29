@@ -157,7 +157,7 @@ defmodule CosmoHost.Books.Tables do
             "channel" => p["channel"],
             "trim" => p["trim"],
             "bleed_in" => p["bleed_in"],
-            "margin_table" => p["margins"],
+            "margin_table" => p["margin_table"],
             "page_min" => p["page_min"],
             "page_max" => p["page_max"],
             "colour_model" => p["colour_model"],
