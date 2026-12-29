@@ -142,29 +142,27 @@ defmodule CosmoHost.Lsp do
     end
   end
 
-  # Path.expand plus symlink resolution (bounded hops). A path
-  # that cannot be resolved keeps its expanded form.
-  defp canonical(path, hops \\ 10) do
+  # Path.expand plus symlink resolution. The hop budget counts
+  # symlink follows only — parent-directory ascents are bounded
+  # by the path itself (each strictly shortens it), so a deep
+  # file under a symlinked ancestor still resolves fully.
+  defp canonical(path, link_hops \\ 10) do
     expanded = Path.expand(path)
 
-    if hops > 0 do
-      case File.read_link(expanded) do
-        {:ok, target} ->
-          target
-          |> Path.expand(Path.dirname(expanded))
-          |> canonical(hops - 1)
+    case File.read_link(expanded) do
+      {:ok, target} when link_hops > 0 ->
+        target
+        |> Path.expand(Path.dirname(expanded))
+        |> canonical(link_hops - 1)
 
-        {:error, _} ->
-          parent = Path.dirname(expanded)
+      _ ->
+        parent = Path.dirname(expanded)
 
-          if parent == expanded do
-            expanded
-          else
-            Path.join(canonical(parent, hops - 1), Path.basename(expanded))
-          end
-      end
-    else
-      expanded
+        if parent == expanded do
+          expanded
+        else
+          Path.join(canonical(parent, link_hops), Path.basename(expanded))
+        end
     end
   end
 

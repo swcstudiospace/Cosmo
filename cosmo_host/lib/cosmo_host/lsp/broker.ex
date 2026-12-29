@@ -125,29 +125,39 @@ defmodule CosmoHost.Lsp.Broker do
 
     with {:ok, pid} <- ensure_session(workspace, server) do
       mirrored = Cache.document(workspace, server.id, uri)
+      stat = file_stat(path)
 
-      case File.read(path) do
-        {:ok, text} ->
-          cond do
-            byte_size(text) > max_file_bytes() ->
-              {:error,
-               "lsp: #{path} is #{byte_size(text)} bytes, over the broker's " <>
-                 "#{max_file_bytes()}-byte document limit"}
+      cond do
+        # The size bound is checked on the stat BEFORE the read:
+        # reading first would load the whole file into memory and
+        # the bound would bound nothing.
+        stat && stat.size > max_file_bytes() ->
+          {:error,
+           "lsp: #{path} is #{stat.size} bytes, over the broker's " <>
+             "#{max_file_bytes()}-byte document limit"}
 
-            mirrored && mirrored.text == text ->
-              {:ok, uri, mirrored.version}
+        true ->
+          case File.read(path) do
+            {:ok, text} ->
+              cond do
+                byte_size(text) > max_file_bytes() ->
+                  {:error,
+                   "lsp: #{path} is #{byte_size(text)} bytes, over the broker's " <>
+                     "#{max_file_bytes()}-byte document limit"}
 
-            true ->
-              stat = file_stat(path) || %{}
+                mirrored && mirrored.text == text ->
+                  {:ok, uri, mirrored.version}
 
-              case call_session(pid, &Session.sync_document(&1, uri, text, stat)) do
-                {:ok, version} -> {:ok, uri, version}
-                {:error, reason} -> {:error, reason}
+                true ->
+                  case call_session(pid, &Session.sync_document(&1, uri, text, stat || %{})) do
+                    {:ok, version} -> {:ok, uri, version}
+                    {:error, reason} -> {:error, reason}
+                  end
               end
-          end
 
-        {:error, reason} ->
-          {:error, "cannot read #{path}: #{:file.format_error(reason)}"}
+            {:error, reason} ->
+              {:error, "cannot read #{path}: #{:file.format_error(reason)}"}
+          end
       end
     end
   end

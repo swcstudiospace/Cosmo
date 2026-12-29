@@ -520,6 +520,33 @@ defmodule CosmoHost.LspBrokerTest do
 
     assert {:error, why} = Broker.diagnostics(workspace, server, big)
     assert why =~ "over the broker's"
+
+    # Refused on the stat, before any read: nothing was mirrored.
+    uri = CosmoHost.Lsp.Session.file_uri(big)
+    assert Cache.document(workspace, @server_id, uri) == nil
+  end
+
+  test "containment resolves a deep path under a symlinked ancestor", %{
+    workspace: workspace
+  } do
+    base = Path.join(System.tmp_dir!(), "lsp-deep-#{System.unique_integer([:positive])}")
+    real_root = Path.join(base, "real")
+    deep = Enum.reduce(1..12, real_root, fn i, acc -> Path.join(acc, "d#{i}") end)
+    File.mkdir_p!(deep)
+    file = Path.join(deep, "x.rs")
+    File.write!(file, "fn main() {}\n")
+    link = Path.join(workspace, "linkroot")
+    File.ln_s!(real_root, link)
+    on_exit(fn -> File.rm_rf(base) end)
+
+    through_link = Path.join([link] ++ Enum.map(1..12, &"d#{&1}") ++ ["x.rs"])
+
+    # Resolution follows the link even past ten components, so
+    # the file lands outside the named workspace and is refused.
+    assert {:error, why} =
+             CosmoHost.Lsp.diagnostics(%{"path" => through_link, "workspace" => workspace})
+
+    assert why =~ "not inside the workspace"
   end
 
   # ---------------------------------------------------------------

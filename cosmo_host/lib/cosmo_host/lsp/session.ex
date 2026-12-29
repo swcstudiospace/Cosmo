@@ -261,58 +261,78 @@ defmodule CosmoHost.Lsp.Session do
         %{state | status: :unavailable, port: nil}
 
       exe ->
-        port =
-          Port.open({:spawn_executable, exe}, [
-            :binary,
-            :exit_status,
-            args: server.args,
-            env:
-              Enum.map(server.env, fn {k, v} -> {String.to_charlist(k), String.to_charlist(v)} end),
-            cd: String.to_charlist(state.workspace)
-          ])
+        case open_port(exe, state) do
+          {:error, reason} ->
+            Logger.warning("lsp session: spawn of #{server.id} failed: #{reason}")
+            server_died(state, "spawn failed (#{reason})")
 
-        id = state.next_id
-
-        params = %{
-          "processId" => nil,
-          "rootUri" => file_uri(state.workspace),
-          "rootPath" => state.workspace,
-          "capabilities" => %{
-            "textDocument" => %{
-              "synchronization" => %{"didSave" => false},
-              "publishDiagnostics" => %{"relatedInformation" => true},
-              "hover" => %{"contentFormat" => ["markdown", "plaintext"]},
-              "definition" => %{"linkSupport" => true},
-              "references" => %{},
-              "documentSymbol" => %{"hierarchicalDocumentSymbolSupport" => true}
-            },
-            "workspace" => %{"configuration" => true, "workspaceFolders" => true},
-            "window" => %{"workDoneProgress" => true},
-            "experimental" => %{"serverStatusNotification" => true}
-          },
-          "workspaceFolders" => [
-            %{"uri" => file_uri(state.workspace), "name" => Path.basename(state.workspace)}
-          ]
-        }
-
-        state = %{
-          state
-          | port: port,
-            status: :initializing,
-            next_id: id + 1,
-            initialize_id: id,
-            spawned_at: System.monotonic_time(:millisecond)
-        }
-
-        send_rpc(state, %{
-          "jsonrpc" => "2.0",
-          "id" => id,
-          "method" => "initialize",
-          "params" => params
-        })
-
-        touch(state)
+          {:ok, port} ->
+            continue_spawn(state, port)
+        end
     end
+  end
+
+  # Port.open and the charlist conversions can raise (the
+  # workspace removed between validation and spawn, a bad env
+  # value): a raise here is a failed spawn, not a session crash.
+  defp open_port(exe, state) do
+    server = state.server
+
+    {:ok,
+     Port.open({:spawn_executable, exe}, [
+       :binary,
+       :exit_status,
+       args: server.args,
+       env: Enum.map(server.env, fn {k, v} -> {String.to_charlist(k), String.to_charlist(v)} end),
+       cd: String.to_charlist(state.workspace)
+     ])}
+  rescue
+    e -> {:error, Exception.message(e)}
+  end
+
+  defp continue_spawn(state, port) do
+    server = state.server
+    id = state.next_id
+
+    params = %{
+      "processId" => nil,
+      "rootUri" => file_uri(state.workspace),
+      "rootPath" => state.workspace,
+      "capabilities" => %{
+        "textDocument" => %{
+          "synchronization" => %{"didSave" => false},
+          "publishDiagnostics" => %{"relatedInformation" => true},
+          "hover" => %{"contentFormat" => ["markdown", "plaintext"]},
+          "definition" => %{"linkSupport" => true},
+          "references" => %{},
+          "documentSymbol" => %{"hierarchicalDocumentSymbolSupport" => true}
+        },
+        "workspace" => %{"configuration" => true, "workspaceFolders" => true},
+        "window" => %{"workDoneProgress" => true},
+        "experimental" => %{"serverStatusNotification" => true}
+      },
+      "workspaceFolders" => [
+        %{"uri" => file_uri(state.workspace), "name" => Path.basename(state.workspace)}
+      ]
+    }
+
+    state = %{
+      state
+      | port: port,
+        status: :initializing,
+        next_id: id + 1,
+        initialize_id: id,
+        spawned_at: System.monotonic_time(:millisecond)
+    }
+
+    send_rpc(state, %{
+      "jsonrpc" => "2.0",
+      "id" => id,
+      "method" => "initialize",
+      "params" => params
+    })
+
+    touch(state)
   end
 
   defp shutdown_server(%{port: nil}), do: :ok
@@ -659,6 +679,12 @@ defmodule CosmoHost.Lsp.Session do
   defp server_died(state, how) do
     state = fail_pending(state, "lsp server #{how}")
 
+    # Debounced changes belong to the dead server's generation:
+    # the respawn replays the open set from the mirror, so a
+    # leftover debounce firing afterwards would send a didChange
+    # for a version the new server already holds.
+    Enum.each(state.pending_changes, fn {_uri, ref} -> Process.cancel_timer(ref) end)
+
     lived_ms =
       case state.spawned_at do
         nil -> 0
@@ -675,6 +701,7 @@ defmodule CosmoHost.Lsp.Session do
         progress: MapSet.new(),
         quiescent: nil,
         sent_versions: %{},
+        pending_changes: %{},
         initialize_id: nil,
         spawned_at: nil,
         respawns: respawns
