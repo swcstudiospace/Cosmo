@@ -55,8 +55,16 @@ defmodule CosmoHost.BridgeToolsTest do
     assert {:error, _} = run("tool_search", %{"queries" => []})
   end
 
-  test "tool_call runs for the operator's primary session only" do
+  test "the bridge serves the operator's primary session only" do
     call = %{"name" => "book_status", "arguments" => %{}}
+
+    for {name, args} <- [
+          {"tool_search", %{"queries" => ["vercel"]}},
+          {"tool_describe", %{"names" => ["ast_grep"]}}
+        ] do
+      assert {:error, _} = run(name, args, %{@primary | principal: "scoped"})
+      assert {:error, _} = run(name, args, %{@primary | kind: "subagent"})
+    end
 
     assert {:error, "tool_call: operator_only"} =
              run("tool_call", call, %{@primary | principal: "scoped"})
@@ -65,6 +73,20 @@ defmodule CosmoHost.BridgeToolsTest do
              run("tool_call", call, %{@primary | kind: "subagent"})
 
     assert {:ok, _} = run("tool_call", call)
+  end
+
+  test "arguments keep their catalogued types, and the host names the claimant" do
+    call = %{"name" => "lead_ownership_resolve", "arguments" => %{"paths" => "a"}}
+    assert {:error, message} = run("tool_call", call)
+    assert message =~ "must be of type array"
+
+    {:ok, json} =
+      run("tool_describe", %{"names" => ["substrate_graph_claim", "lead_graph_state"]})
+
+    described = Jason.decode!(json)
+    refute described["substrate_graph_claim"]["properties"]["session_id"]
+    refute "session_id" in described["substrate_graph_claim"]["required"]
+    refute described["lead_graph_state"]["properties"]["surface"]
   end
 
   test "who acted is not the model's to say" do

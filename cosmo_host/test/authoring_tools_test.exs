@@ -35,7 +35,7 @@ defmodule CosmoHost.AuthoringToolsTest do
     error
   end
 
-  defp approved(args), do: Map.put(args, "approved", true)
+  defp approved(args), do: Map.merge(%{"correlation" => "agent:test", "approved" => true}, args)
 
   defp entry(extra \\ %{}),
     do: Map.merge(%{"kind" => "memory", "id" => "m1", "title" => "T", "body" => "B"}, extra)
@@ -116,6 +116,7 @@ defmodule CosmoHost.AuthoringToolsTest do
 
   test "refine applies only proposals the trajectory backs, and rollback undoes it" do
     run!("harness_upsert", approved(entry()))
+    mine = %{"correlation" => "agent:test"}
 
     refine =
       approved(%{
@@ -133,11 +134,46 @@ defmodule CosmoHost.AuthoringToolsTest do
     assert Enum.map(result["rejected"], & &1["id"]) == ["m2", "m3"]
 
     assert run!("harness_rollback", approved(%{}))["restored"]
-    assert [%{"id" => "m1", "body" => "B"}] = run!("harness_list", %{})["entries"]
+    assert [%{"id" => "m1", "body" => "B"}] = run!("harness_list", mine)["entries"]
     refute run!("harness_rollback", approved(%{}))["restored"]
 
     assert run!("harness_delete", approved(%{"kind" => "memory", "id" => "m1"}))["deleted"]
-    assert run!("harness_list", %{})["entries"] == []
+    assert run!("harness_list", mine)["entries"] == []
+  end
+
+  test "a local store needs a session, and a bad address is refused" do
+    assert refused("harness_list", %{}) =~ "correlation is required"
+    assert refused("harness_upsert", approved(entry(%{"correlation" => ""}))) =~ "correlation"
+    assert refused("harness_get", %{"kind" => %{}, "id" => "x"}) =~ "kind must be"
+    assert refused("harness_delete", approved(%{"kind" => "memory", "id" => []})) =~ "id must be"
+    long = entry(%{"tags" => [String.duplicate("t", 201)]})
+    assert refused("harness_upsert", approved(long)) =~ "tags"
+
+    for tool <- ~w(skill_view harness_get harness_list) do
+      assert tool in KeptTools.sensitive_tools()
+    end
+  end
+
+  test "stored files are private and a planted temporary link is left alone", %{dir: dir} do
+    File.mkdir_p!(Path.join(dir, "harness"))
+    target = Path.join(dir, "target")
+    File.write!(target, "keep")
+    File.ln_s!(target, Path.join([dir, "harness", "global.json.tmp"]))
+
+    run!("harness_upsert", approved(entry(%{"global_" => true})))
+
+    assert File.read!(target) == "keep"
+
+    assert File.stat!(Path.join([dir, "harness", "global.json"])).mode |> Bitwise.band(0o777) ==
+             0o600
+  end
+
+  test "a store with broken snapshots is refused, not crashed on", %{dir: dir} do
+    File.mkdir_p!(Path.join(dir, "harness"))
+    path = Path.join([dir, "harness", "global.json"])
+    File.write!(path, ~s({"entries":{},"snapshots":{"a":1}}))
+
+    assert refused("harness_rollback", approved(%{"global_" => true})) =~ "unreadable"
   end
 
   test "an unreadable store is never overwritten", %{dir: dir} do

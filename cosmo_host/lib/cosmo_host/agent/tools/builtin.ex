@@ -19,10 +19,6 @@ defmodule CosmoHost.Agent.Tools.Builtin do
   @sensitive KeptTools.sensitive_tools()
   @approval_required KeptTools.approval_required_tools()
 
-  # Their local scope is the calling session.
-  @session_scoped ~w(skill_manage manage_skill harness_upsert harness_get harness_list
-                     harness_delete harness_refine harness_rollback)
-
   @doc "The default tool list."
   @spec tools() :: [map()]
   def tools do
@@ -414,11 +410,6 @@ defmodule CosmoHost.Agent.Tools.Builtin do
       true ->
         args = args |> clamp_deadline() |> Map.put("correlation", "agent:" <> ctx.session_id)
         args = if name in @approval_required, do: Map.put(args, "approved", true), else: args
-
-        args =
-          if name in @session_scoped,
-            do: Map.put(args, "correlation", "agent:#{ctx[:session_id]}"),
-            else: args
 
         name |> KeptTools.run(args) |> answer()
     end

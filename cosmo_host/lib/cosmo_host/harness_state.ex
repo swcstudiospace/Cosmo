@@ -33,7 +33,8 @@ defmodule CosmoHost.HarnessState do
 
   @spec get(map()) :: {:ok, map()} | {:error, String.t()}
   def get(%{"kind" => kind, "id" => id} = args) do
-    with {:ok, scope} <- scope(args),
+    with :ok <- address(kind, id),
+         {:ok, scope} <- scope(args),
          {:ok, state} <- load(path(scope, args)) do
       case state["entries"][key(kind, id)] do
         nil -> {:error, "no #{kind} entry #{inspect(id)}"}
@@ -63,7 +64,8 @@ defmodule CosmoHost.HarnessState do
 
   @spec delete(map()) :: {:ok, map()} | {:error, String.t()}
   def delete(%{"kind" => kind, "id" => id} = args) do
-    with {:ok, scope} <- scope(args) do
+    with :ok <- address(kind, id),
+         {:ok, scope} <- scope(args) do
       change(args, scope, fn state ->
         {removed, entries} = Map.pop(state["entries"], key(kind, id))
         {:ok, %{state | "entries" => entries}, %{"deleted" => removed != nil, "id" => id}}
@@ -166,6 +168,18 @@ defmodule CosmoHost.HarnessState do
     end
   end
 
+  defp address(kind, id) do
+    cond do
+      kind not in @kinds -> {:error, kind_error()}
+      not (is_binary(id) and id =~ @id) -> {:error, id_error()}
+      true -> :ok
+    end
+  end
+
+  defp id_error, do: "id must be 1 to 128 letters, digits, dots, dashes or underscores"
+
+  defp tag?(tag), do: is_binary(tag) and byte_size(tag) <= @max_title
+
   defp entry(%{"kind" => kind, "id" => id, "title" => title, "body" => body} = args) do
     tags = args["tags"] || []
 
@@ -174,7 +188,7 @@ defmodule CosmoHost.HarnessState do
         {:error, kind_error()}
 
       not (is_binary(id) and id =~ @id) ->
-        {:error, "id must be 1 to 128 letters, digits, dots, dashes or underscores"}
+        {:error, id_error()}
 
       not (is_binary(title) and title != "" and byte_size(title) <= @max_title) ->
         {:error, "title must be 1 to #{@max_title} bytes"}
@@ -182,8 +196,8 @@ defmodule CosmoHost.HarnessState do
       not (is_binary(body) and byte_size(body) <= @max_body) ->
         {:error, "body must be a string of at most #{@max_body} bytes"}
 
-      not (is_list(tags) and length(tags) <= @max_tags and Enum.all?(tags, &is_binary/1)) ->
-        {:error, "tags must be at most #{@max_tags} strings"}
+      not (is_list(tags) and length(tags) <= @max_tags and Enum.all?(tags, &tag?/1)) ->
+        {:error, "tags must be at most #{@max_tags} strings of at most #{@max_title} bytes"}
 
       true ->
         {:ok, %{"kind" => kind, "id" => id, "title" => title, "body" => body, "tags" => tags}}
@@ -213,9 +227,13 @@ defmodule CosmoHost.HarnessState do
 
   defp kind_error, do: "kind must be one of #{Enum.join(@kinds, ", ")}"
 
+  # Without a session there is no local store, rather than one shared by
+  # every caller that has none.
   defp scope(args) do
-    case Map.get(args, "global_", false) do
-      global when is_boolean(global) -> {:ok, if(global, do: :global, else: :local)}
+    case {Map.get(args, "global_", false), args["correlation"]} do
+      {true, _} -> {:ok, :global}
+      {false, owner} when is_binary(owner) and owner != "" -> {:ok, :local}
+      {false, _} -> {:error, "correlation is required unless global_ is true"}
       _ -> {:error, "global_ must be true or false"}
     end
   end
@@ -224,8 +242,7 @@ defmodule CosmoHost.HarnessState do
   defp path(:global, _args), do: Path.join(root(), "global.json")
 
   defp path(:local, args) do
-    owner = to_string(args["correlation"] || "")
-    digest = :crypto.hash(:sha256, owner) |> Base.encode16(case: :lower)
+    digest = :crypto.hash(:sha256, args["correlation"]) |> Base.encode16(case: :lower)
     Path.join(root(), "local-" <> binary_part(digest, 0, 32) <> ".json")
   end
 
@@ -254,8 +271,8 @@ defmodule CosmoHost.HarnessState do
     case File.read(path) do
       {:ok, raw} ->
         case Jason.decode(raw) do
-          {:ok, %{"entries" => %{}} = state} -> {:ok, Map.merge(empty, state)}
-          _ -> {:error, "the harness store is unreadable; nothing was changed"}
+          {:ok, %{"entries" => %{}} = state} -> shaped(Map.merge(empty, state))
+          _ -> unreadable()
         end
 
       {:error, :enoent} ->
@@ -266,15 +283,20 @@ defmodule CosmoHost.HarnessState do
     end
   end
 
-  defp save(path, state) do
-    temp = path <> ".tmp"
+  defp shaped(%{"snapshots" => snapshots, "refinements" => refinements} = state)
+       when is_list(snapshots) and is_list(refinements) do
+    if Enum.all?(snapshots, &match?(%{"entries" => %{}}, &1)),
+      do: {:ok, state},
+      else: unreadable()
+  end
 
-    with :ok <- File.mkdir_p(Path.dirname(path)),
-         :ok <- File.write(temp, Jason.encode!(state)),
-         :ok <- File.chmod(temp, 0o600),
-         :ok <- File.rename(temp, path) do
-      :ok
-    else
+  defp shaped(_state), do: unreadable()
+
+  defp unreadable, do: {:error, "the harness store is unreadable; nothing was changed"}
+
+  defp save(path, state) do
+    case CosmoHost.PrivateFile.write(path, Jason.encode!(state)) do
+      :ok -> :ok
       {:error, reason} -> {:error, "the harness store cannot be written: #{inspect(reason)}"}
     end
   end

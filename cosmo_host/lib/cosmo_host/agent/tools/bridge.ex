@@ -4,9 +4,9 @@ defmodule CosmoHost.Agent.Tools.Bridge do
   agent does not hold by default, found and run on demand (after Hermes's
   deferred tools). `CosmoHost.ToolCatalogue` describes them.
 
-  Every `tool_call` asks the operator, and runs only for the operator's
-  primary session. Only catalogued argument names reach the tool; an
-  approval-required tool gets `"approved" => true` here, after the answer.
+  All three serve only the operator's primary session, and every `tool_call`
+  asks first. Only catalogued arguments of the catalogued type reach the tool;
+  an approval-required tool gets `"approved" => true` here, after the answer.
   Tools that record a person's approval or confirmation are not callable,
   and no argument naming who acted is accepted.
   """
@@ -25,6 +25,11 @@ defmodule CosmoHost.Agent.Tools.Bridge do
 
   # Arguments that say who acted. A model does not choose that.
   @identity ~w(actor approver checker verified_by)
+  @identity_of %{"lead_graph_state" => ~w(surface), "substrate_graph_claim" => ~w(session_id)}
+  # Those the host fills with the calling session, because the tool needs one.
+  @session_argument %{"substrate_graph_claim" => "session_id"}
+  # Catalogued as text, but any JSON value is accepted.
+  @any_value [{"sys_cache", "value"}, {"store_candidate_add", "supplier_verification"}]
 
   @spec tools() :: [Tools.tool()]
   def tools do
@@ -90,11 +95,18 @@ defmodule CosmoHost.Agent.Tools.Bridge do
 
   # ------------------------------------------------------------------
 
-  defp search(%{"queries" => [_ | _] = queries}, _context)
+  defp search(%{"queries" => [_ | _] = queries}, context)
        when length(queries) <= @max_queries do
-    if Enum.all?(queries, &is_binary/1),
-      do: {:ok, Jason.encode!(Enum.map(queries, &%{"query" => &1, "tools" => hits(&1)}))},
-      else: {:error, "queries must be strings"}
+    cond do
+      refused = refusal("tool_search", context) ->
+        {:error, refused}
+
+      not Enum.all?(queries, &is_binary/1) ->
+        {:error, "queries must be strings"}
+
+      true ->
+        {:ok, Jason.encode!(Enum.map(queries, &%{"query" => &1, "tools" => hits(&1)}))}
+    end
   end
 
   defp search(_args, _context), do: {:error, "queries must be 1 to #{@max_queries} strings"}
@@ -133,31 +145,44 @@ defmodule CosmoHost.Agent.Tools.Bridge do
   # The catalogue's entry as the bridge offers it.
   defp entry(name) do
     entry = ToolCatalogue.entry(name)
-    %{entry | properties: Map.drop(entry.properties, @identity)}
+    hidden = @identity ++ Map.get(@identity_of, name, [])
+
+    %{
+      entry
+      | properties: Map.drop(entry.properties, hidden),
+        required: entry.required -- hidden
+    }
   end
 
-  defp describe(%{"names" => [_ | _] = names}, _context) when length(names) <= @max_names do
-    described =
-      Map.new(names, fn name ->
-        if is_binary(name) and name in callable(),
-          do: {name, entry(name)},
-          else: {inspect(name), "not a tool tool_call can run"}
-      end)
+  defp refusal(tool, context) do
+    cond do
+      Map.get(context, :principal) != "operator" -> "#{tool}: operator_only"
+      Map.get(context, :kind) not in [nil, "primary"] -> "#{tool}: primary_only"
+      true -> nil
+    end
+  end
 
-    {:ok, Jason.encode!(described)}
+  defp describe(%{"names" => [_ | _] = names}, context) when length(names) <= @max_names do
+    case refusal("tool_describe", context) do
+      nil -> {:ok, Jason.encode!(Map.new(names, &described/1))}
+      refused -> {:error, refused}
+    end
   end
 
   defp describe(_args, _context), do: {:error, "names must be 1 to #{@max_names} strings"}
+
+  defp described(name) do
+    if is_binary(name) and name in callable(),
+      do: {name, entry(name)},
+      else: {inspect(name), "not a tool tool_call can run"}
+  end
 
   defp call(%{"name" => name} = args, context) do
     arguments = args["arguments"] || %{}
 
     cond do
-      Map.get(context, :principal) != "operator" ->
-        {:error, "tool_call: operator_only"}
-
-      Map.get(context, :kind) not in [nil, "primary"] ->
-        {:error, "tool_call: primary_only"}
+      refused = refusal("tool_call", context) ->
+        {:error, refused}
 
       name not in callable() ->
         {:error, "tool_call: no such tool; use tool_search to find one"}
@@ -177,6 +202,12 @@ defmodule CosmoHost.Agent.Tools.Bridge do
     unknown = Map.keys(arguments) -- Map.keys(entry.properties)
     missing = Enum.find(entry.required, &(Map.get(arguments, &1) in [nil, ""]))
 
+    wrong =
+      Enum.find(arguments, fn {key, value} ->
+        {name, key} not in @any_value and
+          not type?(entry.properties[key]["type"], value)
+      end)
+
     cond do
       unknown != [] ->
         accepted = entry.properties |> Map.keys() |> Enum.sort() |> Enum.join(", ")
@@ -185,13 +216,32 @@ defmodule CosmoHost.Agent.Tools.Bridge do
       missing ->
         {:error, "#{name}: #{missing} is required"}
 
+      wrong ->
+        {key, _value} = wrong
+        {:error, "#{name}: argument #{key} must be of type #{entry.properties[key]["type"]}"}
+
       true ->
         dispatch(name, arguments, context)
     end
   end
 
+  defp type?("string", value), do: is_binary(value)
+  defp type?("integer", value), do: is_integer(value)
+  defp type?("number", value), do: is_number(value)
+  defp type?("boolean", value), do: is_boolean(value)
+  defp type?("array", value), do: is_list(value)
+  defp type?("object", value), do: is_map(value)
+  defp type?(_type, _value), do: false
+
   defp dispatch(name, arguments, context) do
-    arguments = Map.put(arguments, "correlation", "agent:#{context[:session_id]}")
+    session = "agent:#{context[:session_id]}"
+    arguments = Map.put(arguments, "correlation", session)
+
+    arguments =
+      case @session_argument[name] do
+        nil -> arguments
+        key -> Map.put(arguments, key, session)
+      end
 
     arguments =
       if name in KeptTools.approval_required_tools(),
