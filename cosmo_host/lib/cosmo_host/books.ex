@@ -37,6 +37,14 @@ defmodule CosmoHost.Books do
   otherwise an honest pending projection, and a sibling probe
   that raises degrades to pending, never a crash. The tool count
   is unchanged: still the §7 fifteen.
+
+  W6 scope (DESIGN §10): the §1.2 hard rule now binds the story
+  render path — assets declare the scene (or avatar variant)
+  they provide art for via `scene_id` at ingest, and
+  `CosmoHost.Books.RenderGate` refuses any story render
+  (personalised, catalogue, or via order intake) whose entering
+  assets are unpassed or lack a rights basis. The tool count is
+  unchanged: still the §7 fifteen.
   """
 
   alias CosmoHost.Books.{
@@ -47,6 +55,7 @@ defmodule CosmoHost.Books do
     Orders,
     Pack,
     Profiles,
+    RenderGate,
     Store,
     Story
   }
@@ -162,6 +171,11 @@ defmodule CosmoHost.Books do
       "rights_basis" => args["rights_basis"],
       "qa_state" => args["qa_state"] || "pending",
       "file_ref" => args["file_ref"],
+      # W6 (§1.2 render gate): the scene id — or, for an
+      # avatar_layer, the avatar variant id — this asset
+      # provides art for. Declaring it is what makes the asset
+      # enter renders of that scene; see Books.RenderGate.
+      "scene_id" => args["scene_id"],
       "supersedes_id" => args["supersedes_id"],
       # W4 per-design metadata (§5): raster geometry for the
       # effective-DPI check and the set's style reference.
@@ -199,6 +213,10 @@ defmodule CosmoHost.Books do
 
       not is_binary(asset["rights_basis"]) ->
         {:error, "rights_basis must be a string naming the rights basis"}
+
+      not is_nil(asset["scene_id"]) and not is_binary(asset["scene_id"]) ->
+        {:error,
+         "scene_id must be a string naming the scene (or avatar variant) the asset provides art for"}
 
       licensed_character_without_licence?(asset) ->
         {:error,
@@ -287,6 +305,7 @@ defmodule CosmoHost.Books do
     with {:ok, title} <- fetch_title(args["title_id"]),
          {:ok, scan} <- Story.validate_payload(payload),
          {:ok, editions} <- Story.resolve_editions(title["story_source"], payload),
+         :ok <- RenderGate.check(title, editions.personalised, payload["avatar_variant"]),
          {:ok, render} <-
            Compose.render(editions.personalised, title, profile_id, nil, editions.distance) do
       {:ok,
@@ -320,6 +339,12 @@ defmodule CosmoHost.Books do
     with {:ok, title} <- fetch_title(args["title_id"]),
          :ok <- check_catalogue_metadata(title, args),
          :ok <- check_duplicate_catalogue(title, resolution.(title)),
+         :ok <-
+           RenderGate.check(
+             title,
+             resolution.(title),
+             title["story_source"]["catalogue_avatar"]
+           ),
          {:ok, render} <- Compose.render(resolution.(title), title, profile_id),
          {:ok, pack} <- Pack.build(title, render, args) do
       {:ok, pack}
