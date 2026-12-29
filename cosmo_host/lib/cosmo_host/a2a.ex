@@ -76,7 +76,13 @@ defmodule CosmoHost.A2a do
 
   # ------------------------------------------------------------------
 
-  defp peers, do: Application.get_env(:cosmo_host, :a2a_agents, %{})
+  # The env value is free-form JSON: anything but an object names no peer.
+  defp peers do
+    case Application.get_env(:cosmo_host, :a2a_agents, %{}) do
+      configured when is_map(configured) -> configured
+      _ -> %{}
+    end
+  end
 
   defp peer(name) do
     case peers() do
@@ -85,6 +91,9 @@ defmodule CosmoHost.A2a do
 
       %{^name => %{"url" => url} = entry} when is_binary(url) ->
         checked(url, entry["token_env"])
+
+      %{^name => _} ->
+        {:error, "the peer's entry needs a url"}
 
       configured ->
         {:error, "unknown peer; configured: " <> Enum.join(Enum.sort(Map.keys(configured)), ", ")}
@@ -98,7 +107,8 @@ defmodule CosmoHost.A2a do
     local? = uri.scheme == "http" and uri.host in @loopback
 
     if (uri.scheme == "https" and is_binary(uri.host)) or local? do
-      {:ok, %{url: url, uri: uri, token: token_env && System.get_env(token_env)}}
+      token = if is_binary(token_env), do: System.get_env(token_env)
+      {:ok, %{url: url, uri: uri, token: token}}
     else
       {:error, "the peer must be reached over https"}
     end
@@ -161,17 +171,55 @@ defmodule CosmoHost.A2a do
       ssl: Client.tls(peer.uri.host)
     ]
 
-    case :httpc.request(method, request, options, body_format: :binary) do
-      {:ok, {{_, status, _}, _, reply}} when byte_size(reply) <= @max_reply ->
+    # Its own process: a late reply or stream part dies with it.
+    task = Task.async(fn -> exchange(method, request, options) end)
+
+    case Task.yield(task, @timeout_ms + 1_000) || Task.shutdown(task, :brutal_kill) do
+      {:ok, result} -> result
+      _ -> {:error, "the peer could not be reached"}
+    end
+  end
+
+  # The body is streamed, so an endless one is cut off at the limit.
+  defp exchange(method, request, options) do
+    case :httpc.request(method, request, options,
+           sync: false,
+           stream: :self,
+           body_format: :binary
+         ) do
+      {:ok, ref} -> collect(ref, [], 0)
+      {:error, _} -> {:error, "the peer could not be reached"}
+    end
+  end
+
+  # `:httpc` streams a 200 or 206; any other status arrives whole.
+  defp collect(ref, parts, size) do
+    receive do
+      {:http, {^ref, :stream_start, _headers}} ->
+        collect(ref, parts, size)
+
+      {:http, {^ref, :stream, part}} when size + byte_size(part) > @max_reply ->
+        :httpc.cancel_request(ref)
+        too_large()
+
+      {:http, {^ref, :stream, part}} ->
+        collect(ref, [part | parts], size + byte_size(part))
+
+      {:http, {^ref, :stream_end, _headers}} ->
+        {:ok, 200, decode(parts |> Enum.reverse() |> IO.iodata_to_binary())}
+
+      {:http, {^ref, {{_, status, _}, _, reply}}} when byte_size(reply) <= @max_reply ->
         {:ok, status, decode(reply)}
 
-      {:ok, _} ->
-        {:error, "the peer sent more than #{@max_reply} bytes"}
+      {:http, {^ref, {{_, _, _}, _, _}}} ->
+        too_large()
 
-      {:error, _} ->
+      {:http, {^ref, {:error, _}}} ->
         {:error, "the peer could not be reached"}
     end
   end
+
+  defp too_large, do: {:error, "the peer sent more than #{@max_reply} bytes"}
 
   defp authorization(token) when is_binary(token) and token != "",
     do: [{~c"authorization", String.to_charlist("Bearer " <> token)}]

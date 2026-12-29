@@ -41,6 +41,18 @@ defmodule CosmoHost.A2aToolsTest do
       json(conn, %{"jsonrpc" => "2.0", "id" => id, "result" => result})
     end
 
+    def call(%{request_path: "/flood"} = conn, _opts) do
+      conn = send_chunked(conn, 200)
+      part = String.duplicate("x", 65_536)
+
+      Enum.reduce_while(1..64, conn, fn _, conn ->
+        case chunk(conn, part) do
+          {:ok, conn} -> {:cont, conn}
+          {:error, _} -> {:halt, conn}
+        end
+      end)
+    end
+
     def call(%{request_path: "/moved"} = conn, _opts),
       do: conn |> put_resp_header("location", "/a2a") |> send_resp(302, "")
 
@@ -69,7 +81,9 @@ defmodule CosmoHost.A2aToolsTest do
     Application.put_env(:cosmo_host, :a2a_agents, %{
       "desk" => %{"url" => base <> "/a2a", "token_env" => "COSMO_TEST_A2A_TOKEN"},
       "moved" => %{"url" => base <> "/moved"},
-      "plain" => %{"url" => "http://desk.example/a2a"}
+      "plain" => %{"url" => "http://desk.example/a2a"},
+      "flood" => %{"url" => base <> "/flood"},
+      "broken" => %{"token_env" => 7}
     })
 
     on_exit(fn ->
@@ -97,7 +111,7 @@ defmodule CosmoHost.A2aToolsTest do
     do: Map.merge(%{"agent" => "desk", "message" => "hello", "approved" => true}, extra)
 
   test "peers are listed by name and a card is read from the configured origin" do
-    assert run!("a2a_discover", %{})["agents"] == ["desk", "moved", "plain"]
+    assert run!("a2a_discover", %{})["agents"] == ["broken", "desk", "flood", "moved", "plain"]
 
     card = run!("a2a_discover", %{"agent" => "desk"})
     assert card["name"] == "Desk"
@@ -128,6 +142,15 @@ defmodule CosmoHost.A2aToolsTest do
     assert "a2a_send" in KeptTools.approval_required_tools()
     assert "a2a_discover" in KeptTools.sensitive_tools()
     assert "a2a_task" in KeptTools.sensitive_tools()
+  end
+
+  test "an oversized reply is cut off, and a badly shaped entry is refused" do
+    assert refused("a2a_send", send_args(%{"agent" => "flood"})) =~ "more than"
+    assert refused("a2a_send", send_args(%{"agent" => "broken"})) =~ "needs a url"
+
+    Application.put_env(:cosmo_host, :a2a_agents, ["not", "a", "map"])
+    assert run!("a2a_discover", %{})["agents"] == []
+    assert refused("a2a_send", send_args()) =~ "a2a_not_configured"
   end
 
   test "with no peer set, nothing is sent" do
