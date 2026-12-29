@@ -55,7 +55,11 @@ defmodule CosmoHost.ContinuumSupervisor do
       {Registry, keys: :unique, name: CosmoHost.Continuum.Registry},
       {DynamicSupervisor, name: CosmoHost.Continuum.NodeSupervisor, strategy: :one_for_one},
       CosmoHost.Continuum.Flow,
-      CosmoHost.Continuum.Reconciler
+      CosmoHost.Continuum.Reconciler,
+      # The lease/reaper sweep (edge-case fixes W1): lapsed leases
+      # orphan their nodes and TTL-stale records are reaped, on a
+      # supervised tick — no human census required.
+      CosmoHost.Continuum.Sweeper
     ]
 
     opts = [strategy: :rest_for_one, name: CosmoHost.Continuum.Supervisor]

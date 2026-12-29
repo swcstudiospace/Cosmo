@@ -21,9 +21,9 @@ defmodule CosmoHost.Console do
   alias CosmoHost.Continuum.Ledger
   alias CosmoHost.Harness.Relay
 
-  @states ~w(proposed active gated held landed)
+  @states ~w(proposed active gated held landed orphaned)
 
-  @doc "The kernel's five states, in lifecycle order."
+  @doc "The kernel's six states, in lifecycle order."
   def states, do: @states
 
   # ------------------------------------------------------------------

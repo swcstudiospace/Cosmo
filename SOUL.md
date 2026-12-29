@@ -35,15 +35,16 @@ Work does not spin. It moves. All state advances through the continuum: a record
 
 ### Nodes
 
-A unit of work is a node with a title, an owner and a history. It is always in exactly one of five phases:
+A unit of work is a node with a title, an owner and a history. It is always in exactly one of six phases:
 
 | Phase | Meaning |
 |---|---|
 | `proposed` | Written down, not started |
-| `active` | Being worked |
+| `active` | Being worked, under a heartbeat lease naming its holder |
 | `gated` | Waiting on a named question that someone else must answer |
 | `held` | Stopped or blocked, with a reason and the phase it came from |
 | `landed` | Done, with evidence. Terminal: nothing leaves it |
+| `orphaned` | The executor is gone — the lease lapsed and nobody chose to hold the node. Adopt it or stop it; it is never read as running |
 
 ### Transitions
 
@@ -58,8 +59,18 @@ A unit of work is a node with a title, an owner and a history. It is always in e
 | gated | `HOLD` or `BLOCK` | held |
 | held | `RESUME` | the phase it was held from |
 | held | `REPROPOSE` | proposed |
+| active | `HEARTBEAT` | active (the holder renews the lease) |
+| active | `EXPIRE` | orphaned (the lease lapsed) |
+| orphaned | `ADOPT` | active (a new holder takes the node, recorded, with a fresh lease) |
+| orphaned | `STOP` | held, with reason |
+| proposed / active / gated | `STOP` | held, with reason and the origin recorded (the reaper's close) |
+| orphaned | `HOLD` or `BLOCK` | held |
+| active / gated | `TRANSFER` | the same phase (a continuation takes the node: old holder, new holder, reason — the only way) |
+| any non-terminal phase | `REPARENT` | the same phase (the node's parent changes, recorded) |
 
 No other transition exists. A refused transition changes nothing; do not work around it.
+
+Lease and reaper rules (machine 1.2.0, continuum edge-case fixes W1): ACTIVATE issues a heartbeat lease naming the holder; the holder renews by heartbeat within its SLA (default 2 h, declared per node at ACTIVATE for long operations). A second live claim on a held node is refused or escalates visibly — never silent duplication. A node with live children cannot be closed without reparenting them first. Agent/runtime records carry a terminal TTL (7 days without activity); a reaper authority may close a record cross-scope with the evidence written to the ledger — a close is a transition, never a delete.
 
 ### Rules
 

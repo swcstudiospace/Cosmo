@@ -1,0 +1,402 @@
+defmodule CosmoHost.Continuum.Lease do
+  @moduledoc """
+  The heartbeat lease on `active` (continuum edge-case fixes W1,
+  EC-1 / EC-8) — the surface over the lease the phase machine 1.2.0
+  records in a node's context.
+
+  ACTIVATE issues the lease: it names the **holder** and a window —
+  the SLA declared per node at ACTIVATE for long operations, default
+  #{7_200} s (2 h). The holder renews by heartbeat within the SLA.
+  When the window lapses, `EXPIRE` fires: active → `orphaned`. The
+  node does not phantom-run: its phase on the ledger, the snapshot
+  and every surface that reads them says `orphaned`, never `active`.
+
+  Succession is recorded, never silent:
+
+    * `heartbeat/3` — only the named holder may renew; a heartbeat
+      from anyone else is refused with the holder named.
+    * `claim/3` — a live claim by a second holder on an active or
+      gated node is refused with the current holder named (the
+      visible escalation); on a held node it is refused (a held node
+      is taken only through its recorded transitions); on an
+      orphaned node the answer is `{:adopt, _}` — ADOPT is the way in.
+    * `transfer/4` — the only way a continuation takes a live node:
+      a recorded TRANSFER (old holder, new holder, reason) that
+      re-issues the lease to the new holder.
+    * `adopt/3` — an orphaned node under a new holder, recorded,
+      with a fresh lease.
+
+  Parentage: a node's context may name its `parent` (declared at
+  ACTIVATE, changed by REPARENT). `live_children/2` reads the
+  children from the ledger snapshots of the node's graph; the
+  Driver's parent-close rule refuses a LAND over live children
+  unless they are reparented first.
+
+  The pure decisions (`holder/1`, `expires_at/1`, `expired?/2`,
+  `last_activity_at/1`) take a machine value, so they are testable
+  without a node process; the verbs drive the node through the
+  Driver under the SPEC §6 discipline. `opts[:read]` /
+  `opts[:transition]` / `opts[:children]` / `opts[:nodes]` are the
+  injectable seams (the States / Driver mirror-seam pattern).
+  """
+
+  alias CosmoHost.Continuum
+  alias CosmoHost.Continuum.{Driver, Ledger, Machine, Node}
+
+  @terminal_phases ["landed", "held"]
+
+  # ------------------------------------------------------------------
+  # Pure reads over a machine value
+
+  @doc "The node's named holder, or nil (proposed / orphaned / pre-lease records)."
+  @spec holder(Machine.t()) :: String.t() | nil
+  def holder(machine), do: Machine.context(machine)["holder"]
+
+  @doc "The recorded parent node id, or nil."
+  @spec parent(Machine.t()) :: String.t() | nil
+  def parent(machine), do: Machine.context(machine)["parent"]
+
+  @doc "The lease SLA in seconds recorded for the node (default when undeclared)."
+  @spec sla_seconds(Machine.t()) :: pos_integer()
+  def sla_seconds(machine) do
+    case Machine.context(machine)["leaseSlaSeconds"] do
+      seconds when is_integer(seconds) and seconds > 0 -> seconds
+      _ -> Machine.default_lease_sla_seconds()
+    end
+  end
+
+  @doc "The lease expiry instant as a DateTime, or nil when no lease window is recorded."
+  @spec expires_at(Machine.t()) :: DateTime.t() | nil
+  def expires_at(machine) do
+    case Machine.context(machine)["leaseExpiresAt"] do
+      at when is_binary(at) -> parse(at)
+      _ -> nil
+    end
+  end
+
+  @doc """
+  True iff the node is `active` and its lease window has lapsed at
+  `now`. A lease with no recorded expiry never reads as lapsed.
+  """
+  @spec expired?(Machine.t(), DateTime.t()) :: boolean()
+  def expired?(machine, now \\ DateTime.utc_now()) do
+    Machine.state(machine) == "active" and
+      case expires_at(machine) do
+        nil -> false
+        expires -> DateTime.compare(now, expires) != :lt
+      end
+  end
+
+  @doc "The node's last recorded activity: the `at` of its latest history record."
+  @spec last_activity_at(Machine.t()) :: DateTime.t() | nil
+  def last_activity_at(machine) do
+    case Machine.history(machine) |> List.last() do
+      %{"at" => at} when is_binary(at) -> parse(at)
+      _ -> nil
+    end
+  end
+
+  @doc "The lease status of a machine, as surfaces should render it."
+  @spec status(Machine.t(), DateTime.t()) :: map()
+  def status(machine, now \\ DateTime.utc_now()) do
+    context = Machine.context(machine)
+
+    %{
+      "state" => Machine.state(machine),
+      "holder" => context["holder"],
+      "last_holder" => context["lastHolder"],
+      "parent" => context["parent"],
+      "lease_sla_seconds" => sla_seconds(machine),
+      "lease_expires_at" => context["leaseExpiresAt"],
+      "last_heartbeat_at" => context["lastHeartbeatAt"],
+      "expired" => expired?(machine, now)
+    }
+  end
+
+  defp parse(at) do
+    case DateTime.from_iso8601(at) do
+      {:ok, datetime, _offset} -> datetime
+      _ -> nil
+    end
+  end
+
+  # ------------------------------------------------------------------
+  # Verbs (through the Driver)
+
+  defp read(node_id, opts) do
+    case Keyword.get(opts, :read, &Node.read/1).(node_id) do
+      {:ok, machine} -> {:ok, machine}
+      other -> other
+    end
+  end
+
+  defp drive(node_id, event, opts) do
+    Keyword.get(opts, :transition, &Driver.transition/3).(node_id, event, opts)
+  end
+
+  @doc """
+  Renew the lease: only the named holder may heartbeat. A heartbeat
+  from anyone else is refused with the holder named; a heartbeat on
+  a non-active node is refused by the machine.
+  """
+  @spec heartbeat(String.t(), String.t(), keyword()) ::
+          {:ok, map()} | {:refused, String.t()} | {:error, term()}
+  def heartbeat(node_id, holder, opts \\ []) do
+    with {:ok, machine} <- read(node_id, opts) do
+      cond do
+        Machine.state(machine) != "active" ->
+          {:refused, "heartbeat on a #{Machine.state(machine)} node (#{node_id})"}
+
+        holder(machine) != holder ->
+          {:refused,
+           "heartbeat from #{inspect(holder)} refused: #{node_id} is held by " <>
+             "#{inspect(holder(machine))}"}
+
+        true ->
+          drive(node_id, %{"type" => "HEARTBEAT", "holder" => holder}, opts)
+      end
+    end
+  end
+
+  @doc """
+  Fire EXPIRE when the lease has lapsed at `opts[:now]` (default:
+  now). Returns `{:ok, record}` when the node orphaned,
+  `{:not_expired, status}` when its lease is live (or it is not
+  active), and the Driver's refusal/error otherwise.
+  """
+  @spec expire(String.t(), keyword()) ::
+          {:ok, map()} | {:not_expired, map()} | {:refused, String.t()} | {:error, term()}
+  def expire(node_id, opts \\ []) do
+    now = Keyword.get(opts, :now, DateTime.utc_now())
+
+    with {:ok, machine} <- read(node_id, opts) do
+      if expired?(machine, now) do
+        drive(
+          node_id,
+          %{
+            "type" => "EXPIRE",
+            "reason" =>
+              "lease expired: holder #{inspect(holder(machine))} silent past " <>
+                "#{sla_seconds(machine)}s SLA"
+          },
+          opts
+        )
+      else
+        {:not_expired, status(machine, now)}
+      end
+    end
+  end
+
+  @doc "Adopt an orphaned node under a new holder, with a fresh lease."
+  @spec adopt(String.t(), String.t(), keyword()) ::
+          {:ok, map()} | {:refused, String.t()} | {:error, term()}
+  def adopt(node_id, new_holder, opts \\ []) do
+    event =
+      %{"type" => "ADOPT", "holder" => new_holder}
+      |> put_sla(opts)
+
+    drive(node_id, event, opts)
+  end
+
+  @doc """
+  The recorded succession: TRANSFER the node from its current holder
+  to `new_holder`, with the reason. Refused when the node is not
+  live-held (active / gated), when the new holder is the current
+  holder, or when the machine refuses.
+  """
+  @spec transfer(String.t(), String.t(), String.t(), keyword()) ::
+          {:ok, map()} | {:refused, String.t()} | {:error, term()}
+  def transfer(node_id, new_holder, reason, opts \\ []) do
+    with {:ok, machine} <- read(node_id, opts) do
+      cond do
+        Machine.state(machine) not in ["active", "gated"] ->
+          {:refused,
+           "transfer of a #{Machine.state(machine)} node (#{node_id}): a continuation " <>
+             "takes a live node by TRANSFER, an orphaned node by ADOPT"}
+
+        holder(machine) == new_holder ->
+          {:refused, "transfer to the current holder #{inspect(new_holder)} changes nothing"}
+
+        true ->
+          event =
+            %{"type" => "TRANSFER", "newHolder" => new_holder, "reason" => reason}
+            |> put_sla(opts)
+
+          drive(node_id, event, opts)
+      end
+    end
+  end
+
+  @doc """
+  A live claim on a node, judged visibly — never silent duplication:
+
+    * `{:ok, :held_by_claimant}` — the claimant already holds it;
+    * `{:refused, {:duplicate_claim, status}}` — another holder holds
+      it (active / gated); the status names the holder;
+    * `{:refused, {:held_node, status}}` — the node is held; claims
+      do not take held nodes;
+    * `{:adopt, status}` — the node is orphaned; ADOPT is the way in;
+    * `{:ok, :unclaimed}` — proposed; ACTIVATE claims it;
+    * `{:refused, {:terminal, status}}` — landed.
+  """
+  @spec claim(String.t(), String.t(), keyword()) ::
+          {:ok, atom()} | {:adopt, map()} | {:refused, {atom(), map()}} | {:error, term()}
+  def claim(node_id, claimant, opts \\ []) do
+    with {:ok, machine} <- read(node_id, opts) do
+      status = status(machine)
+
+      case Machine.state(machine) do
+        state when state in ["active", "gated"] ->
+          if holder(machine) == claimant,
+            do: {:ok, :held_by_claimant},
+            else: {:refused, {:duplicate_claim, status}}
+
+        "held" ->
+          {:refused, {:held_node, status}}
+
+        "orphaned" ->
+          {:adopt, status}
+
+        "proposed" ->
+          {:ok, :unclaimed}
+
+        _terminal ->
+          {:refused, {:terminal, status}}
+      end
+    end
+  end
+
+  defp put_sla(event, opts) do
+    case Keyword.get(opts, :lease_sla_seconds) do
+      seconds when is_integer(seconds) and seconds > 0 ->
+        Map.put(event, "leaseSlaSeconds", seconds)
+
+      _ ->
+        event
+    end
+  end
+
+  # ------------------------------------------------------------------
+  # Parentage
+
+  @doc """
+  The live children of `parent_id`: nodes in the same graph whose
+  recorded parent is `parent_id` and whose phase is not landed or
+  held. Read from the ledger snapshots (the projection every surface
+  reads); `opts[:children]` replaces the read with a seam returning
+  `{:ok, [node_id]}`.
+  """
+  @spec live_children(String.t(), keyword()) :: {:ok, [String.t()]} | {:error, term()}
+  def live_children(parent_id, opts \\ []) do
+    case Keyword.get(opts, :children) do
+      nil -> ledger_children(parent_id)
+      seam -> seam.(parent_id)
+    end
+  end
+
+  defp ledger_children(parent_id) do
+    if Ledger.enabled?() do
+      graph = Continuum.graph_of(parent_id)
+
+      with {:ok, node_ids} <- Ledger.nodes_under_prefix(graph <> "/") do
+        children =
+          Enum.filter(node_ids, fn node_id ->
+            node_id != parent_id and live_child?(node_id, parent_id)
+          end)
+
+        {:ok, children}
+      end
+    else
+      {:ok, []}
+    end
+  end
+
+  defp live_child?(node_id, parent_id) do
+    case Ledger.fetch_snapshot(node_id) do
+      {:ok, snapshot} ->
+        machine = Machine.from_persisted_snapshot(snapshot)
+        parent(machine) == parent_id and Machine.state(machine) not in @terminal_phases
+
+      _ ->
+        false
+    end
+  end
+
+  @doc """
+  Reparent one child: a recorded REPARENT to `new_parent` (nil or
+  \"\" clears the parent). The step the parent-close rule requires
+  before a node with live children can close.
+  """
+  @spec reparent(String.t(), String.t() | nil, String.t(), keyword()) ::
+          {:ok, map()} | {:refused, String.t()} | {:error, term()}
+  def reparent(node_id, new_parent, reason \\ "", opts \\ []) do
+    drive(
+      node_id,
+      %{"type" => "REPARENT", "newParent" => new_parent || "", "reason" => reason},
+      opts
+    )
+  end
+
+  # ------------------------------------------------------------------
+  # The sweep (driven by CosmoHost.Continuum.Sweeper)
+
+  @doc """
+  Expire every lapsed lease among `opts[:nodes]` (default: every
+  node in the ledger). Returns the list of per-node outcomes:
+  `{:expired, node_id, record}` for each node that orphaned and
+  `{:error, node_id, reason}` for a drive that failed loudly.
+  Nodes whose leases are live are not listed.
+  """
+  @spec sweep(keyword()) :: {:ok, [tuple()]} | {:error, term()}
+  def sweep(opts \\ []) do
+    now = Keyword.get(opts, :now, DateTime.utc_now())
+
+    with {:ok, node_ids} <- sweep_nodes(opts) do
+      outcomes =
+        Enum.flat_map(node_ids, fn node_id ->
+          # Prefilter on the persisted snapshot (the projection every
+          # surface reads): a node process is started only for a node
+          # whose lease has actually lapsed, never for the whole
+          # ledger. When the ledger is disabled the read seam decides.
+          if snapshot_expired?(node_id, now, opts) do
+            case expire(node_id, opts) do
+              {:ok, record} -> [{:expired, node_id, record}]
+              {:not_expired, _status} -> []
+              {:refused, why} -> [{:error, node_id, {:refused, why}}]
+              {:error, reason} -> [{:error, node_id, reason}]
+            end
+          else
+            []
+          end
+        end)
+
+      {:ok, outcomes}
+    end
+  end
+
+  defp snapshot_expired?(node_id, now, opts) do
+    if Ledger.enabled?() do
+      case Ledger.fetch_snapshot(node_id) do
+        {:ok, snapshot} -> expired?(Machine.from_persisted_snapshot(snapshot), now)
+        _ -> false
+      end
+    else
+      case read(node_id, opts) do
+        {:ok, machine} -> expired?(machine, now)
+        _ -> false
+      end
+    end
+  end
+
+  defp sweep_nodes(opts) do
+    case Keyword.get(opts, :nodes) do
+      nil ->
+        if Ledger.enabled?(),
+          do: Ledger.nodes_under_prefix(Keyword.get(opts, :prefix, "")),
+          else: {:ok, []}
+
+      seam ->
+        seam.(Keyword.get(opts, :prefix, ""))
+    end
+  end
+end

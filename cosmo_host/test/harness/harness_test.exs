@@ -52,6 +52,6 @@ defmodule CosmoHost.HarnessTest do
     health = Harness.health()
     assert health["binding"] == "kernel-ledger"
     assert health["kernel"] == "1.0.0"
-    assert health["phase_machine"] == "1.1.0"
+    assert health["phase_machine"] == "1.2.0"
   end
 end

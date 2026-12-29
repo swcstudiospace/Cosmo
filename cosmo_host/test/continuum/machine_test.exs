@@ -19,10 +19,10 @@ defmodule CosmoHost.Continuum.MachineTest do
     Enum.map(Machine.history(machine), &[&1["from"], &1["to"], &1["event"]])
   end
 
-  test "vocabulary is exactly the kernel's: five states, nine events, machine 1.1.0" do
-    assert Machine.states() == ["proposed", "active", "gated", "held", "landed"]
-    assert length(Machine.events()) == 9
-    assert Machine.version() == "1.1.0"
+  test "vocabulary is exactly the kernel's: six states, fifteen events, machine 1.2.0" do
+    assert Machine.states() == ["proposed", "active", "gated", "held", "landed", "orphaned"]
+    assert length(Machine.events()) == 15
+    assert Machine.version() == "1.2.0"
   end
 
   test "gate, approve, land — with the kernel record shapes" do

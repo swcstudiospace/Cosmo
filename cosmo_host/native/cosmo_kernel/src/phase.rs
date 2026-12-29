@@ -1,5 +1,14 @@
 //! The phase of one unit of work as a pure state machine. A refused event changes nothing.
 //! `landed` is terminal and is reached only from `active`, with evidence.
+//!
+//! Machine 1.2.0 (continuum edge-case fixes W1, EC-1/EC-8/EC-9): a sixth
+//! phase, `orphaned` — the executor is gone; nobody chose to hold the node.
+//! `active` carries a heartbeat lease (the lease itself lives in the host's
+//! record, not in this pure machine): `EXPIRE` fires when it lapses
+//! (active → orphaned), `ADOPT` re-seats an orphaned node under a new
+//! holder, `STOP` closes any live phase into `held` with its origin
+//! recorded, `TRANSFER` / `HEARTBEAT` / `REPARENT` are recorded self-steps
+//! that change the holder, the lease or the parent without changing phase.
 
 /// The phase of a unit of work.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -10,6 +19,7 @@ pub enum State {
     Gated,
     Held,
     Landed,
+    Orphaned,
 }
 
 /// What may happen to a unit of work.
@@ -24,6 +34,12 @@ pub enum Event {
     Resume,
     Repropose,
     Land,
+    Heartbeat,
+    Expire,
+    Adopt,
+    Stop,
+    Transfer,
+    Reparent,
 }
 
 /// Where a held unit was, so that `Resume` can put it back.
@@ -33,6 +49,7 @@ pub enum Origin {
     None,
     Active,
     Gated,
+    Orphaned,
 }
 
 /// The result of one step.
@@ -53,6 +70,7 @@ impl State {
             State::Gated => "gated",
             State::Held => "held",
             State::Landed => "landed",
+            State::Orphaned => "orphaned",
         }
     }
 
@@ -65,6 +83,7 @@ impl State {
             "gated" => Some(State::Gated),
             "held" => Some(State::Held),
             "landed" => Some(State::Landed),
+            "orphaned" => Some(State::Orphaned),
             _ => None,
         }
     }
@@ -84,7 +103,35 @@ impl Event {
             "RESUME" => Some(Event::Resume),
             "REPROPOSE" => Some(Event::Repropose),
             "LAND" => Some(Event::Land),
+            "HEARTBEAT" => Some(Event::Heartbeat),
+            "EXPIRE" => Some(Event::Expire),
+            "ADOPT" => Some(Event::Adopt),
+            "STOP" => Some(Event::Stop),
+            "TRANSFER" => Some(Event::Transfer),
+            "REPARENT" => Some(Event::Reparent),
             _ => None,
+        }
+    }
+
+    /// The name on the wire.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Event::Activate => "ACTIVATE",
+            Event::Gate => "GATE",
+            Event::GateApprove => "GATE_APPROVE",
+            Event::GateReject => "GATE_REJECT",
+            Event::Hold => "HOLD",
+            Event::Block => "BLOCK",
+            Event::Resume => "RESUME",
+            Event::Repropose => "REPROPOSE",
+            Event::Land => "LAND",
+            Event::Heartbeat => "HEARTBEAT",
+            Event::Expire => "EXPIRE",
+            Event::Adopt => "ADOPT",
+            Event::Stop => "STOP",
+            Event::Transfer => "TRANSFER",
+            Event::Reparent => "REPARENT",
         }
     }
 }
@@ -97,6 +144,7 @@ impl Origin {
             Origin::None => "none",
             Origin::Active => "active",
             Origin::Gated => "gated",
+            Origin::Orphaned => "orphaned",
         }
     }
 
@@ -107,6 +155,7 @@ impl Origin {
             "none" => Some(Origin::None),
             "active" => Some(Origin::Active),
             "gated" => Some(Origin::Gated),
+            "orphaned" => Some(Origin::Orphaned),
             _ => None,
         }
     }
@@ -125,8 +174,30 @@ pub fn step(state: State, event: Event, origin: Origin, evidence: bool) -> Step 
         (State::Gated, Event::GateReject | Event::Hold | Event::Block) => {
             Some((State::Held, Origin::Gated))
         }
+        // The lease mechanic (1.2.0): renewal is a recorded self-step;
+        // expiry orphans; adoption re-seats under a new holder.
+        (State::Active, Event::Heartbeat) => Some((State::Active, Origin::None)),
+        (State::Active, Event::Expire) => Some((State::Orphaned, Origin::None)),
+        (State::Orphaned, Event::Adopt) => Some((State::Active, Origin::None)),
+        (State::Orphaned, Event::Hold | Event::Block) => Some((State::Held, Origin::Orphaned)),
+        // STOP closes any live phase into held, origin recorded; from
+        // proposed the origin is none (RESUME doctrine does not apply to
+        // a stopped record — REPROPOSE is the way back).
+        (State::Proposed, Event::Stop) => Some((State::Held, Origin::None)),
+        (State::Active, Event::Stop) => Some((State::Held, Origin::Active)),
+        (State::Gated, Event::Stop) => Some((State::Held, Origin::Gated)),
+        (State::Orphaned, Event::Stop) => Some((State::Held, Origin::Orphaned)),
+        // Succession and reparenting are recorded self-steps: the phase
+        // does not move, the holder / parent in the record does.
+        (State::Active, Event::Transfer)
+        | (State::Gated, Event::Transfer)
+        | (State::Proposed, Event::Reparent)
+        | (State::Active, Event::Reparent)
+        | (State::Gated, Event::Reparent)
+        | (State::Orphaned, Event::Reparent) => Some((state, Origin::None)),
         (State::Held, Event::Resume) => Some(match origin {
             Origin::Gated => (State::Gated, Origin::None),
+            Origin::Orphaned => (State::Orphaned, Origin::None),
             Origin::Active | Origin::None => (State::Active, Origin::None),
         }),
         (State::Held, Event::Repropose) => Some((State::Proposed, Origin::None)),
@@ -143,5 +214,73 @@ pub fn step(state: State, event: Event, origin: Origin, evidence: bool) -> Step 
             state,
             origin,
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn step(state: &str, event: &str, origin: &str) -> Step {
+        super::step(
+            State::from_name(state).unwrap(),
+            Event::from_name(event).unwrap(),
+            Origin::from_name(origin).unwrap(),
+            true,
+        )
+    }
+
+    #[test]
+    fn lease_expiry_orphans_and_adoption_reseats() {
+        let s = step("active", "EXPIRE", "none");
+        assert!(s.accepted && s.state == State::Orphaned);
+        let s = step("orphaned", "ADOPT", "none");
+        assert!(s.accepted && s.state == State::Active);
+        // An orphaned node does not heartbeat, land or gate: nobody holds it.
+        for event in ["HEARTBEAT", "LAND", "GATE", "ACTIVATE", "RESUME"] {
+            assert!(!step("orphaned", event, "none").accepted, "{event}");
+        }
+    }
+
+    #[test]
+    fn stop_closes_any_live_phase_with_origin() {
+        assert_eq!(step("proposed", "STOP", "none").origin, Origin::None);
+        assert_eq!(step("active", "STOP", "none").origin, Origin::Active);
+        assert_eq!(step("gated", "STOP", "none").origin, Origin::Gated);
+        assert_eq!(step("orphaned", "STOP", "none").origin, Origin::Orphaned);
+        for state in ["proposed", "active", "gated", "orphaned"] {
+            let s = step(state, "STOP", "none");
+            assert!(s.accepted && s.state == State::Held, "{state}");
+        }
+        assert!(!step("held", "STOP", "none").accepted);
+        assert!(!step("landed", "STOP", "none").accepted);
+    }
+
+    #[test]
+    fn hold_from_orphaned_resumes_to_orphaned() {
+        let s = step("orphaned", "HOLD", "none");
+        assert!(s.accepted && s.state == State::Held && s.origin == Origin::Orphaned);
+        let s = step("held", "RESUME", "orphaned");
+        assert!(s.accepted && s.state == State::Orphaned);
+    }
+
+    #[test]
+    fn transfer_heartbeat_reparent_are_self_steps() {
+        for (state, event) in [
+            ("active", "TRANSFER"),
+            ("gated", "TRANSFER"),
+            ("active", "HEARTBEAT"),
+            ("proposed", "REPARENT"),
+            ("active", "REPARENT"),
+            ("gated", "REPARENT"),
+            ("orphaned", "REPARENT"),
+        ] {
+            let s = step(state, event, "none");
+            assert!(s.accepted, "{state} {event}");
+            assert_eq!(s.state, State::from_name(state).unwrap());
+        }
+        assert!(!step("held", "TRANSFER", "active").accepted);
+        assert!(!step("landed", "REPARENT", "none").accepted);
+        assert!(!step("gated", "HEARTBEAT", "none").accepted);
     }
 }

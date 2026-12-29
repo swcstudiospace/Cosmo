@@ -34,7 +34,7 @@ defmodule CosmoHost.Continuum.Driver do
   """
 
   alias CosmoHost.Continuum
-  alias CosmoHost.Continuum.{Flow, Ledger, Machine, Node}
+  alias CosmoHost.Continuum.{Flow, Lease, Ledger, Machine, Node}
   alias CosmoHost.Learning.LandGuard
 
   require Logger
@@ -102,6 +102,7 @@ defmodule CosmoHost.Continuum.Driver do
 
     result =
       with :ok <- check_node_id(node_id),
+           :ok <- close_precheck(event, node_id, opts, mirror),
            :ok <- land_precheck(event, node_id),
            {:ok, _pid} <- Node.ensure_node(node_id) do
         case Node.transition(node_id, event, &mirror(mirror, node_id, event, &1, &2)) do
@@ -162,6 +163,51 @@ defmodule CosmoHost.Continuum.Driver do
 
   defp check_node_id(node_id),
     do: if(Continuum.valid_id?(node_id), do: :ok, else: {:error, :invalid_node_id})
+
+  # The parent-close rule (edge-case fixes W1, EC-8): a node with live
+  # children cannot be closed (LAND) over them — the census specimen
+  # was a zombie left as the parent of a live lane. The LAND must name
+  # `reparentTo` (a node id, or "" for no parent); each live child is
+  # REPARENTed first, recorded, and only then does the LAND proceed.
+  # Without the key the LAND is refused with the children named.
+  defp close_precheck(%{"type" => "LAND"} = event, node_id, opts, mirror) do
+    case Lease.live_children(node_id, opts) do
+      {:ok, []} ->
+        :ok
+
+      {:ok, children} ->
+        if Map.has_key?(event, "reparentTo") do
+          reparent_children(children, event["reparentTo"] || "", node_id, opts, mirror)
+        else
+          {:refused,
+           "node #{node_id} has live children (#{Enum.join(children, ", ")}): " <>
+             "reparent them first or name reparentTo on the LAND"}
+        end
+
+      {:error, reason} ->
+        {:error, {:children_unreadable, reason}}
+    end
+  end
+
+  defp close_precheck(_event, _node_id, _opts, _mirror), do: :ok
+
+  defp reparent_children(children, new_parent, parent_id, opts, mirror) do
+    child_opts = Keyword.put(opts, :mirror, mirror)
+
+    Enum.reduce_while(children, :ok, fn child_id, :ok ->
+      event = %{
+        "type" => "REPARENT",
+        "newParent" => new_parent,
+        "reason" => "reparented before the close of parent #{parent_id}"
+      }
+
+      case transition_with_seq(child_id, event, child_opts) do
+        {:ok, _record, _seq} -> {:cont, :ok}
+        {:refused, why} -> {:halt, {:refused, "reparenting #{child_id} refused: #{why}"}}
+        {:error, _} = error -> {:halt, error}
+      end
+    end)
+  end
 
   # F-7: epoch-only LAND enforced at the driver layer too — a direct
   # Driver.transition/2 LAND for a currents stream/subscription/relay

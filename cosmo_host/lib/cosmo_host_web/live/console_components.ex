@@ -1,14 +1,14 @@
 defmodule CosmoHostWeb.ConsoleComponents do
   @moduledoc """
   Shared components for the console face (Wave 6): the state badge
-  (the kernel's five states, colour-coded so a graph's shape reads
+  (the kernel's six states, colour-coded so a graph's shape reads
   at a glance), the needs-attention row, and small formatting
   helpers the four pages share.
   """
 
   use Phoenix.Component
 
-  @doc "A colour-coded badge for one of the kernel's five states (plus `unknown`)."
+  @doc "A colour-coded badge for one of the kernel's six states (plus `unknown`)."
   attr :state, :string, required: true
 
   def badge(assigns) do
@@ -71,6 +71,10 @@ defmodule CosmoHostWeb.ConsoleComponents do
 
   defp detail(%{"state" => "gated"} = node) do
     "gate: #{node["gate_question"] || ""}"
+  end
+
+  defp detail(%{"state" => "orphaned"} = node) do
+    "orphaned — executor gone (lease expired); adopt or stop this node"
   end
 
   defp detail(%{"state" => "landed"} = node) do

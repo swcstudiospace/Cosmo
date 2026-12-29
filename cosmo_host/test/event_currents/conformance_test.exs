@@ -123,9 +123,9 @@ defmodule CosmoHost.EventCurrents.ConformanceTest do
   # ----------------------------------------------------------------
   # K1 — vocabulary closure
 
-  test "K1: the currents lifecycle uses only the kernel's five states and nine events" do
-    assert Machine.states() == ["proposed", "active", "gated", "held", "landed"]
-    assert length(Machine.events()) == 9
+  test "K1: the currents lifecycle uses only the kernel's six states and fifteen events" do
+    assert Machine.states() == ["proposed", "active", "gated", "held", "landed", "orphaned"]
+    assert length(Machine.events()) == 15
 
     {machine, records} = rich_lifecycle()
     states_used = Enum.uniq(Enum.flat_map(records, &[&1["from"], &1["to"]]))
