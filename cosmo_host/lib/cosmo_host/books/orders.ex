@@ -16,7 +16,7 @@ defmodule CosmoHost.Books.Orders do
   the compliant wording, never a blanket "no refunds".
   """
 
-  alias CosmoHost.Books.{Artefacts, Compose, Store, Story}
+  alias CosmoHost.Books.{Artefacts, Compose, RenderGate, Store, Story}
 
   @returns_copy "This is a personalised, made-to-order item: we don't accept returns for change of mind. Nothing in this policy excludes your rights under Australian Consumer Law — if the item has a major failure you are entitled to a replacement or refund."
 
@@ -44,6 +44,7 @@ defmodule CosmoHost.Books.Orders do
     with {:ok, title} <- fetch_title(title_id),
          {:ok, scan} <- Story.validate_payload(payload),
          {:ok, editions} <- Story.resolve_editions(title["story_source"], payload),
+         :ok <- RenderGate.check(title, editions.personalised, payload["avatar_variant"]),
          {:ok, render} <-
            Compose.render(editions.personalised, title, profile_id, order_id, editions.distance) do
       order = %{

@@ -37,6 +37,14 @@ defmodule CosmoHost.Books do
   otherwise an honest pending projection, and a sibling probe
   that raises degrades to pending, never a crash. The tool count
   is unchanged: still the §7 fifteen.
+
+  W6 scope (DESIGN §10): the §1.2 hard rule now binds the story
+  render path — assets declare the scene (or avatar variant)
+  they provide art for via `scene_id` at ingest, and
+  `CosmoHost.Books.RenderGate` refuses any story render
+  (personalised, catalogue, or via order intake) whose entering
+  assets are unpassed or lack a rights basis. The tool count is
+  unchanged: still the §7 fifteen.
   """
 
   alias CosmoHost.Books.{
@@ -47,6 +55,7 @@ defmodule CosmoHost.Books do
     Orders,
     Pack,
     Profiles,
+    RenderGate,
     Store,
     Story
   }
@@ -162,6 +171,11 @@ defmodule CosmoHost.Books do
       "rights_basis" => args["rights_basis"],
       "qa_state" => args["qa_state"] || "pending",
       "file_ref" => args["file_ref"],
+      # W6 (§1.2 render gate): the scene id — or, for an
+      # avatar_layer, the avatar variant id — this asset
+      # provides art for. Declaring it is what makes the asset
+      # enter renders of that scene; see Books.RenderGate.
+      "scene_id" => args["scene_id"],
       "supersedes_id" => args["supersedes_id"],
       # W4 per-design metadata (§5): raster geometry for the
       # effective-DPI check and the set's style reference.
@@ -173,7 +187,8 @@ defmodule CosmoHost.Books do
     }
 
     with :ok <- check_asset(asset),
-         {:ok, _title} <- fetch_title(asset["title_id"]) do
+         {:ok, title} <- fetch_title(asset["title_id"]),
+         :ok <- check_scene_binding(asset, title) do
       asset =
         Map.put(asset, "disclosure_flag", asset["origin"] in ["ai_generated", "ai_assisted"])
 
@@ -199,6 +214,11 @@ defmodule CosmoHost.Books do
 
       not is_binary(asset["rights_basis"]) ->
         {:error, "rights_basis must be a string naming the rights basis"}
+
+      not is_nil(asset["scene_id"]) and
+          not (is_binary(asset["scene_id"]) and asset["scene_id"] != "") ->
+        {:error,
+         "scene_id must be a non-empty string naming the scene (or avatar variant) the asset provides art for — an empty scene_id would silently never enter a render"}
 
       licensed_character_without_licence?(asset) ->
         {:error,
@@ -231,6 +251,45 @@ defmodule CosmoHost.Books do
     else
       :ok
     end
+  end
+
+  # A declared scene binding must name a scene the title's
+  # story source can actually select (review F-9): a typo'd
+  # binding would otherwise never enter any render and the
+  # §1.2 gate would silently never apply to that asset. Avatar
+  # layers are exempt — variant ids are named by the
+  # personalisation payload, not enumerated in the source. When
+  # the source names no scenes at all there is nothing to judge
+  # against and the binding is accepted as declared.
+  defp check_scene_binding(asset, title) do
+    scene_id = asset["scene_id"]
+
+    cond do
+      is_nil(scene_id) or asset["kind"] == "avatar_layer" ->
+        :ok
+
+      true ->
+        known = known_scenes(title["story_source"])
+
+        if known == [] or scene_id in known do
+          :ok
+        else
+          {:error,
+           "scene_id #{inspect(scene_id)} names no scene in title #{title["title_id"]}'s story source — a binding that can never enter a render cannot be gated (§1.2); known scenes: #{inspect(known)}"}
+        end
+    end
+  end
+
+  defp known_scenes(source) do
+    page_scenes = Enum.map(source["pages"] || [], & &1["scene"])
+    letter_scenes = (source["letter_scenes"] || %{}) |> Map.values() |> List.flatten()
+
+    (page_scenes ++
+       letter_scenes ++
+       (source["journey_scenes"] || []) ++
+       (source["setting_pool"] || []) ++ (source["companion_pool"] || []))
+    |> Enum.filter(&is_binary/1)
+    |> Enum.uniq()
   end
 
   defp licensed_character_without_licence?(asset) do
@@ -287,6 +346,7 @@ defmodule CosmoHost.Books do
     with {:ok, title} <- fetch_title(args["title_id"]),
          {:ok, scan} <- Story.validate_payload(payload),
          {:ok, editions} <- Story.resolve_editions(title["story_source"], payload),
+         :ok <- RenderGate.check(title, editions.personalised, payload["avatar_variant"]),
          {:ok, render} <-
            Compose.render(editions.personalised, title, profile_id, nil, editions.distance) do
       {:ok,
@@ -317,10 +377,15 @@ defmodule CosmoHost.Books do
       Story.resolve(title["story_source"], catalogue_payload(title), "catalogue")
     end
 
+    # The resolution is computed once (review F-6): the gate
+    # judges exactly the edition the composer renders.
     with {:ok, title} <- fetch_title(args["title_id"]),
+         {:ok, resolved} <- {:ok, resolution.(title)},
          :ok <- check_catalogue_metadata(title, args),
-         :ok <- check_duplicate_catalogue(title, resolution.(title)),
-         {:ok, render} <- Compose.render(resolution.(title), title, profile_id),
+         :ok <- check_duplicate_catalogue(title, resolved),
+         :ok <-
+           RenderGate.check(title, resolved, title["story_source"]["catalogue_avatar"]),
+         {:ok, render} <- Compose.render(resolved, title, profile_id),
          {:ok, pack} <- Pack.build(title, render, args) do
       {:ok, pack}
     else
