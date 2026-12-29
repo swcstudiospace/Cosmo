@@ -505,11 +505,25 @@ impl SourceAdapter for PythHermesAdapter {
 /// CoinMarketCap PLUME id (UCID), from CMC's own listing.
 pub const CMC_PLUME_ID: u64 = 35364;
 
-/// CoinMarketCap adapter for the keyless public route
-/// (`pro-api.coinmarketcap.com/public-api/v3/cryptocurrency/quotes/latest`),
-/// the reference price for PLUME (W0 charter §7: CMC is the reference,
-/// CoinGecko the cross-check). Response `data` is an array of quote
-/// objects with `quote.USD {price, last_updated, volume_24h}`.
+/// CoinMarketCap adapter for PLUME, the reference price (W0 charter
+/// §7: CMC is the reference, CoinGecko the cross-check).
+///
+/// Two keyless response shapes are parsed:
+/// - the website data-api detail route
+///   (`api.coinmarketcap.com/data-api/v3/cryptocurrency/detail?id=35364`),
+///   which is what the fetchers request since the C1 probe
+///   (2026-12-29): `data` is the coin object itself, with
+///   `statistics {price, volume24h}` and `latestUpdateTime`;
+/// - the legacy pro-api quotes shapes (`data` an array of quote
+///   objects with `quote.USD {price, last_updated, volume_24h}`, or
+///   the keyed object-keyed-by-id form).
+///
+/// Why the route changed: the C1 probe measured the keyless
+/// pro-api route at 1 success in 11 attempts from the runner host
+/// (HTTP 429, error 1022, `Retry-After` not predictive), while the
+/// data-api detail route answered 9/9 HTTP 200 including a burst.
+/// Probe record: programmes/cosmo-trading-revival-2026-12-29
+/// `probes/cmc-probe.md`.
 pub struct CmcAdapter;
 
 impl SourceAdapter for CmcAdapter {
@@ -520,6 +534,41 @@ impl SourceAdapter for CmcAdapter {
     fn parse(&self, raw: &str, ingest_ts: i64) -> Result<Vec<MarketEvent>, String> {
         let v: Value = serde_json::from_str(raw).map_err(|e| format!("cmc payload: {e}"))?;
         let data = v.get("data").ok_or("cmc payload: data missing")?;
+        // Data-api detail form: `data` is the coin object itself and
+        // carries a `statistics` object. Parse it directly; the
+        // quotes forms below key quotes by currency instead.
+        if let Value::Object(map) = data {
+            if let Some(stats) = map.get("statistics") {
+                let symbol =
+                    get_str(data, "symbol").ok_or("cmc payload: symbol missing")?;
+                let price = validated_price(
+                    stats.get("price").ok_or("cmc payload: statistics.price missing")?,
+                    "cmc payload",
+                )?;
+                let updated = get_str(data, "latestUpdateTime")
+                    .ok_or("cmc payload: latestUpdateTime missing")?;
+                let event_ts = crate::event::rfc3339_to_unix(updated).ok_or_else(|| {
+                    format!("cmc payload: unparseable latestUpdateTime {updated}")
+                })?;
+                return Ok(vec![MarketEvent::price_tick(
+                    self.name(),
+                    "reference",
+                    symbol,
+                    ingest_ts,
+                    CMC_CONFIDENCE_BPS,
+                    PriceData {
+                        price,
+                        quote: "USD".to_string(),
+                        expo: None,
+                        volume_24h: match stats.get("volume24h") {
+                            None | Some(Value::Null) => None,
+                            Some(v) => Some(validated_volume(v, "cmc payload")?),
+                        },
+                    },
+                    event_ts,
+                )]);
+            }
+        }
         let items: Vec<&Value> = match data {
             Value::Array(a) => a.iter().collect(),
             // The pro API keyed form returns an object keyed by id.
@@ -941,6 +990,20 @@ mod tests {
         let evs = SqdPortalAdapter.parse(&raw, INGEST).unwrap();
         assert_eq!(evs.len(), 1);
         assert_eq!(evs[0].block.as_ref().unwrap().tx_count, 0);
+    }
+
+    #[test]
+    fn cmc_data_api_fixture_parses_plume_reference_tick() {
+        // The live route since the C1 probe: website data-api detail
+        // shape, captured from the real route on 2026-12-29.
+        let raw = include_str!("../fixtures/cmc_plume_data_api.json");
+        let events = CmcAdapter.parse(raw, INGEST).unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].instrument, "PLUME");
+        assert_eq!(events[0].source, "coinmarketcap");
+        assert_eq!(events[0].price_f64().unwrap(), 0.007727281056661557);
+        // latestUpdateTime 2026-12-29T20:52:33.052Z
+        assert_eq!(events[0].event_ts, 1_798_577_553);
     }
 
     #[test]

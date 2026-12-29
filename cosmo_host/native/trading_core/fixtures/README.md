@@ -10,6 +10,10 @@ deterministic and keyless.
 - `cmc_plume.json` — real CoinMarketCap keyless public-route response for
   PLUME (id 35364), recorded 2026-12-24, trimmed to identity + `quote`
   fields (the full response carries unrelated listing metadata).
+- `cmc_plume_data_api.json` — real CoinMarketCap website data-api detail
+  response for PLUME (id 35364), recorded 2026-12-29 during the C1
+  probe, trimmed to identity + `latestUpdateTime` + `statistics`
+  fields. This is the route the fetchers use since that probe.
 - `pyth_latest.json` — **synthetic**, in Hermes
   `v2/updates/price/latest` shape. On 2026-12-24 the live Hermes
   price-updates route answered HTTP 401 (`unauthorized`) to keyless

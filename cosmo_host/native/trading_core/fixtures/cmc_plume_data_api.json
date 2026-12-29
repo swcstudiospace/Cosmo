@@ -1,0 +1,15 @@
+{
+ "data": {
+  "id": 35364,
+  "name": "Plume",
+  "symbol": "PLUME",
+  "slug": "plume",
+  "latestUpdateTime": "2026-12-29T20:52:33.052Z",
+  "statistics": {
+   "price": 0.007727281056661557,
+   "volume24h": 6817916.826449727,
+   "marketCap": 55964759.72870138,
+   "priceChangePercentage24h": -5.094182575421
+  }
+ }
+}
