@@ -187,7 +187,9 @@ defmodule CosmoHost.Spacetime.AssemblyTest do
         "m",
         ref("ledger_row", "m", String.duplicate("d", 64)),
         1,
-        100, mandatory: true)
+        100,
+        mandatory: true
+      )
 
     light =
       candidate(
@@ -240,7 +242,9 @@ defmodule CosmoHost.Spacetime.AssemblyTest do
         "m",
         ref("ledger_row", "m", String.duplicate("1", 64)),
         1,
-        100, mandatory: true)
+        100,
+        mandatory: true
+      )
 
     strong =
       candidate(
@@ -287,7 +291,9 @@ defmodule CosmoHost.Spacetime.AssemblyTest do
         "m",
         ref("ledger_row", "m", String.duplicate("4", 64)),
         1,
-        100, mandatory: true)
+        100,
+        mandatory: true
+      )
 
     ghost =
       candidate(
@@ -296,7 +302,9 @@ defmodule CosmoHost.Spacetime.AssemblyTest do
         "ghost",
         ref("artefact", "ghost", String.duplicate("5", 64)),
         0,
-        10, resolves: false)
+        10,
+        resolves: false
+      )
 
     stale =
       candidate(
@@ -305,7 +313,9 @@ defmodule CosmoHost.Spacetime.AssemblyTest do
         "stale",
         ref("artefact", "stale", String.duplicate("6", 64)),
         0,
-        10, superseded: true)
+        10,
+        superseded: true
+      )
 
     assert {:ok, field} =
              Assembly.assemble(
