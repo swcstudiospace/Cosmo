@@ -1,0 +1,28 @@
+{
+  "name": "cosmo-guest-distro",
+  "base": "ubuntu",
+  "release": "24.04",
+  "architecture": "x86_64",
+  "packages": [
+    "bash",
+    "git",
+    "python3",
+    "make",
+    "gcc",
+    "nodejs",
+    "npm",
+    "ca-certificates"
+  ],
+  "users": [
+    {
+      "name": "cosmo",
+      "shell": "/bin/bash",
+      "home": "/home/cosmo",
+      "gecos": "Cosmo guest user"
+    }
+  ],
+  "services": [],
+  "entry": "/usr/local/bin/cosmo-executor",
+  "kernel": "kata-provided",
+  "executor_sha256": "b3996ec21334499efe8729ffb40af453d8b753429abf7de0ea4cdaf1f4f43e03"
+}
