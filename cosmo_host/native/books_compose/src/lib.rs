@@ -373,6 +373,169 @@ fn art_stats(raster: Binary) -> NifResult<String> {
     Ok(verdict.to_string())
 }
 
+/// Pure scan core for `colour_scan` (DESIGN §8, W4): effective DPI
+/// at placed size plus line-art defect heuristics over a grayscale
+/// raster (`width * height` bytes, row-major). Heuristics FLAG
+/// suspect art for the human QA queue; the scanner never passes
+/// art — `verdict` is always `flagged_for_human_qa` and
+/// `scanner_passes_art` is always false, whatever the raster looks
+/// like. Flag names are the queue's vocabulary:
+/// `effective_dpi_below_300`, `grey_wash_suspect`,
+/// `line_continuity_suspect` (isolated/short dark runs — the raster
+/// shape of broken or melting lines), `gibberish_text_suspect`
+/// (many small disconnected dark components, the raster shape of
+/// pseudo-lettering).
+fn scan_stats(bytes: &[u8], width: usize, height: usize, placed_w_in: f64, placed_h_in: f64) -> Value {
+    let n = bytes.len() as f64;
+    let mean = bytes.iter().map(|&b| b as f64).sum::<f64>() / n;
+    let dark: Vec<bool> = bytes.iter().map(|&b| b < 128).collect();
+    let dark_count = dark.iter().filter(|&&d| d).count();
+    let dark_ratio = dark_count as f64 / n;
+    let mid_grey_ratio =
+        bytes.iter().filter(|&&b| (100..=220).contains(&b)).count() as f64 / n;
+
+    // Isolated dark pixels and short horizontal dark runs: unbroken
+    // line art is dominated by long runs; AI artefacts fragment.
+    let (mut isolated, mut short_run_px, mut run_px) = (0usize, 0usize, 0usize);
+    for y in 0..height {
+        let mut x = 0usize;
+        while x < width {
+            if dark[y * width + x] {
+                let start = x;
+                while x < width && dark[y * width + x] {
+                    x += 1;
+                }
+                let len = x - start;
+                run_px += len;
+                if len <= 2 {
+                    short_run_px += len;
+                }
+                if len == 1 {
+                    let up = y > 0 && dark[(y - 1) * width + x - 1];
+                    let down = y + 1 < height && dark[(y + 1) * width + x - 1];
+                    if !up && !down {
+                        isolated += 1;
+                    }
+                }
+            } else {
+                x += 1;
+            }
+        }
+    }
+    let isolated_ratio = if dark_count == 0 { 0.0 } else { isolated as f64 / dark_count as f64 };
+    let short_run_ratio = if run_px == 0 { 0.0 } else { short_run_px as f64 / run_px as f64 };
+
+    // Connected dark components (4-connectivity, iterative flood
+    // fill); components of 1..=12 px are "small".
+    let mut visited = vec![false; bytes.len()];
+    let (mut components, mut small_components) = (0usize, 0usize);
+    let mut stack: Vec<usize> = Vec::new();
+    for start in 0..bytes.len() {
+        if !dark[start] || visited[start] {
+            continue;
+        }
+        components += 1;
+        let mut size = 0usize;
+        stack.clear();
+        stack.push(start);
+        visited[start] = true;
+        while let Some(idx) = stack.pop() {
+            size += 1;
+            let (x, y) = (idx % width, idx / width);
+            for (nx, ny) in [
+                (x.wrapping_sub(1), y),
+                (x + 1, y),
+                (x, y.wrapping_sub(1)),
+                (x, y + 1),
+            ] {
+                if nx < width && ny < height {
+                    let nidx = ny * width + nx;
+                    if dark[nidx] && !visited[nidx] {
+                        visited[nidx] = true;
+                        stack.push(nidx);
+                    }
+                }
+            }
+        }
+        if size <= 12 {
+            small_components += 1;
+        }
+    }
+    let small_component_ratio = if components == 0 {
+        0.0
+    } else {
+        small_components as f64 / components as f64
+    };
+
+    let dpi_x = if placed_w_in > 0.0 { width as f64 / placed_w_in } else { 0.0 };
+    let dpi_y = if placed_h_in > 0.0 { height as f64 / placed_h_in } else { 0.0 };
+    let effective_dpi = dpi_x.min(dpi_y);
+
+    let mut flags: Vec<&str> = Vec::new();
+    if effective_dpi < 300.0 {
+        flags.push("effective_dpi_below_300");
+    }
+    if mid_grey_ratio > 0.25 && dark_ratio < 0.40 {
+        flags.push("grey_wash_suspect");
+    }
+    if isolated_ratio > 0.20 || short_run_ratio > 0.50 {
+        flags.push("line_continuity_suspect");
+    }
+    if components >= 20 && small_component_ratio > 0.50 {
+        flags.push("gibberish_text_suspect");
+    }
+
+    serde_json::json!({
+        "pixels": bytes.len(),
+        "width_px": width,
+        "height_px": height,
+        "mean": mean,
+        "dark_ratio": dark_ratio,
+        "mid_grey_ratio": mid_grey_ratio,
+        "isolated_dark_ratio": isolated_ratio,
+        "short_run_ratio": short_run_ratio,
+        "components": components,
+        "small_components": small_components,
+        "small_component_ratio": small_component_ratio,
+        "effective_dpi": effective_dpi,
+        "dpi_floor": 300,
+        "dpi_pass": effective_dpi >= 300.0,
+        "flags": flags,
+        "scanner_passes_art": false,
+        "verdict": "flagged_for_human_qa"
+    })
+}
+
+/// W4 colouring scan (`books_colour_scan`, DESIGN §8): raster checks
+/// for one line-art design. `raster` is a grayscale raster of
+/// exactly `width * height` bytes placed at
+/// `placed_w_in` × `placed_h_in` inches in the assembled book.
+/// Returns a JSON report string; see `scan_stats`.
+#[rustler::nif(schedule = "DirtyCpu")]
+fn colour_scan(
+    raster: Binary,
+    width: i64,
+    height: i64,
+    placed_w_in: f64,
+    placed_h_in: f64,
+) -> NifResult<String> {
+    let bytes: &[u8] = raster.as_slice();
+    if width <= 0 || height <= 0 || placed_w_in <= 0.0 || placed_h_in <= 0.0 {
+        return Err(rustler::Error::Term(Box::new(
+            "invalid scan geometry: width, height and placed size must be positive".to_string(),
+        )));
+    }
+    let (w, h) = (width as usize, height as usize);
+    if w.checked_mul(h) != Some(bytes.len()) {
+        return Err(rustler::Error::Term(Box::new(format!(
+            "raster length {} does not equal width*height {}",
+            bytes.len(),
+            w * h
+        ))));
+    }
+    Ok(scan_stats(bytes, w, h, placed_w_in, placed_h_in).to_string())
+}
+
 rustler::init!("Elixir.CosmoHost.Books.Native");
 
 #[cfg(test)]
@@ -440,6 +603,53 @@ mod tests {
         assert_eq!(out, "Caf\\351 \\227 Ava");
         // A character with no WinAnsi codepoint degrades to '?'.
         assert_eq!(escape_pdf_text("a\u{732}b"), "a?b");
+    }
+
+    #[test]
+    fn colour_scan_flags_low_dpi_and_never_passes() {
+        // 100x100 white raster placed at 1in = 100 effective DPI.
+        let raster = vec![255u8; 100 * 100];
+        let v = scan_stats(&raster, 100, 100, 1.0, 1.0);
+        assert_eq!(v["effective_dpi"], 100.0);
+        assert_eq!(v["dpi_pass"], false);
+        assert!(v["flags"].as_array().unwrap().iter().any(|f| f == "effective_dpi_below_300"));
+        assert_eq!(v["scanner_passes_art"], false);
+        assert_eq!(v["verdict"], "flagged_for_human_qa");
+    }
+
+    #[test]
+    fn colour_scan_clean_line_art_at_300dpi_has_no_flags() {
+        // 300x300 placed at 1in: long horizontal dark lines on white.
+        let mut raster = vec![255u8; 300 * 300];
+        for row in (10..300).step_by(20) {
+            for x in 10..290 {
+                raster[row * 300 + x] = 0;
+            }
+        }
+        let v = scan_stats(&raster, 300, 300, 1.0, 1.0);
+        assert_eq!(v["effective_dpi"], 300.0);
+        assert_eq!(v["dpi_pass"], true);
+        assert_eq!(v["flags"].as_array().unwrap().len(), 0);
+        // Even a clean scan never passes art on its own.
+        assert_eq!(v["scanner_passes_art"], false);
+    }
+
+    #[test]
+    fn colour_scan_flags_grey_wash_and_fragmented_lines() {
+        // Mid-grey field = grey wash suspect.
+        let wash = vec![180u8; 300 * 300];
+        let v = scan_stats(&wash, 300, 300, 1.0, 1.0);
+        assert!(v["flags"].as_array().unwrap().iter().any(|f| f == "grey_wash_suspect"));
+        // Isolated single dark pixels = fragmented lines + many
+        // small components (gibberish suspect).
+        let mut frag = vec![255u8; 300 * 300];
+        for i in (0..300 * 300).step_by(97) {
+            frag[i] = 0;
+        }
+        let v = scan_stats(&frag, 300, 300, 1.0, 1.0);
+        let flags = v["flags"].as_array().unwrap();
+        assert!(flags.iter().any(|f| f == "line_continuity_suspect"), "{flags:?}");
+        assert!(flags.iter().any(|f| f == "gibberish_text_suspect"), "{flags:?}");
     }
 
     #[test]

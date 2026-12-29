@@ -14,6 +14,15 @@ defmodule CosmoHost.Books do
   The colouring assembler (§1.4/§5) and the catalogue consumer
   (§1.6) are present at their design contracts; their deepening is
   W4/W5 work.
+
+  W4 scope (DESIGN §10): design sets are first-class versioned
+  ledger objects behind `book_colouring_assemble` (create/revise/
+  get/list actions), the Rust `books_colour_scan` heuristics feed a
+  human QA queue behind the same tool (scan/qa_list/qa_resolve
+  actions — the scanner flags, never passes), the assembler
+  surfaces price-floor awareness, and the store replays/rehydrates
+  operational state from the ledger event tables. The tool count
+  is unchanged: still the §7 fifteen.
   """
 
   alias CosmoHost.Books.{
@@ -138,7 +147,14 @@ defmodule CosmoHost.Books do
       "rights_basis" => args["rights_basis"],
       "qa_state" => args["qa_state"] || "pending",
       "file_ref" => args["file_ref"],
-      "supersedes_id" => args["supersedes_id"]
+      "supersedes_id" => args["supersedes_id"],
+      # W4 per-design metadata (§5): raster geometry for the
+      # effective-DPI check and the set's style reference.
+      "width_px" => args["width_px"],
+      "height_px" => args["height_px"],
+      "placed_w_in" => args["placed_w_in"],
+      "placed_h_in" => args["placed_h_in"],
+      "style_ref" => args["style_ref"]
     }
 
     with :ok <- check_asset(asset),
@@ -178,7 +194,27 @@ defmodule CosmoHost.Books do
          "stock packs are inadmissible unless the licence explicitly permits resale end-products (§4)"}
 
       true ->
-        :ok
+        check_geometry(asset)
+    end
+  end
+
+  # W4 geometry fields (§5): when present they must be positive
+  # numbers. A non-numeric value (a string width, say) would
+  # otherwise slip past the assembly DPI gate's is_number guard
+  # and silently disable the 300 DPI floor (review F-4).
+  @geometry_fields ~w(width_px height_px placed_w_in placed_h_in)
+  defp check_geometry(asset) do
+    bad =
+      Enum.find(@geometry_fields, fn field ->
+        v = asset[field]
+        not is_nil(v) and not (is_number(v) and v > 0)
+      end)
+
+    if bad do
+      {:error,
+       "#{bad} must be a positive number when present — asset geometry is validated at ingest (§5)"}
+    else
+      :ok
     end
   end
 
@@ -364,6 +400,97 @@ defmodule CosmoHost.Books do
   is part of this tool, not a sixteenth tool (§7's count is exact).
   """
   def colouring_assemble(args) do
+    # W4: the same tool carries the design-set lifecycle, the
+    # colour scan and the QA queue behind its §7 surface — no new
+    # tools, the roster count is unchanged. `action` selects:
+    # assemble (default) | create_set | revise_set | get_set |
+    # list_sets | scan | qa_list | qa_resolve.
+    case args["action"] || "assemble" do
+      "create_set" ->
+        colouring_register(args)
+
+      "revise_set" ->
+        colouring_register(args)
+
+      "get_set" ->
+        Colouring.get_set(args)
+
+      "list_sets" ->
+        Colouring.get_set(%{})
+
+      "scan" ->
+        with {:ok, raster} <- decode_raster(args),
+             {:ok, report} <-
+               CosmoHost.Books.ColourScan.scan_asset(args["asset_id"], raster, args) do
+          {:ok, %{"scan" => report}}
+        end
+
+      "qa_list" ->
+        {:ok,
+         %{
+           "qa_queue" => CosmoHost.Books.ColourScan.queue(%{"state" => args["state"]})
+         }}
+
+      "qa_resolve" ->
+        case CosmoHost.Books.ColourScan.resolve(args["qa_id"], args) do
+          {:ok, entry} -> {:ok, %{"qa_entry" => entry}}
+          error -> error
+        end
+
+      "assemble" ->
+        colouring_assemble_default(args)
+
+      other ->
+        {:error, "unknown colouring action: #{inspect(other)}"}
+    end
+  end
+
+  # Base64 of the scan cap (25 MP in ColourScan) plus slack: an
+  # oversized payload is refused before it is decoded into the
+  # host (review F-13); the scanner enforces the exact pixel cap.
+  @max_raster_base64_bytes 34_000_000
+  defp decode_raster(args) do
+    cond do
+      is_binary(args["raster_base64"]) and
+          byte_size(args["raster_base64"]) > @max_raster_base64_bytes ->
+        {:error,
+         "raster_base64 is over the scan size cap — the QA scanner's raster is bounded (F-13)"}
+
+      is_binary(args["raster_base64"]) ->
+        case Base.decode64(args["raster_base64"]) do
+          {:ok, raster} -> {:ok, raster}
+          :error -> {:error, "raster_base64 is not valid base64"}
+        end
+
+      is_binary(args["raster"]) and byte_size(args["raster"]) > 25_000_000 ->
+        {:error, "raster is over the scan size cap — the QA scanner's raster is bounded (F-13)"}
+
+      is_binary(args["raster"]) ->
+        {:ok, args["raster"]}
+
+      true ->
+        {:error, "scan requires the design raster as raster_base64"}
+    end
+  end
+
+  defp colouring_register(args) do
+    cond do
+      not is_nil(args["niche"]) and not is_map(args["niche"]) ->
+        {:error, "niche must be a map of theme, age_band, difficulty and line"}
+
+      not is_nil(args["designs"]) and
+          not (is_list(args["designs"]) and Enum.all?(args["designs"], &is_binary/1)) ->
+        {:error, "designs must be a list of asset id strings"}
+
+      true ->
+        case Colouring.register_set(args) do
+          {:ok, set} -> {:ok, %{"set" => set}}
+          error -> error
+        end
+    end
+  end
+
+  defp colouring_assemble_default(args) do
     cond do
       not is_nil(args["niche"]) and not is_map(args["niche"]) ->
         {:error, "niche must be a map of theme, age_band, difficulty and line"}
@@ -373,18 +500,10 @@ defmodule CosmoHost.Books do
         {:error, "designs must be a list of asset id strings"}
 
       args["designs"] || args["niche"] ->
-        set = %{
-          "set_id" => args["set_id"] || Store.new_id("set"),
-          "title_id" => args["title_id"],
-          "title" => args["title"],
-          "version" => 1,
-          "designs" => args["designs"] || [],
-          "niche" => args["niche"],
-          "state" => "proposed"
-        }
-
-        :ok = Store.put_set(set)
-        Colouring.assemble(set["set_id"])
+        case Colouring.register_set(args) do
+          {:ok, set} -> Colouring.assemble(set["set_id"])
+          error -> error
+        end
 
       true ->
         Colouring.assemble(args["set_id"])

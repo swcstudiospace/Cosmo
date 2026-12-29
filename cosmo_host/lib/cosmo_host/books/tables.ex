@@ -1,7 +1,8 @@
 defmodule CosmoHost.Books.Tables do
   @moduledoc """
-  The durable form of the Books ledger (DESIGN §9): the eight
-  `books_*` Databend tables in the host's DDL style —
+  The durable form of the Books ledger (DESIGN §9): the ten
+  `books_*` Databend tables in the host's DDL style (the W4
+  colouring-set and QA event tables joined the original eight) —
   `CREATE TABLE IF NOT EXISTS` with `VARCHAR` columns (Databend
   enforces no primary keys; key discipline is the writer's, as with
   the continuum ledger). Event tables are append-only; snapshot
@@ -31,7 +32,9 @@ defmodule CosmoHost.Books.Tables do
     CREATE TABLE IF NOT EXISTS books_assets (
         asset_id VARCHAR NOT NULL, title_id VARCHAR, kind VARCHAR, origin VARCHAR,
         rights_basis VARCHAR, disclosure_flag BOOLEAN, qa_state VARCHAR,
-        file_ref VARCHAR, supersedes_id VARCHAR
+        file_ref VARCHAR, supersedes_id VARCHAR,
+        width_px BIGINT, height_px BIGINT, placed_w_in DOUBLE, placed_h_in DOUBLE,
+        style_ref VARCHAR, seq BIGINT
     )
     """,
     """
@@ -47,7 +50,7 @@ defmodule CosmoHost.Books.Tables do
         render_id VARCHAR NOT NULL, title_id VARCHAR, edition_class VARCHAR,
         order_id VARCHAR, profile_id VARCHAR, profile_version BIGINT,
         variation_fingerprint VARCHAR, pdf_ref VARCHAR, preflight_verdict VARCHAR,
-        at VARCHAR
+        at VARCHAR, seq BIGINT
     )
     """,
     """
@@ -68,19 +71,48 @@ defmodule CosmoHost.Books.Tables do
         event_id VARCHAR NOT NULL, order_id VARCHAR, seq BIGINT, kind VARCHAR,
         payload VARCHAR, at VARCHAR, actor VARCHAR
     )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS books_colouring_set_events (
+        event_id VARCHAR NOT NULL, set_id VARCHAR, seq BIGINT, kind VARCHAR,
+        payload VARCHAR, at VARCHAR, actor VARCHAR
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS books_qa_events (
+        event_id VARCHAR NOT NULL, qa_id VARCHAR, asset_id VARCHAR, seq BIGINT,
+        kind VARCHAR, payload VARCHAR, at VARCHAR, actor VARCHAR
+    )
     """
   ]
 
   @tables ~w(books_titles books_title_events books_assets books_print_profiles
-             books_renders books_colouring_sets books_orders books_order_events)
+             books_renders books_colouring_sets books_orders books_order_events
+             books_colouring_set_events books_qa_events)
 
   def ddl, do: @ddl
+
+  # W4 geometry columns for tables created before they existed
+  # (review F-6/F-12): CREATE TABLE IF NOT EXISTS never alters an
+  # existing table, so the columns are added idempotently — the
+  # same pattern as event_currents' registry.
+  @asset_geometry_alters [
+    "ALTER TABLE books_assets ADD COLUMN IF NOT EXISTS width_px BIGINT",
+    "ALTER TABLE books_assets ADD COLUMN IF NOT EXISTS height_px BIGINT",
+    "ALTER TABLE books_assets ADD COLUMN IF NOT EXISTS placed_w_in DOUBLE",
+    "ALTER TABLE books_assets ADD COLUMN IF NOT EXISTS placed_h_in DOUBLE",
+    "ALTER TABLE books_assets ADD COLUMN IF NOT EXISTS style_ref VARCHAR",
+    # Snapshot-row ordering for replay (review F-43): rows written
+    # before this column existed carry NULL seq and fold as seq 0.
+    "ALTER TABLE books_assets ADD COLUMN IF NOT EXISTS seq BIGINT",
+    "ALTER TABLE books_renders ADD COLUMN IF NOT EXISTS seq BIGINT"
+  ]
 
   @doc "Create the books_* tables if the ledger plane is enabled."
   @spec ensure_tables() :: :ok | :ledger_disabled | {:error, term()}
   def ensure_tables do
     if Ledger.enabled?() do
-      Enum.reduce_while(@ddl, :ok, fn sql, :ok ->
+      Enum.reduce_while(@ddl ++ @asset_geometry_alters, :ok, fn sql, :ok ->
         case Ledger.exec(sql) do
           :ok -> {:cont, :ok}
           {:error, reason} -> {:halt, {:error, reason}}
@@ -180,6 +212,91 @@ defmodule CosmoHost.Books.Tables do
       end
     end
   end
+
+  @doc """
+  Read back the event/immutable rows the replay/rehydration path
+  (W4, W3 remainder F-8/F-40) rebuilds operational state from:
+  title and order event payloads (full records, JSON), colouring
+  set event payloads (full set records, JSON), QA event payloads,
+  asset rows and render rows. Returns `:ledger_disabled` when the
+  ledger plane is off — rehydration is then an honest no-op, never
+  a fabricated rebuild.
+  """
+  @spec replay_rows() :: {:ok, map()} | :ledger_disabled | {:error, term()}
+  def replay_rows do
+    if Ledger.enabled?() do
+      with :ok <- ensure_once(),
+           {:ok, title_rows} <-
+             Ledger.query("SELECT seq, payload FROM books_title_events ORDER BY seq"),
+           {:ok, order_rows} <-
+             Ledger.query("SELECT seq, payload FROM books_order_events ORDER BY seq"),
+           {:ok, set_rows} <-
+             Ledger.query("SELECT seq, payload FROM books_colouring_set_events ORDER BY seq"),
+           {:ok, qa_rows} <-
+             Ledger.query("SELECT seq, payload FROM books_qa_events ORDER BY seq"),
+           {:ok, asset_rows} <-
+             Ledger.query(
+               "SELECT asset_id, title_id, kind, origin, rights_basis, disclosure_flag, qa_state, file_ref, supersedes_id, width_px, height_px, placed_w_in, placed_h_in, style_ref, seq FROM books_assets ORDER BY seq"
+             ),
+           {:ok, render_rows} <-
+             Ledger.query(
+               "SELECT render_id, title_id, edition_class, order_id, profile_id, profile_version, variation_fingerprint, pdf_ref, preflight_verdict, seq FROM books_renders ORDER BY seq"
+             ) do
+        {title_payloads, title_seq} = decode_payloads(title_rows)
+        {order_payloads, order_seq} = decode_payloads(order_rows)
+        {set_payloads, set_seq} = decode_payloads(set_rows)
+        {qa_payloads, qa_seq} = decode_payloads(qa_rows)
+
+        {:ok,
+         %{
+           "title_payloads" => title_payloads,
+           "order_payloads" => order_payloads,
+           "set_payloads" => set_payloads,
+           "qa_payloads" => qa_payloads,
+           # The highest event seq replayed (review F-7): the store
+           # resumes numbering above it, so post-restart events can
+           # never reuse a seq already in the ledger.
+           "max_event_seq" => Enum.max([title_seq, order_seq, set_seq, qa_seq]),
+           "asset_rows" => asset_rows,
+           "render_rows" => render_rows
+         }}
+      end
+    else
+      :ledger_disabled
+    end
+  end
+
+  # Rows arrive as [seq, payload]; returns {payloads, max_seq}.
+  # Prepend + reverse keeps the fold linear (review F-22).
+  defp decode_payloads(rows) do
+    {payloads, max_seq} =
+      Enum.reduce(rows, {[], 0}, fn
+        [seq, payload], {payloads, max_seq} when is_binary(payload) ->
+          case Jason.decode(payload) do
+            {:ok, decoded} when is_map(decoded) ->
+              {[decoded | payloads], max(max_seq, seq_value(seq))}
+
+            _ ->
+              {payloads, max_seq}
+          end
+
+        _, acc ->
+          acc
+      end)
+
+    {Enum.reverse(payloads), max_seq}
+  end
+
+  defp seq_value(v) when is_integer(v), do: v
+
+  defp seq_value(v) when is_binary(v) do
+    case Integer.parse(v) do
+      {n, _} -> n
+      :error -> 0
+    end
+  end
+
+  defp seq_value(_), do: 0
 
   defp sql_value(v) when is_integer(v), do: Integer.to_string(v)
   defp sql_value(v) when is_float(v), do: Float.to_string(v)
