@@ -48,6 +48,9 @@ defmodule CosmoHost.Lsp.Session do
   @default_idle_timeout_ms 600_000
   @default_debounce_ms 250
   @respawn_delay_ms 200
+  @max_respawn_delay_ms 30_000
+  @max_respawns 8
+  @stable_ms 60_000
 
   @language_ids %{
     ".rs" => "rust",
@@ -83,7 +86,11 @@ defmodule CosmoHost.Lsp.Session do
     %{
       id: {__MODULE__, workspace, server.id},
       start: {__MODULE__, :start_link, [arg]},
-      restart: :permanent,
+      # :transient, not :permanent: a crash restarts the session,
+      # but the idle timeout's :normal stop must stay stopped —
+      # under :permanent the supervisor would respawn the server
+      # the session just idled out, forever.
+      restart: :transient,
       shutdown: 5_000
     }
   end
@@ -147,6 +154,9 @@ defmodule CosmoHost.Lsp.Session do
       pending_changes: %{},
       progress: MapSet.new(),
       quiescent: nil,
+      sent_versions: %{},
+      respawns: 0,
+      spawned_at: nil,
       idle_ref: nil,
       started_at: System.monotonic_time(:millisecond)
     }
@@ -200,11 +210,7 @@ defmodule CosmoHost.Lsp.Session do
       "lsp session: #{state.server.id} for #{state.workspace} exited (status #{code}); restarting with open-set replay"
     )
 
-    state = fail_pending(state, "lsp server exited (status #{code}) and is restarting")
-    Process.send_after(self(), :respawn, @respawn_delay_ms)
-
-    {:noreply,
-     %{state | port: nil, status: :starting, buffer: "", progress: MapSet.new(), quiescent: nil}}
+    {:noreply, server_died(state, "exited (status #{code})")}
   end
 
   def handle_info(:respawn, state), do: {:noreply, spawn_server(state)}
@@ -283,7 +289,14 @@ defmodule CosmoHost.Lsp.Session do
           ]
         }
 
-        state = %{state | port: port, status: :initializing, next_id: id + 1, initialize_id: id}
+        state = %{
+          state
+          | port: port,
+            status: :initializing,
+            next_id: id + 1,
+            initialize_id: id,
+            spawned_at: System.monotonic_time(:millisecond)
+        }
 
         send_rpc(state, %{
           "jsonrpc" => "2.0",
@@ -342,7 +355,12 @@ defmodule CosmoHost.Lsp.Session do
     case Cache.document(state.workspace, server_id, uri) do
       nil ->
         Cache.put_document(state.workspace, server_id, uri, %{version: 1, text: text})
-        if state.status == :ready, do: send_did_open(state, uri, text, 1)
+
+        state =
+          if state.status == :ready,
+            do: send_did_open(state, uri, text, 1),
+            else: state
+
         {1, state}
 
       %{text: ^text, version: version} ->
@@ -386,21 +404,17 @@ defmodule CosmoHost.Lsp.Session do
 
       case Cache.document(state.workspace, state.server.id, uri) do
         %{text: text, version: version} -> send_did_change(state, uri, text, version)
-        nil -> :ok
+        nil -> state
       end
-
-      state
     else
       state
     end
   end
 
   defp replay_open_documents(state) do
-    Enum.each(Cache.documents(state.workspace, state.server.id), fn {uri, doc} ->
-      send_did_open(state, uri, doc.text, doc.version)
+    Enum.reduce(Cache.documents(state.workspace, state.server.id), state, fn {uri, doc}, acc ->
+      send_did_open(acc, uri, doc.text, doc.version)
     end)
-
-    state
   end
 
   defp send_did_open(state, uri, text, version) do
@@ -416,6 +430,8 @@ defmodule CosmoHost.Lsp.Session do
         }
       }
     })
+
+    %{state | sent_versions: Map.put(state.sent_versions, uri, version)}
   end
 
   defp send_did_change(state, uri, text, version) do
@@ -427,6 +443,8 @@ defmodule CosmoHost.Lsp.Session do
         "contentChanges" => [%{"text" => text}]
       }
     })
+
+    %{state | sent_versions: Map.put(state.sent_versions, uri, version)}
   end
 
   defp language_id(uri) do
@@ -504,15 +522,14 @@ defmodule CosmoHost.Lsp.Session do
     uri = params["uri"]
     diagnostics = params["diagnostics"] || []
 
-    version =
-      params["version"] ||
-        case Cache.document(state.workspace, state.server.id, uri) do
-          %{version: version} -> version
-          nil -> nil
-        end
+    # A server may omit the version; attribute the publish to the
+    # version this session last SENT for the document, never to
+    # the mirror's newest — a debounced sync may already have
+    # bumped the mirror past the content these diagnostics judge.
+    version = params["version"] || Map.get(state.sent_versions, uri)
 
     if is_integer(version) do
-      Cache.put_diagnostics(state.server.id, uri, version, diagnostics)
+      Cache.put_diagnostics(state.workspace, state.server.id, uri, version, diagnostics)
     end
 
     state
@@ -549,7 +566,8 @@ defmodule CosmoHost.Lsp.Session do
           "lsp session: #{state.server.id} initialize failed: #{inspect(message["error"])}"
         )
 
-        %{state | status: :unavailable, initialize_id: nil}
+        close_port_quietly(state.port)
+        server_died(%{state | port: nil}, "refused the initialize handshake")
 
       true ->
         case Map.pop(state.pending, id) do
@@ -608,6 +626,66 @@ defmodule CosmoHost.Lsp.Session do
 
     %{state | pending: %{}}
   end
+
+  # The OS server is gone — it exited, or it refused the
+  # handshake. Parked callers are failed and the server respawns
+  # with backoff: the base delay doubling to a 30 s ceiling, at
+  # most a capped number of consecutive fast deaths, after which
+  # the session reports :unavailable instead of churning forever
+  # (a server that exits on startup would otherwise respawn
+  # endlessly, and every spawn would push the idle stop out).
+  # A server that stayed up for the stable window earns a fresh
+  # budget.
+  defp server_died(state, how) do
+    state = fail_pending(state, "lsp server #{how}")
+
+    lived_ms =
+      case state.spawned_at do
+        nil -> 0
+        at -> System.monotonic_time(:millisecond) - at
+      end
+
+    respawns = if lived_ms >= @stable_ms, do: 0, else: state.respawns
+
+    state = %{
+      state
+      | port: nil,
+        status: :starting,
+        buffer: "",
+        progress: MapSet.new(),
+        quiescent: nil,
+        sent_versions: %{},
+        initialize_id: nil,
+        spawned_at: nil,
+        respawns: respawns
+    }
+
+    if respawns >= respawn_cap() do
+      Logger.error(
+        "lsp session: #{state.server.id} for #{state.workspace} died #{respawns} times in a row (last: #{how}); marking unavailable"
+      )
+
+      %{state | status: :unavailable}
+    else
+      delay = min(respawn_base_ms() * Integer.pow(2, respawns), @max_respawn_delay_ms)
+      Process.send_after(self(), :respawn, delay)
+      %{state | respawns: respawns + 1}
+    end
+  end
+
+  defp close_port_quietly(nil), do: :ok
+
+  defp close_port_quietly(port) do
+    if Port.info(port), do: Port.close(port)
+    :ok
+  rescue
+    ArgumentError -> :ok
+  end
+
+  defp respawn_base_ms,
+    do: Application.get_env(:cosmo_host, :lsp_respawn_base_ms, @respawn_delay_ms)
+
+  defp respawn_cap, do: Application.get_env(:cosmo_host, :lsp_respawn_cap, @max_respawns)
 
   # ---------------------------------------------------------------
   # Helpers

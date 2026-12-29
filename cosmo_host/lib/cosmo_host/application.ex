@@ -105,7 +105,8 @@ defmodule CosmoHost.Application do
       # children beyond its own restart.
       CosmoHost.Lsp.Cache,
       {Registry, keys: :unique, name: CosmoHost.Lsp.ProcessRegistry},
-      {DynamicSupervisor, name: CosmoHost.Lsp.ServerSupervisor, strategy: :one_for_one},
+      {DynamicSupervisor,
+       name: CosmoHost.Lsp.ServerSupervisor, strategy: :one_for_one, max_children: 64},
       # The dispatch-wait surface (Wave 5): supervised waits on
       # bridge dispatches, surfaced as continuum events.
       CosmoHost.DispatchWait,

@@ -19,6 +19,10 @@ defmodule CosmoHost.LspLiveAcceptanceTest do
   use ExUnit.Case, async: false
 
   @moduletag :lsp_live
+  # Three bounded diagnostics waits (240 s each) against a real
+  # server indexing on a possibly loaded host: the default 60 s
+  # test timeout is not the bound that matters here.
+  @moduletag timeout: 600_000
 
   alias CosmoHost.Lsp.{Broker, Servers, Session}
 

@@ -151,8 +151,17 @@ defmodule CosmoHost.Lsp.Servers do
 
   # Rows supplied through application env may use string keys (config
   # files) or atom keys (tests); both land in the one internal shape.
+  # The fetch is presence-aware: a present `false` (an atom-keyed
+  # `enabled: false`, say) must survive — a `||` chain would
+  # collapse it to the string-keyed miss and resurrect the row.
   defp normalize(row) do
-    get = fn key -> Map.get(row, key) || Map.get(row, Atom.to_string(key)) end
+    get = fn key ->
+      cond do
+        Map.has_key?(row, key) -> Map.get(row, key)
+        Map.has_key?(row, Atom.to_string(key)) -> Map.get(row, Atom.to_string(key))
+        true -> nil
+      end
+    end
 
     %{
       id: get.(:id),

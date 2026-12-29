@@ -15,9 +15,11 @@ defmodule CosmoHost.Lsp.Broker do
   current version's entry inside the bound or the caller gets
   what the wait produced, stated plainly).
 
-  The sync guard is the file's stat: a document whose mtime and
-  size match the broker's mirror is not re-read or re-sent. A
-  changed file is re-read, versioned one higher, and its change
+  The sync guard is the file's content: a document whose text
+  matches the broker's mirror is not re-sent (a stat match alone
+  is not proof — mtime has one-second granularity, so a
+  same-second, same-size edit would slip past a stat-only
+  guard). A changed file is versioned one higher, and its change
   flushed before any read that depends on it.
   """
 
@@ -32,24 +34,43 @@ defmodule CosmoHost.Lsp.Broker do
   # Workspace resolution
 
   @doc """
-  The workspace root for a file: the explicit root when given,
-  else the nearest ancestor carrying one of the server's root
-  markers, else the file's own directory.
+  The workspace root for a file: the explicit root when given
+  (validated: it must be an existing directory), else the
+  nearest ancestor carrying one of the server's root markers,
+  else the file's own directory. Specific markers are searched
+  up the whole tree before glob markers are considered at all:
+  a glob such as `*.rs` matches in nearly every source
+  directory, and letting it win at the file's own directory
+  would root the session there instead of at the project root
+  a `Cargo.toml` further up names.
   """
   def resolve_workspace(path, nil, server) do
     start = Path.dirname(Path.expand(path))
-    find_root(start, server.root_markers) || start
+    {:ok, find_root(start, server.root_markers) || start}
   end
 
   def resolve_workspace(_path, workspace, _server) when is_binary(workspace) do
-    Path.expand(workspace)
+    expanded = Path.expand(workspace)
+
+    if File.dir?(expanded) do
+      {:ok, expanded}
+    else
+      {:error, "lsp: workspace #{expanded} is not an existing directory"}
+    end
   end
 
   defp find_root(dir, markers) do
+    {specific, glob} = Enum.split_with(markers, &(not String.contains?(&1, "*")))
+    walk_up(dir, specific) || walk_up(dir, glob)
+  end
+
+  defp walk_up(_dir, []), do: nil
+
+  defp walk_up(dir, markers) do
     cond do
       Enum.any?(markers, &marker_present?(dir, &1)) -> dir
       Path.dirname(dir) == dir -> nil
-      true -> find_root(Path.dirname(dir), markers)
+      true -> walk_up(Path.dirname(dir), markers)
     end
   end
 
@@ -98,22 +119,23 @@ defmodule CosmoHost.Lsp.Broker do
   def sync_file(workspace, server, path) do
     uri = Session.file_uri(Path.expand(path))
 
-    with {:ok, stat} <- file_stat(path),
-         {:ok, pid} <- ensure_session(workspace, server) do
+    with {:ok, pid} <- ensure_session(workspace, server) do
       mirrored = Cache.document(workspace, server.id, uri)
 
-      if mirrored && mirrored.mtime == stat.mtime && mirrored.size == stat.size do
-        {:ok, uri, mirrored.version}
-      else
-        case File.read(path) do
-          {:ok, text} ->
+      case File.read(path) do
+        {:ok, text} ->
+          if mirrored && mirrored.text == text do
+            {:ok, uri, mirrored.version}
+          else
             case call_session(pid, &Session.sync_document(&1, uri, text)) do
               {:ok, version} ->
+                stat = file_stat(path)
+
                 Cache.put_document(workspace, server.id, uri, %{
                   version: version,
                   text: text,
-                  mtime: stat.mtime,
-                  size: stat.size
+                  mtime: stat && stat.mtime,
+                  size: stat && stat.size
                 })
 
                 {:ok, uri, version}
@@ -121,18 +143,18 @@ defmodule CosmoHost.Lsp.Broker do
               {:error, reason} ->
                 {:error, reason}
             end
+          end
 
-          {:error, reason} ->
-            {:error, "cannot read #{path}: #{:file.format_error(reason)}"}
-        end
+        {:error, reason} ->
+          {:error, "cannot read #{path}: #{:file.format_error(reason)}"}
       end
     end
   end
 
   defp file_stat(path) do
     case File.stat(path, time: :posix) do
-      {:ok, %File.Stat{mtime: mtime, size: size}} -> {:ok, %{mtime: mtime, size: size}}
-      {:error, reason} -> {:error, "cannot stat #{path}: #{:file.format_error(reason)}"}
+      {:ok, %File.Stat{mtime: mtime, size: size}} -> %{mtime: mtime, size: size}
+      {:error, _reason} -> nil
     end
   end
 
@@ -191,7 +213,7 @@ defmodule CosmoHost.Lsp.Broker do
         :ready ->
           :ok = flush(pid, path)
 
-          case await_diagnostics(pid, server.id, uri, version, deadline) do
+          case await_diagnostics(pid, workspace, server.id, uri, version, deadline) do
             {:ok, diagnostics} ->
               {:ok,
                %{
@@ -225,7 +247,7 @@ defmodule CosmoHost.Lsp.Broker do
 
       %{"status" => "unavailable"} ->
         {:error,
-         "lsp server #{server.id} is unavailable (executable #{server.command} not found)"}
+         "lsp server #{server.id} is unavailable (it cannot start, refused the handshake, or will not stay up)"}
 
       %{"status" => _warming} ->
         if System.monotonic_time(:millisecond) >= deadline do
@@ -240,21 +262,21 @@ defmodule CosmoHost.Lsp.Broker do
     end
   end
 
-  defp await_diagnostics(pid, server_id, uri, version, deadline) do
-    poll_diagnostics(pid, server_id, uri, version, deadline)
+  defp await_diagnostics(pid, workspace, server_id, uri, version, deadline) do
+    poll_diagnostics(pid, workspace, server_id, uri, version, deadline)
   end
 
-  defp poll_diagnostics(pid, server_id, uri, version, deadline) do
-    case Cache.diagnostics(server_id, uri, version) do
+  defp poll_diagnostics(pid, workspace, server_id, uri, version, deadline) do
+    case Cache.diagnostics(workspace, server_id, uri, version) do
       {:ok, diagnostics} ->
-        settle_diagnostics(pid, server_id, uri, version, diagnostics, deadline)
+        settle_diagnostics(pid, workspace, server_id, uri, version, diagnostics, deadline)
 
       :none ->
         if System.monotonic_time(:millisecond) >= deadline do
           :timeout
         else
           Process.sleep(@poll_ms)
-          poll_diagnostics(pid, server_id, uri, version, deadline)
+          poll_diagnostics(pid, workspace, server_id, uri, version, deadline)
         end
     end
   end
@@ -270,9 +292,10 @@ defmodule CosmoHost.Lsp.Broker do
   # Servers that report neither are never busy, so their reads
   # settle on the window alone. At the shared deadline the newest
   # entry is still the best answer and is returned as-is.
-  defp settle_diagnostics(pid, server_id, uri, version, latest, deadline) do
+  defp settle_diagnostics(pid, workspace, server_id, uri, version, latest, deadline) do
     settle_diagnostics(
       pid,
+      workspace,
       server_id,
       uri,
       version,
@@ -284,7 +307,7 @@ defmodule CosmoHost.Lsp.Broker do
 
   # `last_change` is when the entry last changed or the server was
   # last seen busy; the read answers once it is a settle window old.
-  defp settle_diagnostics(pid, server_id, uri, version, latest, deadline, last_change) do
+  defp settle_diagnostics(pid, workspace, server_id, uri, version, latest, deadline, last_change) do
     settle_ms =
       Application.get_env(:cosmo_host, :lsp_diagnostics_settle_ms, @default_settle_ms)
 
@@ -303,15 +326,42 @@ defmodule CosmoHost.Lsp.Broker do
         now = System.monotonic_time(:millisecond)
         last_change = if busy, do: now, else: last_change
 
-        case Cache.diagnostics(server_id, uri, version) do
+        case Cache.diagnostics(workspace, server_id, uri, version) do
           {:ok, ^latest} ->
-            settle_diagnostics(pid, server_id, uri, version, latest, deadline, last_change)
+            settle_diagnostics(
+              pid,
+              workspace,
+              server_id,
+              uri,
+              version,
+              latest,
+              deadline,
+              last_change
+            )
 
           {:ok, diagnostics} ->
-            settle_diagnostics(pid, server_id, uri, version, diagnostics, deadline, now)
+            settle_diagnostics(
+              pid,
+              workspace,
+              server_id,
+              uri,
+              version,
+              diagnostics,
+              deadline,
+              now
+            )
 
           :none ->
-            settle_diagnostics(pid, server_id, uri, version, latest, deadline, last_change)
+            settle_diagnostics(
+              pid,
+              workspace,
+              server_id,
+              uri,
+              version,
+              latest,
+              deadline,
+              last_change
+            )
         end
     end
   end

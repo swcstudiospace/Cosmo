@@ -6,11 +6,18 @@ defmodule CosmoHost.Lsp.Cache do
   replays after a restart is read back from here.
 
     * `:cosmo_lsp_diagnostics` — one entry per
-      `{server_id, uri, version}`: the diagnostics the server last
-      published for exactly that document version, plus a
-      `{server_id, uri}` pointer to the newest published version.
-      Keying by version is the point: a caller asking for version N
-      never receives version N-1's findings dressed as current.
+      `{workspace, server_id, uri, version}`: the diagnostics the
+      server last published for exactly that document version,
+      plus a `{workspace, server_id, uri}` pointer to the newest
+      published version. Keying by version is the point: a caller
+      asking for version N never receives version N-1's findings
+      dressed as current. The workspace is part of the key because
+      document versions are per workspace (the same file can be
+      open under two roots at different versions). Only the newest
+      version's entry is kept per document — a publish for a newer
+      version prunes the superseded one, so the table holds one
+      diagnostics list per open document, not one per version ever
+      seen.
 
     * `:cosmo_lsp_documents` — one entry per
       `{workspace, server_id, uri}`: the broker's mirror of what the
@@ -40,26 +47,38 @@ defmodule CosmoHost.Lsp.Cache do
   # ---------------------------------------------------------------
   # Diagnostics
 
-  @doc "Record the diagnostics a server published for one document version."
-  def put_diagnostics(server_id, uri, version, diagnostics)
+  @doc """
+  Record the diagnostics a server published for one document
+  version. A publish for a newer version prunes the superseded
+  version's entry (versions only move forward per document).
+  """
+  def put_diagnostics(workspace, server_id, uri, version, diagnostics)
       when is_binary(server_id) and is_binary(uri) and is_integer(version) and
              is_list(diagnostics) do
-    :ets.insert(@diagnostics, {{server_id, uri, version}, diagnostics})
-    :ets.insert(@diagnostics, {{server_id, uri, :latest}, version})
+    case :ets.lookup(@diagnostics, {workspace, server_id, uri, :latest}) do
+      [{_key, previous}] when previous != version ->
+        :ets.delete(@diagnostics, {workspace, server_id, uri, previous})
+
+      _ ->
+        :ok
+    end
+
+    :ets.insert(@diagnostics, {{workspace, server_id, uri, version}, diagnostics})
+    :ets.insert(@diagnostics, {{workspace, server_id, uri, :latest}, version})
     :ok
   end
 
   @doc "The diagnostics published for exactly this version, or :none."
-  def diagnostics(server_id, uri, version) do
-    case :ets.lookup(@diagnostics, {server_id, uri, version}) do
+  def diagnostics(workspace, server_id, uri, version) do
+    case :ets.lookup(@diagnostics, {workspace, server_id, uri, version}) do
       [{_key, diagnostics}] -> {:ok, diagnostics}
       [] -> :none
     end
   end
 
   @doc "The newest version diagnostics were published for, or :none."
-  def latest_diagnostics_version(server_id, uri) do
-    case :ets.lookup(@diagnostics, {server_id, uri, :latest}) do
+  def latest_diagnostics_version(workspace, server_id, uri) do
+    case :ets.lookup(@diagnostics, {workspace, server_id, uri, :latest}) do
       [{_key, version}] -> {:ok, version}
       [] -> :none
     end
@@ -103,7 +122,7 @@ defmodule CosmoHost.Lsp.Cache do
 
   @doc "Drop every entry for one server (test isolation and lane resets)."
   def clear_server(server_id) do
-    :ets.match_delete(@diagnostics, {{server_id, :_, :_}, :_})
+    :ets.match_delete(@diagnostics, {{:_, server_id, :_, :_}, :_})
     :ets.match_delete(@documents, {{:_, server_id, :_}, :_})
     :ok
   end

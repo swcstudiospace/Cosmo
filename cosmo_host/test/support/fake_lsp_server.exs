@@ -11,6 +11,10 @@
 #     which is exactly the failure the broker exists to close.
 #   * With FAKE_LSP_DELAY_INIT_MS set, it sleeps that long before
 #     answering `initialize` (warmup-gating tests).
+#   * With FAKE_LSP_FAIL_INIT=1 it answers `initialize` with an
+#     error (handshake-refusal tests).
+#   * With FAKE_LSP_OMIT_VERSION=1 its publishDiagnostics params
+#     carry no version (version-attribution tests).
 #   * On didOpen/didChange it publishes one severity-1 diagnostic
 #     ("planted type error") at the first line containing
 #     TYPE_ERROR, or an empty set when the marker is absent —
@@ -52,11 +56,19 @@ defmodule FakeLsp do
       ms -> Process.sleep(String.to_integer(ms))
     end
 
-    send_message(%{
-      "jsonrpc" => "2.0",
-      "id" => id,
-      "result" => %{"capabilities" => %{"textDocumentSync" => 1}}
-    })
+    if System.get_env("FAKE_LSP_FAIL_INIT") == "1" do
+      send_message(%{
+        "jsonrpc" => "2.0",
+        "id" => id,
+        "error" => %{"code" => -32000, "message" => "fixture refuses the handshake"}
+      })
+    else
+      send_message(%{
+        "jsonrpc" => "2.0",
+        "id" => id,
+        "result" => %{"capabilities" => %{"textDocumentSync" => 1}}
+      })
+    end
 
     state
   end
@@ -191,10 +203,17 @@ defmodule FakeLsp do
   end
 
   defp send_diagnostics(uri, version, diagnostics) do
+    params =
+      if System.get_env("FAKE_LSP_OMIT_VERSION") == "1" do
+        %{"uri" => uri, "diagnostics" => diagnostics}
+      else
+        %{"uri" => uri, "version" => version, "diagnostics" => diagnostics}
+      end
+
     send_message(%{
       "jsonrpc" => "2.0",
       "method" => "textDocument/publishDiagnostics",
-      "params" => %{"uri" => uri, "version" => version, "diagnostics" => diagnostics}
+      "params" => params
     })
   end
 

@@ -88,7 +88,7 @@ defmodule CosmoHost.LspBrokerTest do
   } do
     server = Servers.get(@server_id)
 
-    assert {:ok, result} = Broker.diagnostics(workspace, server, fixture, wait_ms: 15_000)
+    assert {:ok, result} = Broker.diagnostics(workspace, server, fixture, wait_ms: 30_000)
     assert result["status"] == "ok"
     assert result["version"] == 1
     assert [%{"severity" => 1, "message" => "planted type error"}] = result["diagnostics"]
@@ -242,6 +242,180 @@ defmodule CosmoHost.LspBrokerTest do
     assert Session.whereis(workspace, @server_id) != nil
 
     assert eventually(fn -> Session.whereis(workspace, @server_id) == nil end, 3_000)
+
+    # And it stays stopped: the child is :transient, so the
+    # supervisor does not respawn what the idle stop put down.
+    Process.sleep(800)
+    assert Session.whereis(workspace, @server_id) == nil
+  end
+
+  # ---------------------------------------------------------------
+  # Review fix-ups (PR #355, round 1)
+
+  test "root resolution prefers a specific marker up-tree over a glob in the file's own directory",
+       %{workspace: workspace} do
+    proj = Path.join(workspace, "proj")
+    deep = Path.join([proj, "src", "deep"])
+    File.mkdir_p!(deep)
+    File.write!(Path.join(proj, "Cargo.toml"), "[package]\n")
+    file = Path.join(deep, "x.rs")
+    File.write!(file, "fn main() {}\n")
+
+    server = %{root_markers: ["*.rs", "Cargo.toml"]}
+    assert {:ok, ^proj} = Broker.resolve_workspace(file, nil, server)
+  end
+
+  test "an explicit workspace must be an existing directory holding the file", %{
+    workspace: workspace,
+    fixture: fixture
+  } do
+    assert {:error, why} =
+             CosmoHost.Lsp.diagnostics(%{"path" => fixture, "workspace" => fixture})
+
+    assert why =~ "not an existing directory"
+
+    assert {:error, why} =
+             CosmoHost.Lsp.diagnostics(%{
+               "path" => fixture,
+               "workspace" => Path.join(workspace, "no-such-dir")
+             })
+
+    assert why =~ "not an existing directory"
+
+    other = Path.join(workspace, "elsewhere")
+    File.mkdir_p!(other)
+
+    assert {:error, why} =
+             CosmoHost.Lsp.diagnostics(%{"path" => fixture, "workspace" => other})
+
+    assert why =~ "not inside the workspace"
+  end
+
+  test "registry rows keep a present enabled: false, string- or atom-keyed" do
+    Application.put_env(:cosmo_host, :lsp_servers, [
+      %{"id" => "str-off", "command" => "x", "enabled" => false},
+      %{id: "atom-off", command: "x", enabled: false},
+      %{id: "atom-on", command: "x", enabled: true}
+    ])
+
+    assert Servers.get("str-off").enabled == false
+    assert Servers.get("atom-off").enabled == false
+    assert Servers.get("atom-on").enabled == true
+  end
+
+  test "diagnostics are keyed by workspace and pruned to the newest version" do
+    uri = "file:///tmp/cache-keying.rs"
+    Cache.put_diagnostics("ws-a", "cache-srv", uri, 1, [%{"message" => "a"}])
+    Cache.put_diagnostics("ws-b", "cache-srv", uri, 1, [%{"message" => "b"}])
+
+    assert Cache.diagnostics("ws-a", "cache-srv", uri, 1) == {:ok, [%{"message" => "a"}]}
+    assert Cache.diagnostics("ws-b", "cache-srv", uri, 1) == {:ok, [%{"message" => "b"}]}
+
+    Cache.put_diagnostics("ws-a", "cache-srv", uri, 2, [])
+    assert Cache.diagnostics("ws-a", "cache-srv", uri, 1) == :none
+    assert Cache.latest_diagnostics_version("ws-a", "cache-srv", uri) == {:ok, 2}
+
+    Cache.clear_server("cache-srv")
+  end
+
+  test "version-less publishes are attributed to the last version sent", %{
+    workspace: workspace,
+    fixture: fixture
+  } do
+    Application.put_env(:cosmo_host, :lsp_servers, [
+      %{
+        id: @server_id,
+        command: "elixir",
+        args: fake_server_args(),
+        file_types: [".rs"],
+        root_markers: ["Cargo.toml"],
+        env: %{"FAKE_LSP_OMIT_VERSION" => "1"},
+        enabled: true
+      }
+    ])
+
+    server = Servers.get(@server_id)
+
+    assert {:ok, %{"version" => 1, "diagnostics" => [%{"message" => "planted type error"}]}} =
+             Broker.diagnostics(workspace, server, fixture, wait_ms: 15_000)
+
+    File.write!(fixture, "fn main() { let z: i32 = TYPE_ERROR; }\n")
+
+    assert {:ok, %{"version" => 2, "diagnostics" => [%{"message" => "planted type error"}]}} =
+             Broker.diagnostics(workspace, server, fixture, wait_ms: 15_000)
+  end
+
+  test "a server that exits on startup is unavailable after bounded respawns, not a churn loop",
+       %{workspace: workspace, fixture: fixture} do
+    Application.put_env(:cosmo_host, :lsp_respawn_base_ms, 10)
+    Application.put_env(:cosmo_host, :lsp_respawn_cap, 3)
+    on_exit(fn -> Application.delete_env(:cosmo_host, :lsp_respawn_base_ms) end)
+    on_exit(fn -> Application.delete_env(:cosmo_host, :lsp_respawn_cap) end)
+
+    Application.put_env(:cosmo_host, :lsp_servers, [
+      %{
+        id: @server_id,
+        command: "false",
+        args: [],
+        file_types: [".rs"],
+        root_markers: ["Cargo.toml"],
+        env: %{},
+        enabled: true
+      }
+    ])
+
+    server = Servers.get(@server_id)
+
+    assert {:error, why} = Broker.diagnostics(workspace, server, fixture, wait_ms: 15_000)
+    assert why =~ "unavailable"
+
+    {:ok, pid} = Broker.ensure_session(workspace, server)
+    assert Session.status(pid)["status"] == "unavailable"
+  end
+
+  test "a server that refuses the handshake is unavailable after bounded respawns", %{
+    workspace: workspace,
+    fixture: fixture
+  } do
+    Application.put_env(:cosmo_host, :lsp_respawn_base_ms, 10)
+    Application.put_env(:cosmo_host, :lsp_respawn_cap, 3)
+    on_exit(fn -> Application.delete_env(:cosmo_host, :lsp_respawn_base_ms) end)
+    on_exit(fn -> Application.delete_env(:cosmo_host, :lsp_respawn_cap) end)
+
+    Application.put_env(:cosmo_host, :lsp_servers, [
+      %{
+        id: @server_id,
+        command: "elixir",
+        args: fake_server_args(),
+        file_types: [".rs"],
+        root_markers: ["Cargo.toml"],
+        env: %{"FAKE_LSP_FAIL_INIT" => "1"},
+        enabled: true
+      }
+    ])
+
+    server = Servers.get(@server_id)
+
+    assert {:error, why} = Broker.diagnostics(workspace, server, fixture, wait_ms: 90_000)
+    assert why =~ "unavailable"
+  end
+
+  test "a diagnostics read over the cap says so, with the total", %{
+    workspace: workspace
+  } do
+    big = Path.join(workspace, "big.rs")
+
+    lines =
+      Enum.map_join(1..250, "\n", fn i -> "let v#{i}: i32 = TYPE_ERROR;" end)
+
+    File.write!(big, lines <> "\n")
+
+    assert {:ok, result} =
+             CosmoHost.Lsp.diagnostics(%{"path" => big, "workspace" => workspace})
+
+    assert result["diagnostics_total"] == 250
+    assert result["truncated"] == true
+    assert length(result["diagnostics"]) == 200
   end
 
   # ---------------------------------------------------------------

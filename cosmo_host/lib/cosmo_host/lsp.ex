@@ -29,7 +29,15 @@ defmodule CosmoHost.Lsp do
     with {:ok, workspace, server, path} <- locate(args) do
       case Broker.diagnostics(workspace, server, path) do
         {:ok, %{"diagnostics" => diagnostics} = result} ->
-          {:ok, %{result | "diagnostics" => Enum.take(diagnostics, @max_diagnostics)}}
+          total = length(diagnostics)
+
+          result =
+            result
+            |> Map.put("diagnostics", Enum.take(diagnostics, @max_diagnostics))
+            |> Map.put("diagnostics_total", total)
+            |> Map.put("truncated", total > @max_diagnostics)
+
+          {:ok, result}
 
         other ->
           other
@@ -103,9 +111,27 @@ defmodule CosmoHost.Lsp do
              "lsp: no enabled language server in the registry serves #{Path.extname(path)} files"}
 
           server ->
-            workspace = Broker.resolve_workspace(path, args["workspace"], server)
-            {:ok, workspace, server, Path.expand(path)}
+            with {:ok, workspace} <- Broker.resolve_workspace(path, args["workspace"], server),
+                 :ok <- contained(path, workspace, args["workspace"]) do
+              {:ok, workspace, server, Path.expand(path)}
+            end
         end
+    end
+  end
+
+  # An explicitly named workspace is a trust boundary the caller
+  # chose: the file must live inside it. (With no explicit
+  # workspace the root is derived from the file's own ancestors,
+  # so containment holds by construction.)
+  defp contained(_path, _workspace, nil), do: :ok
+
+  defp contained(path, workspace, _explicit) do
+    expanded = Path.expand(path)
+
+    if String.starts_with?(expanded, workspace <> "/") do
+      :ok
+    else
+      {:error, "lsp: #{expanded} is not inside the workspace #{workspace}"}
     end
   end
 
