@@ -93,7 +93,7 @@ fn lesson_key_secret_path_from(override_value: Option<std::ffi::OsString>, opted
                     c.as_os_str()
                         .to_string_lossy()
                         .to_lowercase()
-                        .split(|ch: char| matches!(ch, '-' | '_' | '.'))
+                        .split(['-', '_', '.'])
                         .any(|tok| matches!(tok, "test" | "tests" | "shadow" | "throwaway"))
                 });
                 if is_test_path {
