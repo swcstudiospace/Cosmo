@@ -128,7 +128,8 @@ defmodule CosmoHost.KeptToolsTest do
              "harness_upsert",
              "harness_delete",
              "harness_refine",
-             "harness_rollback"
+             "harness_rollback",
+             "app_tools_load"
            ]
 
     assert {:error, why} = KeptTools.run("mob_device_list")

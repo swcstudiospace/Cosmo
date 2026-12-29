@@ -190,6 +190,12 @@ defmodule CosmoHost.StructuredOutputTest do
       "size_tier" => "standard_parcel"
     },
     "store_status" => %{},
+    "app_tools_load" => %{
+      "app" => "fixture_echo",
+      "task_id" => "conformance",
+      "unload" => true,
+      "approved" => true
+    },
     "mcp_call" => %{},
     "dap_stop" => %{},
     "web_preview_check" => %{},
