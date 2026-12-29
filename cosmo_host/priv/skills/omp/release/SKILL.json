@@ -1,0 +1,24 @@
+{
+  "body": {
+    "content": "<content>\nCarried from https://github.com/can1357/oh-my-pi.git (MIT). Tool and command names in it are that project's: use this host's own, and its approval rules.\n\n# Release\n\nRelease all packages at specified version.\n\n## Arguments\n\n`$ARGUMENTS`: semver version, e.g. `3.13.0`.\n\n## Version\n\n- Last release: latest git tag (`vX.Y.Z`); confirm matches `packages/*/package.json` versions.\n- No version: review commits since last tag; choose major/minor/patch; bump.\n- `major`/`minor`/`patch`: bump last tag — major `X+1.0.0`; minor `X.Y+1.0`; patch `X.Y.Z+1`.\n\n## Run\n\n```bash\nbun scripts/release.ts $ARGUMENTS\n```\n\nScript automatically:\n1. Pre-flight: clean working dir; main branch.\n2. Update all `package.json` versions.\n3. Regenerate `bun.lock`.\n4. Update CHANGELOGs: `[Unreleased] → [version] - date`.\n5. Commit and tag.\n6. Push to origin.\n7. Watch CI until all workflows pass.\n\n## CI failures\n\nCI failure → script exits with error. Fix, then repeat until CI passes:\n\n```bash\ngit commit -m \"fix: <brief description>\"\ngit push origin main\ngit tag -f v$ARGUMENTS && git push origin v$ARGUMENTS --force\nbun scripts/release.ts watch\n```\n\n`watch`: re-watches CI for current commit until all checks pass.\n</content>"
+  },
+  "bots": [],
+  "description": "Omp repo-local command pack, prompt text only: release all packages at a specified version.",
+  "gates": [],
+  "id": "omp/release",
+  "links": [],
+  "name": "release",
+  "pack": "omp",
+  "provenance": {
+    "converted_from": "omp/release/SKILL.md",
+    "license": "MIT",
+    "source_bytes": 1171,
+    "source_commit": "16d329db66903ffacaf09dbe5855d89d45025f6b",
+    "source_format": "Markdown with YAML frontmatter",
+    "source_repo": "https://github.com/can1357/oh-my-pi.git",
+    "source_sha256": "b86027ea1b3d7f78dfdb5f6e328b21b0b6f5b3ab239e11d7b9f5d2fd3c1052d8",
+    "uncarried_files": []
+  },
+  "referenced_files": [],
+  "schema_version": "1.0.0"
+}

@@ -1,0 +1,24 @@
+{
+  "body": {
+    "content": "<content>\nCarried from https://github.com/can1357/oh-my-pi.git (MIT). Tool and command names in it are that project's: use this host's own, and its approval rules.\n\n{% if forReviewer %}\n\n## Operator-Supplied Review Focus\n\nYou MUST verify every annotation against the diff and surrounding code. NEVER repeat an operator note without independently validating it.\n{% else %}\n\n## Code Review Annotations\n\nUse these annotations as review notes; they are not independently validated findings.\n{% endif %}\n\n{% for annotation in annotations %}\n\n{% if annotation.isLine %}\n\n### {{ annotation.pathLabel }} — {{ annotation.lineLabel }}\n\n{% else %}\n\n### {{ annotation.pathLabel }} — file\n{% endif %}\n\nPath: `{{ annotation.path }}`\n{% if annotation.oldPath %}\nOld path: `{{ annotation.oldPath }}`\n{% endif %}\n{% if annotation.newPath %}\nNew path: `{{ annotation.newPath }}`\n{% endif %}\nOccurrence: `{{ annotation.occurrence }}`\n\n{% if annotation.isLine %}\nHunk: `{{ annotation.hunkHeader }}`\n\n{{ annotation.rawLine | fence(\"diff\") }}\n{% endif %}\n\n{{ annotation.note }}\n\n{% endfor %}\n{% if supplementalInstructions %}\n\n## Supplemental Review Focus\n\n{{supplementalInstructions}}\n{% endif %}\n</content>"
+  },
+  "bots": [],
+  "description": "Omp bundled product command pack, prompt text only (the TypeScript command code does not carry): the review command annotations prompt, including operator-supplied review focus.",
+  "gates": [],
+  "id": "omp/review",
+  "links": [],
+  "name": "review",
+  "pack": "omp",
+  "provenance": {
+    "converted_from": "omp/review/SKILL.md",
+    "license": "MIT",
+    "source_bytes": 1228,
+    "source_commit": "16d329db66903ffacaf09dbe5855d89d45025f6b",
+    "source_format": "Markdown with YAML frontmatter",
+    "source_repo": "https://github.com/can1357/oh-my-pi.git",
+    "source_sha256": "05695606fe89bbea6cefa839507b20df7b7bee689dbf88c23f8049976ef7264a",
+    "uncarried_files": []
+  },
+  "referenced_files": [],
+  "schema_version": "1.0.0"
+}

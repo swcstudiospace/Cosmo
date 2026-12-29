@@ -1,0 +1,24 @@
+{
+  "body": {
+    "content": "<content>\nCarried from clean-room: authored for Cosmo from the Evot census name and function only; no Evot source consulted (Spectrum Web Co (clean-room authorship)). Tool and command names in it are that project's: use this host's own, and its approval rules.\n\n# Model Handoff\n\nA handoff moves a live piece of work from one model to another. The receiving model starts cold: everything it needs must be in the handoff, and nothing it cannot verify should be presented as fact.\n\n## Prepare the handoff\n\n- State the goal in one or two sentences, exactly as the user framed it.\n- Summarise state: what is done, what is verified and by what evidence, what is in flight, and what is blocked and why.\n- List the constraints that bind the work: scope, approvals, standing rules, and anything the user has ruled out.\n- Name the exact next step and the artefact it acts on (file, record, or thread).\n\n## Hand over\n\n- Pass artefacts by reference, not by retelling: paths, ids, and links the receiver can open and check.\n- Flag uncertainty explicitly: mark estimates as estimates and unknowns as unknown.\n- Never include secrets in a handoff. Reference where a credential lives; never copy its value.\n\n## Receive a handoff\n\n- Read the referenced artefacts before acting; a handoff summary is a claim until checked.\n- If the handoff and the artefacts disagree, trust the artefacts and note the discrepancy.\n</content>"
+  },
+  "bots": [],
+  "description": "Clean-room authored for Cosmo from the census name and function only (Evot builtin skill \"model-handoff\"). How to hand a run over to a different model mid-task without losing state, intent, or evidence.",
+  "gates": [],
+  "id": "evot/model-handoff",
+  "links": [],
+  "name": "model-handoff",
+  "pack": "evot",
+  "provenance": {
+    "converted_from": "evot/model-handoff/SKILL.md",
+    "license": "Spectrum Web Co (clean-room authorship)",
+    "source_bytes": 1379,
+    "source_commit": "clean-room-2026-12-30",
+    "source_format": "Markdown with YAML frontmatter",
+    "source_repo": "clean-room: authored for Cosmo from the Evot census name and function only; no Evot source consulted",
+    "source_sha256": "55535355f7e8ce01876959d86e63ac411a3842f896777ee11e07e9e3b3513def",
+    "uncarried_files": []
+  },
+  "referenced_files": [],
+  "schema_version": "1.0.0"
+}

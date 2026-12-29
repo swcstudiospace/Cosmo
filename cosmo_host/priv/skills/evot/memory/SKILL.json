@@ -1,0 +1,24 @@
+{
+  "body": {
+    "content": "<content>\nCarried from clean-room: authored for Cosmo from the Evot census name and function only; no Evot source consulted (Spectrum Web Co (clean-room authorship)). Tool and command names in it are that project's: use this host's own, and its approval rules.\n\n# Memory\n\nMemory is the agent's durable record across sessions: rulings, preferences, verified facts, and the state of work in progress. It exists so the user never has to teach the same lesson twice.\n\n## Record\n\n- Record decisions, corrections, preferences, and verified facts at the moment they arrive, in the user's own terms where wording matters.\n- Separate fact from inference. Mark what was observed, what was told, and what is guessed.\n- Record state someone else must be able to resume from: what was done, what was verified and how, and what remains.\n\n## Recall\n\n- Before acting on prior work, past decisions, dates, people, or preferences, search memory first and act on what it actually says.\n- When memory and a live source disagree, trust the live source and update the record.\n- A gap in memory is a gap: say so and check, rather than filling it from plausibility.\n\n## Keep it truthful\n\n- Never write a claim to memory that was not observed or told.\n- When a ruling supersedes an older one, record the supersession; do not silently rewrite history.\n- Counts and scopes are never padded: existing work is labelled as what it is.\n</content>"
+  },
+  "bots": [],
+  "description": "Clean-room authored for Cosmo from the census name and function only (Evot builtin skill \"memory\"). How the agent uses durable memory: what to record, what to recall before acting, and how to keep memory truthful.",
+  "gates": [],
+  "id": "evot/memory",
+  "links": [],
+  "name": "memory",
+  "pack": "evot",
+  "provenance": {
+    "converted_from": "evot/memory/SKILL.md",
+    "license": "Spectrum Web Co (clean-room authorship)",
+    "source_bytes": 1392,
+    "source_commit": "clean-room-2026-12-30",
+    "source_format": "Markdown with YAML frontmatter",
+    "source_repo": "clean-room: authored for Cosmo from the Evot census name and function only; no Evot source consulted",
+    "source_sha256": "cc06c3b6a138e59fdb5ed6beb6c840e131748cb46e80636568032b243a44e801",
+    "uncarried_files": []
+  },
+  "referenced_files": [],
+  "schema_version": "1.0.0"
+}

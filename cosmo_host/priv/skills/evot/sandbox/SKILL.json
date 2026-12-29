@@ -1,0 +1,24 @@
+{
+  "body": {
+    "content": "<content>\nCarried from clean-room: authored for Cosmo from the Evot census name and function only; no Evot source consulted (Spectrum Web Co (clean-room authorship)). Tool and command names in it are that project's: use this host's own, and its approval rules.\n\n# Sandbox\n\nA sandbox is an isolated environment proposed for a specific piece of work: code can run there without touching the user's real machines, accounts, or data.\n\n## Propose\n\n- Propose a sandbox only for named work, and say what will run in it and why isolation helps.\n- Creation is host-led and confirmed by the user: never create a sandbox silently.\n- Keep the sandbox scoped to the work: one sandbox, one purpose.\n\n## Use\n\n- Treat everything inside the sandbox as disposable; anything worth keeping must be copied out deliberately and named.\n- Do not move credentials into a sandbox unless the work requires them and the user has approved that specific use.\n- Work inside the sandbox stays inside: no reaching out to production systems from it without explicit approval.\n\n## Delete\n\n- When the work is done, delete the sandbox by name and confirm the deletion.\n- Before deleting, check nothing still needed lives only inside it.\n- A sandbox left running without an owner or a purpose is waste: report it rather than ignoring it.\n</content>"
+  },
+  "bots": [],
+  "description": "Clean-room authored for Cosmo from the census name and function only (Evot builtin skill \"sandbox\"). How to propose, use, and delete a personal cloud sandbox safely: isolation, confirmation, and cleanup.",
+  "gates": [],
+  "id": "evot/sandbox",
+  "links": [],
+  "name": "sandbox",
+  "pack": "evot",
+  "provenance": {
+    "converted_from": "evot/sandbox/SKILL.md",
+    "license": "Spectrum Web Co (clean-room authorship)",
+    "source_bytes": 1278,
+    "source_commit": "clean-room-2026-12-30",
+    "source_format": "Markdown with YAML frontmatter",
+    "source_repo": "clean-room: authored for Cosmo from the Evot census name and function only; no Evot source consulted",
+    "source_sha256": "6da77feccfb597cac596ac56cccb16e2ac5ecd7676eadf5c94871d34add84a94",
+    "uncarried_files": []
+  },
+  "referenced_files": [],
+  "schema_version": "1.0.0"
+}

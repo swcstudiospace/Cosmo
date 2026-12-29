@@ -1,0 +1,24 @@
+{
+  "body": {
+    "content": "<content>\nCarried from https://github.com/can1357/oh-my-pi.git (MIT). Tool and command names in it are that project's: use this host's own, and its approval rules.\n\nUse parallel `task` research agents: core src, tests, configs/build, scripts/docs; synthesize findings into one AGENTS.md.\n\n<structure>\n- **Project Overview**: purpose\n- **Architecture & Data Flow**: high-level structure, key modules, data flow\n- **Key Directories**: main source directories, purposes\n- **Development Commands**: build, test, lint, run\n- **Code Conventions & Common Patterns**: formatting, naming, error handling, async patterns, dependency injection, state management\n- **Important Files**: entry points, config files, key modules\n- **Runtime/Tooling Preferences**: required runtime (e.g., Bun vs Node), package manager, tooling constraints\n- **Testing & QA**: test frameworks, running tests, coverage expectations\n</structure>\n\n<directives>\n- MUST title document \"Repository Guidelines\"\n- MUST use Markdown headings\n- MUST concise and practical\n- MUST focus on AI-assistant-relevant codebase help\n- SHOULD include helpful examples: commands, paths, naming patterns\n- SHOULD include relevant file paths\n- MUST explicitly call out architecture and code patterns\n- SHOULD omit code-structure-obvious information\n</directives>\n\n<output>\nAfter analysis: MUST write AGENTS.md to project root.\n</output>\n</content>"
+  },
+  "bots": [],
+  "description": "Generate AGENTS.md for current codebase",
+  "gates": [],
+  "id": "omp/init",
+  "links": [],
+  "name": "init",
+  "pack": "omp",
+  "provenance": {
+    "converted_from": "omp/init/SKILL.md",
+    "license": "MIT",
+    "source_bytes": 1312,
+    "source_commit": "16d329db66903ffacaf09dbe5855d89d45025f6b",
+    "source_format": "Markdown with YAML frontmatter",
+    "source_repo": "https://github.com/can1357/oh-my-pi.git",
+    "source_sha256": "47ea78a9c427526a4aa7b536bb64c11113f541bbfc0666a0e578f43333932cd0",
+    "uncarried_files": []
+  },
+  "referenced_files": [],
+  "schema_version": "1.0.0"
+}
