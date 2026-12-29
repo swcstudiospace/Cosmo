@@ -97,7 +97,14 @@ defmodule CosmoHost.KeptToolsTest do
              "store_upsell_get",
              "store_keepa_get",
              "store_fees_estimate",
-             "store_status"
+             "store_status",
+             "agentos_fs_list",
+             "agentos_fs_read",
+             "agentos_fs_stat",
+             "agentos_fs_write",
+             "agentos_fs_move",
+             "agentos_fs_remove",
+             "agentos_exec"
            ]
 
     assert {:error, why} = KeptTools.run("mob_device_list")

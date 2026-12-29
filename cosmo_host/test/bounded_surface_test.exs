@@ -16,9 +16,9 @@ defmodule CosmoHost.BoundedSurfaceTest do
   # ------------------------------------------------------------------
   # Registry
 
-  test "the served set is exactly 93: the kept 14 plus skill_read, forge_run, dispatch, the Wave 1 desk core, the Wave 2 state writes, the Wave 3 bounded compute, the LSP reads, the Books engine and the Storefront toolset" do
+  test "the served set is exactly 100: the kept 14 plus skill_read, forge_run, dispatch, the Wave 1 desk core, the Wave 2 state writes, the Wave 3 bounded compute, the LSP reads, the Books engine and the Storefront toolset and the AgentOS tools" do
     tools = KeptTools.tools()
-    assert length(tools) == 93
+    assert length(tools) == 100
     assert "skill_read" in tools
     assert "forge_run" in tools
     assert "dispatch" in tools

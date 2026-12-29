@@ -126,6 +126,12 @@ defmodule CosmoHost.KeptTools do
       refuses in paper mode naming that Decision, whatever the
       approval (DESIGN §6).
 
+    * **The AgentOS side machine (rivet agentOS):** `agentos_fs_list`,
+      `agentos_fs_read`, `agentos_fs_stat` (reads, sensitive) and
+      `agentos_fs_write`, `agentos_fs_move`, `agentos_fs_remove`,
+      `agentos_exec` (approval-required) over `CosmoHost.AgentOs`. Paths
+      are inside the shared folder. Unconfigured hosts refuse by name.
+
   Every invocation writes invocation telemetry (K13) before it
   returns — the census defect (no usage evidence) is not repeated.
 
@@ -278,12 +284,38 @@ defmodule CosmoHost.KeptTools do
                        store_provenance_get store_listing_validate store_tags_query
                        store_upsell_get store_keepa_get store_fees_estimate store_status)
 
+  # The AgentOS side machine (rivet agentOS): the shared folder Cosmo's
+  # bots exchange files through, and commands run inside its VM. Work in
+  # CosmoHost.AgentOs. Each entry is the port operation and the arguments it
+  # takes; nothing else a caller passes reaches the port.
+  @agentos_ops %{
+    "agentos_fs_list" => {"list", ~w(path)},
+    "agentos_fs_read" => {"read", ~w(path)},
+    "agentos_fs_stat" => {"stat", ~w(path)},
+    "agentos_fs_write" => {"write", ~w(path content encoding)},
+    "agentos_fs_move" => {"move", ~w(from to)},
+    "agentos_fs_remove" => {"remove", ~w(path recursive)},
+    "agentos_exec" => {"exec", ~w(command timeout_ms)}
+  }
+  @agentos [
+    "agentos_fs_list",
+    "agentos_fs_read",
+    "agentos_fs_stat",
+    "agentos_fs_write",
+    "agentos_fs_move",
+    "agentos_fs_remove",
+    "agentos_exec"
+  ]
+  # The reads disclose shared file contents, so they are sensitive. Every
+  # change and every command needs approval.
+  @agentos_reads ~w(agentos_fs_list agentos_fs_read agentos_fs_stat)
+
   @tools @gate_trio ++
            @desk_reads ++
            @ult_reads ++
            @bounded_actions ++
            @desk_core ++
-           @state_writes ++ @bounded_compute ++ @lsp_tools ++ @books ++ @storefront
+           @state_writes ++ @bounded_compute ++ @lsp_tools ++ @books ++ @storefront ++ @agentos
 
   # Approval-required in the Python originals (catalogue, tag
   # python-build-final-2026-12-23): these refuse without an
@@ -295,7 +327,8 @@ defmodule CosmoHost.KeptTools do
                           substrate_graph_claim substrate_graph_release substrate_graph_complete) ++
                        ~w(checkpoint) ++
                        ~w(book_fulfil_submit) ++
-                       ~w(store_listing_submit)
+                       ~w(store_listing_submit) ++
+                       ~w(agentos_fs_write agentos_fs_move agentos_fs_remove agentos_exec)
 
   @doc "The restored desk-core tools that require approval before they run."
   def approval_required_tools, do: @approval_required
@@ -318,7 +351,7 @@ defmodule CosmoHost.KeptTools do
   # which includes memory notes and agent journals.
   @sensitive ~w(qua_secret_scan lead_doctor ult_session_get ult_sessions_list ult_status
                 lead_roster_status durable_status lead_brief ult_ship_assess lead_receipt_check) ++
-               @desk_core_sensitive ++ ["infra_db_health"] ++ @lsp_tools
+               @desk_core_sensitive ++ ["infra_db_health"] ++ @lsp_tools ++ @agentos_reads
 
   # The Wave 3 bounded-compute reads: the pure transforms, the
   # anchor pair and the mob compute four. `checkpoint` is a write
@@ -347,7 +380,8 @@ defmodule CosmoHost.KeptTools do
                  @compute_reads ++
                  @lsp_tools ++
                  @books_reads ++
-                 @storefront_reads) --
+                 @storefront_reads ++
+                 @agentos_reads) --
                 @sensitive
 
   @doc "The read tools that need more than a plain read grant."
@@ -1675,6 +1709,18 @@ defmodule CosmoHost.KeptTools do
       dispatch_compute_approved(tool, args)
     else
       dispatch_compute(tool, args)
+    end
+  end
+
+  # The AgentOS tools — work in CosmoHost.AgentOs
+
+  defp dispatch(tool, args) when tool in @agentos do
+    if tool in @approval_required and args["approved"] != true do
+      {:error,
+       "approval_required: #{tool} requires approval — re-run with \"approved\" => true once the operator has approved; nothing was done"}
+    else
+      {op, fields} = Map.fetch!(@agentos_ops, tool)
+      CosmoHost.AgentOs.request(args |> Map.take(fields) |> Map.put("op", op))
     end
   end
 

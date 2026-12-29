@@ -34,7 +34,8 @@ defmodule CosmoHost.DeskCoreTest do
                               substrate_graph_complete) ++
                            ~w(checkpoint) ++
                            ~w(book_fulfil_submit) ++
-                           ~w(store_listing_submit)
+                           ~w(store_listing_submit) ++
+                           ~w(agentos_fs_write agentos_fs_move agentos_fs_remove agentos_exec)
 
   setup do
     uniq = System.unique_integer([:positive])
@@ -102,7 +103,7 @@ defmodule CosmoHost.DeskCoreTest do
       assert tool in KeptTools.tools(), "#{tool} missing from the served roster"
     end
 
-    assert length(KeptTools.tools()) == 93
+    assert length(KeptTools.tools()) == 100
 
     assert Enum.sort(KeptTools.approval_required_tools()) ==
              Enum.sort(@approval_required_all)
