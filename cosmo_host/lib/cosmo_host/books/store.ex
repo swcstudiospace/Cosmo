@@ -39,6 +39,90 @@ defmodule CosmoHost.Books.Store do
 
   def put_set(set), do: GenServer.call(__MODULE__, {:put_set, set})
   def get_set(set_id), do: GenServer.call(__MODULE__, {:get_set, set_id})
+  def list_sets, do: GenServer.call(__MODULE__, :list_sets)
+
+  @doc "Every recorded version of a set, oldest first (W4 set lifecycle)."
+  def set_versions(set_id), do: GenServer.call(__MODULE__, {:set_versions, set_id})
+
+  def put_qa(entry), do: GenServer.call(__MODULE__, {:put_qa, entry})
+  def get_qa(qa_id), do: GenServer.call(__MODULE__, {:get_qa, qa_id})
+  def list_qa(filter \\ %{}), do: GenServer.call(__MODULE__, {:list_qa, filter})
+
+  @doc """
+  Replay/rehydration of operational state from the ledger event
+  rows (W4; the W3 remainder F-8/F-40): the event tables are the
+  truth (§9), so state rebuilt from them replaces the in-memory
+  entries for the same ids. Returns `:ledger_disabled` when the
+  ledger plane is off — an honest no-op, never a fabricated rebuild.
+  """
+  def rehydrate do
+    case Tables.replay_rows() do
+      {:ok, rows} -> GenServer.call(__MODULE__, {:rehydrate, rows})
+      other -> other
+    end
+  end
+
+  @doc """
+  Pure replay core of `rehydrate/0`: fold decoded ledger rows into
+  a state fragment. Later event payloads win per id (events arrive
+  in seq order); asset/render rows rebuild the fields their tables
+  carry — a render's PDF bytes and full preflight map are not
+  ledger fields, so a rehydrated render carries the verdict only.
+  """
+  def build_state_from_replay(rows) do
+    titles = Map.new(rows["title_payloads"] || [], &{&1["title_id"], &1})
+    orders = Map.new(rows["order_payloads"] || [], &{&1["order_id"], &1})
+    sets = Map.new(rows["set_payloads"] || [], &{&1["set_id"], &1})
+    qa = Map.new(rows["qa_payloads"] || [], &{&1["qa_id"], &1})
+
+    set_versions =
+      Enum.group_by(rows["set_payloads"] || [], & &1["set_id"])
+
+    assets =
+      Map.new(rows["asset_rows"] || [], fn
+        [id, title_id, kind, origin, rights, disclosure, qa_state, file_ref, supersedes] ->
+          {id,
+           %{
+             "asset_id" => id,
+             "title_id" => title_id,
+             "kind" => kind,
+             "origin" => origin,
+             "rights_basis" => rights,
+             "disclosure_flag" => disclosure,
+             "qa_state" => qa_state,
+             "file_ref" => file_ref,
+             "supersedes_id" => supersedes
+           }}
+      end)
+
+    renders =
+      Map.new(rows["render_rows"] || [], fn
+        [id, title_id, edition, order_id, profile_id, version, fingerprint, pdf_ref, verdict] ->
+          {id,
+           %{
+             "render_id" => id,
+             "title_id" => title_id,
+             "edition_class" => edition,
+             "order_id" => order_id,
+             "profile_id" => profile_id,
+             "profile_version" => version,
+             "variation_fingerprint" => fingerprint,
+             "pdf_ref" => pdf_ref,
+             "preflight" => %{"ok" => verdict == "pass", "verdict" => verdict},
+             "state" => if(verdict == "pass", do: "landed", else: "held")
+           }}
+      end)
+
+    %{
+      titles: titles,
+      orders: orders,
+      sets: sets,
+      qa: qa,
+      set_versions: set_versions,
+      assets: assets,
+      renders: renders
+    }
+  end
 
   def put_projection(projection), do: GenServer.call(__MODULE__, {:put_projection, projection})
   def get_projection(title_id), do: GenServer.call(__MODULE__, {:get_projection, title_id})
@@ -81,6 +165,38 @@ defmodule CosmoHost.Books.Store do
           %{state | mirror_errors: state.mirror_errors + 1, last_mirror_error: inspect(reason)}
       end
 
+    # W4 rehydration: rebuild operational state from the ledger
+    # event tables on boot (the W3 remainder). Ledger disabled (the
+    # unit suite, a host without the plane) is a plain no-op.
+    state =
+      case Tables.replay_rows() do
+        {:ok, rows} ->
+          rebuilt = build_state_from_replay(rows)
+
+          %{
+            state
+            | titles: Map.merge(state.titles, rebuilt.titles),
+              assets: Map.merge(state.assets, rebuilt.assets),
+              renders: Map.merge(state.renders, rebuilt.renders),
+              sets: Map.merge(state.sets, rebuilt.sets),
+              set_versions: Map.merge(state.set_versions, rebuilt.set_versions),
+              qa: Map.merge(state.qa, rebuilt.qa),
+              orders: Map.merge(state.orders, rebuilt.orders),
+              last_rehydrate: %{
+                "titles" => map_size(rebuilt.titles),
+                "assets" => map_size(rebuilt.assets),
+                "renders" => map_size(rebuilt.renders),
+                "colouring_sets" => map_size(rebuilt.sets),
+                "qa_entries" => map_size(rebuilt.qa),
+                "orders" => map_size(rebuilt.orders),
+                "source" => "ledger_event_tables_at_boot"
+              }
+          }
+
+        _ ->
+          state
+      end
+
     {:noreply, state}
   end
 
@@ -90,11 +206,14 @@ defmodule CosmoHost.Books.Store do
       assets: %{},
       renders: %{},
       sets: %{},
+      set_versions: %{},
+      qa: %{},
       projections: %{},
       orders: %{},
       seq: 0,
       mirror_errors: 0,
-      last_mirror_error: nil
+      last_mirror_error: nil,
+      last_rehydrate: nil
     }
   end
 
@@ -182,7 +301,20 @@ defmodule CosmoHost.Books.Store do
     do: {:reply, state.renders |> Map.values() |> Enum.sort_by(& &1["render_id"]), state}
 
   def handle_call({:put_set, set}, _from, state) do
-    state = %{state | sets: Map.put(state.sets, set["set_id"], set)}
+    versions = state.set_versions[set["set_id"]] || []
+
+    versions =
+      if versions == [] or List.last(versions)["version"] != set["version"] do
+        versions ++ [set]
+      else
+        List.replace_at(versions, -1, set)
+      end
+
+    state = %{
+      state
+      | sets: Map.put(state.sets, set["set_id"], set),
+        set_versions: Map.put(state.set_versions, set["set_id"], versions)
+    }
 
     state =
       mirror(state, "books_colouring_sets", %{
@@ -194,11 +326,86 @@ defmodule CosmoHost.Books.Store do
         "state" => set["state"]
       })
 
-    {:reply, :ok, state}
+    state =
+      mirror(state, "books_colouring_set_events", %{
+        "event_id" => new_id("sev"),
+        "set_id" => set["set_id"],
+        "seq" => state.seq + 1,
+        "kind" => set["last_event"] || "registered",
+        "payload" => set,
+        "at" => now(),
+        "actor" => "books"
+      })
+
+    {:reply, :ok, %{state | seq: state.seq + 1}}
   end
 
   def handle_call({:get_set, set_id}, _from, state),
     do: {:reply, Map.fetch(state.sets, set_id), state}
+
+  def handle_call(:list_sets, _from, state),
+    do: {:reply, state.sets |> Map.values() |> Enum.sort_by(& &1["set_id"]), state}
+
+  def handle_call({:set_versions, set_id}, _from, state),
+    do: {:reply, state.set_versions[set_id] || [], state}
+
+  def handle_call({:put_qa, entry}, _from, state) do
+    state = %{state | qa: Map.put(state.qa, entry["qa_id"], entry)}
+
+    state =
+      mirror(state, "books_qa_events", %{
+        "event_id" => new_id("qev"),
+        "qa_id" => entry["qa_id"],
+        "asset_id" => entry["asset_id"],
+        "seq" => state.seq + 1,
+        "kind" => entry["state"] || "flagged",
+        "payload" => entry,
+        "at" => now(),
+        "actor" => "books"
+      })
+
+    {:reply, :ok, %{state | seq: state.seq + 1}}
+  end
+
+  def handle_call({:get_qa, qa_id}, _from, state),
+    do: {:reply, Map.fetch(state.qa, qa_id), state}
+
+  def handle_call({:list_qa, filter}, _from, state) do
+    entries =
+      state.qa
+      |> Map.values()
+      |> Enum.filter(fn e -> Enum.all?(filter, fn {k, v} -> v == nil or e[k] == v end) end)
+      |> Enum.sort_by(& &1["qa_id"])
+
+    {:reply, entries, state}
+  end
+
+  def handle_call({:rehydrate, rows}, _from, state) do
+    rebuilt = build_state_from_replay(rows)
+
+    state = %{
+      state
+      | titles: Map.merge(state.titles, rebuilt.titles),
+        assets: Map.merge(state.assets, rebuilt.assets),
+        renders: Map.merge(state.renders, rebuilt.renders),
+        sets: Map.merge(state.sets, rebuilt.sets),
+        set_versions: Map.merge(state.set_versions, rebuilt.set_versions),
+        qa: Map.merge(state.qa, rebuilt.qa),
+        orders: Map.merge(state.orders, rebuilt.orders)
+    }
+
+    report = %{
+      "titles" => map_size(rebuilt.titles),
+      "assets" => map_size(rebuilt.assets),
+      "renders" => map_size(rebuilt.renders),
+      "colouring_sets" => map_size(rebuilt.sets),
+      "qa_entries" => map_size(rebuilt.qa),
+      "orders" => map_size(rebuilt.orders),
+      "source" => "ledger_event_tables"
+    }
+
+    {:reply, {:ok, report}, %{state | last_rehydrate: report}}
+  end
 
   def handle_call({:put_projection, projection}, _from, state),
     do:
@@ -237,6 +444,11 @@ defmodule CosmoHost.Books.Store do
       "assets" => map_size(state.assets),
       "renders" => map_size(state.renders),
       "colouring_sets" => map_size(state.sets),
+      "colouring_set_versions" =>
+        state.set_versions |> Map.values() |> Enum.map(&length/1) |> Enum.sum(),
+      "qa_queue" => map_size(state.qa),
+      "qa_open" => state.qa |> Map.values() |> Enum.count(&(&1["state"] == "flagged")),
+      "last_rehydrate" => state.last_rehydrate,
       "orders" => map_size(state.orders),
       "durable" =>
         if(Ledger.enabled?(),

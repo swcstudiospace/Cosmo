@@ -1,7 +1,8 @@
 defmodule CosmoHost.Books.Tables do
   @moduledoc """
-  The durable form of the Books ledger (DESIGN §9): the eight
-  `books_*` Databend tables in the host's DDL style —
+  The durable form of the Books ledger (DESIGN §9): the ten
+  `books_*` Databend tables in the host's DDL style (the W4
+  colouring-set and QA event tables joined the original eight) —
   `CREATE TABLE IF NOT EXISTS` with `VARCHAR` columns (Databend
   enforces no primary keys; key discipline is the writer's, as with
   the continuum ledger). Event tables are append-only; snapshot
@@ -68,11 +69,24 @@ defmodule CosmoHost.Books.Tables do
         event_id VARCHAR NOT NULL, order_id VARCHAR, seq BIGINT, kind VARCHAR,
         payload VARCHAR, at VARCHAR, actor VARCHAR
     )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS books_colouring_set_events (
+        event_id VARCHAR NOT NULL, set_id VARCHAR, seq BIGINT, kind VARCHAR,
+        payload VARCHAR, at VARCHAR, actor VARCHAR
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS books_qa_events (
+        event_id VARCHAR NOT NULL, qa_id VARCHAR, asset_id VARCHAR, seq BIGINT,
+        kind VARCHAR, payload VARCHAR, at VARCHAR, actor VARCHAR
+    )
     """
   ]
 
   @tables ~w(books_titles books_title_events books_assets books_print_profiles
-             books_renders books_colouring_sets books_orders books_order_events)
+             books_renders books_colouring_sets books_orders books_order_events
+             books_colouring_set_events books_qa_events)
 
   def ddl, do: @ddl
 
@@ -179,6 +193,62 @@ defmodule CosmoHost.Books.Tables do
           {:error, "profile seeding incomplete: #{inspect(results)}"}
       end
     end
+  end
+
+  @doc """
+  Read back the event/immutable rows the replay/rehydration path
+  (W4, W3 remainder F-8/F-40) rebuilds operational state from:
+  title and order event payloads (full records, JSON), colouring
+  set event payloads (full set records, JSON), QA event payloads,
+  asset rows and render rows. Returns `:ledger_disabled` when the
+  ledger plane is off — rehydration is then an honest no-op, never
+  a fabricated rebuild.
+  """
+  @spec replay_rows() :: {:ok, map()} | :ledger_disabled | {:error, term()}
+  def replay_rows do
+    if Ledger.enabled?() do
+      with :ok <- ensure_once(),
+           {:ok, title_rows} <-
+             Ledger.query("SELECT payload FROM books_title_events ORDER BY seq"),
+           {:ok, order_rows} <-
+             Ledger.query("SELECT payload FROM books_order_events ORDER BY seq"),
+           {:ok, set_rows} <-
+             Ledger.query("SELECT payload FROM books_colouring_set_events ORDER BY seq"),
+           {:ok, qa_rows} <- Ledger.query("SELECT payload FROM books_qa_events ORDER BY seq"),
+           {:ok, asset_rows} <-
+             Ledger.query(
+               "SELECT asset_id, title_id, kind, origin, rights_basis, disclosure_flag, qa_state, file_ref, supersedes_id FROM books_assets"
+             ),
+           {:ok, render_rows} <-
+             Ledger.query(
+               "SELECT render_id, title_id, edition_class, order_id, profile_id, profile_version, variation_fingerprint, pdf_ref, preflight_verdict FROM books_renders"
+             ) do
+        {:ok,
+         %{
+           "title_payloads" => decode_payloads(title_rows),
+           "order_payloads" => decode_payloads(order_rows),
+           "set_payloads" => decode_payloads(set_rows),
+           "qa_payloads" => decode_payloads(qa_rows),
+           "asset_rows" => asset_rows,
+           "render_rows" => render_rows
+         }}
+      end
+    else
+      :ledger_disabled
+    end
+  end
+
+  defp decode_payloads(rows) do
+    Enum.flat_map(rows, fn
+      [payload] when is_binary(payload) ->
+        case Jason.decode(payload) do
+          {:ok, decoded} when is_map(decoded) -> [decoded]
+          _ -> []
+        end
+
+      _ ->
+        []
+    end)
   end
 
   defp sql_value(v) when is_integer(v), do: Integer.to_string(v)

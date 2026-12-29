@@ -28,4 +28,14 @@ defmodule CosmoHost.Books.Native do
   @doc "Line-art raster statistics (JSON string). Flags for human QA; never passes art."
   @spec art_stats(binary()) :: String.t()
   def art_stats(_raster), do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc """
+  W4 colouring scan (`books_colour_scan`, DESIGN §8): effective DPI
+  at placed size plus line-art defect heuristics over a grayscale
+  raster of exactly `width * height` bytes. Returns a JSON report
+  string. Flags only — the scanner never passes art on its own.
+  """
+  @spec colour_scan(binary(), integer(), integer(), float(), float()) :: String.t()
+  def colour_scan(_raster, _width, _height, _placed_w_in, _placed_h_in),
+    do: :erlang.nif_error(:nif_not_loaded)
 end
