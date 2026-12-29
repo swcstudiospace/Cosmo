@@ -72,7 +72,12 @@ defmodule CosmoHost.Agent.Tools.Superpose do
   @winner_bytes 40_000
   @excerpt_bytes 600
 
-  @score ~r/^[ \t*-]*SCORE[ \t]+(\d+)[ \t]+truth[ \t]*=[ \t]*(\d+)[ \t,]+beauty[ \t]*=[ \t]*(\d+)[ \t,]+power[ \t]*=[ \t]*(\d+)[ \t,]+veto[ \t]*=[ \t]*(yes|no)\b(?:[ \t,]+pveto[ \t]*=[ \t]*(yes|no)\b)?(?:[ \t,]+bveto[ \t]*=[ \t]*(yes|no)\b)?[ \t]*(.*)$/im
+  # The four decision fields are positional; the two optional veto
+  # flags and the free-text reason share the tail and are separated
+  # by take_flag/2, so a judge that orders the flags differently
+  # still parses — and a reason that merely mentions a flag's name
+  # in prose is not read as the flag (the token must be name=value).
+  @score ~r/^[ \t*-]*SCORE[ \t]+(\d+)[ \t]+truth[ \t]*=[ \t]*(\d+)[ \t,]+beauty[ \t]*=[ \t]*(\d+)[ \t,]+power[ \t]*=[ \t]*(\d+)[ \t,]+veto[ \t]*=[ \t]*(yes|no)\b(.*)$/im
   @winner ~r/^[ \t*-]*WINNER[ \t]+(\d+)\b/im
   @question ~r/^[ \t*-]*QUESTION[ \t]+(.+)$/im
   # The start of a candidate's line that reads as part of a verdict.
@@ -612,7 +617,7 @@ defmodule CosmoHost.Agent.Tools.Superpose do
           status: :answered,
           failure: nil,
           scores: scores[n],
-          excerpt: clip(answer, @excerpt_bytes),
+          excerpt: answer |> strip_verdict_lines() |> clip(@excerpt_bytes),
           digest: digest(answer)
         }
     end)
@@ -622,12 +627,24 @@ defmodule CosmoHost.Agent.Tools.Superpose do
     :crypto.hash(:sha256, text) |> Base.encode16(case: :lower)
   end
 
+  # A stored excerpt must not carry lines shaped like a verdict: the
+  # excerpt is quoted back by the resume report into a session, and a
+  # candidate's own SCORE/WINNER/QUESTION line must never stand in a
+  # record as if a judge had written it. The digest above still
+  # identifies the full, unstripped answer.
+  defp strip_verdict_lines(text) do
+    text
+    |> String.split("\n")
+    |> Enum.reject(&Regex.match?(@verdict_line, &1))
+    |> Enum.join("\n")
+  end
+
   # ------------------------------------------------------------------
   # The resume path: recording the gate owner's answer on a gated run
 
   defp resume_run(graph_id, choice, decided_by, context) do
     cond do
-      not Regex.match?(~r/^superpose-[0-9a-f]+$/, graph_id) ->
+      not Regex.match?(~r/^superpose-[0-9a-f]{16}$/, graph_id) ->
         {:error, "resume must name a recorded superposition graph (superpose-<id>)"}
 
       not valid_choice?(choice) or is_nil(choice) ->
@@ -653,6 +670,15 @@ defmodule CosmoHost.Agent.Tools.Superpose do
   defp resume_decide(graph_id, record, choice, decided_by, context) do
     branch = Enum.find(record["branches"] || [], &(&1["n"] == choice))
 
+    # A run takes ONE decision: the original receipt's winner field
+    # cannot see a decision recorded later (it stays nil), so the
+    # continuum itself is asked — a landed branch node is a decision
+    # that already stands.
+    landed_n =
+      Enum.find_value(record["branches"] || [], fn other ->
+        if Archive.branch_state(graph_id, other["n"]) == "landed", do: other["n"]
+      end)
+
     cond do
       not is_nil(record["winner"]) ->
         {:error,
@@ -667,15 +693,25 @@ defmodule CosmoHost.Agent.Tools.Superpose do
       not Map.has_key?(branch, "truth") ->
         {:error, "candidate #{choice} was not scored in that run, so it cannot be collapsed to"}
 
-      Archive.branch_state(graph_id, choice) == "landed" ->
+      landed_n == choice ->
         {:error, "candidate #{choice} already landed on run #{graph_id}; the decision stands"}
+
+      not is_nil(landed_n) ->
+        {:error,
+         "run #{graph_id} already decided: candidate #{landed_n} landed on an earlier " <>
+           "decision; a run takes one decision"}
 
       true ->
         who = decided_by || "the gate owner (as reported by the calling session)"
 
         case Archive.record_decision(graph_id, record, choice, who, context.session_id) do
-          {:ok, %{receipt: receipt, nodes: nodes}} ->
-            {:ok, report_decision(graph_id, branch, who, receipt, nodes)}
+          {:ok, %{receipt: receipt, nodes: nodes, chosen_state: chosen_state}} ->
+            {:ok, report_decision(graph_id, branch, who, receipt, nodes, chosen_state)}
+
+          {:error, :already_decided} ->
+            {:error,
+             "run #{graph_id} already decided: a branch landed on an earlier " <>
+               "decision; a run takes one decision"}
 
           {:error, reason} ->
             {:error, "the decision could not be recorded: #{inspect(reason)}"}
@@ -683,7 +719,7 @@ defmodule CosmoHost.Agent.Tools.Superpose do
     end
   end
 
-  defp report_decision(graph_id, branch, who, receipt, nodes) do
+  defp report_decision(graph_id, branch, who, receipt, nodes, chosen_state) do
     excerpt =
       case branch["excerpt"] do
         nil ->
@@ -703,10 +739,18 @@ defmodule CosmoHost.Agent.Tools.Superpose do
           "decision: NOT recorded (#{inspect(reason)}) — the branches below were driven, but the decision itself has no receipt"
       end
 
+    state_line =
+      if chosen_state == "landed" do
+        ""
+      else
+        "\nnode state: candidate #{branch["n"]}'s node is #{chosen_state}, not landed — " <>
+          "the decision receipt stands, but the node did not land; the drives say why."
+      end
+
     "choice recorded on #{graph_id}: candidate #{branch["n"]} (#{branch["lens"]}) " <>
       "collapsed by #{who}\n\n" <>
       excerpt <>
-      "\n\n" <> decision_line <> continuum_line(nodes, graph_id)
+      "\n\n" <> decision_line <> state_line <> continuum_line(nodes, graph_id)
   end
 
   # ------------------------------------------------------------------
@@ -748,8 +792,21 @@ defmodule CosmoHost.Agent.Tools.Superpose do
 
     beauty_line = if beauty_note, do: "\n" <> beauty_note, else: ""
 
+    # A winner that stood vetoed can only have won on an explicit
+    # choice; the report says so plainly, with the score that failed.
+    veto_note =
+      if basis == :explicit_choice && scores[n] && scores[n].veto do
+        "\nnote: the winning branch stood vetoed (Truth #{scores[n].truth} below the " <>
+          "0.92 floor); it ships on the explicit choice above — SOUL's collapse rule " <>
+          "lets the user or the gate's owner choose a branch, and refuses a choice " <>
+          "only on a Power veto."
+      else
+        ""
+      end
+
     "winner: candidate #{n} (#{lens})\n" <>
       basis_line <>
+      veto_note <>
       recommendation_line <>
       beauty_line <>
       "\n\n" <>
@@ -799,7 +856,7 @@ defmodule CosmoHost.Agent.Tools.Superpose do
           "\n\nthe branches that stand:\n" <>
             Enum.map_join(standing, "\n", fn %{n: n, lens: lens} ->
               "- candidate #{n} (#{lens}): " <>
-                score_text(scores[n], false) <> " — " <> scores[n].reason
+                score_text(scores[n], false) <> " — " <> clip(scores[n].reason, 200)
             end)
       end
 
@@ -937,32 +994,54 @@ defmodule CosmoHost.Agent.Tools.Superpose do
 
   # A line with a score out of range scores nothing.
   defp score_readings(verdict) do
-    for [_line, n, truth, beauty, power, veto, pveto, bveto, reason] <-
-          Regex.scan(@score, verdict),
-        score = score(truth, beauty, power, veto, pveto, bveto, reason),
+    for [_line, n, truth, beauty, power, veto, tail] <- Regex.scan(@score, verdict),
+        score = score(truth, beauty, power, veto, tail),
         do: {String.to_integer(n), score}
   end
 
   # A candidate given two different scores has none: a quoted line cannot
-  # override the judge's own.
+  # override the judge's own. Agreement is judged on the decision
+  # fields only — two readings that differ only in the free-text
+  # reason are the same score (the first reading's reason is kept).
   defp agreed(lines) do
-    by_candidate = lines |> Enum.uniq() |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
-    for {n, [score]} <- by_candidate, into: %{}, do: {n, score}
+    lines
+    |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+    |> Enum.reduce(%{}, fn {n, readings}, scores ->
+      case Enum.uniq_by(readings, &Map.delete(&1, :reason)) do
+        [one] -> Map.put(scores, n, %{one | reason: hd(readings).reason})
+        _different -> scores
+      end
+    end)
   end
 
-  defp score(truth, beauty, power, veto, pveto, bveto, reason) do
+  defp score(truth, beauty, power, veto, tail) do
     [truth, beauty, power] = Enum.map([truth, beauty, power], &String.to_integer/1)
 
     if Enum.max([truth, beauty, power]) <= 100 do
+      {power_veto, tail} = take_flag(tail, "pveto")
+      {beauty_veto, tail} = take_flag(tail, "bveto")
+
       %{
         truth: truth,
         beauty: beauty,
         power: power,
         veto: String.downcase(veto) == "yes" or truth < @truth_floor,
-        power_veto: String.downcase(pveto || "") == "yes",
-        beauty_veto: String.downcase(bveto || "") == "yes",
-        reason: String.trim(reason || "")
+        power_veto: power_veto,
+        beauty_veto: beauty_veto,
+        reason: tail |> String.replace(~r/^[\s,]+/, "") |> String.trim()
       }
+    end
+  end
+
+  # Pull one `name=yes|no` token out of a score line's tail, wherever
+  # it sits; the rest of the tail is the judge's reason.
+  defp take_flag(tail, name) do
+    case Regex.run(~r/\b#{name}[ \t]*=[ \t]*(yes|no)\b/i, tail) do
+      [token, value] ->
+        {String.downcase(value) == "yes", String.replace(tail, token, "", global: false)}
+
+      _ ->
+        {false, tail}
     end
   end
 

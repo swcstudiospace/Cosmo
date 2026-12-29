@@ -138,6 +138,114 @@ defmodule CosmoHost.Agent.Tools.Superpose.ArchiveTest do
     refute_received {:seeded, _, _, _}
   end
 
+  test "a failed graph registration keeps the receipt and skips node driving" do
+    seams(%{register_graph: fn _graph, _title, _session -> {:error, :no_graph} end})
+
+    assert %{receipt: {:ok, "superpose-testrun"}, nodes: :skipped} = Archive.record_run(run())
+    refute_received {:drove, _, _}
+  end
+
+  test "a raising seam is returned as a recording failure, never raised" do
+    seams(%{
+      seed_receipt: fn _id, _tool, _outcome, _detail, _correlation -> raise "ledger down" end
+    })
+
+    assert %{receipt: {:error, {:seam_raised, %RuntimeError{}}}, nodes: :skipped} =
+             Archive.record_run(run())
+  end
+
+  test "a decision whose receipt cannot be seeded drives no node" do
+    seams(%{
+      seed_receipt: fn id, _tool, _outcome, _detail, _correlation ->
+        if String.contains?(id, "-decision-") do
+          {:error, :no_seed}
+        else
+          {:ok, %{"receipt" => id, "resolves" => true}}
+        end
+      end
+    })
+
+    record = %{
+      "winner" => nil,
+      "branches" => [
+        %{"n" => 1, "lens" => "direct", "status" => "answered", "truth" => 95, "excerpt" => "x"},
+        %{"n" => 2, "lens" => "robust", "status" => "answered", "truth" => 94, "excerpt" => "y"}
+      ]
+    }
+
+    assert {:error, :no_seed} =
+             Archive.record_decision("superpose-testrun", record, 1, "Ove", "agt-test")
+
+    refute_received {:drove, _, _}
+  end
+
+  test "a decision on a run with a landed branch is refused before any write" do
+    seams(%{fetch_snapshot_row: fn _node -> {:ok, {"landed", %{}}} end})
+
+    record = %{
+      "winner" => nil,
+      "branches" => [
+        %{"n" => 1, "lens" => "direct", "status" => "answered", "truth" => 95, "excerpt" => "x"},
+        %{"n" => 2, "lens" => "robust", "status" => "answered", "truth" => 94, "excerpt" => "y"}
+      ]
+    }
+
+    assert {:error, :already_decided} =
+             Archive.record_decision("superpose-testrun", record, 2, "Ove", "agt-test")
+
+    refute_received {:drove, _, _}
+    refute_received {:seeded, _, _, _}
+  end
+
+  test "a chosen branch held from its gate is landed through the gate" do
+    test_pid = self()
+    {:ok, states} = Elixir.Agent.start_link(fn -> %{"superpose-testrun/branch-1" => "held"} end)
+
+    seams(%{
+      fetch_snapshot_row: fn node ->
+        case Elixir.Agent.get(states, & &1[node]) do
+          nil -> :none
+          state -> {:ok, {state, %{}}}
+        end
+      end,
+      transition: fn node, event ->
+        send(test_pid, {:drove, node, event})
+
+        to =
+          Elixir.Agent.get_and_update(states, fn current ->
+            next =
+              case {current[node], event["type"]} do
+                {"held", "RESUME"} -> "gated"
+                {"gated", "GATE_APPROVE"} -> "active"
+                {_state, "LAND"} -> "landed"
+                {state, _type} -> state
+              end
+
+            {next, Map.put(current, node, next)}
+          end)
+
+        {:ok, %{"to" => to}}
+      end
+    })
+
+    record = %{
+      "winner" => nil,
+      "branches" => [
+        %{"n" => 1, "lens" => "direct", "status" => "answered", "truth" => 95, "excerpt" => "x"}
+      ]
+    }
+
+    # RESUME returns the node to the phase it was held FROM — here the
+    # gate — so the landing must approve through that gate, not drive
+    # LAND at a gated node.
+    assert {:ok, %{receipt: {:ok, _id}, chosen_state: "landed"}} =
+             Archive.record_decision("superpose-testrun", record, 1, "Ove", "agt-test")
+
+    assert_received {:drove, "superpose-testrun/branch-1", %{"type" => "RESUME"}}
+    assert_received {:drove, "superpose-testrun/branch-1", %{"type" => "GATE_APPROVE"}}
+    assert_received {:drove, "superpose-testrun/branch-1", %{"type" => "LAND"}}
+  end
+
   test "fetch_run answers from the receipt the seam returns" do
     detail = %{"kind" => "superposition", "winner" => nil, "branches" => []}
 
