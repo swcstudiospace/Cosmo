@@ -58,10 +58,14 @@ defmodule CosmoHost.Books.Catalogue do
               %{"tool" => call["tool"], "result" => CosmoHost.KeptTools.run(call["tool"], args)}
             end)
 
+          failed =
+            Enum.filter(results, fn r -> match?({:error, _}, r["result"]) end)
+
           {:ok,
            %{
              "title_id" => title_id,
-             "state" => "synced",
+             "state" => if(failed == [], do: "synced", else: "sync_incomplete"),
+             "failures" => Enum.map(failed, & &1["tool"]),
              "calls" => results,
              "vocabulary_requests" => @requested_vocabulary
            }}

@@ -79,7 +79,8 @@ defmodule CosmoHost.Books.Orders do
   @spec fulfil_plan(String.t(), map()) :: {:ok, map()} | {:error, term()}
   def fulfil_plan(order_id, args \\ %{}) do
     with {:ok, order} <- fetch_order(order_id),
-         {:ok, render} <- fetch_render(order["render_id"]) do
+         {:ok, render} <- fetch_render(order["render_id"]),
+         :ok <- check_plannable(order, render) do
       partner = args["partner"] || "bookvault"
 
       manifest = %{
@@ -132,15 +133,8 @@ defmodule CosmoHost.Books.Orders do
         case fetch_order(order_id) do
           {:ok, order} ->
             if order["fulfil_state"] == "plan_made" do
-              :ok =
-                Store.put_order(%{
-                  order
-                  | "fulfil_state" => "submitted",
-                    "partner_ref" => Store.new_id("pod"),
-                    "last_event" => "submitted"
-                })
-
-              {:ok, %{"order_id" => order_id, "fulfil_state" => "submitted"}}
+              {:error,
+               "no_pod_adapter: no POD partner adapter is configured in this build, so no partner reference exists to record — a submitted state is never fabricated. Live submission lands with the W5 partner adapter; nothing was submitted"}
             else
               {:error, "order #{order_id} has no fulfilment plan — run book_fulfil_plan first"}
             end
@@ -148,6 +142,24 @@ defmodule CosmoHost.Books.Orders do
           {:error, _} = error ->
             error
         end
+    end
+  end
+
+  # A held render (failed preflight) can never be planned, and an
+  # order can only be planned from rendered / plan_made — planning
+  # must not launder a held render or rewind a submitted order.
+  defp check_plannable(order, render) do
+    cond do
+      render["state"] != "landed" ->
+        {:error,
+         "render #{render["render_id"]} is #{render["state"]} (preflight did not pass) — a held render cannot be planned for fulfilment"}
+
+      order["fulfil_state"] not in ["rendered", "plan_made"] ->
+        {:error,
+         "order #{order["order_id"]} cannot be planned from fulfil_state #{order["fulfil_state"]}"}
+
+      true ->
+        :ok
     end
   end
 

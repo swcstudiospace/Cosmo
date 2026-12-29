@@ -223,15 +223,14 @@ defmodule CosmoHost.Books do
   def render_catalogue(args) do
     profile_id = args["profile_id"] || "kdp_premium_85x85"
 
+    resolution = fn title ->
+      Story.resolve(title["story_source"], catalogue_payload(title), "catalogue")
+    end
+
     with {:ok, title} <- fetch_title(args["title_id"]),
          :ok <- check_catalogue_metadata(title, args),
-         {:ok, render} <-
-           Compose.render(
-             Story.resolve(title["story_source"], catalogue_payload(title), "catalogue"),
-             title,
-             profile_id
-           ),
-         :ok <- check_duplicate_catalogue(title, render) do
+         :ok <- check_duplicate_catalogue(title, resolution.(title)),
+         {:ok, render} <- Compose.render(resolution.(title), title, profile_id) do
       assets = Store.list_assets(%{"title_id" => title["title_id"], "kind" => nil})
 
       pack = %{
@@ -282,15 +281,15 @@ defmodule CosmoHost.Books do
   end
 
   # §6.4: the same story source may not spawn two catalogue editions
-  # with identical interiors.
-  defp check_duplicate_catalogue(title, render) do
+  # with identical interiors. Checked on the resolved fingerprint
+  # BEFORE rendering, so a refused edition is never persisted.
+  defp check_duplicate_catalogue(title, resolution) do
     duplicate? =
       Store.list_renders()
       |> Enum.filter(
-        &(&1["title_id"] == title["title_id"] and &1["edition_class"] == "catalogue" and
-            &1["render_id"] != render["render_id"])
+        &(&1["title_id"] == title["title_id"] and &1["edition_class"] == "catalogue")
       )
-      |> Enum.any?(&(&1["variation_fingerprint"] == render["variation_fingerprint"]))
+      |> Enum.any?(&(&1["variation_fingerprint"] == resolution.fingerprint))
 
     if duplicate? do
       {:error,
@@ -353,7 +352,7 @@ defmodule CosmoHost.Books do
   def order_get(args) do
     case args["order_id"] do
       nil ->
-        {:ok, %{"orders" => Store.list_orders()}}
+        {:ok, %{"orders" => Enum.map(Store.list_orders(), &public_order/1)}}
 
       order_id ->
         case Store.get_order(order_id) do
@@ -395,6 +394,21 @@ defmodule CosmoHost.Books do
        ],
        "store" => Store.status()
      }}
+  end
+
+  # The list view of an order never carries the personalisation
+  # payload (§6.5 data minimisation): a child's name and dedication
+  # are visible only on the single-order read the fulfilment flow
+  # uses, never in bulk.
+  defp public_order(order) do
+    personalisation = order["personalisation"] || %{}
+
+    Map.put(order, "personalisation", %{
+      "child_name_present" => is_binary(personalisation["child_name"]),
+      "dedication_present" => is_binary(personalisation["dedication"]),
+      "avatar_variant" => personalisation["avatar_variant"],
+      "fields" => personalisation |> Map.keys() |> Enum.sort()
+    })
   end
 
   # ------------------------------------------------------------------

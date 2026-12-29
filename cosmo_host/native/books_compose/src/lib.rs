@@ -25,13 +25,18 @@ fn escape_pdf_text(s: &str) -> String {
             '(' => out.push_str("\\("),
             ')' => out.push_str("\\)"),
             '\\' => out.push_str("\\\\"),
+            '/' => out.push_str("\\057"),
             '\n' | '\r' => out.push(' '),
             c if (c as u32) < 0x20 => out.push(' '),
             c => out.push(c),
         }
     }
     if out.len() > MAX_TEXT_BYTES {
-        out.truncate(MAX_TEXT_BYTES);
+        let mut cut = MAX_TEXT_BYTES;
+        while !out.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        out.truncate(cut);
     }
     out
 }
@@ -340,6 +345,26 @@ mod tests {
         let inter = a.intersection(&b).count();
         assert_eq!(union, 3);
         assert_eq!(inter, 1);
+    }
+
+    #[test]
+    fn long_multibyte_text_truncates_on_a_char_boundary() {
+        // 3-byte characters straddling the 4000-byte cap: the escape
+        // must not panic and must stay valid UTF-8.
+        let text = "\u{20ac}".repeat(2000);
+        let out = escape_pdf_text(&text);
+        assert!(out.len() <= MAX_TEXT_BYTES);
+        assert!(std::str::from_utf8(out.as_bytes()).is_ok());
+    }
+
+    #[test]
+    fn user_text_cannot_forge_page_objects() {
+        // A dedication containing "/Type /Page" must not be able to
+        // inflate the preflight page count: '/' is octal-escaped in
+        // text strings, so the literal bytes never appear.
+        let out = escape_pdf_text("/Type /Page /Type /Page");
+        assert!(!out.contains("/Type"));
+        assert_eq!(out, "\\057Type \\057Page \\057Type \\057Page");
     }
 
     #[test]

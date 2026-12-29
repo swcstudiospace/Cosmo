@@ -372,4 +372,90 @@ defmodule CosmoHost.BooksTest do
 
     assert msg =~ "third-party IP"
   end
+
+  test "review fixes: a held render cannot be planned for fulfilment" do
+    # A two-page bedtime book passes the §2.2 variation rule (real
+    # scene pools) but fails every profile's 24-page floor at
+    # preflight, so its render is held — and a held render must not
+    # be laundered into a fulfilment plan.
+    source = %{
+      "format_class" => "bedtime",
+      "age_band" => "4-6",
+      "page_target" => 24,
+      "catalogue_hero" => "Milo",
+      "catalogue_avatar" => "catalogue-default",
+      "variation_threshold" => 0.3,
+      "pages" => [
+        %{"text" => "{child_name} goes to bed.", "scene" => "room", "axis" => "setting"},
+        %{"text" => "{child_name} dreams.", "scene" => "dream", "axis" => "companion"}
+      ],
+      "setting_pool" => ["room-a", "room-b", "room-c"],
+      "companion_pool" => ["cat-a", "cat-b", "cat-c"]
+    }
+
+    {:ok, _} = Books.title_register(%{"title_id" => "bedtime-held", "story_source" => source})
+
+    {:ok, intake} =
+      Books.order_intake(%{
+        "title_id" => "bedtime-held",
+        "personalisation" => %{"child_name" => "Ava", "avatar_variant" => "ava-variant-1"}
+      })
+
+    assert intake["order"]["fulfil_state"] == "preflight_failed"
+
+    assert {:error, msg} = Books.fulfil_plan(%{"order_id" => intake["order"]["order_id"]})
+    assert msg =~ "held"
+  end
+
+  test "review fixes: the order list never carries personalisation payloads" do
+    register_sample!()
+
+    {:ok, _intake} =
+      Books.order_intake(%{
+        "title_id" => "letter-quest-one",
+        "personalisation" => %{
+          "child_name" => "Ava",
+          "avatar_variant" => "ava-variant-1",
+          "dedication" => "For Ava"
+        }
+      })
+
+    {:ok, %{"orders" => orders}} = Books.order_get(%{})
+    assert orders != []
+
+    for order <- orders do
+      refute Map.has_key?(order["personalisation"], "child_name")
+      refute Map.has_key?(order["personalisation"], "dedication")
+      assert order["personalisation"]["child_name_present"] == true
+    end
+  end
+
+  test "review fixes: a non-binary child_name is a validation error, not a crash" do
+    register_sample!()
+
+    assert {:error, msg} =
+             Books.render_personalised(%{
+               "title_id" => "letter-quest-one",
+               "personalisation" => %{"child_name" => 123}
+             })
+
+    assert msg =~ "child_name is required"
+  end
+
+  test "review fixes: a colouring niche line outside kids/adults is refused" do
+    assert {:error, msg} =
+             Books.colouring_assemble(%{
+               "set_id" => "set-bad-line",
+               "title_id" => "colouring-one",
+               "designs" => [],
+               "niche" => %{
+                 "theme" => "ocean",
+                 "age_band" => "4-8",
+                 "difficulty" => "easy",
+                 "line" => "teen"
+               }
+             })
+
+    assert msg =~ "line"
+  end
 end

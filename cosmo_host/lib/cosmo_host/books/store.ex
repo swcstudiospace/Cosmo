@@ -63,7 +63,26 @@ defmodule CosmoHost.Books.Store do
   # Server
 
   @impl true
-  def init(:ok), do: {:ok, fresh()}
+  def init(:ok), do: {:ok, fresh(), {:continue, :seed_profiles}}
+
+  @impl true
+  def handle_continue(:seed_profiles, state) do
+    # The seeded print profiles' durable form is the ledger table;
+    # a seeding failure surfaces through the mirror error fields.
+    state =
+      case Tables.seed_profiles() do
+        :ok ->
+          state
+
+        :ledger_disabled ->
+          state
+
+        {:error, reason} ->
+          %{state | mirror_errors: state.mirror_errors + 1, last_mirror_error: inspect(reason)}
+      end
+
+    {:noreply, state}
+  end
 
   defp fresh do
     %{
@@ -219,7 +238,13 @@ defmodule CosmoHost.Books.Store do
       "renders" => map_size(state.renders),
       "colouring_sets" => map_size(state.sets),
       "orders" => map_size(state.orders),
-      "durable" => if(Ledger.enabled?(), do: "databend_books_tables", else: "ledger_disabled"),
+      "durable" =>
+        if(Ledger.enabled?(),
+          do: "ledger_mirror_databend_books_tables",
+          else: "ledger_disabled"
+        ),
+      "state_scope" =>
+        "in_memory_primary — operational state is session-scoped; the books_* ledger tables are the durable record",
       "mirror_errors" => state.mirror_errors,
       "last_mirror_error" => state.last_mirror_error
     }

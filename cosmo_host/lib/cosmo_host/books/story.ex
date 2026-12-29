@@ -163,7 +163,10 @@ defmodule CosmoHost.Books.Story do
         "dedication is capped at 200 chars"
       )
 
-    scan = Compliance.scan_personalisation(payload)
+    scan =
+      if errors == [],
+        do: Compliance.scan_personalisation(payload),
+        else: %{"flags" => [], "refusals" => []}
 
     cond do
       errors != [] -> {:error, Enum.reverse(errors)}
@@ -248,10 +251,27 @@ defmodule CosmoHost.Books.Story do
       %{
         scene: scene || "scene",
         texts: wrap(text),
-        token:
-          "page:#{scene}:#{payload["avatar_variant"] || "none"}:#{short_hash(payload["dedication"] || "")}"
+        token: page_token(scene, payload)
       }
     end)
+  end
+
+  # §2.2 measures STRUCTURAL variation: a page token names its
+  # scene pick. The avatar is part of the cover page only, and the
+  # dedication of the dedication page only — payload identity must
+  # not leak into every token, or two interiors that differ only by
+  # a name string would measure as fully disjoint.
+  defp page_token(scene, payload) do
+    base = "page:#{scene}"
+
+    base =
+      if scene == "cover",
+        do: base <> ":#{payload["avatar_variant"] || "none"}",
+        else: base
+
+    if scene == "dedication",
+      do: base <> ":#{short_hash(payload["dedication"] || "")}",
+      else: base
   end
 
   defp letter_pages(source, payload) do

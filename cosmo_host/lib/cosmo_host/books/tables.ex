@@ -101,7 +101,7 @@ defmodule CosmoHost.Books.Tables do
   @spec append(String.t(), map()) :: :ok | :ledger_disabled | {:error, term()}
   def append(table, row) when table in @tables do
     if Ledger.enabled?() do
-      case ensure_tables() do
+      case ensure_once() do
         :ok ->
           cols = Map.keys(row)
           values = Enum.map(cols, fn col -> sql_value(Map.fetch!(row, col)) end)
@@ -120,6 +120,66 @@ defmodule CosmoHost.Books.Tables do
   end
 
   def append(table, _row), do: {:error, "not a books table: #{table}"}
+
+  # DDL is issued once per VM, not per row: CREATE TABLE IF NOT
+  # EXISTS is idempotent, and re-issuing eight statements inside
+  # every Store call only serialised the store on DDL round trips.
+  defp ensure_once do
+    if :persistent_term.get({__MODULE__, :ensured}, false) do
+      :ok
+    else
+      case ensure_tables() do
+        :ok ->
+          :persistent_term.put({__MODULE__, :ensured}, true)
+          :ok
+
+        other ->
+          other
+      end
+    end
+  end
+
+  @doc """
+  Mirror the seeded print profiles (§3) to `books_print_profiles`,
+  once per VM. Profiles are static seed data; their durable form is
+  this ledger table.
+  """
+  @spec seed_profiles() :: :ok | :ledger_disabled | {:error, term()}
+  def seed_profiles do
+    if :persistent_term.get({__MODULE__, :profiles_seeded}, false) do
+      :ok
+    else
+      results =
+        Enum.map(CosmoHost.Books.Profiles.list(), fn p ->
+          append("books_print_profiles", %{
+            "profile_id" => p["profile_id"],
+            "profile_version" => p["profile_version"],
+            "channel" => p["channel"],
+            "trim" => p["trim"],
+            "bleed_in" => p["bleed_in"],
+            "margin_table" => p["margins"],
+            "page_min" => p["page_min"],
+            "page_max" => p["page_max"],
+            "colour_model" => p["colour_model"],
+            "dpi_floor" => p["dpi_floor"],
+            "verified_against" => p["verified_against"],
+            "retired_at" => nil
+          })
+        end)
+
+      cond do
+        Enum.all?(results, &(&1 == :ok)) ->
+          :persistent_term.put({__MODULE__, :profiles_seeded}, true)
+          :ok
+
+        Enum.all?(results, &(&1 == :ledger_disabled)) ->
+          :ledger_disabled
+
+        true ->
+          {:error, "profile seeding incomplete: #{inspect(results)}"}
+      end
+    end
+  end
 
   defp sql_value(v) when is_integer(v), do: Integer.to_string(v)
   defp sql_value(v) when is_float(v), do: Float.to_string(v)

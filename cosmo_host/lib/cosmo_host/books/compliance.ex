@@ -111,8 +111,8 @@ defmodule CosmoHost.Books.Compliance do
   """
   @spec scan_personalisation(map()) :: map()
   def scan_personalisation(payload) when is_map(payload) do
-    name = payload["child_name"] || ""
-    dedication = payload["dedication"] || ""
+    name = if is_binary(payload["child_name"]), do: payload["child_name"], else: ""
+    dedication = if is_binary(payload["dedication"]), do: payload["dedication"], else: ""
 
     flags =
       case scan_text(name) do

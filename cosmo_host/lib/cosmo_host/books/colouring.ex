@@ -84,12 +84,19 @@ defmodule CosmoHost.Books.Colouring do
   # §5 niche discipline: a set without named niche fields never assembles.
   defp check_niche(set) do
     niche = set["niche"] || %{}
+    line = niche["line"] || "kids"
 
-    if niche["theme"] && niche["age_band"] && niche["difficulty"] do
-      :ok
-    else
-      {:error,
-       "colouring set #{set["set_id"]} lacks niche fields (theme, age_band, difficulty) — generic bulk assembly is refused (§5)"}
+    cond do
+      !(niche["theme"] && niche["age_band"] && niche["difficulty"]) ->
+        {:error,
+         "colouring set #{set["set_id"]} lacks niche fields (theme, age_band, difficulty) — generic bulk assembly is refused (§5)"}
+
+      line not in ["kids", "adults"] ->
+        {:error,
+         "colouring set #{set["set_id"]} has niche line #{inspect(line)} — the line must be kids or adults; the page band is never skipped (§5)"}
+
+      true ->
+        :ok
     end
   end
 
