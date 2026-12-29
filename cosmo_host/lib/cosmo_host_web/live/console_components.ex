@@ -73,7 +73,7 @@ defmodule CosmoHostWeb.ConsoleComponents do
     "gate: #{node["gate_question"] || ""}"
   end
 
-  defp detail(%{"state" => "orphaned"} = node) do
+  defp detail(%{"state" => "orphaned"}) do
     "orphaned — executor gone (lease expired); adopt or stop this node"
   end
 
