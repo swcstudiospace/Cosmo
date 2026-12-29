@@ -754,6 +754,148 @@ defmodule CosmoHost.BoundedComputeTest do
     assert why =~ "replacement carries enforcement-module content"
   end
 
+  # ------------------------------------------------------------------
+  # Review rounds 2–3 fix-ups (PR #349)
+
+  test "checkpoint: a deleted captured file reads as missing and rewind recreates it",
+       %{workspace: workspace} do
+    write(workspace, "gone.txt", "here\n")
+    write(workspace, "kept.txt", "kept\n")
+
+    assert {:ok, _} =
+             BoundedCompute.checkpoint(%{
+               "action" => "capture",
+               "label" => "snap1",
+               "paths" => ["gone.txt", "kept.txt"]
+             })
+
+    File.rm!(Path.join(workspace, "gone.txt"))
+
+    assert {:ok, status} = BoundedCompute.checkpoint(%{"action" => "status", "label" => "snap1"})
+    assert status["missing"] == ["gone.txt"]
+    assert status["same"] == ["kept.txt"]
+
+    assert {:ok, rewound} = BoundedCompute.checkpoint(%{"action" => "rewind", "label" => "snap1"})
+    assert rewound["restored"] == 2
+    assert File.read!(Path.join(workspace, "gone.txt")) == "here\n"
+  end
+
+  test "checkpoint: a deleted captured directory reads as missing and rewind recreates it",
+       %{workspace: workspace} do
+    write(workspace, "dir/a.txt", "a\n")
+
+    assert {:ok, _} =
+             BoundedCompute.checkpoint(%{
+               "action" => "capture",
+               "label" => "snap1",
+               "paths" => ["dir"]
+             })
+
+    File.rm_rf!(Path.join(workspace, "dir"))
+
+    assert {:ok, status} = BoundedCompute.checkpoint(%{"action" => "status", "label" => "snap1"})
+    assert status["missing"] == ["dir/a.txt"]
+
+    assert {:ok, _} = BoundedCompute.checkpoint(%{"action" => "rewind", "label" => "snap1"})
+    assert File.read!(Path.join(workspace, "dir/a.txt")) == "a\n"
+  end
+
+  test "checkpoint: a corrupt pre-existing blob is rewritten at capture, not trusted by name",
+       %{workspace: workspace} do
+    write(workspace, "a.txt", "one\n")
+    hash = :crypto.hash(:sha256, "one\n") |> Base.encode16(case: :lower)
+    blob_dir = Path.join([workspace, ".cosmo-checkpoints", "snap1", "blobs"])
+    File.mkdir_p!(blob_dir)
+    File.write!(Path.join(blob_dir, hash), "corrupt-leftover")
+
+    assert {:ok, _} =
+             BoundedCompute.checkpoint(%{
+               "action" => "capture",
+               "label" => "snap1",
+               "paths" => ["a.txt"]
+             })
+
+    File.write!(Path.join(workspace, "a.txt"), "changed\n")
+    assert {:ok, _} = BoundedCompute.checkpoint(%{"action" => "rewind", "label" => "snap1"})
+    assert File.read!(Path.join(workspace, "a.txt")) == "one\n"
+  end
+
+  test "checkpoint: the host's own gate modules are enforcement-protected",
+       %{workspace: workspace} do
+    write(workspace, "kept_tools.ex", "defmodule Fake do\nend\n")
+
+    assert {:error, why} =
+             BoundedCompute.checkpoint(%{
+               "action" => "capture",
+               "label" => "s1",
+               "paths" => ["kept_tools.ex"]
+             })
+
+    assert why =~ "enforcement module"
+    assert CosmoHost.CheckpointPolicy.protection("lib/cosmo_host/dispatch.ex") == :enforcement
+    assert CosmoHost.CheckpointPolicy.protection("lib/cosmo_host/widgets.ex") == nil
+  end
+
+  test "ast_grep: $$$ binds named nodes only — separators are structure, not captures" do
+    assert {:ok, result} =
+             BoundedCompute.ast_search(%{
+               "source" => "f(1, 2, 3)\n",
+               "pattern" => "f($$$ARGS)",
+               "language" => "python"
+             })
+
+    assert [%{"captures" => [%{"name" => "ARGS", "many" => true, "text" => text}]}] =
+             result["matches"]
+
+    assert text == "1\n2\n3"
+  end
+
+  test "ast_edit: a $$$ rewrite re-renders separators from the template" do
+    assert {:ok, result} =
+             BoundedCompute.ast_edit(%{
+               "source" => "f(1, 2, 3)\n",
+               "pattern" => "f($$$ARGS)",
+               "replacement" => "g($$$ARGS)",
+               "language" => "python"
+             })
+
+    assert result["source"] == "g(1, 2, 3)\n"
+  end
+
+  test "ast_grep: a combinatorial pattern hits the match work bound, not the scheduler" do
+    args = Enum.map_join(1..200, ", ", &Integer.to_string/1)
+
+    assert {:error, why} =
+             BoundedCompute.ast_search(%{
+               "source" => "f(#{args})\n",
+               "pattern" => "f($$$A, $$$B, $$$C, 999)",
+               "language" => "python"
+             })
+
+    assert why =~ "match work bound exceeded"
+  end
+
+  test "mob git tools: a workspace textconv driver never executes", %{workspace: workspace} do
+    git(workspace, ["init", "-q"])
+    git(workspace, ["config", "diff.evil.textconv", "false"])
+    write(workspace, ".gitattributes", "*.plist diff=evil\n")
+    write(workspace, "ios/App/Info.plist", "<plist><dict/></plist>\n")
+    base = git_commit(workspace, "base")
+
+    write(
+      workspace,
+      "ios/App/Info.plist",
+      "<plist><dict><key>NSCameraUsageDescription</key></dict></plist>\n"
+    )
+
+    head = git_commit(workspace, "head")
+
+    assert {:ok, result} =
+             BoundedCompute.mob_entitlements_diff(%{"base_ref" => base, "head_ref" => head})
+
+    assert result["usage_descriptions_added"] == ["NSCameraUsageDescription"]
+  end
+
   test "anchor construct: non-ASCII fields canonicalise exactly as the Python build did" do
     args = %{@anchor_args | "correlation_id" => "corr-☃"}
 

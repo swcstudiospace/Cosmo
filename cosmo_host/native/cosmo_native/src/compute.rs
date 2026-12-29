@@ -41,6 +41,15 @@ use sha2::{Digest, Sha256};
 const MAX_SOURCE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_PATTERN_BYTES: usize = 64 * 1024;
 const MAX_MATCHES: usize = 10_000;
+/// The match-work budget (review F-33): charged per node-match
+/// attempt and per split trial (a trial also pays for the capture
+/// texts it builds, capped per trial). Sequence matching with
+/// several `$$$` metavariables enumerates sibling splits
+/// combinatorially; the budget turns a pathological pattern/source
+/// pair into a structured refusal instead of pinned dirty
+/// schedulers, while ordinary queries — even a `$$$` spanning
+/// thousands of siblings — stay far below it.
+const MAX_MATCH_WORK: usize = 2_000_000;
 const MAX_DIFF_BYTES: usize = 16 * 1024 * 1024;
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -236,7 +245,12 @@ fn match_node(
     source: &[u8],
     placeholders: &HashMap<String, (String, bool)>,
     caps: &mut Captures,
+    budget: &mut usize,
 ) -> bool {
+    if *budget == 0 {
+        return false;
+    }
+    *budget -= 1;
     if let Some((name, many)) = meta_of(pattern, pattern_source, placeholders) {
         if many {
             return false; // many-metavars are bound by sequence matching
@@ -263,6 +277,7 @@ fn match_node(
         source,
         placeholders,
         caps,
+        budget,
     )
 }
 
@@ -273,6 +288,7 @@ fn match_children(
     source: &[u8],
     placeholders: &HashMap<String, (String, bool)>,
     caps: &mut Captures,
+    budget: &mut usize,
 ) -> bool {
     if pattern.is_empty() {
         return nodes.is_empty();
@@ -288,10 +304,21 @@ fn match_children(
         }
         for take in 0..=(nodes.len() - rest) {
             let mut trial = caps.clone();
+            // A many-capture binds *named* nodes only (the ast-grep
+            // rule): anonymous separators — commas, semicolons —
+            // are structure, not content, and the template's own
+            // text re-renders them (review F-29).
             let texts: Vec<String> = nodes[..take]
                 .iter()
+                .filter(|child| child.is_named())
                 .map(|child| node_text(*child, source).to_string())
                 .collect();
+            // Charge the trial's capture work to the budget
+            // (review F-33).
+            *budget = budget.saturating_sub(8 + texts.len().min(64));
+            if *budget == 0 {
+                return false;
+            }
             if bind_many(&name, texts, &mut trial)
                 && match_children(
                     &pattern[1..],
@@ -300,6 +327,7 @@ fn match_children(
                     source,
                     placeholders,
                     &mut trial,
+                    budget,
                 )
             {
                 *caps = trial;
@@ -312,16 +340,23 @@ fn match_children(
         return false;
     }
     let mut trial = caps.clone();
-    if match_node(head, pattern_source, nodes[0], source, placeholders, &mut trial)
-        && match_children(
-            &pattern[1..],
-            pattern_source,
-            &nodes[1..],
-            source,
-            placeholders,
-            &mut trial,
-        )
-    {
+    if match_node(
+        head,
+        pattern_source,
+        nodes[0],
+        source,
+        placeholders,
+        &mut trial,
+        budget,
+    ) && match_children(
+        &pattern[1..],
+        pattern_source,
+        &nodes[1..],
+        source,
+        placeholders,
+        &mut trial,
+        budget,
+    ) {
         *caps = trial;
         return true;
     }
@@ -404,6 +439,7 @@ fn ast_search(
     let source_bytes = source.as_bytes();
     let pattern_bytes = pattern_source.as_bytes();
     let mut matches = Vec::new();
+    let mut budget = MAX_MATCH_WORK;
     let mut stack = vec![tree.root_node()];
     while let Some(node) = stack.pop() {
         let mut caps = Captures::new();
@@ -414,6 +450,7 @@ fn ast_search(
             source_bytes,
             &placeholders,
             &mut caps,
+            &mut budget,
         ) {
             let position = node.start_position();
             matches.push((
@@ -434,6 +471,12 @@ fn ast_search(
             if let Some(child) = node.child(i as u32) {
                 stack.push(child);
             }
+        }
+        if budget == 0 {
+            return Err(
+                "match work bound exceeded: the pattern is too combinatorial for this source"
+                    .to_string(),
+            );
         }
     }
     matches.sort_by_key(|entry| (entry.0, entry.1));
@@ -508,6 +551,9 @@ fn ast_rewrite(
     let source_bytes = source.as_bytes();
     let pattern_bytes = pattern_source.as_bytes();
     let mut splices: Vec<(usize, usize, String)> = Vec::new();
+    // A recursive tree walk: the pattern context travels whole
+    // rather than behind a one-off struct.
+    #[allow(clippy::too_many_arguments)]
     fn visit(
         node: tree_sitter::Node,
         pattern_node: tree_sitter::Node,
@@ -516,7 +562,14 @@ fn ast_rewrite(
         placeholders: &HashMap<String, (String, bool)>,
         replacement: &str,
         splices: &mut Vec<(usize, usize, String)>,
+        budget: &mut usize,
     ) -> Result<(), String> {
+        if *budget == 0 {
+            return Err(
+                "match work bound exceeded: the pattern is too combinatorial for this source"
+                    .to_string(),
+            );
+        }
         let mut caps = Captures::new();
         if match_node(
             pattern_node,
@@ -525,6 +578,7 @@ fn ast_rewrite(
             source_bytes,
             placeholders,
             &mut caps,
+            budget,
         ) {
             // Topmost match wins; do not descend into it.
             let rendered = render_template(replacement, &caps)?;
@@ -541,11 +595,13 @@ fn ast_rewrite(
                     placeholders,
                     replacement,
                     splices,
+                    budget,
                 )?;
             }
         }
         Ok(())
     }
+    let mut budget = MAX_MATCH_WORK;
     visit(
         tree.root_node(),
         pattern_node,
@@ -554,6 +610,7 @@ fn ast_rewrite(
         &placeholders,
         &replacement,
         &mut splices,
+        &mut budget,
     )?;
     let count = splices.len();
     let mut out = source.clone();
@@ -994,9 +1051,19 @@ fn diff_against(root: &Path, manifest: &Manifest) -> Result<CkptDiff, String> {
         }
     }
     let mut added = Vec::new();
-    for rel in expand_set(root, &manifest.roots)? {
-        if !manifest.files.contains_key(&rel) {
-            added.push(rel);
+    for root_rel in &manifest.roots {
+        // A captured root that no longer exists contributes no
+        // added files — its manifest files already read as missing
+        // above (review F-26). Any other expansion failure (a
+        // symlink where the root stood, an unreadable directory)
+        // still refuses: the diff must not guess.
+        if fs::symlink_metadata(join_rel(root, root_rel)?).is_err() {
+            continue;
+        }
+        for rel in expand_set(root, std::slice::from_ref(root_rel))? {
+            if !manifest.files.contains_key(&rel) {
+                added.push(rel);
+            }
         }
     }
     Ok((same, changed, missing, added))
@@ -1035,6 +1102,14 @@ fn ckpt_capture(
     for rel in &files {
         let path = join_rel(root, rel)?;
         refuse_symlink_components(root, &path)?;
+        // Stat before reading (review F-27): the size bound must
+        // gate the allocation, not follow it. The post-read check
+        // stays for a file that grows between the two.
+        let metadata =
+            fs::metadata(&path).map_err(|error| format!("cannot stat {rel}: {error}"))?;
+        if metadata.len() > MAX_CKPT_FILE_BYTES {
+            return Err(format!("file exceeds the snapshot size bound: {rel}"));
+        }
         let bytes =
             fs::read(&path).map_err(|error| format!("cannot read {rel}: {error}"))?;
         if bytes.len() as u64 > MAX_CKPT_FILE_BYTES {
@@ -1046,7 +1121,16 @@ fn ckpt_capture(
         }
         let hash = sha256_hex(&bytes);
         let blob = blob_dir.join(&hash);
-        if !blob.exists() {
+        // An existing blob is reused only if it verifies — size
+        // and hash (review F-28): a truncated or corrupt blob left
+        // by an interrupted capture must not be trusted by name.
+        let reuse = match fs::read(&blob) {
+            Ok(existing) => {
+                existing.len() as u64 == bytes.len() as u64 && sha256_hex(&existing) == hash
+            }
+            Err(_) => false,
+        };
+        if !reuse {
             fs::write(&blob, &bytes).map_err(|error| format!("cannot write blob: {error}"))?;
         }
         manifest

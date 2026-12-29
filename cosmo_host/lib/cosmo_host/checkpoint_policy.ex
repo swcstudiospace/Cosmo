@@ -27,10 +27,12 @@ defmodule CosmoHost.CheckpointPolicy do
       path under a `skills` directory: skill changes ride the
       approval-gated skill surface, never a checkpoint.
     * **Enforcement modules** — the Python build's enforcement
-      basenames and any path under a `providers` directory:
-      approval-gated surfaces must not rewrite their own checks.
-      (The basenames are the Python build's own modules; the
-      category — the gate/approval machinery and the credential
+      basenames, this host's own gate modules (the roster and
+      approval dispatch, the envelope, the approval-gated
+      writers, the exec seam, the skill surface, this policy),
+      and any path under a `providers` directory: approval-gated
+      surfaces must not rewrite their own checks. (The category —
+      the gate/approval machinery and the credential
       destinations — is what is protected.)
 
   The checkpoint store itself (`.cosmo-checkpoints` under the
@@ -59,6 +61,16 @@ defmodule CosmoHost.CheckpointPolicy do
                           omp_tools.py loop_mechanics.py working_memory.py context_compression.py
                           context_engine.py codex_responses.py bedrock.py registry.py
                           tool_execution.py vertex.py gemini_connect.py)
+
+  # This host's own enforcement modules — the analogues of the
+  # Python list for the Elixir host (review F-31): the roster and
+  # approval dispatch, the output envelope, the approval-gated
+  # writers, the exec seam, the skill surface and this policy's
+  # own modules. A checkpoint must not roll back the host's gate
+  # code any more than the Python build's.
+  @host_enforcement_modules ~w(kept_tools.ex dispatch.ex checkpoint_policy.ex
+                               bounded_compute.ex state_writes.ex desk_core.ex
+                               skills.ex native.ex exec.ex)
 
   # The Python _ENFORCEMENT_MARKERS content markers (path-less edits).
   @enforcement_markers [
@@ -356,11 +368,13 @@ defmodule CosmoHost.CheckpointPolicy do
     base in ["SKILL.md", "SKILL.json"] or "skills" in dirs
   end
 
-  # _is_enforcement_module: the basenames, or a `providers`
-  # component anywhere (every provider module guards a credential
+  # _is_enforcement_module: the basenames (the Python build's, and
+  # this host's own gate modules), or a `providers` component
+  # anywhere (every provider module guards a credential
   # destination).
   defp enforcement?(base, parts) do
-    base in @enforcement_modules or "providers" in parts
+    base in @enforcement_modules or base in @host_enforcement_modules or
+      "providers" in parts
   end
 
   # The content fallback: bytes that parse as a JSON object or

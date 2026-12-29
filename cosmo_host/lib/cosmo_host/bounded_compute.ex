@@ -799,15 +799,28 @@ defmodule CosmoHost.BoundedCompute do
   # ------------------------------------------------------------------
   # git reads (the wrapper's half of the mob diff tools)
 
+  # --no-textconv / --no-ext-diff on every git read (review F-34):
+  # a workspace .gitattributes textconv driver or a configured
+  # external diff driver must never execute from a read tool.
   defp git_show(ref, path) do
-    case Exec.cmd("git", ["show", "#{ref}:#{path}"], 30, cd: repo_root()) do
+    case Exec.cmd(
+           "git",
+           ["show", "--no-textconv", "--no-ext-diff", "#{ref}:#{path}"],
+           30,
+           cd: repo_root()
+         ) do
       {:ok, out} -> out
       {:error, _} -> nil
     end
   end
 
   defp git_diff_names(tool, base_ref, head_ref) do
-    case Exec.cmd("git", ["diff", "--name-only", base_ref, head_ref], 30, cd: repo_root()) do
+    case Exec.cmd(
+           "git",
+           ["diff", "--no-textconv", "--no-ext-diff", "--name-only", base_ref, head_ref],
+           30,
+           cd: repo_root()
+         ) do
       {:ok, out} -> {:ok, String.split(out, "\n", trim: true)}
       {:error, %{output: output}} -> {:error, "#{tool}: git diff failed: #{output}"}
     end
@@ -816,7 +829,12 @@ defmodule CosmoHost.BoundedCompute do
   defp git_diff(_tool, _base_ref, _head_ref, []), do: {:ok, ""}
 
   defp git_diff(tool, base_ref, head_ref, paths) do
-    case Exec.cmd("git", ["diff", base_ref, head_ref, "--" | paths], 30, cd: repo_root()) do
+    case Exec.cmd(
+           "git",
+           ["diff", "--no-textconv", "--no-ext-diff", base_ref, head_ref, "--" | paths],
+           30,
+           cd: repo_root()
+         ) do
       {:ok, out} ->
         if byte_size(out) > @max_diff_bytes do
           {:error, "#{tool}: diff exceeds the 16 MiB diff bound"}
