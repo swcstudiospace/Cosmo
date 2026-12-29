@@ -16,6 +16,8 @@ The repository holds:
   together.
 - `session-provider/` — the Session Provider component (Python): the
   store-and-forward seam through which work orders reach Muse sessions.
+- `duet-connector/` — Cosmo in Claude Duet (Node): the MCP connector over the
+  host's scoped tool surface, with its own work-order queue for Claude sessions.
 - `docs/` — the documentation, rewritten from the code in December 2026.
   Start at [docs/README.md](docs/README.md); the table of contents is
   [docs/SUMMARY.md](docs/SUMMARY.md).
