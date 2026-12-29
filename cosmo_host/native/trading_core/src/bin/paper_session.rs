@@ -93,7 +93,7 @@ fn lesson_key_secret_path_from(override_value: Option<std::ffi::OsString>, opted
                     c.as_os_str()
                         .to_string_lossy()
                         .to_lowercase()
-                        .split(|ch| ch == '-' || ch == '_' || ch == '.')
+                        .split(|ch: char| matches!(ch, '-' | '_' | '.'))
                         .any(|tok| matches!(tok, "test" | "tests" | "shadow" | "throwaway"))
                 });
                 if is_test_path {
@@ -130,7 +130,7 @@ fn lesson_key_secret_path() -> Result<PathBuf, String> {
     // is governed by the prepared path alone.
     if opted_in {
         if let Some(value) = raw_override.as_ref() {
-            if !value.is_empty() && chosen == PathBuf::from(LESSON_KEY_SECRET_PATH) {
+            if !value.is_empty() && chosen.as_path() == Path::new(LESSON_KEY_SECRET_PATH) {
                 return Err(format!(
                     "lesson key override is armed ({LESSON_KEY_OVERRIDE_OPT_IN_ENV}=1) but the \
                      override target is dangling or not a test/shadow path; refusing to fall \
