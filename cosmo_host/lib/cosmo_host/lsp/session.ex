@@ -291,7 +291,6 @@ defmodule CosmoHost.Lsp.Session do
   end
 
   defp continue_spawn(state, port) do
-    server = state.server
     id = state.next_id
 
     params = %{

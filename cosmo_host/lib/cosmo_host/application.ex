@@ -110,6 +110,10 @@ defmodule CosmoHost.Application do
       # The dispatch-wait surface (Wave 5): supervised waits on
       # bridge dispatches, surfaced as continuum events.
       CosmoHost.DispatchWait,
+      # The Personalised Books toolset (Books W3): the operational
+      # store behind the book_* tools, mirroring into the books_*
+      # ledger tables whenever the plane is enabled.
+      CosmoHost.Books.Store,
       # The Learning Continuum (Learning programme Wave 3): the
       # supervised episode registry — episode open/close are host
       # operations with receipts, over the telemetry join.

@@ -99,6 +99,19 @@ defmodule CosmoHost.KeptTools do
       reads: primary sessions, or a scoped principal only when
       granted. `lsp_rename` is not served in B1; there is no
       `lsp_format` and no completion.
+    * **The Personalised Books toolset (Books W3, 2026-12-29):**
+      the 15 `book_*` tools of the Books design (section 7) — 6 reads,
+      8 paper-writes, 1 approval-write (`book_fulfil_submit`) —
+      over `CosmoHost.Books`: the story engine with its structural
+      personalisation rule, the `books_compose` print composer +
+      preflight, the asset registry, the colouring assembler, the
+      orders/fulfilment boundary and the catalogue consumer of the
+      sibling Storefront layer. Paper mode is the default: renders,
+      proofs and fulfilment plans are produced; nothing is
+      submitted anywhere until the W5 owner Decision and a mode
+      flip. `book_fulfil_submit` is approval-required in the same
+      arg-carried form as Waves 1-3, and refuses in paper mode
+      naming the W5 gate.
 
   Every invocation writes invocation telemetry (K13) before it
   returns — the census defect (no usage evidence) is not repeated.
@@ -200,11 +213,32 @@ defmodule CosmoHost.KeptTools do
     "lsp_symbols",
     "lsp_status"
   ]
+  # The Personalised Books toolset (Books W3): the 15 book_*
+  # tools, implemented in CosmoHost.Books (section 7's exact count:
+  # 6 reads, 8 paper-writes, 1 approval-write).
+  @books [
+    "book_title_register",
+    "book_title_get",
+    "book_asset_ingest",
+    "book_asset_list",
+    "book_profile_list",
+    "book_render_personalised",
+    "book_render_catalogue",
+    "book_preflight_get",
+    "book_colouring_assemble",
+    "book_order_intake",
+    "book_order_get",
+    "book_fulfil_plan",
+    "book_fulfil_submit",
+    "book_catalogue_sync",
+    "book_status"
+  ]
 
   @tools @gate_trio ++
            @desk_reads ++
            @ult_reads ++
-           @bounded_actions ++ @desk_core ++ @state_writes ++ @bounded_compute ++ @lsp_tools
+           @bounded_actions ++
+           @desk_core ++ @state_writes ++ @bounded_compute ++ @lsp_tools ++ @books
 
   # Approval-required in the Python originals (catalogue, tag
   # python-build-final-2026-12-23): these refuse without an
@@ -214,7 +248,8 @@ defmodule CosmoHost.KeptTools do
                         qua_receipt_approve qua_contract_ack) ++
                        ~w(cron_job_create cron_job_remove ult_track_complete ult_session_mark
                           substrate_graph_claim substrate_graph_release substrate_graph_complete) ++
-                       ~w(checkpoint)
+                       ~w(checkpoint) ++
+                       ~w(book_fulfil_submit)
 
   @doc "The restored desk-core tools that require approval before they run."
   def approval_required_tools, do: @approval_required
@@ -253,13 +288,18 @@ defmodule CosmoHost.KeptTools do
   # out by @sensitive above — the same treatment as the other
   # content-disclosing reads: served to primary sessions, held by
   # a scoped principal only when granted.
+  # The Books reads (Books W3): toolset state, profiles, preflight
+  # verdicts — none disclose host secrets.
+  @books_reads ~w(book_title_get book_asset_list book_profile_list
+                  book_preflight_get book_order_get book_status)
+
   @read_tools (@scans ++
                  @desk_reads ++
                  @ult_reads ++
                  @desk_core_reads ++
                  ["skill_read", "infra_db_health"] ++
                  @compute_reads ++
-                 @lsp_tools) --
+                 @lsp_tools ++ @books_reads) --
                 @sensitive
 
   @doc "The read tools that need more than a plain read grant."
@@ -1598,6 +1638,16 @@ defmodule CosmoHost.KeptTools do
     dispatch_lsp(tool, args)
   end
 
+  # The Personalised Books toolset (Books W3) — work in CosmoHost.Books
+
+  defp dispatch(tool, args) when tool in @books do
+    if tool in @approval_required do
+      dispatch_books_approved(tool, args)
+    else
+      dispatch_books(tool, args)
+    end
+  end
+
   # Approval gate (the Python registry's requires_approval, in
   # this host's arg-carried form): without an explicit approval
   # the tool refuses with a structured error and does nothing.
@@ -1714,6 +1764,38 @@ defmodule CosmoHost.KeptTools do
   defp dispatch_lsp("lsp_hover", args), do: CosmoHost.Lsp.hover(args)
   defp dispatch_lsp("lsp_symbols", args), do: CosmoHost.Lsp.symbols(args)
   defp dispatch_lsp("lsp_status", args), do: CosmoHost.Lsp.status(args)
+  # The Personalised Books toolset (Books W3) — work in CosmoHost.Books
+
+  defp dispatch_books_approved(tool, args) do
+    if args["approved"] == true do
+      dispatch_books(tool, args)
+    else
+      {:error,
+       "approval_required: #{tool} requires approval — re-run with \"approved\" => true once the operator has approved; nothing was done"}
+    end
+  end
+
+  defp dispatch_books("book_title_register", args), do: CosmoHost.Books.title_register(args)
+  defp dispatch_books("book_title_get", args), do: CosmoHost.Books.title_get(args)
+  defp dispatch_books("book_asset_ingest", args), do: CosmoHost.Books.asset_ingest(args)
+  defp dispatch_books("book_asset_list", args), do: CosmoHost.Books.asset_list(args)
+  defp dispatch_books("book_profile_list", args), do: CosmoHost.Books.profile_list(args)
+
+  defp dispatch_books("book_render_personalised", args),
+    do: CosmoHost.Books.render_personalised(args)
+
+  defp dispatch_books("book_render_catalogue", args), do: CosmoHost.Books.render_catalogue(args)
+  defp dispatch_books("book_preflight_get", args), do: CosmoHost.Books.preflight_get(args)
+
+  defp dispatch_books("book_colouring_assemble", args),
+    do: CosmoHost.Books.colouring_assemble(args)
+
+  defp dispatch_books("book_order_intake", args), do: CosmoHost.Books.order_intake(args)
+  defp dispatch_books("book_order_get", args), do: CosmoHost.Books.order_get(args)
+  defp dispatch_books("book_fulfil_plan", args), do: CosmoHost.Books.fulfil_plan(args)
+  defp dispatch_books("book_fulfil_submit", args), do: CosmoHost.Books.fulfil_submit(args)
+  defp dispatch_books("book_catalogue_sync", args), do: CosmoHost.Books.catalogue_sync(args)
+  defp dispatch_books("book_status", args), do: CosmoHost.Books.status(args)
 
   # A forge trial: propose the job, and — when candidate files are
   # supplied — write and verify the candidate. The artefact stays

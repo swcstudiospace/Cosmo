@@ -31,7 +31,8 @@ defmodule CosmoHost.DeskCoreTest do
                            ~w(cron_job_create cron_job_remove ult_track_complete
                               ult_session_mark substrate_graph_claim substrate_graph_release
                               substrate_graph_complete) ++
-                           ~w(checkpoint)
+                           ~w(checkpoint) ++
+                           ~w(book_fulfil_submit)
 
   setup do
     uniq = System.unique_integer([:positive])
@@ -99,7 +100,7 @@ defmodule CosmoHost.DeskCoreTest do
       assert tool in KeptTools.tools(), "#{tool} missing from the served roster"
     end
 
-    assert length(KeptTools.tools()) == 59
+    assert length(KeptTools.tools()) == 74
 
     assert Enum.sort(KeptTools.approval_required_tools()) ==
              Enum.sort(@approval_required_all)
