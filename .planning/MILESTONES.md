@@ -1,5 +1,13 @@
 # Milestones
 
+## v26 — Open remainders (2026-12-29)
+
+Phases 224–230: PRs #338 (224), #339 (228), #340 (226) and #341 (225) are merged
+(`main` `4b6dd21e`, host CI green). Not deployed. Owner-gated gaps: BULK-02,
+BULK-03, AUD-01, AUD-03, CLO-02. Open: release and model bridge, live board parity
+(DP3), paper run P3/P4 and owner rulings. Gate records and open items:
+`milestones/v26-MILESTONE-AUDIT.md`.
+
 ## v25 — Verified calls (2026-12-28)
 
 Phases 220–223 merged (PR #328): every tool call and skill load is verified byte

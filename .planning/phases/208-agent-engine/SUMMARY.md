@@ -16,3 +16,9 @@ copied from evot (no licence).
 
 ## Verified
 `mix test` 417 passed; `cargo clippy -D warnings` clean.
+
+## Phase 227 dispositions (2026-12-28)
+
+Against `main` `62fb624c`; full census: `.planning/phases/227-code-quality-census/227-SUMMARY.md`.
+
+- CQ227-35 Deferred: `kept_tools` stubs and twin-crate coverage (208 left the stubbed tools out): **fixed** — 435d97ee (#252); `@crates` lists all four crates.

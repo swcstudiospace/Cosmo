@@ -150,3 +150,10 @@ Remainders carried honestly (not fixed in this wave):
 - The review ledger still carries F-1..F-9/F-15/F-19 as outstanding at their pre-fix
   line numbers although the fixes are in the tree (rounds 1-2); the merge proceeds
   under the owner's score-skip rule (fully green CI) with no 5/5 claimed.
+
+## Phase 227 dispositions (2026-12-28)
+
+Against `main` `62fb624c`; full census: `.planning/phases/227-code-quality-census/227-SUMMARY.md`.
+
+- CQ227-25 F-23: omp-sandbox server handles requests sequentially: **fixed** — 934bb5da (#261) serves each request on its own thread (hardened by 8930e9a8, #283).
+- CQ227-26 F-31 missing vmRoundTrip fake; F-10/F-20; stale review-ledger entries: **refused** — F-31 has no seam to fake and is exercised by up/e2e; F-10/F-20 are behaviour parity; the ledger entries are fixed code at old line numbers.

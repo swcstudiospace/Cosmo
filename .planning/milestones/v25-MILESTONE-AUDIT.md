@@ -49,3 +49,14 @@ issues.
 - HTIL defaults in force, still open: verifier binary (Rust twin, `htil-8eff60f5d18e`), mode
   (enforce, `htil-922550da844a`), outstanding waves tracked as PRDs (`htil-a14abfa28a61`).
 - v26 open remainders: `v26-REQUIREMENTS.md`.
+
+## Phase 227 dispositions (2026-12-28)
+
+Against `main` `62fb624c`; full census: `.planning/phases/227-code-quality-census/227-SUMMARY.md`.
+
+- CQ227-48 v25: not deployed: **fixed** — live release d2747e4d7b05 contains 345961b1 and ships `cosmo_verify_port`.
+- CQ227-49 v25: `content` bytes equal to the unescaped JSON member, and SHA-256 vs its standard, not proved: **refused** — accepted limit; both are tested.
+- CQ227-50 v25: Rust port exits 0 with stdout closed at start (Rattle port 5): **refused** — Rust std ignores EBADF on stdout; the host always gives the port a pipe, and a broken pipe or full device exits 5 on both.
+- CQ227-51 v25: `FlowTest` dedupe-id and `TeeTest` unwritable-ledger tests flaky under load: **open** — both tests still on main, passed on rerun and in CI. Holder: 228.2-style test work or 230 register (not among 228's two named tests).
+- CQ227-52 v25: HTIL defaults (verifier binary, mode, outstanding waves): **open** — owner; recommended default: keep the defaults in force (Rust twin, `:enforce`, waves tracked as PRDs).
+- CQ227-53 v25: F-5 no rollback after a failed EFFECT (waived): **refused** — rollback could destroy another writer's bytes (HTIL default taken).

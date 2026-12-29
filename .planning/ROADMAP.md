@@ -41,13 +41,23 @@ Phase 102 (Schedulers, dead modules, env docs) is integrated in wiring order (PR
 
 - **v24 Wanda base** — Phases 212–219 (shipped 2026-12-28; audit in `milestones/v24-MILESTONE-AUDIT.md`). Port Wanda's stronger base into Cosmo: verified policy core, durable crash-only sessions, edit safety, compaction, a Rust guest executor and per-session microVM guests. Requirements and owner decisions: `milestones/v24-REQUIREMENTS.md`.
 - **v25 Verified calls** — Phases 220–223 (shipped 2026-12-28; audit in `milestones/v25-MILESTONE-AUDIT.md`). Byte-level verification of every tool call and skill load: two Rattle verifiers with proofs and their Rust twin.
-- **v26 Open remainders** — Phases 224–230 (planned 2026-12-28; `milestones/v26-REQUIREMENTS.md`).
+- **v26 Open remainders** — Phases 224–230 (shipped 2026-12-29; #338–#341 merged, owner-gated items open; audit in `milestones/v26-MILESTONE-AUDIT.md`).
 
 Archives: `milestones/v1-ROADMAP.md` through `milestones/v16-ROADMAP.md`
 with phase directories under `milestones/v1-phases/` through
 `milestones/v16-phases/`.
 
 ## Phases
+
+### v26 Open remainders (Phases 224–230) — code merged 2026-12-29, not deployed
+
+- [x] Phase 224: Quantum Rainforest full spec — wave A — PR #338 (merged)
+- [x] Phase 225: Agent-logic port — wave A — PR #341 (merged)
+- [ ] Phase 226: Rust bulk-up — wave B, after 225 and 228 — PR #340 (merged); owner-gated: live mirror parity (BULK-02), release run (BULK-03)
+- [x] Phase 227: SI Waves W4 code quality — wave A — records in the close-out PR
+- [ ] Phase 228: v23/v24 audit open items — wave A — PR #339 (merged); owner-gated: 228.1, 228.3, 228.4
+- [ ] Phase 229: Trading hardening record and paper run (owner-gated) — wave A — records only; owner-gated: P3, P4
+- [ ] Phase 230: Close-out — wave C, after 224–229 — records written; owner-gated: release and production verification (230.2); Plane completion after the close-out PR (230.1)
 
 ### v25 Verified calls (Phases 220–223) — shipped 2026-12-28
 

@@ -40,3 +40,10 @@ Left as designed: a failed flow count leaves the verdict to the other legs; a
 continuum tree that gave up (`:shutdown`) restarts; staging-dir writers are
 trusted.
 `mix test` 388 passed.
+
+## Phase 227 dispositions (2026-12-28)
+
+Against `main` `62fb624c`; full census: `.planning/phases/227-code-quality-census/227-SUMMARY.md`.
+
+- CQ227-34 Deferred: dispatch check-then-act race: **fixed** — 2beb9254 (#249), originations under `:global.trans`.
+- CQ227-35 Deferred: `kept_tools` stubs and twin-crate coverage (208 left the stubbed tools out): **fixed** — 435d97ee (#252); `@crates` lists all four crates.

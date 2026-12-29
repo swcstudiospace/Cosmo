@@ -258,3 +258,24 @@ living-vs-historical call; R16 stale local VM clone.
   toolchain.
 - **P-1 / P-2** (capacity allowlist / seat registry) remain
   prepared-not-performed from the Cosmo Tool Manipulation programme.
+
+## Phase 227 dispositions (2026-12-28)
+
+Against `main` `62fb624c`; full census: `.planning/phases/227-code-quality-census/227-SUMMARY.md`.
+
+- CQ227-09 S1: #190 / #193 held: **fixed** — both merged: b52dadfe (#190), 4fd7e876 (#193).
+- CQ227-10 S2: `packages/eventstream-ts` keep or remove: **fixed** — retired in f7d40451 (#219).
+- CQ227-11 S3: `grokbot-image-publish` environment and config record: **open** — GitHub environment and `.github/grokbot-image-publish-environment.json` both still exist, no workflow reads them. Owner ruling; recommended default: delete both.
+- CQ227-12 S4: org-level ci-pool runners: **fixed** — the org runner list has no ci-pool-* registration (only mac-mini-1, vps-1); repository runners: 0. Changed outside the repo.
+- CQ227-13 S5: #177 + #201 held on review; #177 F-13 `.bazelignore`: **fixed** — merged 2ff7d7ca (#177), 0f0ac74b (#201); `.bazelignore` lists `**/target`.
+- CQ227-14 S6: #213 held on review: **fixed** — merged 5bd64f67 (#213).
+- CQ227-15 S7: #202 not converging: **fixed** — #202 closed; rebuilt and merged as 742dd115 (#235).
+- CQ227-16 R1-R5, R15: checkout dir, OTP app, modules, directories, NIF crate, assembled-logic XML: **fixed** — #221 8310f074, #223 4290d5bf, #224 98200e2c, #225 64b9ee28; checkout is `repos/Cosmo`.
+- CQ227-17 R6, R7, R13: `~/.omega-host` paths, `omega_plane` identities, `OMEGA_*` env names: **open** — still on main. Owner-gated rename; recommended default: keep (external contracts; a rename needs a dual-read migration programme).
+- CQ227-18 R8, R10, R11: npm package name, console registries, `console/` folder: **refused** — moot: the package (#219) and `console/` (33d8ebcb) no longer exist.
+- CQ227-19 R9, and #204's four skills unregistered in the manifest: **fixed** — 1e8f4b3f (#216) converted and de-prefixed the carry; `mix skills.build` registers every SKILL.json (115 at W2, 140+ since #232).
+- CQ227-20 R12, R14: retired-service files, social card, docs/omp-*: **fixed** — no omega service file on main; social card rebranded in efdaddd8 (#331); docs/omp-* removed by #329.
+- CQ227-21 R16: stale local VM clone: **refused** — outside this repository.
+- CQ227-22 Continuation: TypeScript/Python residue: **refused** — what is left is deliberate: the Python session-provider and the one Node shim for TypeScript-only agentOS libraries (`omp-sandbox/package.json`).
+- CQ227-23 Continuation: host, Rust and TS builds not Bazel-driven: **refused** — not a code-quality defect and no requirement asks for it; Mix and Cargo gates cover the builds.
+- CQ227-24 P-1 / P-2: capacity allowlist and seat registry prepared, not performed: **open** — operator acts, not code. Holder: owner; recommended default: register in 230.

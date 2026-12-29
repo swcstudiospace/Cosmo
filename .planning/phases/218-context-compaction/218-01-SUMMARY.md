@@ -44,3 +44,9 @@ Not ported:
   superpose, builtin_tools, workspace and bounded_surface tests: passed.
 - `mix format --check-formatted` on the changed files: clean.
 - Full suite not run (orchestrator).
+
+## Phase 227 dispositions (2026-12-28)
+
+Against `main` `62fb624c`; full census: `.planning/phases/227-code-quality-census/227-SUMMARY.md`.
+
+- CQ227-44 Wanda planner, drop/trim and fallback summary not ported: **refused** — different compaction design; out of the phase's scope, reasons in the record.
