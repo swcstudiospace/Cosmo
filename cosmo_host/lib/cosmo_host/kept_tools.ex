@@ -268,7 +268,11 @@ defmodule CosmoHost.KeptTools do
     "lsp_references",
     "lsp_hover",
     "lsp_symbols",
-    "lsp_status"
+    "lsp_status",
+    # The desk alias of the one lsp_diagnostics build (Wave 5
+    # remainder): the shelved roster served both names (tag
+    # python-build-final-2026-12-23, roster YAML + catalogue).
+    "sys_lsp_diagnostics"
   ]
   # The Personalised Books toolset (Books W3): the 15 book_*
   # tools, implemented in CosmoHost.Books (section 7's exact count:
@@ -2157,6 +2161,7 @@ defmodule CosmoHost.KeptTools do
   # The LSP broker reads (B1) — work in CosmoHost.Lsp
 
   defp dispatch_lsp("lsp_diagnostics", args), do: CosmoHost.Lsp.diagnostics(args)
+  defp dispatch_lsp("sys_lsp_diagnostics", args), do: CosmoHost.Lsp.diagnostics(args)
   defp dispatch_lsp("lsp_definition", args), do: CosmoHost.Lsp.definition(args)
   defp dispatch_lsp("lsp_references", args), do: CosmoHost.Lsp.references(args)
   defp dispatch_lsp("lsp_hover", args), do: CosmoHost.Lsp.hover(args)

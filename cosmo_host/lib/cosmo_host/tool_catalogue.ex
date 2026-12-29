@@ -240,6 +240,12 @@ defmodule CosmoHost.ToolCatalogue do
        {"path", "string", :req, "Path of the file on the host."},
        {"workspace", "string", :opt, "Project root holding the file; found when left out."}
      ]},
+    {"sys_lsp_diagnostics",
+     "The desk alias of lsp_diagnostics: the same diagnostics for one file.",
+     [
+       {"path", "string", :req, "Path of the file on the host."},
+       {"workspace", "string", :opt, "Project root holding the file; found when left out."}
+     ]},
     {"lsp_definition", "Find where the symbol at a position is defined.",
      [
        {"path", "string", :req, "Path of the file on the host."},

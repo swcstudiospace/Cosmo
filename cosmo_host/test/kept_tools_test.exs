@@ -64,6 +64,7 @@ defmodule CosmoHost.KeptToolsTest do
              "lsp_hover",
              "lsp_symbols",
              "lsp_status",
+             "sys_lsp_diagnostics",
              "book_title_register",
              "book_title_get",
              "book_asset_ingest",
