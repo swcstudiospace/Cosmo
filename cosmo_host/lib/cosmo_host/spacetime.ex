@@ -203,12 +203,19 @@ defmodule CosmoHost.Spacetime do
           {:ok, [map()]} | {:error, term()}
   def propagate_change_live(change, landed_nodes) do
     with :ok <- Tables.ensure_tables(),
-         {:ok, fields} <- Tables.fetch_all_assemblies() do
+         {:ok, fields} <- Tables.fetch_all_assemblies(),
+         {:ok, recorded_marks} <- Tables.fetch_all_marks() do
+      # Hydrate the recorded marks too: the pure dedup can only
+      # judge the record as it stands if the marks already in the
+      # tables are in the store it runs against — otherwise a
+      # retried propagation reports old marks as newly written.
       store =
         Enum.reduce(fields, Store.new(), fn field, store ->
           {_outcome, store} = Store.record_assembly(store, field)
           store
         end)
+
+      store = Enum.reduce(recorded_marks, store, &Store.load_mark(&2, &1))
 
       case Store.propagate_change(store, change, landed_nodes) do
         {:ok, _store, marks} ->
@@ -304,6 +311,9 @@ defmodule CosmoHost.Spacetime do
             case Ledger.lookup_evidence(row["collapse_receipt_id"]) do
               {:ok, _resolved} ->
                 {:refusal, "duplicate_collapse"}
+
+              {:error, _} = error ->
+                error
 
               :unresolvable ->
                 detail_record = %{

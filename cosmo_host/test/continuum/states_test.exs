@@ -124,6 +124,11 @@ defmodule CosmoHost.Continuum.StatesTest do
     assert {:error, {:refused, :no_snapshot}} =
              States.take(@node, ledger: ledger(%{snapshot_bytes: fn _ -> :none end}))
 
+    # A NULL snapshot column reads as {:ok, nil}: the same
+    # refusal, never a decode raise on nil.
+    assert {:error, {:refused, :no_snapshot}} =
+             States.take(@node, ledger: ledger(%{snapshot_bytes: fn _ -> {:ok, nil} end}))
+
     assert {:error, {:refused, :no_transitions}} =
              States.take(@node, ledger: ledger(%{transitions: fn _ -> {:ok, []} end}))
 

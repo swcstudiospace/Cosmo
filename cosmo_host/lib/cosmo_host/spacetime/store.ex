@@ -391,6 +391,15 @@ defmodule CosmoHost.Spacetime.Store do
   @spec marks(t()) :: [map()]
   def marks(store), do: store.marks
 
+  @doc """
+  Load a recorded mark into the store (the live facade's
+  hydration seam, the marks counterpart of `load_collapse/2`):
+  propagation's dedup must see the marks the record already
+  holds.
+  """
+  @spec load_mark(t(), map()) :: t()
+  def load_mark(store, mark), do: %{store | marks: store.marks ++ [mark]}
+
   # ------------------------------------------------------------------
   # The settled predicate (§8) and decay (§9.1)
 
@@ -437,7 +446,10 @@ defmodule CosmoHost.Spacetime.Store do
     mandatory = Map.get(current_view, "mandatory_ids", [])
     unresolved_mandatory = Map.get(current_view, "unresolved_mandatory", [])
     reconciliation_now = Map.get(current_view, "reconciliation_now", field["reconciliation"])
-    admissible_now = Map.get(current_view, "admissible_now", true)
+    # Fail-closed: a view that does not state admissibility has
+    # not shown the field is admissible now, so the verdict can
+    # never be "current" on an omitted fact.
+    admissible_now = Map.get(current_view, "admissible_now", false)
 
     age =
       Enum.reduce(field["cut"], 0, fn [node, seq], acc ->

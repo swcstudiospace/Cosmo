@@ -352,6 +352,46 @@ defmodule CosmoHost.Spacetime.Tables do
     end
   end
 
+  @doc """
+  Every recorded mark, decoded to the pure store's mark shape
+  (the live propagation hydrates these so its dedup judges the
+  record as it stands). A row whose JSON does not decode is
+  `{:error, :undecodable_field}`, never a raise.
+  """
+  def fetch_all_marks do
+    case Ledger.query(
+           "SELECT node_id, changed_provenance_ref, change_kind, detected_at_cut_json " <>
+             "FROM continuum_spacetime_marks ORDER BY node_id"
+         ) do
+      {:ok, rows} ->
+        Enum.reduce_while(rows, {:ok, []}, fn [node, ref_json, kind, cut_json], {:ok, acc} ->
+          with {:ok, ref} <- decode_json(ref_json),
+               {:ok, cut} <- decode_json(cut_json) do
+            mark = %{
+              "node_id" => node,
+              "changed_provenance_ref" => ref,
+              "change_kind" => kind,
+              "detected_at_cut" => cut
+            }
+
+            {:cont, {:ok, [mark | acc]}}
+          else
+            _ -> {:halt, {:error, :undecodable_field}}
+          end
+        end)
+        |> case do
+          {:ok, marks} -> {:ok, Enum.reverse(marks)}
+          {:error, _} = error -> error
+        end
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  defp decode_json(json) when is_binary(json), do: Jason.decode(json)
+  defp decode_json(_), do: :error
+
   defp mark_present(row) do
     case Ledger.query(
            "SELECT node_id FROM continuum_spacetime_marks WHERE node_id = #{lit(row["node_id"])} " <>
@@ -370,8 +410,12 @@ defmodule CosmoHost.Spacetime.Tables do
   defp lit(nil), do: "NULL"
   defp lit(value), do: "'#{Ledger.esc(to_string(value))}'"
 
+  defp num(nil), do: "NULL"
   defp num(value) when is_integer(value), do: Integer.to_string(value)
 
+  # A NULL numeric column is an absent value, carried as nil —
+  # never a FunctionClauseError raised into a read path.
+  defp to_int(nil), do: nil
   defp to_int(n) when is_integer(n), do: n
   defp to_int(n) when is_float(n), do: trunc(n)
   defp to_int(n) when is_binary(n), do: String.to_integer(n)

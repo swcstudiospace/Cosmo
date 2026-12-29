@@ -315,5 +315,10 @@ defmodule CosmoHost.Spacetime.StoreTest do
       Store.decay_report(field(), [["g/n", 1]], %{base | "unresolved_mandatory" => ["ledger/x"]})
 
     assert decayed2["verdict"] == "decayed"
+
+    # A view omitting admissible_now has not shown admissibility:
+    # the report fails closed, never "current" on an omitted fact.
+    omitted = Store.decay_report(field(), [["g/n", 1]], Map.delete(base, "admissible_now"))
+    assert omitted["verdict"] == "decayed"
   end
 end

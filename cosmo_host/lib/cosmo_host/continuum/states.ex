@@ -257,7 +257,7 @@ defmodule CosmoHost.Continuum.States do
   defp snapshot_leg(seam, state, rows) do
     if state["position"]["seq"] == List.last(rows)["seq"] do
       case seam.snapshot_bytes.(state["subject"]) do
-        {:ok, raw} -> commitment_hex(raw) == state["commitment"]
+        {:ok, raw} when is_binary(raw) -> commitment_hex(raw) == state["commitment"]
         _ -> false
       end
     else
@@ -311,13 +311,17 @@ defmodule CosmoHost.Continuum.States do
 
   defp snapshot_bytes(seam, node_id) do
     case seam.snapshot_bytes.(node_id) do
-      {:ok, raw} -> {:ok, raw}
+      # A NULL snapshot column reads as {:ok, nil} from the
+      # ledger: there are no bytes to take a State from — the
+      # no_snapshot refusal, never a decode raise on nil.
+      {:ok, raw} when is_binary(raw) -> {:ok, raw}
+      {:ok, _} -> {:error, {:refused, :no_snapshot}}
       :none -> {:error, {:refused, :no_snapshot}}
       {:error, _} = error -> error
     end
   end
 
-  defp decode_content(raw) do
+  defp decode_content(raw) when is_binary(raw) do
     case Jason.decode(raw) do
       {:ok, %{"value" => value} = content} when is_binary(value) -> {:ok, content}
       _ -> {:error, {:refused, :undecodable_snapshot}}

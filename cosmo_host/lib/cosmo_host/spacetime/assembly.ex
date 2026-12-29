@@ -121,8 +121,15 @@ defmodule CosmoHost.Spacetime.Assembly do
               rec in ["reconciled", "divergent", "unknown"] and
               (is_nil(detail) or is_map(detail)) do
     # Component ids are identities: a duplicated id would admit
-    # the same component twice into one field.
-    if Enum.all?(candidates, &valid_candidate?/1) do
+    # the same component twice into one field. The reconciliation
+    # detail is a counts map: its values ride into the field and
+    # the canonical encoder, so they must be integers (a tuple or
+    # pid there is malformed input, not a crash at encode time).
+    detail_ok? =
+      is_nil(detail) or
+        Enum.all?(detail, fn {_plane, count} -> is_integer(count) end)
+
+    if detail_ok? and Enum.all?(candidates, &valid_candidate?/1) do
       ids = Enum.map(candidates, & &1["component_id"])
       length(ids) == length(Enum.uniq(ids))
     else
