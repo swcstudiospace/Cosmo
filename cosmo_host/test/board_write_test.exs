@@ -250,8 +250,17 @@ defmodule CosmoHost.BoardWriteTest do
   test "a write succeeds while PubSub is down" do
     host()
     child = Phoenix.PubSub.child_spec(name: CosmoHost.PubSub).id
+    # Processes in the agent tree subscribe to PubSub. With it gone they are
+    # killed and cannot start again, which can take the application down before
+    # it is back, so that tree is stopped first.
+    agents = CosmoHost.Agent.Supervisor
+    :ok = Supervisor.terminate_child(CosmoHost.Supervisor, agents)
     :ok = Supervisor.terminate_child(CosmoHost.Supervisor, child)
-    on_exit(fn -> {:ok, _} = Supervisor.restart_child(CosmoHost.Supervisor, child) end)
+
+    on_exit(fn ->
+      {:ok, _} = Supervisor.restart_child(CosmoHost.Supervisor, child)
+      {:ok, _} = Supervisor.restart_child(CosmoHost.Supervisor, agents)
+    end)
 
     assert {:ok, %{id: id}} = new_task()
     assert {:ok, _} = Board.get_task(id)
