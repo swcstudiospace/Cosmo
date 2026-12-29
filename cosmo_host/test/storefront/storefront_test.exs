@@ -561,6 +561,20 @@ defmodule CosmoHost.StorefrontTest do
     assert length(Storefront.Ledger.all("storefront_tag_assignments")) == 2
   end
 
+  test "vocabulary seeding answers :ok and membership probes never raise (W4.5, Books F-3)" do
+    # F-3: ensure_vocabulary/0 hard-matched its seed inserts, so a
+    # failed seed (ledger table absent) raised MatchError through
+    # in_vocabulary?/2 and crashed Books' catalogue sync instead of
+    # letting it record its honest pending projection. The contract
+    # is now a value: :ok when the vocabulary is in place,
+    # {:error, _} when it cannot be seeded, and probes answer false
+    # on seed failure. The seeded path is asserted here; the failure
+    # path is proven by the F-3 workflow re-run (proof record).
+    assert :ok = Tags.ensure_vocabulary()
+    assert Tags.in_vocabulary?("offer", "coupon_candidate")
+    refute Tags.in_vocabulary?("format", "picture_book")
+  end
+
   test "risk:receipt_only_stock is auto-applied and not human-removable while the tier stands (W4.5)" do
     candidate_id = add_candidate()
 
