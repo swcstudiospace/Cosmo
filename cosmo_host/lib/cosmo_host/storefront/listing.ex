@@ -32,9 +32,7 @@ defmodule CosmoHost.Storefront.Listing do
     "electronics" => ["colour", "configuration", "storage"]
   }
 
-  defp unique_id(prefix),
-    do: prefix <> "-" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
-
+  defp unique_id(prefix), do: prefix <> "-" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
   defp now, do: Continuum.iso_now()
   defp actor(args), do: args["actor"] || "storefront"
 
@@ -145,7 +143,7 @@ defmodule CosmoHost.Storefront.Listing do
 
   defp screen_content(args) do
     text =
-      ([args["title"] || ""] ++ (args["bullets"] || []))
+      [args["title"] || ""] ++ (args["bullets"] || [])
       |> Enum.join("\n")
 
     case Native.call(&Native.Compliance.screen_text/1, %{"text" => text}) do
@@ -154,9 +152,7 @@ defmodule CosmoHost.Storefront.Listing do
 
       {:ok, %{"findings" => findings}} ->
         matched = Enum.map_join(findings, ", ", fn f -> "#{f["kind"]}:#{f["matched"]}" end)
-
-        {:error,
-         "refused: draft content trips the §3.4 screens (#{matched}) — hard lines are refusals, not warnings"}
+        {:error, "refused: draft content trips the §3.4 screens (#{matched}) — hard lines are refusals, not warnings"}
 
       {:error, error} ->
         {:error, error}
@@ -172,14 +168,9 @@ defmodule CosmoHost.Storefront.Listing do
       }
 
       case Native.call(&Native.Compliance.condition_guard/1, guard_args) do
-        {:ok, %{"may_assert_new" => true}} ->
-          :ok
-
-        {:ok, %{"reason" => reason}} ->
-          {:error, "refused: condition New cannot be asserted — #{reason}"}
-
-        {:error, error} ->
-          {:error, error}
+        {:ok, %{"may_assert_new" => true}} -> :ok
+        {:ok, %{"reason" => reason}} -> {:error, "refused: condition New cannot be asserted — #{reason}"}
+        {:error, error} -> {:error, error}
       end
     else
       :ok
@@ -215,8 +206,7 @@ defmodule CosmoHost.Storefront.Listing do
       if checks["restriction_requery"]["result"] == "fail" do
         Nodes.transition(listing["node_id"], %{
           "type" => "HOLD",
-          "reason" =>
-            "restriction appeared on re-query: #{checks["restriction_requery"]["detail"]}"
+          "reason" => "restriction appeared on re-query: #{checks["restriction_requery"]["detail"]}"
         })
       end
 
@@ -280,10 +270,7 @@ defmodule CosmoHost.Storefront.Listing do
 
           {:ok, valid_themes} ->
             if theme in valid_themes do
-              %{
-                "result" => "pass",
-                "detail" => "theme #{theme} is valid for #{category} under the current definition"
-              }
+              %{"result" => "pass", "detail" => "theme #{theme} is valid for #{category} under the current definition"}
             else
               %{
                 "result" => "fail",
@@ -313,30 +300,19 @@ defmodule CosmoHost.Storefront.Listing do
 
       problems =
         []
+        |> Kernel.++(if String.contains?(title, "Bundle"), do: [], else: ["title does not contain \"Bundle\""])
         |> Kernel.++(
-          if String.contains?(title, "Bundle"),
-            do: [],
-            else: ["title does not contain \"Bundle\""]
-        )
-        |> Kernel.++(
-          if(
-            match?(first when is_binary(first) and first != "", hd(bullets ++ [""])) and
-              String.contains?(String.downcase(hd(bullets ++ [""])), "includes"),
-            do: [],
-            else: ["first bullet does not name the bundle contents"]
+          if(match?(first when is_binary(first) and first != "", hd(bullets ++ [""])) and
+               String.contains?(String.downcase(hd(bullets ++ [""])), "includes"),
+             do: [],
+             else: ["first bullet does not name the bundle contents"]
           )
         )
         |> Kernel.++(
-          if(brief["shows_all_components"] == true,
-            do: [],
-            else: ["main image brief does not show every component"]
-          )
+          if(brief["shows_all_components"] == true, do: [], else: ["main image brief does not show every component"])
         )
         |> Kernel.++(
-          if(brief["shows_only_components"] == true,
-            do: [],
-            else: ["main image brief shows more than the components"]
-          )
+          if(brief["shows_only_components"] == true, do: [], else: ["main image brief shows more than the components"])
         )
 
       if problems == [] do
@@ -356,10 +332,7 @@ defmodule CosmoHost.Storefront.Listing do
     }
 
     if Enum.any?(estimate_args, fn {_k, v} -> is_nil(v) end) do
-      %{
-        "result" => "not_applicable",
-        "detail" => "fee re-estimate needs category, price, weight and size tier"
-      }
+      %{"result" => "not_applicable", "detail" => "fee re-estimate needs category, price, weight and size tier"}
     else
       case Fees.estimate(estimate_args) do
         {:ok, result} ->
@@ -387,8 +360,7 @@ defmodule CosmoHost.Storefront.Listing do
           nil ->
             %{
               "result" => "fail",
-              "detail" =>
-                "no fresh restriction check for ASIN #{asin} — gates are re-queried, never assumed (§3.2)"
+              "detail" => "no fresh restriction check for ASIN #{asin} — gates are re-queried, never assumed (§3.2)"
             }
 
           "approved" ->
@@ -497,8 +469,7 @@ defmodule CosmoHost.Storefront.Listing do
 
             {:ok, _} = Ledger.put("storefront_listings", updated)
 
-            seq =
-              Ledger.next_seq("storefront_listing_events", "listing_id", listing["listing_id"])
+            seq = Ledger.next_seq("storefront_listing_events", "listing_id", listing["listing_id"])
 
             {:ok, _} =
               Ledger.insert("storefront_listing_events", %{
@@ -525,11 +496,9 @@ defmodule CosmoHost.Storefront.Listing do
               case refused do
                 {:refused, why} -> why
                 {:error, why} -> inspect(why)
-                other -> inspect(other)
               end
 
-            seq =
-              Ledger.next_seq("storefront_listing_events", "listing_id", listing["listing_id"])
+            seq = Ledger.next_seq("storefront_listing_events", "listing_id", listing["listing_id"])
 
             {:ok, _} =
               Ledger.insert("storefront_listing_events", %{
