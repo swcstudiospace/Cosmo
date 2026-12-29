@@ -191,6 +191,7 @@ defmodule CosmoHost.StructuredOutputTest do
     },
     "store_status" => %{},
     "mcp_call" => %{},
+    "dap_stop" => %{},
     "web_fetch" => %{},
     "web_extract" => %{},
     "web_search" => %{"query" => "cosmo"},

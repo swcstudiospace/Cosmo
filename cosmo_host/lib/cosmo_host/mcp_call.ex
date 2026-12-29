@@ -12,6 +12,8 @@ defmodule CosmoHost.McpCall do
   A server sees `HOME` and `PATH` from the host's environment and nothing else.
   """
 
+  alias CosmoHost.StdioProcess
+
   @protocol "2025-06-18"
   @default_ms 30_000
   @max_ms 120_000
@@ -67,31 +69,12 @@ defmodule CosmoHost.McpCall do
     end
   end
 
-  defp session([path | rest], call, timeout) do
-    keep = ["HOME", "PATH"]
+  defp session(argv, call, timeout) do
+    options = [{:line, @max_line}, cd: System.tmp_dir!()]
 
-    unset =
-      for {name, _value} <- System.get_env(), name not in keep, do: {to_charlist(name), false}
-
-    port =
-      Port.open({:spawn_executable, path}, [
-        :binary,
-        :exit_status,
-        :use_stdio,
-        {:line, @max_line},
-        env: unset,
-        args: rest,
-        cd: System.tmp_dir!()
-      ])
-
-    # The child leads its own process group, so this reaches what it started.
-    os_pid = Port.info(port, :os_pid)
-
-    try do
+    StdioProcess.with_port(argv, options, fn port ->
       exchange(port, call, System.monotonic_time(:millisecond) + timeout)
-    after
-      kill(os_pid)
-    end
+    end)
   rescue
     ErlangError -> {:error, "the server could not be started"}
     ArgumentError -> {:error, "the server ended before it answered"}
@@ -153,11 +136,4 @@ defmodule CosmoHost.McpCall do
         {:error, "the server did not answer in time"}
     end
   end
-
-  defp kill({:os_pid, pid}) do
-    _ = System.cmd("kill", ["-KILL", "--", "-#{pid}"], stderr_to_stdout: true)
-    :ok
-  end
-
-  defp kill(nil), do: :ok
 end
