@@ -8,8 +8,9 @@
 //!     Fetch the live wired feeds once, recording each payload and
 //!     its HTTP outcome into <payload-dir> (`fetch_report.json`).
 //!     DIA is the price source of record; CoinMarketCap is the
-//!     reference cross-check and is retried with backoff on 429
-//!     (its known rate limit); SQD is fetched as the warm-up /
+//!     reference cross-check (website data-api route since the C1
+//!     probe; the fetch is still retried with backoff on 429); SQD
+//!     is fetched as the warm-up /
 //!     replay-verification sample; Pyth Hermes is attempted and
 //!     its standing keyless 401 is recorded as the feed's absence —
 //!     never fabricated, never fatal.
@@ -39,8 +40,13 @@ use trading_core::session::{run_session, FeedInput, FeedState, SessionConfig};
 use trading_core::source::{CmcAdapter, DiaAdapter, PythHermesAdapter, SourceAdapter};
 
 const DIA_URL: &str = "https://api.diadata.org/v1/quotation/PLUME";
+// CoinMarketCap via the website data-api detail route: the C1 probe
+// (2026-12-29) measured the keyless pro-api quotes route at 1 success
+// in 11 attempts from this host (429, error 1022), while this route
+// answered 9/9 HTTP 200. See probes/cmc-probe.md in the
+// cosmo-trading-revival-2026-12-29 programme folder.
 const CMC_URL: &str =
-    "https://pro-api.coinmarketcap.com/public-api/v3/cryptocurrency/quotes/latest?id=35364&convert=USD";
+    "https://api.coinmarketcap.com/data-api/v3/cryptocurrency/detail?id=35364";
 const PYTH_URL: &str = "https://hermes.pyth.network/v2/updates/price/latest?ids[]=ded84d57dbf810bf86b97936f12e1f01b8d6d01c251a4d6eac592147988d475c";
 const SQD_HEAD_URL: &str = "https://portal.sqd.dev/datasets/plume-mainnet/head";
 

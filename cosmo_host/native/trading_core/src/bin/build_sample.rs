@@ -59,8 +59,11 @@ use trading_core::source::{
 const SQD_BASE: &str = "https://portal.sqd.dev/datasets/plume-mainnet";
 const DIA_URL: &str = "https://api.diadata.org/v1/quotation/PLUME";
 const PYTH_BASE: &str = "https://hermes.pyth.network";
+// Website data-api detail route since the C1 probe (2026-12-29):
+// the keyless pro-api quotes route measured 1 success in 11 attempts
+// from the runner host; this route answered 9/9 HTTP 200.
 const CMC_URL: &str =
-    "https://pro-api.coinmarketcap.com/public-api/v3/cryptocurrency/quotes/latest?id=35364&convert=USD";
+    "https://api.coinmarketcap.com/data-api/v3/cryptocurrency/detail?id=35364";
 
 fn now_unix() -> i64 {
     SystemTime::now()
@@ -232,7 +235,7 @@ fn fetch(dir: &Path) -> Result<(), String> {
         json!({"feeds_http": feeds_code, "latest_http": latest_code, "url": latest_url}),
     );
 
-    // --- CoinMarketCap reference price (keyless public route).
+    // --- CoinMarketCap reference price (keyless data-api route).
     let cmc_code = curl_to_file(&["-s", "-m", "30", CMC_URL], &dir.join("cmc_plume.json"))?;
     meta.insert("cmc".to_string(), json!({"http": cmc_code, "url": CMC_URL}));
 
