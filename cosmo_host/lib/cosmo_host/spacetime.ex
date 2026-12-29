@@ -329,8 +329,19 @@ defmodule CosmoHost.Spacetime do
                        kind,
                        Store.receipt_detail(detail_record)
                      ) do
-                  {:ok, _receipt} -> {:ok, row}
-                  {:error, _} = error -> error
+                  {:ok, _receipt} ->
+                    # Return the same record shape the success
+                    # path returns (the pure record), not the
+                    # bare storage row: the cut and field hash
+                    # ride along from the presented field.
+                    {:ok,
+                     Map.merge(row, %{
+                       "cut" => field["cut"],
+                       "field_hash" => row["assembly_id"]
+                     })}
+
+                  {:error, _} = error ->
+                    error
                 end
             end
         end

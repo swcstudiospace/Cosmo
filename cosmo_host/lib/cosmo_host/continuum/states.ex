@@ -198,7 +198,8 @@ defmodule CosmoHost.Continuum.States do
     match?(%{"graph" => _, "seq" => _}, state["position"]) and
       is_binary(state["subject"]) and is_binary(state["phase"]) and
       is_map(state["content"]) and is_binary(state["commitment"]) and
-      match?(%{"receipt_refs" => refs} when is_list(refs), state["provenance"])
+      match?(%{"receipt_refs" => refs} when is_list(refs), state["provenance"]) and
+      Enum.all?(state["provenance"]["receipt_refs"], &is_binary/1)
   end
 
   defp well_formed_state?(_), do: false

@@ -192,7 +192,7 @@ defmodule CosmoHost.Spacetime.Tables do
          ) do
       {:ok, [[field_json] | _]} ->
         case is_binary(field_json) && Jason.decode(field_json) do
-          {:ok, field} -> {:ok, field}
+          {:ok, %{"assembly_id" => _} = field} -> {:ok, field}
           _ -> {:error, :undecodable_field}
         end
 
@@ -225,8 +225,14 @@ defmodule CosmoHost.Spacetime.Tables do
   defp decode_fields(rows) do
     Enum.reduce_while(rows, {:ok, []}, fn [field_json], {:ok, acc} ->
       case is_binary(field_json) && Jason.decode(field_json) do
-        {:ok, field} -> {:cont, {:ok, [field | acc]}}
-        _ -> {:halt, {:error, :undecodable_field}}
+        # A row that decodes to a non-field (a bare value, or a
+        # map without the field's identity keys) is as unusable
+        # as one that does not decode at all.
+        {:ok, %{"assembly_id" => _, "components" => _} = field} ->
+          {:cont, {:ok, [field | acc]}}
+
+        _ ->
+          {:halt, {:error, :undecodable_field}}
       end
     end)
     |> case do
@@ -412,6 +418,15 @@ defmodule CosmoHost.Spacetime.Tables do
 
   defp num(nil), do: "NULL"
   defp num(value) when is_integer(value), do: Integer.to_string(value)
+
+  defp num(value) when is_binary(value) do
+    case Integer.parse(value) do
+      {n, ""} -> Integer.to_string(n)
+      _ -> "NULL"
+    end
+  end
+
+  defp num(_value), do: "NULL"
 
   # A NULL numeric column is an absent value, carried as nil —
   # never a FunctionClauseError raised into a read path.

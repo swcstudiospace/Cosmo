@@ -240,6 +240,17 @@ defmodule CosmoHost.Continuum.StatesTest do
     assert {:error, {:refused, :malformed_state}} = States.read_back(%{"subject" => @node})
     assert {:error, {:refused, :malformed_state}} = States.read_back(%{})
     assert {:error, {:refused, :malformed_state}} = States.read_back("not a state")
+
+    # Receipt refs that are not binaries are malformed too — the
+    # lookup leg must never be handed a value it cannot carry.
+    {:ok, artefact} = States.take(@node, ledger: ledger())
+
+    bad_refs =
+      Map.update!(artefact, "provenance", fn provenance ->
+        Map.put(provenance, "receipt_refs", [123])
+      end)
+
+    assert {:error, {:refused, :malformed_state}} = States.read_back(bad_refs, ledger: ledger())
   end
 
   test "relation: equal, supersedes either way, provenance defect, unrelated" do
