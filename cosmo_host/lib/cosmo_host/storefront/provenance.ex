@@ -10,7 +10,6 @@ defmodule CosmoHost.Storefront.Provenance do
   (§3.4.1, a hard line encoded as a refusal, not a warning).
   """
 
-  alias CosmoHost.Continuum
   alias CosmoHost.Storefront.{Config, Ledger, Native, Tags}
 
   # Keys whose presence marks a request as document generation /
@@ -28,7 +27,9 @@ defmodule CosmoHost.Storefront.Provenance do
   defp unique_id(prefix),
     do: prefix <> "-" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
 
-  defp now, do: Continuum.iso_now()
+  # The newest record decides the tier, so two records made in the same
+  # millisecond must still order: this one keeps microseconds.
+  defp verified_now, do: DateTime.to_iso8601(DateTime.utc_now())
   defp actor(args), do: args["actor"] || "storefront"
 
   defp req_string(args, name) do
@@ -76,7 +77,7 @@ defmodule CosmoHost.Storefront.Provenance do
             "pricing_only_redaction" => args["pricing_only_redaction"] || false,
             "file_ref" => args["file_ref"],
             "verified_by" => args["verified_by"] || actor(args),
-            "verified_at" => now(),
+            "verified_at" => verified_now(),
             "supersedes_id" => args["supersedes_id"]
           }
 
