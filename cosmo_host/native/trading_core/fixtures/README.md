@@ -5,6 +5,10 @@ deterministic and keyless.
 
 - `sqd_batch.jsonl` — real SQD Portal stream batches, Plume blocks
   114380000–114380002, recorded 2026-12-24.
+- `sqd_head.json` — real SQD Portal `/head` response, recorded
+  2026-12-30 during the Trading Revival A2 probe. The body is
+  `{number, hash}` only: no block batches, so a head-only warm-up
+  yields 0 events by construction (the A2 zero-event answer).
 - `dia_plume.json` — real DIA `/v1/quotation/PLUME` response, recorded
   2026-12-24 (11:29:59Z quotation).
 - `cmc_plume.json` — real CoinMarketCap keyless public-route response for
