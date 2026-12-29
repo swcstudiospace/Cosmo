@@ -1,10 +1,10 @@
 # Codebase wiki
 
-- [.github](pages/_github-bdcc6a2a85f645f6.md): This directory configures GitHub issue intake, automation settings, and CI, review, and wiki workflows for the repository.
+- [.github](pages/_github-bdcc6a2a85f645f6.md): This part of the codebase configures GitHub issue intake, dependency updates, linting, and all continuous-integration and automated-review workflows.
 - [.planning](pages/_planning-ab46b6dc9792b7de.md): This part of the codebase provides a standalone script for starting a second substrate MCP server process with a token environment variable configured.
 - [bazel](pages/bazel-aa0e09c406dd0db1.md): This part of the codebase is a shell script in `bazel/smoke_test.sh` that reports success based on its execution environment.
-- [cosmo_host](pages/cosmo_host-b5ffe37068051d5f.md): This part provides deployment, release, and health-based restart automation for the Cosmo host and its Nomad guest infrastructure.
-- [cosmo_host/native](pages/cosmo_host--native-25b3fcdb39cb261e.md): `cosmo_host/native` provides two Rustler NIF libraries for PDF composition and secret redaction, plus a Solana program that logs instruction data.
+- [cosmo_host](pages/cosmo_host-b5ffe37068051d5f.md): This part of the codebase provides shell scripts to release `cosmo-host`, probe its health and restart it after repeated failures, and provision its Nomad gu...
+- [cosmo_host/native](pages/cosmo_host--native-25b3fcdb39cb261e.md): This module provides the Rust native components used by the host: PDF composition and inspection, secret redaction, an agentOS sidecar port, and a Solana wit...
 - [cosmo_host/native/cosmo_executor/src (1/2)](pages/cosmo_host--native--cosmo_executor--src__1--2_-fd09df2b9071e4ac.md): This module is a Linux executor that serves one authenticated host's file, search, and command requests for one work tree over length-prefixed JSON frames.
 - [cosmo_host/native/cosmo_executor/src (2/2)](pages/cosmo_host--native--cosmo_executor--src__2--2_-9fc1306dbec8c13a.md): This part of the codebase provides low-level Linux file-descriptor, filesystem, polling, process, and randomness operations for the crate in `cosmo_host/nati...
 - [cosmo_host/native/cosmo_kernel/src](pages/cosmo_host--native--cosmo_kernel--src-b7dfa2a288ea2436.md): This module is the Rust implementation of the Cosmo kernel, exposing pure phase, cycle, and turn-protocol state machines through framed stdin/stdout port pro...
