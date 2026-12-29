@@ -1,0 +1,35 @@
+# The Cosmo connector for Claude Duet. deploy/install.sh fills in the owner.
+[Unit]
+Description=Cosmo connector for Claude Duet (MCP and work-order queue)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=@OWNER@
+Group=@GROUP@
+WorkingDirectory=/opt/cosmo-duet-connector
+EnvironmentFile=@HOME@/.omega-host/duet-connector.env
+Environment=STATE_DIR=/var/lib/cosmo-duet-connector
+StateDirectory=cosmo-duet-connector
+StateDirectoryMode=0700
+ExecStart=@NODE@ /opt/cosmo-duet-connector/src/server.mjs
+Restart=on-failure
+RestartSec=3
+
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=read-only
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=true
+CapabilityBoundingSet=
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
