@@ -1,0 +1,24 @@
+{
+  "body": {
+    "content": "<content>\nCarried from https://github.com/NousResearch/hermes-agent (MIT). Tool and command names in it are that project's: use this host's own, and its approval rules.\n\n# Social Media Content Calendar\n\nPlan a concrete calendar across selected social platforms. This skill owns campaign structure, post briefs, channel adaptation, approvals, and publishing verification; platform skills such as `xurl` own API commands. For platforms without a connector, the verified handoff ends at approved drafts for the user's scheduler — say so rather than claiming publication.\n\n## When to Use\n\n- \"Build next month's social calendar.\"\n- \"Turn this launch into posts for X, LinkedIn, Instagram, and TikTok.\"\n- \"Draft and schedule a campaign.\"\n- \"Repurpose these articles/videos into social content.\"\n\nDon't use for: single one-off posts (use the platform skill directly).\n\n## Procedure\n\n### 1. Define campaign constraints\n\nRecord objective, audience, offer/message, platforms, date range, cadence, voice, mandatory/prohibited claims, links, tracking convention, localization, and approval/publishing authority. Done when each proposed post has a clear business purpose.\n\n### 2. Inventory source material\n\nCollect verified product facts, launches, articles, media, testimonials with permission, brand assets, and key dates using `read_file` and `web_extract`. Mark claim owners and expiration. Done when unsupported claims and missing assets are visible.\n\n### 3. Build themes and calendar slots\n\nCreate a balanced mix such as education, proof, product, community, event, behind-the-scenes, and conversation. Account for platform cadence and campaign milestones. Done when dates, platforms, themes, and objectives form a coherent calendar rather than duplicate cross-posts.\n\n### 4. Write platform-specific briefs\n\nFor each post specify hook, core message, format, copy length, CTA, link, asset dimensions/content, accessibility text, tags/mentions, and success metric. Adapt rather than copy-paste between platforms. Done when a creator can produce the asset without hidden context.\n\n### 5. Draft copy and assets\n\nLoad `humanizer` for voice; generate visuals with the `image_generate` tool where assets are needed. Preserve factual claims and shared campaign identity while respecting platform norms. Done when every calendar slot has draft copy and asset status.\n\n### 6. Run editorial and risk review\n\nCheck factual accuracy, tone, repetition, rights/permissions, accessibility, disclosures, link destination, date relevance, and crisis sensitivity. Mark `draft`, `needs review`, or `approved`; do not publish from draft. Done when every post has a disposition and owner.\n\n### 7. Schedule or hand off\n\nPresent the approval batch. Publish/schedule only approved posts using available platform skills (`xurl` for X); for platforms without a connector, deliver the approved package (copy, assets, timing) for the user's scheduling tool and mark those slots handed-off, not published. Read back scheduled time, account, content preview, and provider post/job ID for anything actually published. Done when the calendar reflects verified publishing or handoff status per slot.\n\n## Pitfalls\n\n- Identical copy on every platform.\n- Filling cadence with low-value repetitive posts.\n- Publishing unverified metrics, testimonials, or future claims.\n- Confusing generated asset completion with scheduled publication.\n- Claiming \"scheduled\" for platforms where the handoff ended at drafts.\n\n## Verification\n\n- [ ] Every post traces to a campaign objective and a verified claim inventory.\n- [ ] No post was published from `draft` or `needs review` state.\n- [ ] Published slots have provider-confirmed IDs; handed-off slots are marked as such.\n- [ ] Rights, permissions, and disclosures checked before any publish.\n</content>"
+  },
+  "bots": [],
+  "description": "Plan multi-platform social campaigns: briefs to posting.",
+  "gates": [],
+  "id": "hermes/social-media-content-calendar",
+  "links": [],
+  "name": "social-media-content-calendar",
+  "pack": "hermes",
+  "provenance": {
+    "converted_from": "hermes/social-media-content-calendar/SKILL.md",
+    "license": "MIT",
+    "source_bytes": 3970,
+    "source_commit": "110042b2e12d77f5cc069a0c19311c8105ae614d",
+    "source_format": "Markdown with YAML frontmatter",
+    "source_repo": "https://github.com/NousResearch/hermes-agent",
+    "source_sha256": "f12b235ea3eedf611022c0a89a967f08a5dc25bbd1531572f1c37f7545177298",
+    "uncarried_files": []
+  },
+  "referenced_files": [],
+  "schema_version": "1.0.0"
+}

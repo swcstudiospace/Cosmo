@@ -1,0 +1,26 @@
+{
+  "body": {
+    "content": "<content>\nCarried from https://github.com/NousResearch/hermes-agent (MIT). Tool and command names in it are that project's: use this host's own, and its approval rules.\n\n# RSS Feeds Skill\n\nReads any RSS 2.0, RSS 1.0/RDF, Atom, or JSON Feed URL into a clean, date-sorted list of\nentries, and discovers the feed behind an ordinary page URL (`<link rel=\"alternate\">` or\nthe usual `/feed`, `/rss.xml`, `/atom.xml` paths). Standard library only, nothing to\ninstall. It does not fetch full article bodies — pass an entry's link to `web_extract` for\nthat.\n\n## When to Use\n\n- \"What's new on <blog/site>\", \"latest releases of <GitHub repo>\", \"recent posts in\n  <subreddit>\", \"read this feed\", \"does this site have an RSS feed\".\n- Building a recurring digest with `cronjob_manage` (feeds are cheaper and more stable than\n  scraping the HTML front page every run). For a persistent read/unread database across\n  many feeds install the optional `blogwatcher` skill; this skill is the zero-install read.\n- Anything where a structured list of `title / link / date / author / summary` beats a\n  rendered page: podcasts, changelogs, YouTube channels, newsrooms, forum categories.\n\n## Prerequisites\n\nNone. Python 3.10+, network access to the feed host.\n\n## How to Run\n\nRun through `terminal` with the skill-relative script path:\n\n```bash\npython3 scripts/feed.py read https://hnrss.org/frontpage --limit 10\npython3 scripts/feed.py read https://simonwillison.net/            # page URL → discovers the feed\npython3 scripts/feed.py read URL --since 2026-09-01 --json          # only newer entries, machine-readable\npython3 scripts/feed.py discover https://example.com/               # list candidate feed URLs\n```\n\n## Quick Reference\n\n| Source | Feed URL pattern |\n|---|---|\n| GitHub releases / commits / tags | `https://github.com/OWNER/REPO/releases.atom`, `…/commits/BRANCH.atom`, `…/tags.atom` |\n| Subreddit / Reddit search | `https://www.reddit.com/r/NAME/.rss`, `https://www.reddit.com/search.rss?q=…` (1 req/min anon; see `reddit-reading`) |\n| YouTube channel | `https://www.youtube.com/feeds/videos.xml?channel_id=UC…` |\n| Hacker News | `https://hnrss.org/frontpage`, `https://hnrss.org/newest?q=TERM` |\n| arXiv category | `https://rss.arxiv.org/rss/cs.CL` |\n| Substack / Medium / WordPress / Ghost | `SITE/feed`, `medium.com/feed/@user`, `SITE/rss/` |\n| Podcasts | the show's RSS URL from its hosting page (`discover` finds it) |\n\nOutput fields per entry: `title`, `link`, `published` (UTC ISO 8601), `author`, `summary`\n(HTML stripped, ≤ 2000 chars). Entries are sorted newest-first.\n\n## Procedure\n\n① If you only have a site URL, run `read` on it directly; the script discovers the feed\nand reports which URL it used (`discovered_from`). Use `discover` when you want to choose\nbetween several advertised feeds (comments feed vs posts feed, per-category feeds).\n\n② Bound the request: `--limit` for \"latest N\", `--since YYYY-MM-DD` for \"since last\ncheck\". For a cron digest persist the last-seen `published` value and pass it as\n`--since` next run.\n\n③ For full text, hand the entry `link` to `web_extract`; feed summaries are frequently\ntruncated or the first paragraph only.\n\n④ Cite the entry `link`, not the feed URL, when the result feeds a report\n(`grounded-citations`).\n\n## Pitfalls\n\n- A 200 response with HTML means the URL is a page, not a feed; the script falls through\n  to discovery automatically, but a site with no `<link rel=\"alternate\">` and none of the\n  common paths reports `no feed found` — check the site's footer or `/sitemap.xml` before\n  concluding there is none.\n- Reddit feeds share Reddit's anonymous throttle (about one request per minute per IP).\n  Chain them through `reddit-reading`, which waits out the window, when you need more\n  than one Reddit call.\n- Dates: RSS `pubDate` is RFC 822 and Atom uses ISO 8601; the script normalises both to\n  UTC. Feeds that omit dates sort to the bottom and are dropped by `--since`.\n- Some feeds are Cloudflare-fronted and 403 non-browser clients; `blocked-page-recovery`\n  handles that class.\n\n## Verification\n\n`python3 scripts/feed.py read https://github.com/NousResearch/hermes-agent/releases.atom\n--limit 1` prints one entry with a `releases/tag/` link and a `[atom]` format tag;\n`discover https://simonwillison.net/` prints an `/atom/` URL.\n</content>"
+  },
+  "bots": [],
+  "description": "Read RSS, Atom, JSON feeds; discover feeds behind a page.",
+  "gates": [],
+  "id": "hermes/rss-feeds",
+  "links": [],
+  "name": "rss-feeds",
+  "pack": "hermes",
+  "provenance": {
+    "converted_from": "hermes/rss-feeds/SKILL.md",
+    "license": "MIT",
+    "source_bytes": 4557,
+    "source_commit": "110042b2e12d77f5cc069a0c19311c8105ae614d",
+    "source_format": "Markdown with YAML frontmatter",
+    "source_repo": "https://github.com/NousResearch/hermes-agent",
+    "source_sha256": "bdd3a7c1005cb7f1a5266b31fb464fc50d6c7b3389ad888a1e4341467be82ff8",
+    "uncarried_files": [
+      "scripts/feed.py"
+    ]
+  },
+  "referenced_files": [],
+  "schema_version": "1.0.0"
+}

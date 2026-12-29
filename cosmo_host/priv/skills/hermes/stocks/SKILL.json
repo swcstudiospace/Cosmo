@@ -1,0 +1,26 @@
+{
+  "body": {
+    "content": "<content>\nCarried from https://github.com/NousResearch/hermes-agent (MIT). Tool and command names in it are that project's: use this host's own, and its approval rules.\n\n# Stocks Skill\n\nRead-only market data via Yahoo Finance. Five commands: `quote`, `search`,\n`history`, `compare`, `crypto`. Python stdlib only — no API key, no pip\ninstalls. Yahoo's endpoint is unofficial and may rate-limit or change.\n\n## When to Use\n\n- User asks for a current stock price (AAPL, TSLA, MSFT, ...)\n- User wants to look up a ticker by company name\n- User wants OHLCV history or performance over a date range\n- User wants to compare several tickers side by side\n- User asks for a crypto price (BTC, ETH, SOL, ...)\n\n## Prerequisites\n\nPython 3.8+ stdlib only. Optional: set `ALPHA_VANTAGE_KEY` to enrich\n`market_cap`, `pe_ratio`, and 52-week levels when Yahoo's crumb-protected\nfields come back null. Free key: https://www.alphavantage.co/support/#api-key\n\n## How to Run\n\nInvoke through the `terminal` tool. Once installed:\n\n```\nSCRIPT=~/.hermes/skills/finance/stocks/scripts/stocks_client.py\npython $SCRIPT quote AAPL\n```\n\nAll output is JSON on stdout — pipe through `jq` if you want to slice it.\n\n## Quick Reference\n\n```\npython $SCRIPT quote AAPL\npython $SCRIPT quote AAPL MSFT GOOGL TSLA\npython $SCRIPT search \"Tesla\"\npython $SCRIPT history NVDA --range 6mo\npython $SCRIPT compare AAPL MSFT GOOGL\npython $SCRIPT crypto BTC ETH SOL\n```\n\n## Commands\n\n### `quote SYMBOL [SYMBOL2 ...]`\n\nCurrent price, change, change%, volume, 52-week high/low.\n\n### `search QUERY`\n\nFind tickers by company name. Returns top 5: symbol, name, exchange, type.\n\n### `history SYMBOL [--range RANGE]`\n\nDaily OHLCV plus stats (min, max, avg, total return %). Ranges: `1mo`,\n`3mo`, `6mo`, `1y`, `5y`. Default: `1mo`.\n\n### `compare SYMBOL1 SYMBOL2 [...]`\n\nSide-by-side: price, change%, 52-week performance.\n\n### `crypto SYMBOL [SYMBOL2 ...]`\n\nCrypto prices. Pass `BTC` (the script appends `-USD` automatically).\n\n## Pitfalls\n\n- Yahoo Finance's API is unofficial. Endpoints can change or rate-limit\n  without notice — if requests start failing, that's why.\n- `market_cap` and `pe_ratio` may return null on `quote` when Yahoo's\n  crumb session isn't established. Set `ALPHA_VANTAGE_KEY` to backfill.\n- Add a small delay between bulk requests to avoid rate-limiting.\n- This is read-only — no order placement, no account integration.\n\n## Verification\n\n```\npython ~/.hermes/skills/finance/stocks/scripts/stocks_client.py quote AAPL\n```\n\nReturns a JSON object with `symbol: \"AAPL\"` and a numeric `price` field.\n</content>"
+  },
+  "bots": [],
+  "description": "Stock quotes, history, search, compare, crypto via Yahoo.",
+  "gates": [],
+  "id": "hermes/stocks",
+  "links": [],
+  "name": "stocks",
+  "pack": "hermes",
+  "provenance": {
+    "converted_from": "hermes/stocks/SKILL.md",
+    "license": "MIT",
+    "source_bytes": 2747,
+    "source_commit": "110042b2e12d77f5cc069a0c19311c8105ae614d",
+    "source_format": "Markdown with YAML frontmatter",
+    "source_repo": "https://github.com/NousResearch/hermes-agent",
+    "source_sha256": "6321095d5501cdd22a90e17ccae09efccbf9ad3d435961272bdd7c5947f73c64",
+    "uncarried_files": [
+      "scripts/stocks_client.py"
+    ]
+  },
+  "referenced_files": [],
+  "schema_version": "1.0.0"
+}

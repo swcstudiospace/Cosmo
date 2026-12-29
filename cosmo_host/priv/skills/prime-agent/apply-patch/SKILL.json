@@ -1,0 +1,27 @@
+{
+  "body": {
+    "content": "<content>\nCarried from https://github.com/PrimeIntellect-ai/prime-agent (MIT). Tool and command names in it are that project's: use this host's own, and its approval rules.\n\n# Apply Patch\n\nApply a complete V4A patch (`*** Begin Patch` ... `*** End Patch`, the\nCodex / DeepSeek grammar) after validating the whole patch:\n\n```python\nawait apply_patch(patch)          # or await apply_patch.run(patch)\n```\n\n`patch` is the full patch text. Sections, in any order and mix:\n\n```\n*** Begin Patch\n*** Add File: path/new.py\n+first line\n+second line\n*** Update File: path/old.py\n@@ def enclosing():\n unchanged line\n-removed line\n+added line\n*** Update File: path/move.me\n*** Move to: path/moved.py\n@@\n-old contents\n+new contents\n*** Delete File: path/gone.py\n*** End Patch\n```\n\n## Grammar\n\n- `*** Add File:` takes a body of `+` lines (one per file line).\n- `*** Update File:` takes an optional `*** Move to: <new path>`\n  (hunks apply, the result is written to the new path, the old one is\n  removed) and one or more `@@` hunks of ` ` (context), `-` (delete),\n  and `+` (add) lines. The first hunk may omit `@@`.\n- Text after `@@ ` is a seek hint (usually the enclosing function or\n  class line), not a matched line: the hunk's own context/delete lines\n  must appear after it. A hunk of only `+` lines appends at the end of\n  the file; `*** End of File` at the end of a hunk anchors it to the\n  file's last line.\n- Empty lines inside a hunk are empty context lines; a trailing empty\n  context line stands for the file's final newline.\n\n## Safety\n\n- The entire patch goes through whole-patch preflight validation before\n  anything is written. Every hunk must match its file at exactly one\n  place. Matching tries four tiers in order: exact, ignoring trailing\n  whitespace, ignoring leading/trailing whitespace, then after Unicode\n  punctuation/space normalization; the first tier with any match decides,\n  and several matches there are rejected as ambiguous. On a preflight error\n  nothing is written and the diagnostic names the file, hunk index, and\n  failing context lines; a commit-time failure can leave earlier writes in\n  place, so inspect repository state after it.\n- Add targets must not exist; Update / Delete targets must exist and be\n  regular files. Paths may be relative, absolute, or `~`-prefixed, must\n  not contain `..`, and may not traverse symlinks that resolve into or\n  below the working directory (symlinked prefixes above it, such as macOS\n  `/tmp -> /private/tmp`, are fine); missing parent\n  directories for `*** Add File:` and `*** Move to:` are created\n  automatically on commit (existing destinations are never overwritten).\n  A path may be touched by only one section per patch.\n- Each file's line endings are preserved exactly (CRLF, LF, or mixed);\n  context lines keep their original endings, added lines use the file's\n  first ending. Each file write is atomic (temp file in the same directory\n  + `os.replace`); the patch as a whole is not.\n\nReturns a compact summary: `Applied patch: N file(s) touched, +A/-D\nlines` with one line per added / updated / moved / deleted file.\n</content>"
+  },
+  "bots": [],
+  "description": "Apply a whole Codex / DeepSeek V4A patch (*** Begin Patch ... *** End Patch) with multi-file Add / Update / Move / Delete support. Use for multi-hunk or multi-file edits with whole-patch preflight validation before anything is written; use edit for quick single-occurrence replacements.",
+  "gates": [],
+  "id": "prime-agent/apply-patch",
+  "links": [],
+  "name": "apply-patch",
+  "pack": "prime-agent",
+  "provenance": {
+    "converted_from": "prime-agent/apply-patch/SKILL.md",
+    "license": "MIT",
+    "source_bytes": 3250,
+    "source_commit": "1e2bfc6b204c0e788a5d029886ce68ce9935b8fa",
+    "source_format": "Markdown with YAML frontmatter",
+    "source_repo": "https://github.com/PrimeIntellect-ai/prime-agent",
+    "source_sha256": "0bd19f32752901265d4cf557e25029b7c48bfbd7e33b98c7318f49e53dbc710e",
+    "uncarried_files": [
+      "pyproject.toml",
+      "src/apply_patch/__init__.py"
+    ]
+  },
+  "referenced_files": [],
+  "schema_version": "1.0.0"
+}

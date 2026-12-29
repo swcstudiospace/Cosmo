@@ -1,0 +1,28 @@
+{
+  "body": {
+    "content": "<content>\nCarried from https://github.com/NousResearch/hermes-agent (MIT). Tool and command names in it are that project's: use this host's own, and its approval rules.\n\n# Pytorch-Fsdp Skill\n\nAssistance with pytorch-fsdp development, generated from official documentation.\n\n## When to Use This Skill\n\nThis skill should be triggered when:\n- Working with pytorch-fsdp\n- Asking about pytorch-fsdp features or APIs\n- Implementing pytorch-fsdp solutions\n- Debugging pytorch-fsdp code\n- Learning pytorch-fsdp best practices\n\n## Quick Reference\n\nThe full common-patterns catalog (~157k chars of runnable FSDP snippets) lives in\n`references/common-patterns.md` — load it with `read_file` when you need wrapping,\nsharding-strategy, checkpoint, or mixed-precision examples. Start there rather than\nreconstructing FSDP incantations from memory.\n\n## Reference Files\n\nThis skill includes comprehensive documentation in `references/`:\n\n- **other.md** - Other documentation\n\nUse `view` to read specific reference files when detailed information is needed.\n\n## Working with This Skill\n\n### For Beginners\nStart with the getting_started or tutorials reference files for foundational concepts.\n\n### For Specific Features\nUse the appropriate category reference file (api, guides, etc.) for detailed information.\n\n### For Code Examples\nThe quick reference section above contains common patterns extracted from the official docs.\n\n## Resources\n\n### references/\nOrganized documentation extracted from official sources. These files contain:\n- Detailed explanations\n- Code examples with language annotations\n- Links to original documentation\n- Table of contents for quick navigation\n\n### scripts/\nAdd helper scripts here for common automation tasks.\n\n### assets/\nAdd templates, boilerplate, or example projects here.\n\n## Notes\n\n- This skill was automatically generated from official documentation\n- Reference files preserve the structure and examples from source docs\n- Code examples include language detection for better syntax highlighting\n- Quick reference patterns are extracted from common usage examples in the docs\n\n## Updating\n\nTo refresh this skill with updated documentation:\n1. Re-run the scraper with the same configuration\n2. The skill will be rebuilt with the latest information\n</content>"
+  },
+  "bots": [],
+  "description": "Fully sharded data-parallel training for large models.",
+  "gates": [],
+  "id": "hermes/pytorch-fsdp",
+  "links": [],
+  "name": "pytorch-fsdp",
+  "pack": "hermes",
+  "provenance": {
+    "converted_from": "hermes/pytorch-fsdp/SKILL.md",
+    "license": "MIT",
+    "source_bytes": 2476,
+    "source_commit": "110042b2e12d77f5cc069a0c19311c8105ae614d",
+    "source_format": "Markdown with YAML frontmatter",
+    "source_repo": "https://github.com/NousResearch/hermes-agent",
+    "source_sha256": "b83b96daf42281fa96faa860e9d828826e7912b45cfcd53a1a86344abae41e41",
+    "uncarried_files": [
+      "references/common-patterns.md",
+      "references/index.md",
+      "references/other.md"
+    ]
+  },
+  "referenced_files": [],
+  "schema_version": "1.0.0"
+}

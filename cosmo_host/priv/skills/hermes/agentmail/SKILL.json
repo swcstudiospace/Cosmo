@@ -1,0 +1,30 @@
+{
+  "body": {
+    "content": "<content>\nCarried from https://github.com/NousResearch/hermes-agent (MIT). Tool and command names in it are that project's: use this host's own, and its approval rules.\n\n# AgentMail Skill\n\nAgentMail gives an agent its own email inbox for sending mail, receiving\nreplies, completing email OTP flows, and running inbound email loops. Use it for\nagent-owned inboxes, not a user's existing IMAP/SMTP mailbox.\n\nUse the `agentmail` CLI first. Use MCP only when the harness expects MCP tools;\nuse REST only when the CLI is missing a required operation.\n\n## When to Use\n\n- The agent needs an email address it owns.\n- The task involves email OTP flows, replies, threads, labels, or attachments.\n- The agent needs webhook or WebSocket delivery for inbound mail.\n\n## Prerequisites\n\n- Run commands through the `terminal` tool.\n- Install the CLI:\n\n```bash\nnpm install -g agentmail-cli@latest\n```\n\n- Export an API key:\n\n```bash\nexport AGENTMAIL_API_KEY=\"am_...\"\n```\n\nNo API key yet? Use signup.md (not carried: references/signup.md).\n\n## How to Run\n\nUse `--format json` whenever another command or script needs IDs.\n\n```bash\nagentmail inboxes list --format json\n```\n\n## Quick Reference\n\n- [AgentMail agent reference](https://agentmail.md): hosted copy.\n- [AgentMail](https://agentmail.to): product landing page.\n- [Console](https://console.agentmail.to): API keys and account management.\n- [Docs](https://docs.agentmail.to): full product documentation.\n- signup.md (not carried: references/signup.md): self-signup and OTP verification.\n- core.md (not carried: references/core.md): inboxes, messages, threads, labels, attachments.\n- webhooks.md (not carried: references/webhooks.md): events to a public HTTPS server.\n- websockets.md (not carried: references/websockets.md): events to a local agent process.\n- mcp.md (not carried: references/mcp.md): MCP integration.\n\n## Procedure\n\n1. Install `agentmail-cli@latest` and verify `agentmail inboxes list --format json`.\n2. If no API key is available, complete signup.md (not carried: references/signup.md).\n3. Use core.md (not carried: references/core.md) for inbox, send, read, reply, forward,\n   label, thread, and attachment flows.\n4. Add webhooks.md (not carried: references/webhooks.md) or\n   websockets.md (not carried: references/websockets.md) only when polling is not enough.\n\n## Pitfalls\n\n- Prefer `AGENTMAIL_API_KEY` over `--api-key`.\n- Never expose `AGENTMAIL_API_KEY` in prompts, logs, URLs, or committed files.\n- Use stable `client_id` values for retried create operations.\n- Prefer `extracted_text` or `extracted_html` for LLM input when present.\n- React to `message.received`, not messages the agent sent.\n\n## Verification\n\n```bash\nagentmail inboxes list --format json\n```\n</content>"
+  },
+  "bots": [],
+  "description": "Use when an agent needs AgentMail CLI email inboxes.",
+  "gates": [],
+  "id": "hermes/agentmail",
+  "links": [],
+  "name": "agentmail",
+  "pack": "hermes",
+  "provenance": {
+    "converted_from": "hermes/agentmail/SKILL.md",
+    "license": "MIT",
+    "source_bytes": 3126,
+    "source_commit": "110042b2e12d77f5cc069a0c19311c8105ae614d",
+    "source_format": "Markdown with YAML frontmatter",
+    "source_repo": "https://github.com/NousResearch/hermes-agent",
+    "source_sha256": "9d7f5cb6ff4271c713bf30c37957fbe0a2a07cee92f5c8b638ee0d4f89448dd1",
+    "uncarried_files": [
+      "references/core.md",
+      "references/mcp.md",
+      "references/signup.md",
+      "references/webhooks.md",
+      "references/websockets.md"
+    ]
+  },
+  "referenced_files": [],
+  "schema_version": "1.0.0"
+}

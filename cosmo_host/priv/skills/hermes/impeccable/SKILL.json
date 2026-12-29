@@ -1,0 +1,24 @@
+{
+  "body": {
+    "content": "<content>\nCarried from https://github.com/NousResearch/hermes-agent (MIT). Tool and command names in it are that project's: use this host's own, and its approval rules.\n\n# Impeccable (upstream-maintained)\n\n> **Catalog stub.** This entry is maintained upstream at\n> [pbakaus/impeccable](https://github.com/pbakaus/impeccable): the project\n> ships and verifies a Hermes-native skill bundle under `.hermes/skills/`.\n> `hermes skills install impeccable` pulls the current bundle live from that\n> repo (quarantined and scanned like any hub install) — this directory holds\n> only the catalog metadata, so the vendored copy can never go stale.\n\nImpeccable is a design language for AI coding agents: one skill exposing 23\nsub-commands (`/impeccable init`, `craft`, `shape`, `critique`, `audit`,\n`polish`, `bolder`, `quieter`, `distill`, `harden`, `onboard`, `animate`,\n`colorize`, `typeset`, `layout`, `delight`, `overdrive`, `clarify`, `adapt`,\n`optimize`, `extract`, `document`, `live`), explicit anti-pattern guidance\n(overused fonts, purple gradients, nested cards, bounce easing), and a\n61-rule deterministic detector CLI (`npx impeccable detect`) that needs no\nLLM or API key.\n\nAfter install, start with:\n\n```\n/impeccable init\n```\n\nFull documentation: https://impeccable.style\n</content>"
+  },
+  "bots": [],
+  "description": "Frontend design guidance, upstream-maintained (impeccable).",
+  "gates": [],
+  "id": "hermes/impeccable",
+  "links": [],
+  "name": "impeccable",
+  "pack": "hermes",
+  "provenance": {
+    "converted_from": "hermes/impeccable/SKILL.md",
+    "license": "MIT",
+    "source_bytes": 1549,
+    "source_commit": "110042b2e12d77f5cc069a0c19311c8105ae614d",
+    "source_format": "Markdown with YAML frontmatter",
+    "source_repo": "https://github.com/NousResearch/hermes-agent",
+    "source_sha256": "c4dae781ecd9c850f514c9327eea6fa7aff2136c87be47454861ac3ce921164d",
+    "uncarried_files": []
+  },
+  "referenced_files": [],
+  "schema_version": "1.0.0"
+}

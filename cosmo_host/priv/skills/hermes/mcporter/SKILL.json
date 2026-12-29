@@ -1,0 +1,24 @@
+{
+  "body": {
+    "content": "<content>\nCarried from https://github.com/NousResearch/hermes-agent (MIT). Tool and command names in it are that project's: use this host's own, and its approval rules.\n\n# mcporter\n\nUse `mcporter` to discover, call, and manage [MCP (Model Context Protocol)](https://modelcontextprotocol.io/) servers and tools directly from the terminal.\n\n## Prerequisites\n\nRequires Node.js:\n```bash\n# No install needed (runs via npx)\nnpx mcporter list\n\n# Or install globally\nnpm install -g mcporter\n```\n\n## Quick Start\n\n```bash\n# List MCP servers already configured on this machine\nmcporter list\n\n# List tools for a specific server with schema details\nmcporter list <server> --schema\n\n# Call a tool\nmcporter call <server.tool> key=value\n```\n\n## Discovering MCP Servers\n\nmcporter auto-discovers servers configured by other MCP clients (Claude Desktop, Cursor, etc.) on the machine. To find new servers to use, browse registries like [mcpfinder.dev](https://mcpfinder.dev) or [mcp.so](https://mcp.so), then connect ad-hoc:\n\n```bash\n# Connect to any MCP server by URL (no config needed)\nmcporter list --http-url https://some-mcp-server.com --name my_server\n\n# Or run a stdio server on the fly\nmcporter list --stdio \"npx -y @modelcontextprotocol/server-filesystem\" --name fs\n```\n\n## Calling Tools\n\n```bash\n# Key=value syntax\nmcporter call linear.list_issues team=ENG limit:5\n\n# Function syntax\nmcporter call \"linear.create_issue(title: \\\"Bug fix needed\\\")\"\n\n# Ad-hoc HTTP server (no config needed)\nmcporter call https://api.example.com/mcp.fetch url=https://example.com\n\n# Ad-hoc stdio server\nmcporter call --stdio \"bun run ./server.ts\" scrape url=https://example.com\n\n# JSON payload\nmcporter call <server.tool> --args '{\"limit\": 5}'\n\n# Machine-readable output (recommended for Hermes)\nmcporter call <server.tool> key=value --output json\n```\n\n## Auth and Config\n\n```bash\n# OAuth login for a server\nmcporter auth <server | url> [--reset]\n\n# Manage config\nmcporter config list\nmcporter config get <key>\nmcporter config add <server>\nmcporter config remove <server>\nmcporter config import <path>\n```\n\nConfig file location: `./config/mcporter.json` (override with `--config`).\n\n## Daemon\n\nFor persistent server connections:\n```bash\nmcporter daemon start\nmcporter daemon status\nmcporter daemon stop\nmcporter daemon restart\n```\n\n## Code Generation\n\n```bash\n# Generate a CLI wrapper for an MCP server\nmcporter generate-cli --server <name>\nmcporter generate-cli --command <url>\n\n# Inspect a generated CLI\nmcporter inspect-cli <path> [--json]\n\n# Generate TypeScript types/client\nmcporter emit-ts <server> --mode client\nmcporter emit-ts <server> --mode types\n```\n\n## Notes\n\n- Use `--output json` for structured output that's easier to parse\n- Ad-hoc servers (HTTP URL or `--stdio` command) work without any config — useful for one-off calls\n- OAuth auth may require interactive browser flow — use `terminal(command=\"mcporter auth <server>\", pty=true)` if needed\n</content>"
+  },
+  "bots": [],
+  "description": "List, auth, and call MCP servers/tools from the terminal.",
+  "gates": [],
+  "id": "hermes/mcporter",
+  "links": [],
+  "name": "mcporter",
+  "pack": "hermes",
+  "provenance": {
+    "converted_from": "hermes/mcporter/SKILL.md",
+    "license": "MIT",
+    "source_bytes": 3080,
+    "source_commit": "110042b2e12d77f5cc069a0c19311c8105ae614d",
+    "source_format": "Markdown with YAML frontmatter",
+    "source_repo": "https://github.com/NousResearch/hermes-agent",
+    "source_sha256": "39be15caad8f01f0e32ace926807876c772796d04e128739b250a442f5772305",
+    "uncarried_files": []
+  },
+  "referenced_files": [],
+  "schema_version": "1.0.0"
+}

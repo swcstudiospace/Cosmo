@@ -1,0 +1,29 @@
+{
+  "body": {
+    "content": "<content>\nCarried from https://github.com/NousResearch/hermes-agent (MIT). Tool and command names in it are that project's: use this host's own, and its approval rules.\n\n# Unsloth Skill\n\nAssistance with unsloth development, generated from official documentation.\n\n## When to Use This Skill\n\nThis skill should be triggered when:\n- Working with unsloth\n- Asking about unsloth features or APIs\n- Implementing unsloth solutions\n- Debugging unsloth code\n- Learning unsloth best practices\n\n## Quick Reference\n\n### Common Patterns\n\n*Quick reference patterns will be added as you use the skill.*\n\n## Reference Files\n\nThis skill includes full documentation in `references/`:\n\n- **llms-txt.md** - Llms-Txt documentation\n\nUse `view` to read specific reference files when detailed information is needed.\n\n## Working with This Skill\n\n### For Beginners\nStart with the getting_started or tutorials reference files for foundational concepts.\n\n### For Specific Features\nUse the appropriate category reference file (api, guides, etc.) for detailed information.\n\n### For Code Examples\nThe quick reference section above contains common patterns extracted from the official docs.\n\n## Resources\n\n### references/\nOrganized documentation extracted from official sources. These files contain:\n- Detailed explanations\n- Code examples with language annotations\n- Links to original documentation\n- Table of contents for quick navigation\n\n### scripts/\nAdd helper scripts here for common automation tasks.\n\n### assets/\nAdd templates, boilerplate, or example projects here.\n\n## Notes\n\n- This skill was automatically generated from official documentation\n- Reference files preserve the structure and examples from source docs\n- Code examples include language detection for better syntax highlighting\n- Quick reference patterns are extracted from common usage examples in the docs\n\n## Updating\n\nTo refresh this skill with updated documentation:\n1. Re-run the scraper with the same configuration\n2. The skill will be rebuilt with the latest information\n\n<!-- Trigger re-upload 1763621536 -->\n</content>"
+  },
+  "bots": [],
+  "description": "Unsloth: 2-5x faster LoRA/QLoRA fine-tuning, less VRAM.",
+  "gates": [],
+  "id": "hermes/unsloth",
+  "links": [],
+  "name": "unsloth",
+  "pack": "hermes",
+  "provenance": {
+    "converted_from": "hermes/unsloth/SKILL.md",
+    "license": "MIT",
+    "source_bytes": 2275,
+    "source_commit": "110042b2e12d77f5cc069a0c19311c8105ae614d",
+    "source_format": "Markdown with YAML frontmatter",
+    "source_repo": "https://github.com/NousResearch/hermes-agent",
+    "source_sha256": "967497adab1910c2d1bdb3ff54526e84beb362ab4933fbf9d6aee01fb7e7299a",
+    "uncarried_files": [
+      "references/index.md",
+      "references/llms-full.md",
+      "references/llms-txt.md",
+      "references/llms.md"
+    ]
+  },
+  "referenced_files": [],
+  "schema_version": "1.0.0"
+}
