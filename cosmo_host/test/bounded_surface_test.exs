@@ -5,8 +5,9 @@ defmodule CosmoHost.BoundedSurfaceTest do
   to its contract, and the archived surface stays refused.
   (The Wave 1 desk core later grew the served set 17 → 35, the Wave 2 state writes grew it 35 → 44, and the
   Wave 3 bounded compute grew it 44 → 53; the Books personalisation
-  engine grew it 53 → 68; the count test below pins the current
-  total.)
+  engine grew it 53 → 68 and the LSP broker (B1) grew it 68 → 74
+  with the six `lsp_*` reads; the count test below pins the
+  current total.)
   """
   use ExUnit.Case, async: true
 
@@ -15,12 +16,20 @@ defmodule CosmoHost.BoundedSurfaceTest do
   # ------------------------------------------------------------------
   # Registry
 
-  test "the served set is exactly 68: the kept 14 plus skill_read, forge_run, dispatch, the Wave 1 desk core, the Wave 2 state writes, the Wave 3 bounded compute and the Books personalisation engine" do
+  test "the served set is exactly 74: the kept 14 plus skill_read, forge_run, dispatch, the Wave 1 desk core, the Wave 2 state writes, the Wave 3 bounded compute, the Books personalisation engine and the LSP broker reads" do
     tools = KeptTools.tools()
-    assert length(tools) == 68
+    assert length(tools) == 74
     assert "skill_read" in tools
     assert "forge_run" in tools
     assert "dispatch" in tools
+
+    for tool <- ~w(lsp_diagnostics lsp_definition lsp_references lsp_hover lsp_symbols lsp_status) do
+      assert tool in tools
+    end
+
+    # The write-shaped LSP verbs stay unserved in B1.
+    refute "lsp_rename" in tools
+    refute "lsp_format" in tools
   end
 
   test "an archived tool still refuses cleanly (omega_command)" do

@@ -79,8 +79,8 @@ defmodule CosmoHost.BooksTest do
     end
 
     assert "book_fulfil_submit" in KeptTools.approval_required_tools()
-    # 53 tools stood on main before this wave; 53 + 15 = 68.
-    assert length(KeptTools.tools()) == 68
+    # 53 before Books; + 15 book_* + 6 lsp_* = 74.
+    assert length(KeptTools.tools()) == 74
   end
 
   test "title registration validates the age-band page budget" do
