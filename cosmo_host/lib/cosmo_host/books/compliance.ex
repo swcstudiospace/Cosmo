@@ -50,7 +50,16 @@ defmodule CosmoHost.Books.Compliance do
   @spec scan_text(String.t()) :: [String.t()]
   def scan_text(text) when is_binary(text) do
     norm = normalise(text)
-    Enum.filter(@blocklist, &String.contains?(norm, &1))
+
+    # Word-boundary matching: a blocklisted term must appear as a
+    # term, not as a substring of an innocent word ("marvellous"
+    # is not "marvel").
+    Enum.filter(@blocklist, fn term ->
+      Regex.match?(
+        Regex.compile!("(?<![a-z0-9])" <> Regex.escape(term) <> "(?![a-z0-9])"),
+        norm
+      )
+    end)
   end
 
   def scan_text(_), do: []
@@ -63,16 +72,22 @@ defmodule CosmoHost.Books.Compliance do
   def scan_metadata(metadata) when is_map(metadata) do
     hits =
       metadata
-      |> Map.values()
-      |> Enum.flat_map(fn
-        v when is_binary(v) -> scan_text(v)
-        v when is_list(v) -> Enum.flat_map(v, &scan_text(to_string(&1)))
-        _ -> []
-      end)
+      |> leaf_binaries()
+      |> Enum.flat_map(&scan_text/1)
       |> Enum.uniq()
 
     if hits == [], do: {:ok, []}, else: {:error, hits}
   end
+
+  # Every binary leaf of a nested metadata term: maps and lists
+  # recurse (a brand term hidden under a locale sub-map is still
+  # scanned), numbers stringify, and any other shape is ignored
+  # rather than raising.
+  defp leaf_binaries(%{} = map), do: Enum.flat_map(map, fn {_k, v} -> leaf_binaries(v) end)
+  defp leaf_binaries(list) when is_list(list), do: Enum.flat_map(list, &leaf_binaries/1)
+  defp leaf_binaries(v) when is_binary(v), do: [v]
+  defp leaf_binaries(v) when is_number(v), do: [to_string(v)]
+  defp leaf_binaries(_), do: []
 
   @doc """
   Derive the KDP AI-disclosure answers for an edition from its

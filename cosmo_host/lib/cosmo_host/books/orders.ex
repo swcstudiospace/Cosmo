@@ -39,13 +39,15 @@ defmodule CosmoHost.Books.Orders do
     profile_id = args["profile_id"] || "bookvault_au_pb_85x85"
     channel = args["channel"] || "own_checkout"
 
+    order_id = Store.new_id("order")
+
     with {:ok, title} <- fetch_title(title_id),
          {:ok, scan} <- Story.validate_payload(payload),
          {:ok, editions} <- Story.resolve_editions(title["story_source"], payload),
          {:ok, render} <-
-           Compose.render(editions.personalised, title, profile_id, nil, editions.distance) do
+           Compose.render(editions.personalised, title, profile_id, order_id, editions.distance) do
       order = %{
-        "order_id" => Store.new_id("order"),
+        "order_id" => order_id,
         "node_id" => Store.new_id("node"),
         "title_id" => title_id,
         "channel" => channel,

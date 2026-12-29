@@ -59,27 +59,43 @@ defmodule CosmoHost.Books do
             {:error, "invalid story source: #{Enum.join(reasons, "; ")}"}
 
           {:ok, source} ->
-            version =
-              case Store.get_title(title_id) do
-                {:ok, existing} -> (existing["story_source_version"] || 0) + 1
-                :error -> 1
-              end
+            case Store.get_title(title_id) do
+              {:ok, existing} ->
+                if is_binary(args["catalogue_sku"]) and
+                     args["catalogue_sku"] != existing["catalogue_sku"] do
+                  {:error,
+                   "title #{title_id} is already registered under catalogue_sku #{existing["catalogue_sku"]} — re-registration may not move a title to a different SKU (§1.6)"}
+                else
+                  register_title(title_id, source, args)
+                end
 
-            title = %{
-              "title_id" => title_id,
-              "node_id" => Store.new_id("node"),
-              "format_class" => source["format_class"],
-              "age_band" => source["age_band"],
-              "story_source" => source,
-              "story_source_version" => version,
-              "catalogue_sku" => args["catalogue_sku"] || "BK-#{String.upcase(title_id)}",
-              "state" => "proposed"
-            }
-
-            :ok = Store.put_title(title)
-            {:ok, public_title(title)}
+              :error ->
+                register_title(title_id, source, args)
+            end
         end
     end
+  end
+
+  defp register_title(title_id, source, args) do
+    version =
+      case Store.get_title(title_id) do
+        {:ok, existing} -> (existing["story_source_version"] || 0) + 1
+        :error -> 1
+      end
+
+    title = %{
+      "title_id" => title_id,
+      "node_id" => Store.new_id("node"),
+      "format_class" => source["format_class"],
+      "age_band" => source["age_band"],
+      "story_source" => source,
+      "story_source_version" => version,
+      "catalogue_sku" => args["catalogue_sku"] || "BK-#{String.upcase(title_id)}",
+      "state" => "proposed"
+    }
+
+    :ok = Store.put_title(title)
+    {:ok, public_title(title)}
   end
 
   @doc "One title with its render history; without a title_id, lists all titles (§7 get/list pair)."
@@ -169,15 +185,32 @@ defmodule CosmoHost.Books do
   defp licensed_character_without_licence?(asset) do
     basis = String.downcase(asset["rights_basis"] || "")
     names_property = Compliance.scan_text(basis) != []
-    has_licence = String.contains?(basis, "licence") or String.contains?(basis, "license")
-    names_property and not has_licence
+    names_property and not licence_recorded?(basis)
+  end
+
+  # A licence record is an AFFIRMATIVE grant. Negations —
+  # "unlicensed", "no licence held", "not licensed", "without a
+  # licence" — contain the substring but record the opposite, and
+  # must never satisfy the check.
+  defp licence_recorded?(basis) do
+    (String.contains?(basis, "licence") or String.contains?(basis, "license")) and
+      not String.contains?(basis, "unlicen") and
+      not Regex.match?(~r/\b(no|not|without|never)\s+(a\s+)?(licence|license)\b/, basis)
   end
 
   defp stock_without_resale?(asset) do
     basis = String.downcase(asset["rights_basis"] || "")
 
-    String.contains?(basis, "stock") and
-      not String.contains?(basis, "resale end-products permitted")
+    String.contains?(basis, "stock") and not resale_permitted?(basis)
+  end
+
+  # Same negation rule for the resale grant: "no resale
+  # end-products permitted" and "resale end-products not
+  # permitted" record a prohibition, not a permission.
+  defp resale_permitted?(basis) do
+    String.contains?(basis, "resale end-products permitted") and
+      not Regex.match?(~r/\b(no|not|never)\s+resale end-products permitted/, basis) and
+      not String.contains?(basis, "resale end-products not permitted")
   end
 
   def asset_list(args) do
@@ -264,6 +297,14 @@ defmodule CosmoHost.Books do
   end
 
   defp check_catalogue_metadata(title, args) do
+    if not is_nil(args["metadata"]) and not is_map(args["metadata"]) do
+      {:error, "metadata must be a map of title, keywords and description fields"}
+    else
+      check_catalogue_metadata_map(title, args)
+    end
+  end
+
+  defp check_catalogue_metadata_map(title, args) do
     metadata =
       args["metadata"] || %{"title" => title["title_id"], "age_band" => title["age_band"]}
 
@@ -286,9 +327,7 @@ defmodule CosmoHost.Books do
   defp check_duplicate_catalogue(title, resolution) do
     duplicate? =
       Store.list_renders()
-      |> Enum.filter(
-        &(&1["title_id"] == title["title_id"] and &1["edition_class"] == "catalogue")
-      )
+      |> Enum.filter(&(&1["edition_class"] == "catalogue"))
       |> Enum.any?(&(&1["variation_fingerprint"] == resolution.fingerprint))
 
     if duplicate? do
@@ -326,6 +365,9 @@ defmodule CosmoHost.Books do
   """
   def colouring_assemble(args) do
     cond do
+      not is_nil(args["niche"]) and not is_map(args["niche"]) ->
+        {:error, "niche must be a map of theme, age_band, difficulty and line"}
+
       not is_nil(args["designs"]) and
           not (is_list(args["designs"]) and Enum.all?(args["designs"], &is_binary/1)) ->
         {:error, "designs must be a list of asset id strings"}

@@ -66,6 +66,42 @@ defmodule CosmoHost.Books.Story do
         end),
         "scene pools must be lists of scene id strings"
       )
+      |> check(
+        not is_list(source["pages"]) or
+          Enum.all?(source["pages"], fn p ->
+            is_map(p) and (is_nil(p["scene"]) or is_binary(p["scene"])) and
+              (is_nil(p["text"]) or is_binary(p["text"]))
+          end),
+        "every page scene and text must be strings"
+      )
+      |> check(
+        (is_nil(source["catalogue_hero"]) or is_binary(source["catalogue_hero"])) and
+          (is_nil(source["catalogue_avatar"]) or is_binary(source["catalogue_avatar"])),
+        "catalogue_hero and catalogue_avatar must be strings"
+      )
+      |> check(
+        is_nil(source["variation_threshold"]) or
+          (is_number(source["variation_threshold"]) and source["variation_threshold"] > 0 and
+             source["variation_threshold"] <= 1),
+        "variation_threshold must be a number in (0, 1]"
+      )
+      |> check(
+        not is_list(source["pages"]) or
+          Enum.all?(source["pages"], fn p ->
+            not is_map(p) or not is_binary(p["text"]) or String.length(p["text"]) <= 2000
+          end),
+        "page texts are capped at 2000 chars"
+      )
+      |> check(
+        Enum.all?(["setting_pool", "companion_pool", "journey_scenes"], fn key ->
+          not is_list(source[key]) or length(source[key]) <= 64
+        end) and
+          (not is_map(source["letter_scenes"]) or
+             Enum.all?(source["letter_scenes"], fn {_k, v} ->
+               not is_list(v) or length(v) <= 64
+             end)),
+        "scene pools are capped at 64 entries"
+      )
       |> check_budget(source)
       |> check_page_count(source)
       |> check_slots(source)
@@ -176,7 +212,7 @@ defmodule CosmoHost.Books.Story do
 
   defp source_letter_pools(source) do
     case source["letter_scenes"] do
-      %{} = pools -> Map.values(pools)
+      %{} = pools -> pools |> Map.values() |> Enum.filter(&is_list/1)
       _ -> []
     end
   end
@@ -214,6 +250,10 @@ defmodule CosmoHost.Books.Story do
         is_nil(payload["avatar_variant"]) or is_binary(payload["avatar_variant"]),
         "avatar_variant must be a string"
       )
+      |> check(
+        is_nil(payload["age"]) or is_integer(payload["age"]),
+        "age must be an integer"
+      )
 
     scan =
       if errors == [],
@@ -241,6 +281,41 @@ defmodule CosmoHost.Books.Story do
   """
   @spec resolve_editions(map(), map()) :: {:ok, map()} | {:error, term()}
   def resolve_editions(source, payload) do
+    with :ok <- check_letter_coverage(source, payload) do
+      resolve_editions_checked(source, payload)
+    end
+  end
+
+  # A letter book personalises a name letter by letter: every
+  # letter of the child's name needs its own scene pool — the
+  # journey fallback is for filler pages, never for a name letter
+  # (§2.2).
+  defp check_letter_coverage(source, payload) do
+    if source["format_class"] in ["letter_quest", "search_and_find"] and
+         is_binary(payload["child_name"]) do
+      pools = source["letter_scenes"] || %{}
+
+      missing =
+        payload["child_name"]
+        |> String.graphemes()
+        |> Enum.map(&String.upcase/1)
+        |> Enum.uniq()
+        |> Enum.filter(fn g ->
+          String.match?(g, ~r/^\p{L}$/u) and not Map.has_key?(pools, g)
+        end)
+
+      if missing == [] do
+        :ok
+      else
+        {:error,
+         "no letter pool for #{Enum.join(missing, ", ")} — this title cannot personalise that name (§2.2)"}
+      end
+    else
+      :ok
+    end
+  end
+
+  defp resolve_editions_checked(source, payload) do
     personalised = resolve(source, payload, "personalised")
 
     catalogue_payload = %{

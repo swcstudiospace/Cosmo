@@ -442,6 +442,72 @@ defmodule CosmoHost.BooksTest do
     assert msg =~ "child_name is required"
   end
 
+  test "review fixes: negated licence and resale phrases never satisfy the rights checks" do
+    register_sample!()
+
+    # "unlicensed" contains "licence" — it records the opposite.
+    assert {:error, msg} =
+             Books.asset_ingest(%{
+               "title_id" => "letter-quest-one",
+               "kind" => "scene",
+               "origin" => "licensed",
+               "rights_basis" => "unlicensed Bluey art, drawn in-house",
+               "file_ref" => "asset://neg-1"
+             })
+
+    assert msg =~ "no licensed characters"
+
+    # "no resale end-products permitted" contains the grant phrase.
+    assert {:error, msg} =
+             Books.asset_ingest(%{
+               "title_id" => "letter-quest-one",
+               "kind" => "scene",
+               "origin" => "licensed",
+               "rights_basis" => "stock pack — no resale end-products permitted",
+               "file_ref" => "asset://neg-2"
+             })
+
+    assert msg =~ "stock packs are inadmissible"
+  end
+
+  test "review fixes: metadata scan recurses into nested maps and survives odd shapes" do
+    register_sample!()
+
+    assert {:error, msg} =
+             Books.render_catalogue(%{
+               "title_id" => "letter-quest-one",
+               "metadata" => %{
+                 "title" => "Ava and the Letter Quest",
+                 "age_band" => "4-6",
+                 "translations" => %{"fr" => "avec Bluey"}
+               }
+             })
+
+    assert msg =~ "blocklist"
+
+    assert {:error, msg} =
+             Books.render_catalogue(%{
+               "title_id" => "letter-quest-one",
+               "metadata" => "not-a-map"
+             })
+
+    assert msg =~ "metadata must be a map"
+  end
+
+  test "review fixes: an innocent word containing a blocklist substring is not refused" do
+    register_sample!()
+
+    assert {:ok, _pack} =
+             Books.render_catalogue(%{
+               "title_id" => "letter-quest-one",
+               "metadata" => %{
+                 "title" => "A Marvellous Letter Quest",
+                 "age_band" => "4-6",
+                 "keywords" => ["marvellous", "letters"]
+               }
+             })
+  end
+
   test "review fixes: a colouring niche line outside kids/adults is refused" do
     assert {:error, msg} =
              Books.colouring_assemble(%{

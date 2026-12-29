@@ -55,7 +55,6 @@ defmodule CosmoHost.Books.Compose do
         "page_count" => verdict["page_count"],
         "pdf_ref" => Store.content_ref(pdf),
         "pdf_bytes" => byte_size(pdf),
-        "pdf" => pdf,
         "preflight" => verdict,
         "state" => if(verdict["ok"], do: "landed", else: "held")
       }

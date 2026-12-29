@@ -28,7 +28,7 @@ fn escape_pdf_text(s: &str) -> String {
             '/' => out.push_str("\\057"),
             '\n' | '\r' => out.push(' '),
             c if (c as u32) < 0x20 => out.push(' '),
-            c => out.push(c),
+            c => push_winansi(&mut out, c),
         }
     }
     if out.len() > MAX_TEXT_BYTES {
@@ -39,6 +39,58 @@ fn escape_pdf_text(s: &str) -> String {
         out.truncate(cut);
     }
     out
+}
+
+
+/// Emit one character as its WinAnsi codepoint, octal-escaped
+/// when it is not plain printable ASCII. Latin-1 letters map to
+/// the same byte value (WinAnsi agrees with Latin-1 from 0xA0
+/// up); the punctuation block uses the WinAnsi table; anything
+/// with no WinAnsi codepoint (non-Latin scripts, emoji) degrades
+/// to '?' — base-14 Helvetica cannot render it, and a visible
+/// placeholder beats mojibake.
+fn push_winansi(out: &mut String, c: char) {
+    // Printable ASCII passes through raw (the delimiter specials
+    // are handled by the caller's earlier match arms).
+    if (' '..='~').contains(&c) {
+        out.push(c);
+        return;
+    }
+    let byte: Option<u8> = match c {
+        '\u{a0}'..='\u{ff}' => Some(c as u8),
+        '\u{20ac}' => Some(0x80),
+        '\u{201a}' => Some(0x82),
+        '\u{0192}' => Some(0x83),
+        '\u{201e}' => Some(0x84),
+        '\u{2026}' => Some(0x85),
+        '\u{2020}' => Some(0x86),
+        '\u{2021}' => Some(0x87),
+        '\u{02c6}' => Some(0x88),
+        '\u{2030}' => Some(0x89),
+        '\u{0160}' => Some(0x8a),
+        '\u{2039}' => Some(0x8b),
+        '\u{0152}' => Some(0x8c),
+        '\u{017d}' => Some(0x8e),
+        '\u{2018}' => Some(0x91),
+        '\u{2019}' => Some(0x92),
+        '\u{201c}' => Some(0x93),
+        '\u{201d}' => Some(0x94),
+        '\u{2022}' => Some(0x95),
+        '\u{2013}' => Some(0x96),
+        '\u{2014}' => Some(0x97),
+        '\u{02dc}' => Some(0x98),
+        '\u{2122}' => Some(0x99),
+        '\u{0161}' => Some(0x9a),
+        '\u{203a}' => Some(0x9b),
+        '\u{0153}' => Some(0x9c),
+        '\u{017e}' => Some(0x9e),
+        '\u{0178}' => Some(0x9f),
+        _ => None,
+    };
+    match byte {
+        Some(b) => out.push_str(&format!("\\{:03o}", b)),
+        None => out.push('?'),
+    }
 }
 
 fn fnum(v: f64) -> String {
@@ -84,7 +136,10 @@ fn compose_pdf<'a>(env: Env<'a>, spec_json: String) -> NifResult<Binary<'a>> {
         )
         .into_bytes(),
     );
-    objects.push(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec());
+    objects.push(
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
+            .to_vec(),
+    );
 
     for page in &pages {
         let scene = page.get("scene").and_then(Value::as_str).unwrap_or("");
@@ -374,6 +429,17 @@ mod tests {
             count_occurrences(&pdf, b"/Type /Page") - count_occurrences(&pdf, b"/Type /Pages"),
             2
         );
+    }
+
+    #[test]
+    fn non_ascii_text_is_transcoded_to_winansi() {
+        // e-acute is WinAnsi 0xE9 (octal 351); the em dash is
+        // WinAnsi 0x97 (octal 227). Raw UTF-8 bytes would render
+        // as mojibake under the declared encoding.
+        let out = escape_pdf_text("Caf\u{e9} \u{2014} Ava");
+        assert_eq!(out, "Caf\\351 \\227 Ava");
+        // A character with no WinAnsi codepoint degrades to '?'.
+        assert_eq!(escape_pdf_text("a\u{732}b"), "a?b");
     }
 
     #[test]
