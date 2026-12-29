@@ -3,7 +3,9 @@ defmodule CosmoHost.Agent.Tools.Builtin do
   The default agent tools: the served kept tools as tool maps, run
   through `CosmoHost.KeptTools.run/2` so invocation telemetry is kept.
   Reads are allowed; everything that writes, executes or reaches
-  outside asks first.
+  outside asks first. A kept tool that wants `"approved" => true` gets it here:
+  it only runs once the operator has answered this call's ask, and the model
+  cannot pass the flag itself.
 
   `omega_capacity` and `cron_jobs_list` are left out: both answer with
   fixed data rather than a reading of anything.
@@ -15,6 +17,7 @@ defmodule CosmoHost.Agent.Tools.Builtin do
 
   # These reads ask first and run only for a primary session.
   @sensitive KeptTools.sensitive_tools()
+  @approval_required KeptTools.approval_required_tools()
 
   @doc "The default tool list."
   @spec tools() :: [map()]
@@ -141,6 +144,106 @@ defmodule CosmoHost.Agent.Tools.Builtin do
         ["seat", "task", "idempotency_key"],
         60_000
       )
+    ] ++ web_tools() ++ agentos_tools()
+  end
+
+  # Each sends a request off the host, so each is a sensitive read.
+  defp web_tools do
+    url = %{"url" => string("A public http or https address.")}
+
+    [
+      tool("web_fetch", "read", "Fetch the body of a public page or file.", url, ["url"], 30_000),
+      tool(
+        "web_extract",
+        "read",
+        "Fetch a public page's readable text and links.",
+        url,
+        ["url"],
+        30_000
+      ),
+      tool(
+        "web_search",
+        "read",
+        "Search the web with the configured provider.",
+        %{"query" => string("Search words."), "limit" => integer("1 to 20, default 5.")},
+        ["query"],
+        30_000
+      )
+    ]
+  end
+
+  # The AgentOS side machine: a separate filesystem and shell with no network,
+  # and the folder the bots share.
+  defp agentos_tools do
+    path = %{"path" => string("Path in the shared folder.")}
+
+    [
+      tool(
+        "agentos_fs_list",
+        "read",
+        "List a folder of the AgentOS shared folder.",
+        path,
+        ["path"],
+        160_000
+      ),
+      tool(
+        "agentos_fs_read",
+        "read",
+        "Read a file of the AgentOS shared folder.",
+        path,
+        ["path"],
+        160_000
+      ),
+      tool(
+        "agentos_fs_stat",
+        "read",
+        "Size and kind of a path in the AgentOS shared folder.",
+        path,
+        ["path"],
+        160_000
+      ),
+      tool(
+        "agentos_fs_write",
+        "write",
+        "Write a file in the AgentOS shared folder.",
+        %{
+          "path" => string("Path in the shared folder."),
+          "content" => string("The file's content."),
+          "encoding" => string("utf8 (default) or base64.")
+        },
+        ["path", "content"],
+        160_000
+      ),
+      tool(
+        "agentos_fs_move",
+        "write",
+        "Move or rename within the AgentOS shared folder.",
+        %{"from" => string("Current path."), "to" => string("New path.")},
+        ["from", "to"],
+        160_000
+      ),
+      tool(
+        "agentos_fs_remove",
+        "write",
+        "Remove a path from the AgentOS shared folder.",
+        %{
+          "path" => string("Path in the shared folder."),
+          "recursive" => boolean("Remove a folder and what is in it.")
+        },
+        ["path"],
+        160_000
+      ),
+      tool(
+        "agentos_exec",
+        "execute",
+        "Run a shell command on the AgentOS side machine.",
+        %{
+          "command" => string("Shell command line."),
+          "timeout_ms" => integer("Time limit for the command, in milliseconds.")
+        },
+        ["command"],
+        160_000
+      )
     ]
   end
 
@@ -150,7 +253,11 @@ defmodule CosmoHost.Agent.Tools.Builtin do
     %{
       name: name,
       class: class,
-      decision: if(read? and name not in @sensitive, do: "allow", else: "ask"),
+      decision:
+        if(read? and name not in @sensitive and name not in @approval_required,
+          do: "allow",
+          else: "ask"
+        ),
       interruptible: read?,
       ends_turn: false,
       required: required,
@@ -164,6 +271,7 @@ defmodule CosmoHost.Agent.Tools.Builtin do
   defp string(description), do: %{"type" => "string", "description" => description}
   defp integer(description), do: %{"type" => "integer", "description" => description}
   defp object(description), do: %{"type" => "object", "description" => description}
+  defp boolean(description), do: %{"type" => "boolean", "description" => description}
 
   # Only declared arguments reach the kept tool, each of its declared type.
   defp invoke(name, properties, required, args, ctx) do
@@ -194,6 +302,7 @@ defmodule CosmoHost.Agent.Tools.Builtin do
 
       true ->
         args = args |> clamp_deadline() |> Map.put("correlation", "agent:" <> ctx.session_id)
+        args = if name in @approval_required, do: Map.put(args, "approved", true), else: args
 
         case KeptTools.run(name, args) do
           {:ok, value} -> {:ok, output(unwrap_ok(value))}
@@ -204,6 +313,7 @@ defmodule CosmoHost.Agent.Tools.Builtin do
 
   defp type?("string", value), do: is_binary(value)
   defp type?("integer", value), do: is_integer(value)
+  defp type?("boolean", value), do: is_boolean(value)
   # Any JSON object: values may nest maps/lists arbitrarily; KeptTools
   # performs its own validation of the contents.
   defp type?("object", value) when is_map(value) do
