@@ -130,6 +130,45 @@ defmodule CosmoHost.Storefront.Provenance do
   end
 
   @doc """
+  The latest provenance record for a candidate's OWN (ASIN, lot)
+  (F-118). A candidate that names no lot has no lot provenance:
+  the ASIN-wide `latest_for/1` must never stand in for a lot the
+  candidate does not name, or one lot's invoice_grade record
+  clears another lot's unprovenanced stock.
+  """
+  def latest_for_candidate(candidate) do
+    case candidate["lot_ref"] do
+      lot when is_binary(lot) and lot != "" -> latest_for(candidate["asin"], lot)
+      _ -> nil
+    end
+  end
+
+  @doc """
+  Whether ANY lot of the ASIN currently stands at the given tier
+  (F-121): records are grouped per lot and each lot's latest
+  record decides that lot's tier — one lot's newer invoice_grade
+  record must not clear another lot's standing receipt_only tier.
+  """
+  def any_lot_tier?(asin, tier), do: standing_record_for_tier(asin, tier) != nil
+
+  @doc """
+  The standing record for a tier: among the lots whose LATEST
+  record is at `tier`, the most recently verified one (or nil).
+  Backs `any_lot_tier?/2` and the draft-time risk re-application,
+  which needs the standing record's id as its evidence ref.
+  """
+  def standing_record_for_tier(asin, tier) do
+    Ledger.filter("storefront_provenance_records", fn r -> r["asin"] == asin end)
+    |> Enum.group_by(fn r -> r["lot_ref"] end)
+    |> Enum.map(fn {_lot, records} ->
+      Enum.max_by(records, fn r -> r["verified_at"] || "" end, fn -> nil end)
+    end)
+    |> Enum.reject(&is_nil/1)
+    |> Enum.filter(fn r -> r["tier"] == tier end)
+    |> Enum.max_by(fn r -> r["verified_at"] || "" end, fn -> nil end)
+  end
+
+  @doc """
   Per-ASIN provenance view (`store_provenance_get`): the tier per
   lot plus appeal-readiness arithmetic (180-day application window,
   365-day appeal window, unit minimums) from the gate configurables.
@@ -224,13 +263,14 @@ defmodule CosmoHost.Storefront.Provenance do
         {false, "no ASIN matched yet — no provenance can attach"}
 
       true ->
-        case latest_for(asin, candidate["lot_ref"]) do
+        case latest_for_candidate(candidate) do
           nil ->
-            if candidate["lot_ref"] do
+            if is_binary(candidate["lot_ref"]) and candidate["lot_ref"] != "" do
               {false,
                "no provenance record for ASIN #{asin} lot #{candidate["lot_ref"]} (F-65: provenance is lot-scoped, DESIGN §3.1)"}
             else
-              {false, "no provenance record for ASIN #{asin}"}
+              {false,
+               "candidate for ASIN #{asin} names no lot — provenance attaches to (ASIN, lot) and no lot's record may clear it (F-65/F-118)"}
             end
 
           %{"tier" => "invoice_grade"} ->

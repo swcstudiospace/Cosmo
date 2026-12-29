@@ -321,7 +321,8 @@ defmodule CosmoHost.StorefrontW6Test do
       "source_lane" => "alibaba",
       "source_ref" => "w6-f32",
       "title_claim" => "F-32 fixture",
-      "asin" => "B0W6F32001"
+      "asin" => "B0W6F32001",
+      "lot_ref" => "lot-f32"
     }
 
     assert {:error, error} = Scope.add(base)
@@ -444,6 +445,98 @@ defmodule CosmoHost.StorefrontW6Test do
              })
 
     assert error =~ "cannot be removed while the tier stands"
+  end
+
+  test "F-118: a candidate naming an ASIN must name its lot — no lot, no borrowed provenance" do
+    assert {:error, error} =
+             Scope.add(%{
+               "source_lane" => "alibaba",
+               "source_ref" => "w6-nolot",
+               "title_claim" => "No-lot candidate",
+               "asin" => "B0W6NOLOT1",
+               "classes" => [],
+               "no_mandatory_classes" => true
+             })
+
+    assert error =~ "lot_ref_required"
+
+    # Even a record scoped before the check (hand-built here)
+    # cannot borrow another lot's invoice_grade record.
+    record_invoice_grade("B0W6NOLOT1", "lot-other")
+
+    assert {false, reason} =
+             Provenance.sufficient_for?(%{"asin" => "B0W6NOLOT1", "lot_ref" => nil})
+
+    assert reason =~ "names no lot"
+  end
+
+  test "F-119: a manual gate check with NO checker identity at all is refused" do
+    assert {:error, error} =
+             Gates.check(%{
+               "subject" => "B0W6ANON01",
+               "gate_kind" => "asin",
+               "state" => "approved"
+             })
+
+    assert error =~ "checker_required"
+  end
+
+  test "F-120: padded condition spellings cannot bypass the New guard" do
+    candidate_id = landed_candidate(%{"asin" => "B0W6PAD001", "lot_ref" => "lot-pad"})
+
+    assert {:error, error} =
+             Listing.draft(%{
+               "candidate_id" => candidate_id,
+               "kind" => "offer_existing",
+               "title" => "Padded widget",
+               "price_cents" => 4999,
+               "condition_assertion" => " New ",
+               "condition_source_kind" => "retail_purchase",
+               "condition_opened" => true
+             })
+
+    assert error =~ "condition New cannot be asserted"
+
+    # A padded but guard-passing assertion is stored canonically.
+    {:ok, drafted} =
+      Listing.draft(%{
+        "candidate_id" => candidate_id,
+        "kind" => "offer_existing",
+        "title" => "Padded widget",
+        "price_cents" => 4999,
+        "condition_assertion" => " new ",
+        "condition_source_kind" => "factory_new"
+      })
+
+    assert drafted["listing"]["condition_assertion"] == "New"
+  end
+
+  test "F-121: another lot's invoice_grade record does not clear this lot's receipt-only tag protection" do
+    # lot-b stands receipt_only; lot-a's invoice_grade record is
+    # the ASIN-wide latest — the protected tag must still stand.
+    {:ok, _} =
+      Provenance.record(%{
+        "asin" => "B0W6LOTS01",
+        "lot_ref" => "lot-b",
+        "doc_kind" => "receipt",
+        "doc_date" => "2026-12-20"
+      })
+
+    record_invoice_grade("B0W6LOTS01", "lot-a")
+
+    {:ok, _} =
+      Tags.assign("B0W6LOTS01", "risk", "receipt_only_stock", "auto:provenance-tier", "prov-y")
+
+    assert {:error, error} =
+             Tags.set(%{
+               "subject" => "B0W6LOTS01",
+               "facet" => "risk",
+               "tag" => "receipt_only_stock",
+               "remove" => true
+             })
+
+    assert error =~ "cannot be removed while the tier stands"
+    assert Provenance.any_lot_tier?("B0W6LOTS01", "receipt_only")
   end
 
   # ------------------------------------------------------------------

@@ -286,11 +286,11 @@ defmodule CosmoHost.Storefront.Tags do
           end
       end
 
-    case asin &&
-           CosmoHost.Storefront.Provenance.latest_for(asin) do
-      %{"tier" => "receipt_only"} -> true
-      _ -> false
-    end
+    # F-121: the tier stands if ANY lot of the ASIN currently
+    # stands receipt_only (per-lot latest) — the ASIN-wide latest
+    # record may belong to a different, invoice-backed lot.
+    is_binary(asin) &&
+      CosmoHost.Storefront.Provenance.any_lot_tier?(asin, "receipt_only")
   end
 
   @doc "The current assignment for one (subject, facet, tag), or nil."

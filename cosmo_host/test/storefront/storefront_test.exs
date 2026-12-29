@@ -144,6 +144,7 @@ defmodule CosmoHost.StorefrontTest do
           "source_ref" => "supplier-line-1",
           "title_claim" => "Fixture product",
           "asin" => "B0PASS0001",
+          "lot_ref" => "lot-1",
           "brand" => "Acme",
           "category" => "home_and_kitchen",
           "weight_kg" => 0.2,
@@ -280,7 +281,7 @@ defmodule CosmoHost.StorefrontTest do
   # W4.1 — provenance and compliance gates
 
   test "receipt-only provenance on a gated brand cannot land until its gates check approved (W4.1)" do
-    candidate_id = add_candidate()
+    candidate_id = add_candidate(%{"lot_ref" => "lot-retail"})
 
     {:ok, recorded} =
       Provenance.record(%{
@@ -305,7 +306,12 @@ defmodule CosmoHost.StorefrontTest do
           {"home_and_kitchen", "category"}
         ] do
       assert {:ok, _} =
-               Gates.check(%{"subject" => subject, "gate_kind" => kind, "state" => "approved"})
+               Gates.check(%{
+                 "subject" => subject,
+                 "gate_kind" => kind,
+                 "state" => "approved",
+                 "checker" => "w3-fixture"
+               })
     end
 
     {:ok, retried} =
@@ -362,6 +368,7 @@ defmodule CosmoHost.StorefrontTest do
                "subject" => "Acme",
                "gate_kind" => "brand",
                "state" => "approved",
+               "checker" => "w3-fixture",
                "config" => %{"invoice_max_age_days" => 90}
              })
 
@@ -709,7 +716,8 @@ defmodule CosmoHost.StorefrontTest do
       add_candidate(%{
         "asin" => "B0SUBSET01",
         "brand" => "Acme",
-        "category" => "home_and_kitchen"
+        "category" => "home_and_kitchen",
+        "lot_ref" => "lot-sub"
       })
 
     {:ok, receipt} =
@@ -724,7 +732,12 @@ defmodule CosmoHost.StorefrontTest do
 
     # Only the ASIN gate approved: brand and category unchecked.
     {:ok, _} =
-      Gates.check(%{"subject" => "B0SUBSET01", "gate_kind" => "asin", "state" => "approved"})
+      Gates.check(%{
+        "subject" => "B0SUBSET01",
+        "gate_kind" => "asin",
+        "state" => "approved",
+        "checker" => "w3-fixture"
+      })
 
     {:ok, result} = Margin.evaluate(%{"candidate_id" => candidate_id, "params" => pass_params()})
     assert result["evaluation"]["params"]["provenance_sufficient"] == false
@@ -736,13 +749,20 @@ defmodule CosmoHost.StorefrontTest do
     assert reason =~ "category"
 
     # Approve the remaining gates: now the set is complete.
-    {:ok, _} = Gates.check(%{"subject" => "Acme", "gate_kind" => "brand", "state" => "approved"})
+    {:ok, _} =
+      Gates.check(%{
+        "subject" => "Acme",
+        "gate_kind" => "brand",
+        "state" => "approved",
+        "checker" => "w3-fixture"
+      })
 
     {:ok, _} =
       Gates.check(%{
         "subject" => "home_and_kitchen",
         "gate_kind" => "category",
-        "state" => "approved"
+        "state" => "approved",
+        "checker" => "w3-fixture"
       })
 
     changed =
@@ -970,7 +990,12 @@ defmodule CosmoHost.StorefrontTest do
       # Fresh restriction + a passing validation: now it lands,
       # and the LAND result is what makes it live (F-8).
       {:ok, _} =
-        Gates.check(%{"subject" => "B0PASS0001", "gate_kind" => "asin", "state" => "approved"})
+        Gates.check(%{
+          "subject" => "B0PASS0001",
+          "gate_kind" => "asin",
+          "state" => "approved",
+          "checker" => "w3-fixture"
+        })
 
       {:ok, validation} = Listing.validate(%{"listing_id" => listing_id})
       assert validation["verdict"] == "pass"
@@ -999,7 +1024,12 @@ defmodule CosmoHost.StorefrontTest do
       listing = drafted["listing"]
 
       {:ok, _} =
-        Gates.check(%{"subject" => "B0PASS0001", "gate_kind" => "asin", "state" => "approved"})
+        Gates.check(%{
+          "subject" => "B0PASS0001",
+          "gate_kind" => "asin",
+          "state" => "approved",
+          "checker" => "w3-fixture"
+        })
 
       {:ok, _} = Listing.validate(%{"listing_id" => listing["listing_id"]})
 
@@ -1182,7 +1212,12 @@ defmodule CosmoHost.StorefrontTest do
       listing_id = drafted["listing"]["listing_id"]
 
       {:ok, _} =
-        Gates.check(%{"subject" => "B0PASS0001", "gate_kind" => "asin", "state" => "approved"})
+        Gates.check(%{
+          "subject" => "B0PASS0001",
+          "gate_kind" => "asin",
+          "state" => "approved",
+          "checker" => "w3-fixture"
+        })
 
       {:ok, _} = Listing.validate(%{"listing_id" => listing_id})
       assert {:ok, submitted} = Listing.submit(%{"listing_id" => listing_id})

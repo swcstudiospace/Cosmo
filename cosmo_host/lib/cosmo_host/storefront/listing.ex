@@ -65,7 +65,7 @@ defmodule CosmoHost.Storefront.Listing do
          :ok <- check_condition(args) do
       listing_id = unique_id("lst")
       node_id = Nodes.listing_node(listing_id)
-      provenance = Provenance.latest_for(candidate["asin"], candidate["lot_ref"])
+      provenance = Provenance.latest_for_candidate(candidate)
 
       listing = %{
         "listing_id" => listing_id,
@@ -109,17 +109,21 @@ defmodule CosmoHost.Storefront.Listing do
 
       {:ok, _} = Nodes.ensure(node_id, args["title"] || listing_id, actor(args))
 
-      # F-75/F-87: the receipt-only risk tag follows the (ASIN,
-      # lot), not the moment provenance was recorded — a listing
-      # drafted after the record must carry it, scoped to this
-      # listing (the lot-scoped latest tier decides, F-65).
-      if provenance && provenance["tier"] == "receipt_only" do
+      # F-75/F-87: the receipt-only risk tag follows the ASIN's
+      # standing tier, not the moment provenance was recorded — a
+      # listing drafted after a receipt-only record must carry it.
+      # Risk tagging is ASIN-wide and conservative (F-121): if ANY
+      # lot of the ASIN currently stands receipt_only, the tag is
+      # applied to this listing; the lot-scoped record above
+      # governs only the tier the draft records as its own (F-65).
+      if standing =
+           Provenance.standing_record_for_tier(candidate["asin"], "receipt_only") do
         CosmoHost.Storefront.Tags.assign(
           listing_id,
           "risk",
           "receipt_only_stock",
           "auto:provenance-tier",
-          provenance["provenance_id"]
+          standing["provenance_id"]
         )
       end
 
@@ -218,12 +222,14 @@ defmodule CosmoHost.Storefront.Listing do
     end
   end
 
-  # F-105: condition is normalised case-insensitively before the
-  # crate guard runs — "new"/"NEW" must not bypass the guard, a
-  # non-string condition is refused by name, and a passing New
-  # assertion is stored in its canonical form ("New").
+  # F-105/F-120: condition is normalised case-insensitively AND
+  # trimmed before the crate guard runs — "new"/"NEW" must not
+  # bypass the guard, and neither may padded spellings ("New ",
+  # " new"); a non-string condition is refused by name, and a
+  # passing New assertion is stored in its canonical form ("New").
   defp normalise_condition(condition) when is_binary(condition) do
-    if String.downcase(condition) == "new", do: "New", else: condition
+    trimmed = String.trim(condition)
+    if String.downcase(trimmed) == "new", do: "New", else: trimmed
   end
 
   defp normalise_condition(condition), do: condition
@@ -234,7 +240,7 @@ defmodule CosmoHost.Storefront.Listing do
         {:error, "condition_assertion must be a string (F-105)"}
 
       is_binary(args["condition_assertion"]) and
-          String.downcase(args["condition_assertion"]) == "new" ->
+          String.downcase(String.trim(args["condition_assertion"])) == "new" ->
         guard_args = %{
           "source_kind" => args["condition_source_kind"] || "unknown",
           "opened" => args["condition_opened"] || false,

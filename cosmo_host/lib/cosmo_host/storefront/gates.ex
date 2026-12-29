@@ -79,12 +79,13 @@ defmodule CosmoHost.Storefront.Gates do
     end
   end
 
-  # F-25: a manual (Seller Central) check must carry a checker
-  # identity — an explicitly supplied checker/actor that is empty
-  # or not a string is refused by name rather than stored as an
-  # anonymous approval. The stored identity is `checker(args)`
-  # (the supplied checker, else the tool actor), recorded on the
-  # F-5 ledger column.
+  # F-25/F-119: a manual (Seller Central) check must carry a
+  # checker identity — supplied empty/non-string OR omitted
+  # entirely, the check is refused by name rather than stored as
+  # an anonymous approval (the default tool actor is a system
+  # identity, not the human who checked). The stored identity is
+  # `checker(args)` (the supplied checker, else the tool actor),
+  # recorded on the F-5 ledger column.
   defp check_checker(args, "seller_central_manual") do
     cond do
       is_binary(args["checker"]) and args["checker"] != "" ->
@@ -93,12 +94,9 @@ defmodule CosmoHost.Storefront.Gates do
       is_binary(args["actor"]) and args["actor"] != "" ->
         :ok
 
-      Map.has_key?(args, "checker") or Map.has_key?(args, "actor") ->
-        {:error,
-         "checker_required: a manual gate check must name its checker (a non-empty \"checker\" identity, DESIGN §3.2) (F-25)"}
-
       true ->
-        :ok
+        {:error,
+         "checker_required: a manual gate check must name its checker (a non-empty \"checker\" identity, DESIGN §3.2) (F-25/F-119)"}
     end
   end
 

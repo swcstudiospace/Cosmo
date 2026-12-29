@@ -45,6 +45,7 @@ defmodule CosmoHost.Storefront.Scope do
     with {:ok, lane} <- req_string(args, "source_lane"),
          :ok <- check_lane(lane),
          :ok <- check_classes(args),
+         :ok <- check_lot_ref(args),
          {:ok, source_ref} <- req_string(args, "source_ref"),
          {:ok, title} <- req_string(args, "title_claim") do
       candidate_id = unique_id("cand")
@@ -128,6 +129,28 @@ defmodule CosmoHost.Storefront.Scope do
   # assertion is a compliance bypass by omission and is refused
   # by name; the margin evaluation gates on the same condition
   # for records that predate this check.
+  # F-118: provenance attaches to (ASIN, lot) (DESIGN §3.1). A
+  # candidate that names an ASIN must name its lot — omitting
+  # lot_ref let a candidate borrow ANY lot's provenance at
+  # sufficiency time. A supplied lot_ref must be a non-empty
+  # string. Candidates not yet matched to an ASIN need no lot.
+  defp check_lot_ref(args) do
+    cond do
+      is_binary(args["lot_ref"]) and args["lot_ref"] != "" ->
+        :ok
+
+      not is_nil(args["lot_ref"]) ->
+        {:error, "lot_ref must be a non-empty string (F-118)"}
+
+      is_binary(args["asin"]) and args["asin"] != "" ->
+        {:error,
+         "lot_ref_required: a candidate naming an ASIN must name its lot — provenance attaches to (ASIN, lot), DESIGN §3.1 (F-65/F-118)"}
+
+      true ->
+        :ok
+    end
+  end
+
   defp check_classes(args) do
     classes = args["classes"]
     asserted = args["no_mandatory_classes"] == true
@@ -149,7 +172,7 @@ defmodule CosmoHost.Storefront.Scope do
   end
 
   defp apply_existing_provenance_risk(asin, lot_ref, candidate_id)
-       when is_binary(asin) and asin != "" do
+       when is_binary(asin) and asin != "" and is_binary(lot_ref) and lot_ref != "" do
     case CosmoHost.Storefront.Provenance.latest_for(asin, lot_ref) do
       %{"tier" => "receipt_only", "provenance_id" => provenance_id} ->
         CosmoHost.Storefront.Tags.assign(
