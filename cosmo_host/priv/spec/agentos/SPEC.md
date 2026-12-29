@@ -28,7 +28,14 @@ the source of truth for files moving between Cosmo's bots.
 `COSMO_AGENTOS_SOFTWARE` (colon-separated packages). Unset, the tools refuse
 with `agentos_not_configured`.
 
+## Checked on the host
+
+With the real sidecar: every tool, the host seeing what the VM wrote and the
+reverse, the VM having its own `/etc` and no host paths, and no network from
+inside (a name did not resolve; an outside address and the host's loopback port
+could not be reached).
+
 ## Open
 
-- The sidecar binary is not yet fetched or checked by `release.sh`.
-- The network denial has not been exercised against a live VM.
+- The VM has no cgroup limit separate from the host service.
+- The tools are not on the connector allowlist.
