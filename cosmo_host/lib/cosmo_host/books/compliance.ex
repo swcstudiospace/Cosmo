@@ -116,15 +116,27 @@ defmodule CosmoHost.Books.Compliance do
 
     flags =
       case scan_text(name) do
-        [] -> []
-        hits -> [%{"field" => "child_name", "reason" => "trademark_match_needs_human_review", "hits" => hits}]
+        [] ->
+          []
+
+        hits ->
+          [
+            %{
+              "field" => "child_name",
+              "reason" => "trademark_match_needs_human_review",
+              "hits" => hits
+            }
+          ]
       end
 
     refusals =
       []
       |> refuse_if(profane?(name), "child_name contains profanity")
       |> refuse_if(profane?(dedication), "dedication contains profanity")
-      |> refuse_if(scan_text(dedication) != [], "dedication carries third-party IP: #{inspect(scan_text(dedication))}")
+      |> refuse_if(
+        scan_text(dedication) != [],
+        "dedication carries third-party IP: #{inspect(scan_text(dedication))}"
+      )
 
     %{"flags" => flags, "refusals" => refusals}
   end

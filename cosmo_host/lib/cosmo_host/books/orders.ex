@@ -50,7 +50,8 @@ defmodule CosmoHost.Books.Orders do
         "channel" => channel,
         "personalisation" => payload,
         "render_id" => render["render_id"],
-        "fulfil_state" => if(render["state"] == "landed", do: "rendered", else: "preflight_failed"),
+        "fulfil_state" =>
+          if(render["state"] == "landed", do: "rendered", else: "preflight_failed"),
         "partner" => nil,
         "partner_ref" => nil,
         "returns_copy" => @returns_copy,

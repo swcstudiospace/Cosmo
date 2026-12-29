@@ -28,7 +28,12 @@ defmodule CosmoHost.Books.Profiles do
       "trim_w_in" => 8.5,
       "trim_h_in" => 8.5,
       "bleed_in" => 0.125,
-      "margin_table" => %{"inside_min_in" => 0.375, "outside_in" => 0.25, "top_in" => 0.25, "bottom_in" => 0.25},
+      "margin_table" => %{
+        "inside_min_in" => 0.375,
+        "outside_in" => 0.25,
+        "top_in" => 0.25,
+        "bottom_in" => 0.25
+      },
       "page_min" => 24,
       "page_max" => 590,
       "colour_model" => "premium_colour",
@@ -43,7 +48,12 @@ defmodule CosmoHost.Books.Profiles do
       "trim_w_in" => 8.0,
       "trim_h_in" => 10.0,
       "bleed_in" => 0.125,
-      "margin_table" => %{"inside_min_in" => 0.375, "outside_in" => 0.25, "top_in" => 0.25, "bottom_in" => 0.25},
+      "margin_table" => %{
+        "inside_min_in" => 0.375,
+        "outside_in" => 0.25,
+        "top_in" => 0.25,
+        "bottom_in" => 0.25
+      },
       "page_min" => 24,
       "page_max" => 828,
       "colour_model" => "premium_colour",
@@ -58,7 +68,12 @@ defmodule CosmoHost.Books.Profiles do
       "trim_w_in" => 8.5,
       "trim_h_in" => 11.0,
       "bleed_in" => 0.125,
-      "margin_table" => %{"inside_min_in" => 0.375, "outside_in" => 0.25, "top_in" => 0.25, "bottom_in" => 0.25},
+      "margin_table" => %{
+        "inside_min_in" => 0.375,
+        "outside_in" => 0.25,
+        "top_in" => 0.25,
+        "bottom_in" => 0.25
+      },
       "page_min" => 24,
       "page_max" => 590,
       "colour_model" => "bw",
@@ -73,7 +88,12 @@ defmodule CosmoHost.Books.Profiles do
       "trim_w_in" => 8.5,
       "trim_h_in" => 8.5,
       "bleed_in" => 0.125,
-      "margin_table" => %{"inside_min_in" => 0.375, "outside_in" => 0.25, "top_in" => 0.25, "bottom_in" => 0.25},
+      "margin_table" => %{
+        "inside_min_in" => 0.375,
+        "outside_in" => 0.25,
+        "top_in" => 0.25,
+        "bottom_in" => 0.25
+      },
       "page_min" => 24,
       "page_max" => 64,
       "colour_model" => "colour",
@@ -88,7 +108,12 @@ defmodule CosmoHost.Books.Profiles do
       "trim_w_in" => 8.5,
       "trim_h_in" => 8.5,
       "bleed_in" => 0.125,
-      "margin_table" => %{"inside_min_in" => 0.375, "outside_in" => 0.25, "top_in" => 0.25, "bottom_in" => 0.25},
+      "margin_table" => %{
+        "inside_min_in" => 0.375,
+        "outside_in" => 0.25,
+        "top_in" => 0.25,
+        "bottom_in" => 0.25
+      },
       "page_min" => 24,
       "page_max" => 64,
       "colour_model" => "colour",
@@ -103,7 +128,12 @@ defmodule CosmoHost.Books.Profiles do
       "trim_w_in" => 8.5,
       "trim_h_in" => 8.5,
       "bleed_in" => 0.125,
-      "margin_table" => %{"inside_min_in" => 0.5, "outside_in" => 0.375, "top_in" => 0.375, "bottom_in" => 0.375},
+      "margin_table" => %{
+        "inside_min_in" => 0.5,
+        "outside_in" => 0.375,
+        "top_in" => 0.375,
+        "bottom_in" => 0.375
+      },
       "page_min" => 24,
       "page_max" => 64,
       "colour_model" => "colour",
@@ -127,7 +157,7 @@ defmodule CosmoHost.Books.Profiles do
   @doc "The full-bleed page size in points for a profile (trim + 2×bleed)."
   @spec page_pt(map()) :: {float(), float()}
   def page_pt(profile) do
-    {((profile["trim_w_in"] + 2 * profile["bleed_in"]) * 72.0),
-     ((profile["trim_h_in"] + 2 * profile["bleed_in"]) * 72.0)}
+    {(profile["trim_w_in"] + 2 * profile["bleed_in"]) * 72.0,
+     (profile["trim_h_in"] + 2 * profile["bleed_in"]) * 72.0}
   end
 end

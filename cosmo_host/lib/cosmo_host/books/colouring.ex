@@ -62,13 +62,14 @@ defmodule CosmoHost.Books.Colouring do
         "preflight" => verdict,
         "state" => if(verdict["ok"], do: "landed", else: "held"),
         "ai_flagged_designs" =>
-          designs |> Enum.filter(&(&1["origin"] in ["ai_generated", "ai_assisted"])) |> Enum.map(& &1["asset_id"])
+          designs
+          |> Enum.filter(&(&1["origin"] in ["ai_generated", "ai_assisted"]))
+          |> Enum.map(& &1["asset_id"])
       }
 
       :ok =
-        Store.put_set(
-          Map.merge(set, %{"state" => report["state"], "last_report" => report})
-        )
+        Store.put_set(Map.merge(set, %{"state" => report["state"], "last_report" => report}))
+
       {:ok, report}
     end
   end
@@ -87,7 +88,8 @@ defmodule CosmoHost.Books.Colouring do
     if niche["theme"] && niche["age_band"] && niche["difficulty"] do
       :ok
     else
-      {:error, "colouring set #{set["set_id"]} lacks niche fields (theme, age_band, difficulty) — generic bulk assembly is refused (§5)"}
+      {:error,
+       "colouring set #{set["set_id"]} lacks niche fields (theme, age_band, difficulty) — generic bulk assembly is refused (§5)"}
     end
   end
 
@@ -129,9 +131,18 @@ defmodule CosmoHost.Books.Colouring do
   # Recto designs, blank versos, test page early, title + copyright.
   defp book_pages(set, designs) do
     front = [
-      %{"scene" => "title-page", "texts" => [set["title"] || set["title_id"], "A colouring book"]},
-      %{"scene" => "copyright-page", "texts" => ["Copyright page", "Printed in paper mode — proof only"]},
-      %{"scene" => "colour-test-page", "texts" => ["Colour test page", "Try your pens and pencils here first"]}
+      %{
+        "scene" => "title-page",
+        "texts" => [set["title"] || set["title_id"], "A colouring book"]
+      },
+      %{
+        "scene" => "copyright-page",
+        "texts" => ["Copyright page", "Printed in paper mode — proof only"]
+      },
+      %{
+        "scene" => "colour-test-page",
+        "texts" => ["Colour test page", "Try your pens and pencils here first"]
+      }
     ]
 
     body =

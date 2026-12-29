@@ -39,8 +39,16 @@ defmodule CosmoHost.Books.Catalogue do
 
         calls = [
           %{"tool" => "store_candidate_add", "sku" => title["catalogue_sku"]},
-          %{"tool" => "store_tags_set", "sku" => title["catalogue_sku"], "vocabulary" => @requested_vocabulary},
-          %{"tool" => "store_compliance_check", "sku" => title["catalogue_sku"], "profile" => "books"}
+          %{
+            "tool" => "store_tags_set",
+            "sku" => title["catalogue_sku"],
+            "vocabulary" => @requested_vocabulary
+          },
+          %{
+            "tool" => "store_compliance_check",
+            "sku" => title["catalogue_sku"],
+            "profile" => "books"
+          }
         ]
 
         if "store_candidate_add" in served do

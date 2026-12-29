@@ -37,9 +37,18 @@ defmodule CosmoHost.Books.Story do
   def validate_source(source) when is_map(source) do
     errors =
       []
-      |> check(source["format_class"] in @format_classes, "format_class must be one of #{inspect(@format_classes)}")
-      |> check(source["age_band"] in Map.keys(@age_budgets), "age_band must be one of #{inspect(Map.keys(@age_budgets))}")
-      |> check(is_list(source["pages"]) and source["pages"] != [], "pages must be a non-empty list")
+      |> check(
+        source["format_class"] in @format_classes,
+        "format_class must be one of #{inspect(@format_classes)}"
+      )
+      |> check(
+        source["age_band"] in Map.keys(@age_budgets),
+        "age_band must be one of #{inspect(Map.keys(@age_budgets))}"
+      )
+      |> check(
+        is_list(source["pages"]) and source["pages"] != [],
+        "pages must be a non-empty list"
+      )
       |> check_budget(source)
       |> check_slots(source)
       |> check_class(source)
@@ -63,7 +72,11 @@ defmodule CosmoHost.Books.Story do
   defp check_budget(errors, source) do
     case {Map.get(@age_budgets, source["age_band"]), source["page_target"]} do
       {{min, max}, target} when is_integer(target) ->
-        check(errors, target >= min and target <= max, "page_target #{target} outside the #{source["age_band"]} budget #{min}–#{max} pages")
+        check(
+          errors,
+          target >= min and target <= max,
+          "page_target #{target} outside the #{source["age_band"]} budget #{min}–#{max} pages"
+        )
 
       _ ->
         check(errors, false, "page_target (integer) is required")
@@ -89,15 +102,30 @@ defmodule CosmoHost.Books.Story do
     pools = source_letter_pools(source)
 
     errors
-    |> check(is_map(source["letter_scenes"]) and source["letter_scenes"] != %{}, "letter_scenes (per-letter scene pools) are required for #{fc}")
-    |> check(pools != [] and Enum.all?(pools, &(length(&1) >= 3)), "every letter scene pool needs ≥3 variants (§2.2)")
-    |> check(is_list(source["journey_scenes"]) and source["journey_scenes"] != [], "journey_scenes are required for #{fc}")
+    |> check(
+      is_map(source["letter_scenes"]) and source["letter_scenes"] != %{},
+      "letter_scenes (per-letter scene pools) are required for #{fc}"
+    )
+    |> check(
+      pools != [] and Enum.all?(pools, &(length(&1) >= 3)),
+      "every letter scene pool needs ≥3 variants (§2.2)"
+    )
+    |> check(
+      is_list(source["journey_scenes"]) and source["journey_scenes"] != [],
+      "journey_scenes are required for #{fc}"
+    )
   end
 
   defp check_class(errors, %{"format_class" => fc} = source) when fc in ["bedtime", "birthday"] do
     errors
-    |> check(is_list(source["setting_pool"]) and source["setting_pool"] != [], "setting_pool is required for #{fc}")
-    |> check(is_list(source["companion_pool"]) and source["companion_pool"] != [], "companion_pool is required for #{fc}")
+    |> check(
+      is_list(source["setting_pool"]) and source["setting_pool"] != [],
+      "setting_pool is required for #{fc}"
+    )
+    |> check(
+      is_list(source["companion_pool"]) and source["companion_pool"] != [],
+      "companion_pool is required for #{fc}"
+    )
   end
 
   defp check_class(errors, _source), do: errors
@@ -122,9 +150,18 @@ defmodule CosmoHost.Books.Story do
 
     errors =
       []
-      |> check(is_binary(name) and String.length(name) >= 1 and String.length(name) <= 24, "child_name is required (1–24 chars)")
-      |> check(not is_binary(name) or String.match?(name, ~r/^[\p{L} \-']+$/u), "child_name may contain letters, spaces, hyphens and apostrophes only")
-      |> check(not is_binary(payload["dedication"]) or String.length(payload["dedication"]) <= 200, "dedication is capped at 200 chars")
+      |> check(
+        is_binary(name) and String.length(name) >= 1 and String.length(name) <= 24,
+        "child_name is required (1–24 chars)"
+      )
+      |> check(
+        not is_binary(name) or String.match?(name, ~r/^[\p{L} \-']+$/u),
+        "child_name may contain letters, spaces, hyphens and apostrophes only"
+      )
+      |> check(
+        not is_binary(payload["dedication"]) or String.length(payload["dedication"]) <= 200,
+        "dedication is capped at 200 chars"
+      )
 
     scan = Compliance.scan_personalisation(payload)
 
@@ -211,7 +248,8 @@ defmodule CosmoHost.Books.Story do
       %{
         scene: scene || "scene",
         texts: wrap(text),
-        token: "page:#{scene}:#{payload["avatar_variant"] || "none"}:#{short_hash(payload["dedication"] || "")}"
+        token:
+          "page:#{scene}:#{payload["avatar_variant"] || "none"}:#{short_hash(payload["dedication"] || "")}"
       }
     end)
   end
@@ -232,7 +270,9 @@ defmodule CosmoHost.Books.Story do
       Enum.map(letters, fn {letter, i} ->
         pool = source["letter_scenes"][letter] || source["journey_scenes"]
         scene = pick(pool, "#{seed}:letter:#{letter}:#{i}")
-        text = "#{letter} is for #{humanise(scene)} — #{payload["child_name"]} finds it on the quest!"
+
+        text =
+          "#{letter} is for #{humanise(scene)} — #{payload["child_name"]} finds it on the quest!"
 
         %{scene: scene, texts: wrap(text), token: "letter:#{letter}:#{scene}"}
       end)
@@ -259,7 +299,12 @@ defmodule CosmoHost.Books.Story do
   defp journey_fillers(source, seed, n) do
     Enum.map(0..(n - 1), fn i ->
       scene = pick(source["journey_scenes"], "#{seed}:journey:#{i}")
-      %{scene: scene, texts: wrap("Onward through the #{humanise(scene)}…"), token: "journey:#{scene}:#{i}"}
+
+      %{
+        scene: scene,
+        texts: wrap("Onward through the #{humanise(scene)}…"),
+        token: "journey:#{scene}:#{i}"
+      }
     end)
   end
 
@@ -297,7 +342,9 @@ defmodule CosmoHost.Books.Story do
     |> String.split(~r/\s+/, trim: true)
     |> Enum.reduce([], fn word, lines ->
       case lines do
-        [] -> [word]
+        [] ->
+          [word]
+
         [current | rest] ->
           if String.length(current) + 1 + String.length(word) <= 38 do
             [current <> " " <> word | rest]

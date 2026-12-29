@@ -182,7 +182,9 @@ defmodule CosmoHost.Books.Store do
     do: {:reply, Map.fetch(state.sets, set_id), state}
 
   def handle_call({:put_projection, projection}, _from, state),
-    do: {:reply, :ok, %{state | projections: Map.put(state.projections, projection["title_id"], projection)}}
+    do:
+      {:reply, :ok,
+       %{state | projections: Map.put(state.projections, projection["title_id"], projection)}}
 
   def handle_call({:get_projection, title_id}, _from, state),
     do: {:reply, Map.fetch(state.projections, title_id), state}
@@ -235,9 +237,14 @@ defmodule CosmoHost.Books.Store do
 
   defp mirror(state, table, row) do
     case Tables.append(table, row) do
-      :ok -> state
-      :ledger_disabled -> state
-      {:error, reason} -> %{state | mirror_errors: state.mirror_errors + 1, last_mirror_error: inspect(reason)}
+      :ok ->
+        state
+
+      :ledger_disabled ->
+        state
+
+      {:error, reason} ->
+        %{state | mirror_errors: state.mirror_errors + 1, last_mirror_error: inspect(reason)}
     end
   end
 
