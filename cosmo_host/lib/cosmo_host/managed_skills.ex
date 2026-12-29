@@ -161,13 +161,8 @@ defmodule CosmoHost.ManagedSkills do
   end
 
   defp save(path, skill, action) do
-    temp = path <> ".tmp"
-
-    with :ok <- File.mkdir_p(Path.dirname(path)),
-         :ok <- File.write(temp, Jason.encode!(skill, pretty: true)),
-         :ok <- File.rename(temp, path) do
-      {:ok, %{"name" => skill["name"], "action" => action}}
-    else
+    case CosmoHost.PrivateFile.write(path, Jason.encode!(skill, pretty: true)) do
+      :ok -> {:ok, %{"name" => skill["name"], "action" => action}}
       {:error, reason} -> {:error, "cannot write the skill: #{inspect(reason)}"}
     end
   end
