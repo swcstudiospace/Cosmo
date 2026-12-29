@@ -25,8 +25,8 @@ earlier (`REGISTER.md`, PRs #346, #351, #353).
 |---|---|
 | L-14 production row presence | A read-only Databend query path that does not mean reading the host's password file. |
 | L-15, L-16, L-17 layer activations | L-14, then an owner decision: each changes what the running system does. |
-| L-19 CognitiveOS activation readiness | Not checked. |
-| L-20 supercompute source repairs | A change in `supercompute`; not started. |
+| L-19 CognitiveOS activation readiness | Checked: nothing outside `CosmoHost.Cognitiveos` calls its facade and there is no flag. Wiring a caller needs a design for which transitions open a superposition. |
+| L-20 supercompute source repairs | A change in `supercompute`, whose folder is on another feature branch; not touched. |
 | L-24, L-27, L-31 to L-35 | The Substrate repository's lane. |
 | L-28, L-29 EXPChain legs | The external blockers R-1 and R-2. |
 | L-30 session provider bridge | Whether the bridge is still used now Muse has stopped. |
