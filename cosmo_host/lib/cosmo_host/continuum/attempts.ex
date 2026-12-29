@@ -157,9 +157,11 @@ defmodule CosmoHost.Continuum.Attempts do
   and its counters, exactly as they stand. Otherwise `fun.()` runs:
   its result passes through, except `{:error, error}`, which is
   recorded as an attempt and returns the original error — or
-  `{:budget_exhausted, fingerprint, n}` when that attempt reached
-  the budget and forced the HOLD. A failure to *record* an attempt
-  is logged and never masks the step's own error.
+  `{:budget_exhausted, fingerprint, n, hold_result}` when that
+  attempt reached the budget and forced the HOLD (the hold result
+  rides along, so the caller can see whether the close landed). A
+  failure to *record* an attempt is logged and never masks the
+  step's own error.
   """
   @spec run(String.t(), String.t(), (-> term()), keyword()) :: term()
   def run(node_id, step, fun, opts \\ []) when is_function(fun, 0) do
@@ -176,8 +178,12 @@ defmodule CosmoHost.Continuum.Attempts do
                 {:ok, _n, _fp} ->
                   {:error, error}
 
-                {:budget_exhausted, fp, n, _hold} ->
-                  {:budget_exhausted, fp, n}
+                {:budget_exhausted, fp, n, hold} ->
+                  # The hold result rides along: a caller told the
+                  # budget is exhausted must also learn whether the
+                  # forced HOLD actually landed, or was itself
+                  # refused/failed (review F-12 on PR #423).
+                  {:budget_exhausted, fp, n, hold}
 
                 {:skipped, state} ->
                   {:skipped, state}

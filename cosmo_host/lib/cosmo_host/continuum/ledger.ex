@@ -614,7 +614,12 @@ defmodule CosmoHost.Continuum.Ledger do
         :ok
 
       stored_state == "held" and strict_extension?(stored_history, incoming_history) ->
-        recorded_extension(node_id, stored_history, incoming_history)
+        recorded_extension(
+          node_id,
+          stored_history,
+          incoming_history,
+          Continuum.Machine.state(machine)
+        )
 
       true ->
         refuse_terminal_write(node_id, stored_state)
@@ -640,14 +645,22 @@ defmodule CosmoHost.Continuum.Ledger do
 
   # …and the records past the stored prefix are the host's own:
   # each one must stand in the ledger as the transition row of its
-  # seq, agreeing on (from, to, event). The host's write order
+  # seq, agreeing on (from, to, event); each must be an exit the
+  # machine allows from held (RESUME / REPROPOSE); and the incoming
+  # snapshot's state must be where the last appended record lands.
+  # The host's write order
   # (row first, snapshot second) means a genuine continuation
   # always satisfies this; a fabricated one cannot, short of
   # writing the row itself through the append-only, seq-checked
   # insert — at which point the transition is recorded and the
   # reconciler, not this guard, is its judge. An unreadable
   # transition record fails closed.
-  defp recorded_extension(node_id, stored_history, incoming_history) do
+  # The only events that can leave `held` — the machine's own exit
+  # set. An appended record naming anything else is not a
+  # continuation of a held node, whatever rows stand behind it.
+  @held_exits ["RESUME", "REPROPOSE"]
+
+  defp recorded_extension(node_id, stored_history, incoming_history, incoming_state) do
     case transitions(node_id) do
       {:ok, rows} ->
         by_seq = Map.new(rows, fn row -> {row["seq"], row} end)
@@ -657,15 +670,29 @@ defmodule CosmoHost.Continuum.Ledger do
           |> Enum.with_index(1)
           |> Enum.drop(length(stored_history))
 
-        if Enum.all?(appended, fn {record, seq} ->
-             case by_seq[seq] do
-               %{"from" => from, "to" => to, "event" => event} ->
-                 from == record["from"] and to == record["to"] and event == record["event"]
+        records_match =
+          Enum.all?(appended, fn {record, seq} ->
+            case by_seq[seq] do
+              %{"from" => from, "to" => to, "event" => event} ->
+                from == record["from"] and to == record["to"] and event == record["event"]
 
-               _ ->
-                 false
-             end
-           end) do
+              _ ->
+                false
+            end
+          end)
+
+        # Record agreement alone is not the whole continuation
+        # (review F-11/F-18 on PR #423): the appended records must
+        # be exits the machine allows from held, and the snapshot
+        # being written must stand where the last of them lands —
+        # a writer may not pair a genuine RESUME record with a
+        # state (or, by extension, a context) the record does not
+        # produce.
+        exits_only = Enum.all?(appended, fn {record, _seq} -> record["event"] in @held_exits end)
+        {last_record, _seq} = List.last(appended)
+        lands_where_it_says = incoming_state == last_record["to"]
+
+        if records_match and exits_only and lands_where_it_says do
           :ok
         else
           refuse_terminal_write(node_id, "held")

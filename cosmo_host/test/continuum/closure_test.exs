@@ -90,6 +90,24 @@ defmodule CosmoHost.Continuum.ClosureTest do
     assert ref == "ledger://receipts/" <> receipt_id
   end
 
+  test "a child whose evidence does not resolve blocks the close, loudly (F-19)" do
+    parent = unique_id("bad-evidence")
+    kids = [landed_child(parent <> "/a", "ledger://receipts/forged")]
+
+    opts =
+      sweep_opts(parent, machine_in("active", parent), kids,
+        evidence_check: fn _ref -> {:error, :unresolvable} end
+      )
+
+    assert {:ok, [{:error, ^parent, {:child_evidence_unresolvable, _, _, :unresolvable}}]} =
+             Closure.sweep(opts)
+
+    # Nothing was seeded and no LAND was attempted on forged
+    # evidence.
+    refute_received {:seeded, _, _, _, _}
+    refute_received {:transition, _, _}
+  end
+
   test "when the LAND is refused the parent is held with the refusal in the reason" do
     parent = unique_id("refused")
     kids = [landed_child(parent <> "/a")]

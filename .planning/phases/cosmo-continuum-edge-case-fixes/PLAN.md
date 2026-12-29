@@ -182,3 +182,29 @@ PR with the code path cited; F-5 fixed by construction):
   sweep instead of a per-parent graph scan.
 - F-7 (minor, unmirrored RESUME): `Node.send_event` refuses a
   RESUME on a budget-held node identically to the Driver.
+
+Round-3 addendum (PR #423 review, round 2: 3/5; F-1/F-3/F-4/F-5
+re-listed verbatim from round 1 — the known review-ledger
+carry-over defect; per-finding dispositions on the PR are the
+accurate record. New findings F-9…F-20 triaged: seven fixed here,
+the rest dispositioned in writing on the PR):
+
+- F-9: the Driver logs the attempt record's outcome — a budget
+  exhaustion, and above all a forced HOLD that did not land, is
+  never silent.
+- F-11/F-18: the held-extension check also requires the appended
+  records to be exits the machine allows from held (RESUME /
+  REPROPOSE) and the incoming state to be where the last appended
+  record lands — record agreement alone no longer suffices.
+- F-12: `Attempts.run/4` returns the hold result with the
+  exhaustion tuple, matching `record/4`.
+- F-14/F-15/F-16: integration pins — the no-recursion property is
+  exercised through the real Driver with a persistently failing
+  mirror; the `send_event` LAND evidence guard has a committed
+  ledger-backed test; the closure production read path
+  (`Lease.children_map/2`) has committed ledger-backed tests.
+- F-19: closure verifies every landed child's evidence ref
+  resolves before seeding the closure receipt that names it; an
+  unresolvable child ref is a loud error outcome, never a close.
+- Live proof re-run on the round-3 code: proof6, 25/25 checks
+  PASS, graph `w2proof1798586875`.

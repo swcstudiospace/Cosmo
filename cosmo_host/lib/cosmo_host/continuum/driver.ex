@@ -153,7 +153,33 @@ defmodule CosmoHost.Continuum.Driver do
   # the seam that just failed.
   defp record_failed_attempt(node_id, type, reason, opts) do
     if Ledger.enabled?() and Keyword.get(opts, :attempts, true) do
-      Attempts.record(node_id, "transition:" <> type, reason, Keyword.drop(opts, [:mirror]))
+      # The record's outcome is not the step's result — but it is
+      # never silent either (review F-9 on PR #423): a budget
+      # exhaustion, and above all a forced HOLD that itself failed
+      # to land, is logged with its result, as is a failure to
+      # record at all.
+      case Attempts.record(node_id, "transition:" <> type, reason, Keyword.drop(opts, [:mirror])) do
+        {:budget_exhausted, fp, n, {:ok, _record}} ->
+          Logger.warning(
+            "continuum driver: attempt budget exhausted for #{node_id} " <>
+              "(fingerprint #{fp}, attempt #{n}) — node budget-held (EC-2)"
+          )
+
+        {:budget_exhausted, fp, n, hold_result} ->
+          Logger.warning(
+            "continuum driver: attempt budget exhausted for #{node_id} " <>
+              "(fingerprint #{fp}, attempt #{n}) but the forced HOLD did not land: " <>
+              "#{inspect(hold_result)} (EC-2)"
+          )
+
+        {:error, record_error} ->
+          Logger.warning(
+            "continuum driver: attempt record failed for #{node_id}: #{inspect(record_error)}"
+          )
+
+        _other ->
+          :ok
+      end
     end
 
     :ok

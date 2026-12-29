@@ -141,24 +141,21 @@ defmodule CosmoHost.Continuum.Closure do
   # receipt is seeded first, so the LAND's evidence ref resolves —
   # the Driver's layer-2 guard is never asked to bend.
   defp act(node_id, "active", children, opts) do
-    case seed_closure_receipt(node_id, children, opts) do
-      {:ok, ref} ->
-        transition = Keyword.get(opts, :transition, &Driver.transition/3)
-        event = %{"type" => "LAND", "evidenceRef" => ref}
+    with :ok <- verify_children_evidence(children, opts),
+         {:ok, ref} <- seed_closure_receipt(node_id, children, opts) do
+      transition = Keyword.get(opts, :transition, &Driver.transition/3)
+      event = %{"type" => "LAND", "evidenceRef" => ref}
 
-        case transition.(node_id, event, transition_opts(opts)) do
-          {:ok, record} ->
-            {:ok, {:landed, node_id, record}}
+      case transition.(node_id, event, transition_opts(opts)) do
+        {:ok, record} ->
+          {:ok, {:landed, node_id, record}}
 
-          {:refused, why} ->
-            hold_instead(node_id, "active", children, "LAND refused: #{why}", opts)
+        {:refused, why} ->
+          hold_instead(node_id, "active", children, "LAND refused: #{why}", opts)
 
-          {:error, reason} ->
-            {:error, reason}
-        end
-
-      {:error, _} = error ->
-        error
+        {:error, reason} ->
+          {:error, reason}
+      end
     end
   end
 
@@ -175,6 +172,48 @@ defmodule CosmoHost.Continuum.Closure do
   end
 
   defp act(_node_id, _state, _children, _opts), do: :skip
+
+  # The closure receipt names the children's evidence — so the
+  # evidence is verified before it is named (review F-19 on
+  # PR #423): a child whose snapshot claims `landed` on a ref that
+  # does not resolve must not be laundered into a legitimate
+  # parent LAND by the receipt this leg seeds. With the ledger
+  # enabled every child's ref must resolve; a failure is a loud
+  # error outcome, retried next cycle, never a silent close on
+  # unverified evidence. `opts[:evidence_check]` is the seam:
+  # `ref -> :ok | {:error, reason}`.
+  defp verify_children_evidence(children, opts) do
+    check = Keyword.get(opts, :evidence_check, &default_evidence_check/1)
+
+    Enum.reduce_while(children, :ok, fn child, :ok ->
+      case check.(child["evidence_ref"]) do
+        :ok ->
+          {:cont, :ok}
+
+        {:error, reason} ->
+          {:halt,
+           {:error,
+            {:child_evidence_unresolvable, child["node_id"], child["evidence_ref"], reason}}}
+      end
+    end)
+  end
+
+  defp default_evidence_check(ref) do
+    cond do
+      not Ledger.enabled?() ->
+        :ok
+
+      is_binary(ref) and ref != "" ->
+        case Ledger.lookup_evidence(ref) do
+          {:ok, _receipt_id} -> :ok
+          :unresolvable -> {:error, :unresolvable}
+          {:error, reason} -> {:error, reason}
+        end
+
+      true ->
+        {:error, :missing}
+    end
+  end
 
   # The hold is driven off a FRESH read, never the read that opened
   # the cycle: between the two, the parent may have been closed by
@@ -240,7 +279,11 @@ defmodule CosmoHost.Continuum.Closure do
   # grouped map is this sweep's working set, not a transition
   # input.
   defp transition_opts(opts),
-    do: opts |> Keyword.delete(:children) |> Keyword.delete(:children_map)
+    do:
+      opts
+      |> Keyword.delete(:children)
+      |> Keyword.delete(:children_map)
+      |> Keyword.delete(:evidence_check)
 
   defp children(node_id, opts) do
     cond do

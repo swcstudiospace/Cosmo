@@ -133,6 +133,81 @@ defmodule CosmoHost.Continuum.TerminalWriteTest do
              Ledger.terminal_write_check(id, resumed)
   end
 
+  test "an extension whose state does not match its last record is refused (F-11/F-18)",
+       %{tmp_dir: tmp} do
+    id = "test-terminal/held-state-lie"
+    stored = held_machine(id)
+    {:ok, resumed, _} = Machine.send(stored, %{"type" => "RESUME"})
+    # The RESUME row stands in the ledger (rows served from the
+    # resumed machine) — but the incoming snapshot claims the node
+    # landed, which the record does not produce.
+    serve_snapshot(tmp, stored, resumed)
+
+    lying = Map.put(resumed, "state", "landed")
+
+    assert {:error, {:terminal_snapshot_write_refused, ^id, "held"}} =
+             Ledger.terminal_write_check(id, lying)
+  end
+
+  test "an extension by an event that cannot leave held is refused, row or no row (F-11/F-18)",
+       %{tmp_dir: tmp} do
+    id = "test-terminal/held-bad-exit"
+    stored = held_machine(id)
+
+    forged_record = %{
+      "from" => "held",
+      "to" => "landed",
+      "event" => "LAND",
+      "origin" => "held",
+      "evidence" => "ledger://receipts/fake",
+      "at" => "2026-12-30T00:00:00Z",
+      "note" => ""
+    }
+
+    history = Machine.history(stored) ++ [forged_record]
+
+    incoming =
+      stored
+      |> Map.put("state", "landed")
+      |> put_in(["context", "history"], history)
+      |> put_in(["context", "evidenceRef"], "ledger://receipts/fake")
+
+    # Even with a matching row served for the forged record, LAND
+    # is not an exit from held, so the write is refused.
+    rows =
+      Enum.with_index(history, 1)
+      |> Enum.map(fn {record, seq} ->
+        [
+          seq,
+          record["from"],
+          record["to"],
+          record["event"],
+          "",
+          record["evidence"] || "",
+          record["at"],
+          ""
+        ]
+      end)
+
+    test = self()
+    snapshot = stored |> Machine.persisted_snapshot() |> Jason.encode!()
+
+    TestDatabend.start!(tmp, fn
+      "SELECT state, snapshot FROM continuum_snapshots" <> _ ->
+        [[stored["state"], snapshot]]
+
+      "SELECT seq, from_state, to_state, event" <> _ ->
+        rows
+
+      sql ->
+        send(test, {:write_sql, sql})
+        []
+    end)
+
+    assert {:error, {:terminal_snapshot_write_refused, ^id, "held"}} =
+             Ledger.terminal_write_check(id, incoming)
+  end
+
   test "a context edited without a transition is a mutation, even at the same history length", %{
     tmp_dir: tmp
   } do

@@ -185,7 +185,7 @@ defmodule CosmoHost.Continuum.AttemptsTest do
 
     assert {:error, "boom"} = Attempts.run(id, "deploy", fn -> {:error, "boom"} end, opts)
 
-    assert {:budget_exhausted, _fp, 2} =
+    assert {:budget_exhausted, _fp, 2, {:ok, _}} =
              Attempts.run(id, "deploy", fn -> {:error, "boom"} end, opts)
 
     held_opts = [read: read_of(machine_in("held", id))]
@@ -348,5 +348,77 @@ defmodule CosmoHost.Continuum.AttemptsTest do
     assert {:ok, 3} = Ledger.count_attempts(id, fp)
 
     refute_received {:unexpected_sql, _}
+  end
+
+  # ----------------------------------------------------------------
+  # Integration pins for the round-1/round-2 review findings
+
+  test "a persistently failing mirror cannot recurse the budget (F-1/F-8, integration)",
+       %{tmp_dir: tmp} do
+    # The ledger gate is enabled (stand-in) so the Driver records
+    # attempts; the counting itself runs on the Agent seams. Every
+    # statement the real mirror makes against the stand-in is
+    # answered with empty rows — success or failure there does not
+    # matter to this test: what matters is that every call RETURNS.
+    TestDatabend.start!(tmp, fn _sql -> [] end)
+
+    failing_mirror = %{
+      insert: fn _node, _graph, _seq, _record, _ref -> {:error, :down} end,
+      publish: fn _node, seq, _record -> {:ok, seq} end,
+      snapshot: fn _node, _graph, _machine -> :ok end
+    }
+
+    seams = counter_seams()
+    id = unique_id("recursion")
+
+    assert {:ok, _} =
+             Driver.transition(id, %{"type" => "ACTIVATE", "holder" => "recursion-test"},
+               mirror: mirror()
+             )
+
+    opts = [mirror: failing_mirror, budget: 3] ++ seams
+    heartbeat = %{"type" => "HEARTBEAT", "holder" => "recursion-test"}
+
+    for _ <- 1..3 do
+      assert {:error, {:mirror_failed, "HEARTBEAT", :down}} =
+               Driver.transition(id, heartbeat, opts)
+    end
+
+    # The third failure reached the budget and forced a HOLD
+    # through the real mirror; with `attempts: false` on that
+    # close, its own outcome — whatever the stand-in made of it —
+    # was returned, not re-recorded. The counter stands at exactly
+    # the three recorded attempts, and a fourth call still returns
+    # instead of dying in recursion.
+    assert {:ok, 3} = Attempts.count(id, "transition:HEARTBEAT", ":down", seams)
+    assert is_tuple(Driver.transition(id, heartbeat, opts))
+    assert {:ok, 3} = Attempts.count(id, "transition:HEARTBEAT", ":down", seams)
+  end
+
+  test "send_event LAND applies the ledger evidence guard on the unmirrored path (F-15)",
+       %{tmp_dir: tmp} do
+    TestDatabend.start!(tmp, fn
+      "SELECT receipt_id FROM continuum_receipts WHERE receipt_id = 'w2-good'" <> _ ->
+        [["w2-good"]]
+
+      _sql ->
+        []
+    end)
+
+    id = unique_id("send-event-land")
+    assert {:ok, _} = Driver.transition(id, %{"type" => "ACTIVATE"}, mirror: mirror())
+
+    # No ref at all, and a ref that does not resolve: both refused,
+    # node unchanged (the nil case pins the lookup's catch-all —
+    # review F-2/F-17 — as behaviour, not just code reading).
+    assert {:refused, "active"} = Node.send_event(id, %{"type" => "LAND"})
+
+    assert {:refused, "active"} =
+             Node.send_event(id, %{"type" => "LAND", "evidenceRef" => "ledger://receipts/nope"})
+
+    assert {:ok, record} =
+             Node.send_event(id, %{"type" => "LAND", "evidenceRef" => "ledger://receipts/w2-good"})
+
+    assert record["to"] == "landed"
   end
 end
