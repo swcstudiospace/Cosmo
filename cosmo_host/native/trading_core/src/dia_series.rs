@@ -236,6 +236,15 @@ pub fn append_poll_record(path: &Path, record: &PollRecord) -> Result<(), String
             existing.len()
         ));
     }
+    // F-26: never append a log into unreadability — the record
+    // that would cross the read-side cap is refused here, so the
+    // log on disk always stays inside what read_poll_log accepts.
+    if existing.len() >= MAX_POLL_RECORDS {
+        return Err(format!(
+            "dia series: log already holds {} records (cap {MAX_POLL_RECORDS}); start a new series directory",
+            existing.len()
+        ));
+    }
     if let Some(prev) = existing.last() {
         if record.ingest_ts < prev.ingest_ts {
             return Err(format!(
@@ -245,7 +254,7 @@ pub fn append_poll_record(path: &Path, record: &PollRecord) -> Result<(), String
         }
     }
     let mut options = std::fs::OpenOptions::new();
-    options.create(true).append(true);
+    options.create(true).append(true).read(true);
     // F-13/F-19: never append through a symlink — if the log path
     // has been swapped for a link since any earlier check, the open
     // itself fails (O_NOFOLLOW) instead of following it.
@@ -259,7 +268,28 @@ pub fn append_poll_record(path: &Path, record: &PollRecord) -> Result<(), String
         .map_err(|e| format!("dia series: open poll log {}: {e}", path.display()))?;
     // F-9: the line and its newline go out in ONE write, so a
     // concurrent reader can never observe a torn final line.
-    let mut line = record.to_line()?.into_bytes();
+    // F-27: a pre-existing log whose last line has no trailing
+    // newline (parseable, but not written by this tool) gets the
+    // separator first — the new record never glues onto its tail.
+    let mut line = Vec::new();
+    if !existing.is_empty() {
+        use std::io::{Read, Seek, SeekFrom};
+        let mut tail = [0u8; 1];
+        let size = file
+            .seek(SeekFrom::End(0))
+            .map_err(|e| format!("dia series: seek poll log {}: {e}", path.display()))?;
+        if size > 0 {
+            file.seek(SeekFrom::End(-1))
+                .and_then(|_| file.read_exact(&mut tail))
+                .map_err(|e| format!("dia series: read poll log tail {}: {e}", path.display()))?;
+            file.seek(SeekFrom::End(0))
+                .map_err(|e| format!("dia series: seek poll log {}: {e}", path.display()))?;
+            if tail[0] != b'\n' {
+                line.push(b'\n');
+            }
+        }
+    }
+    line.extend_from_slice(record.to_line()?.as_bytes());
     line.push(b'\n');
     file.write_all(&line)
         .map_err(|e| format!("dia series: append poll log {}: {e}", path.display()))?;
@@ -694,6 +724,35 @@ mod tests {
         assert!(append_poll_record(&path, &bad)
             .unwrap_err()
             .contains("schema_version"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn append_repairs_missing_trailing_newline() {
+        // F-27: a parseable log written without a trailing newline
+        // (not by this tool) must not absorb the next record into
+        // its last line.
+        let dir = std::env::temp_dir().join(format!("dia-series-nolf-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(POLL_LOG_FILE);
+        let first = PollRecord::new(
+            0,
+            1_700_000_000,
+            200,
+            quotation("2026-12-30T00:00:00Z", "0.01", "100"),
+        );
+        std::fs::write(&path, first.to_line().unwrap()).unwrap();
+        append_poll_record(
+            &path,
+            &PollRecord::new(
+                1,
+                1_700_000_030,
+                200,
+                quotation("2026-12-30T00:02:00Z", "0.011", "101"),
+            ),
+        )
+        .unwrap();
+        assert_eq!(read_poll_log(&path).unwrap().len(), 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
