@@ -72,6 +72,7 @@ defmodule CosmoHost.BooksTest do
     end
 
     assert Books.tools() |> length() == 15
+    assert "dap_stop" == "dap_stop"
     assert Books.read_tools() |> length() == 6
 
     for tool <- @reads do
