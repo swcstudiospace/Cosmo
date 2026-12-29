@@ -1,44 +1,29 @@
-<!-- openwiki:v1 {"module":"cosmo_host/priv","sourcesHash":"82b576a379b08231a8b0793cc0d5c77ca97fea54924b21007baa4fa8b3c085fc","sourceSha":"7f7c3f795917e844dbc76f3e1d84ba8786350cab","sources":["cosmo_host/priv/board/ddl/0001_board_core.sql"]} -->
+<!-- openwiki:v1 {"module":"cosmo_host/priv","sourcesHash":"c15643ca69217a50f2d7e99ce744c74e40681f2ad20c8ed899208aea0b7675e0","sourceSha":"4b6dd21e6866eef2fb6ff158b6f00cdf26520301","sources":["cosmo_host/priv/board/ddl/0001_board_core.sql"]} -->
 # cosmo_host/priv
 
 > Written by a model from the files listed below. Whoever can change those files can influence this text: check a claim in the code before relying on it.
 
-`cosmo_host/priv/board/ddl/0001_board_core.sql` defines the storage schema for board tasks, their waves, and their thread entries.
+This file defines the persistent storage schema for the board feature's tasks, waves, thread entries, and mirror state.
 
 ## Interface
 
-The file contains three `CREATE TABLE IF NOT EXISTS` statements, with no other code definitions:
-
-| Table | Purpose by column shape |
-|---|---|
-| `board_tasks` | 13 columns: `id`, `title`, `prompt`, optional uplift / status-override / SLA fields, optional hash-chain head and checkpoint fields, optional `tracker_sync`, and `created_at` / `updated_at` |
-| `board_waves` | 9 columns: `id`, `task_id`, `wave_position`, `title`, `detail`, `status`, plus `created_at` / `updated_at` / `status_changed_at` |
-| `board_thread_entries` | 18 columns: `id`, `task_id`, `kind`, `author`, `body`, optional tool / seat / session / model and timing fields, optional `prev_hash` / `entry_hash`, and `created_at` |
-
-No caller is implemented in this file. A header comment names `CosmoHost.Board.ensure_tables/0` as the applier, but that relationship is not shown in the SQL itself.
+`cosmo_host/priv/board/ddl/0001_board_core.sql` exports no functions; it contains four `CREATE TABLE IF NOT EXISTS` statements defining `board_tasks`, `board_waves`, `board_thread_entries`, and `board_mirror` with the columns listed under Contracts. No caller code is present in this file; a header comment names `CosmoHost.Board.ensure_tables/0` as the applier and the `kanbanos_bridge` database as the target, but neither appears in the SQL itself, which has no database selection or schema qualifier.
 
 ## Contracts
 
-- Only column types used are `BIGINT` and `STRING`.
-- `board_tasks`: `id`, `title`, `prompt`, `created_at`, and `updated_at` are `NOT NULL`; uplift, override, SLA, chain, and tracker columns are nullable.
-- `board_waves`: all columns are `NOT NULL`, including `task_id`, `wave_position`, `status`, and all three timestamps.
-- `board_thread_entries`: `id`, `task_id`, `kind`, `author`, `body`, and `created_at` are `NOT NULL`; tool, seat, session, model, timing, heartbeat, and hash columns are nullable.
-- All timestamps (`created_at`, `updated_at`, `status_changed_at`, `started_at`, `completed_at`, `heartbeat_at`) are stored as `STRING`, not a temporal type, so the DDL performs no format validation on them.
-- No `PRIMARY KEY`, `UNIQUE`, `FOREIGN KEY`, `CHECK`, `DEFAULT`, index, or auto-increment is declared on any table, so uniqueness of `id`, referential integrity of `task_id`, and valid `status` / `kind` values are not enforced by this DDL.
-- Because each statement uses `IF NOT EXISTS`, re-applying the file does not alter a table that already exists, even if its existing definition differs from this one.
+All columns use only `BIGINT` or `STRING` types with explicit `NOT NULL` or `NULL` markers; there are no primary keys, unique constraints, foreign keys, check constraints, defaults, or indexes in any table, so uniqueness of `id`, referential integrity of `task_id`, and any value formats are not enforced by this DDL.
+
+`board_tasks` requires `id`, `title`, `prompt`, `created_at`, and `updated_at`; `uplifted_prompt`, `status_override`, `sla_limit_minutes`, `chain_head_hash`, `chain_head_entry_id`, `chain_genesis_entry_id`, `chain_checkpoint`, and `tracker_sync` are nullable. `board_waves` requires all of `id`, `task_id`, `wave_position`, `title`, `detail`, `status`, `created_at`, `updated_at`, and `status_changed_at`. `board_thread_entries` requires `id`, `task_id`, `kind`, `author`, `body`, and `created_at`; `tool_name`, `tool_status`, `call_summary`, `seat`, `session_id`, `model`, `started_at`, `completed_at`, `duration_ms`, `heartbeat_at`, `prev_hash`, and `entry_hash` are nullable. `board_mirror` requires only `id`; `exported_at`, `mirrored_at`, and `pending_exported_at` are nullable, and nothing in the DDL enforces the single-row `id 1` shape described in its comment.
+
+All timestamps and hashes are stored as `STRING`, so no date, hash, or status vocabulary is validated here. `CREATE TABLE IF NOT EXISTS` makes re-execution a no-op for tables that already exist; it does not reconcile an existing table whose columns differ from these definitions.
 
 ## Connections
 
-- Table names are unqualified, so which database the tables are created in depends entirely on the executor's ambient database context; no database is selected in this file.
-- There are no cross-table constraints declared here, so any relationship between `board_waves.task_id` / `board_thread_entries.task_id` and `board_tasks.id` must be handled outside this file.
-- Hash-chain continuity (`chain_head_hash`, `chain_genesis_entry_id`, `prev_hash`, `entry_hash`, `chain_checkpoint`) is represented only as nullable columns; ordering and hash correctness are not enforced by the schema.
+The SQL depends on nothing else in the file: there are no references between tables, no joins, views, triggers, or seed data. Any link between `board_waves.task_id` or `board_thread_entries.task_id` and `board_tasks.id`, and any ordering by `wave_position`, must be maintained by code outside this file, which is not shown here.
 
 ## Review notes
 
-- Changing a column here will not take effect on already-created tables because of `IF NOT EXISTS`; check that schema changes are delivered another way.
-- Adding a `NOT NULL` column without a default can break existing insert paths; confirm writers populate it.
-- Do not assume `id` uniqueness, task-wave/thread referential integrity, or timestamp/hash formats are guaranteed by the database — verify the enforcing code when changing writers or readers.
-- Widening or renaming `status`, `kind`, hash, or timestamp-as-string fields needs checking against any code that parses or compares those strings, since the DDL accepts any string value.
+Check any column addition or type change against the fact that existing deployments' tables will not be altered by `IF NOT EXISTS`, so a changed definition may silently not take effect. Check nullable-to-required changes on `chain_head_hash`, `entry_hash`, `prev_hash`, and the `board_mirror` timestamp columns, since existing rows may hold `NULL`. Check whether new uniqueness or single-row assumptions for `id` are enforced elsewhere before relying on them, because this DDL does not enforce them.
 
 <!-- openwiki:generated -->
 
