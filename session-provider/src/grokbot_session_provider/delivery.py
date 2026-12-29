@@ -1,0 +1,169 @@
+"""Outbound HTTPS webhook delivery with HMAC-SHA256 signing and backoff."""
+
+from __future__ import annotations
+
+import json
+import time
+import urllib.error
+import urllib.request
+from typing import Any, Callable
+
+from . import (
+    CONTRACT_VERSION,
+    DELIVERY_ID_HEADER,
+    PROVIDER_ID,
+    PROVIDER_NAME,
+    SIGNATURE_HEADER,
+    TIMESTAMP_HEADER,
+    VERSION,
+)
+from .config import Config
+from .signing import sign_payload
+from .store import DispatchStore, utc_now_iso
+
+HttpPostFn = Callable[[str, bytes, dict[str, str], float], tuple[int, str]]
+SleepFn = Callable[[float], None]
+
+
+def default_http_post(
+    url: str, raw_body: bytes, headers: dict[str, str], timeout_s: float
+) -> tuple[int, str]:
+    req = urllib.request.Request(url, data=raw_body, headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+            status = getattr(resp, "status", resp.getcode())
+            return int(status), ""
+    except urllib.error.HTTPError as exc:
+        return int(exc.code), f"HTTP {exc.code}"
+
+
+def build_outbound_payload(dispatch: dict[str, Any], arguments: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "contract_version": CONTRACT_VERSION,
+        "provider": PROVIDER_NAME,
+        "plugin_id": PROVIDER_ID,
+        "dispatch_id": dispatch["dispatch_id"],
+        "correlation_id": dispatch["correlation_id"],
+        "idempotency_key": dispatch["idempotency_key"],
+        "caller": dispatch["caller"],
+        "tool": "session.dispatch",
+        "arguments": arguments,
+        "created_at": dispatch["created_at"],
+    }
+
+
+def _is_transient_status(status: int) -> bool:
+    return status == 429 or status >= 500
+
+
+def deliver_dispatch(
+    config: Config,
+    store: DispatchStore,
+    dispatch: dict[str, Any],
+    arguments: dict[str, Any],
+    *,
+    http_post: HttpPostFn = default_http_post,
+    sleep_fn: SleepFn = time.sleep,
+) -> dict[str, Any]:
+    """Deliver one dispatch to the configured Grok Bot webhook with retry/backoff.
+
+    Never logs or stores the webhook URL or HMAC secret.
+    """
+    dispatch_id = dispatch["dispatch_id"]
+    url, secret, err_reason = config.resolve_webhook()
+    if err_reason or not url or not secret:
+        updated = store.update_dispatch(
+            dispatch_id,
+            status="failed",
+            stage="webhook_unconfigured",
+            error_code="WEBHOOK_UNCONFIGURED",
+            error_detail=f"Grok Bot webhook is not configured ({err_reason or 'missing'})",
+            transient=False,
+            event_class="webhook.unconfigured",
+            event_payload={"error_code": "WEBHOOK_UNCONFIGURED", "reason": err_reason},
+            only_if_non_terminal=True,
+        )
+        return updated or dispatch
+
+    payload = build_outbound_payload(dispatch, arguments)
+    raw_body = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    signature = sign_payload(secret, raw_body)
+
+    last_error = "transport error"
+    max_attempts = config.retry_max_attempts
+
+    for attempt in range(1, max_attempts + 1):
+        headers = {
+            "Content-Type": "application/json",
+            "User-Agent": f"cosmo-grokbot-session-provider/{VERSION}",
+            SIGNATURE_HEADER: signature,
+            DELIVERY_ID_HEADER: dispatch_id,
+            TIMESTAMP_HEADER: str(int(time.time())),
+        }
+
+        status: int | None = None
+        try:
+            status, detail = http_post(url, raw_body, headers, config.webhook_timeout_s)
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            last_error = f"transport error: {type(exc).__name__}"
+        else:
+            if 200 <= status < 300:
+                updated = store.update_dispatch(
+                    dispatch_id,
+                    stage="webhook_delivered",
+                    webhook_attempts=attempt,
+                    webhook_delivered_at=utc_now_iso(),
+                    event_class="webhook.delivered",
+                    event_payload={"attempt": attempt, "http_status": status},
+                    only_if_non_terminal=True,
+                )
+                return updated or dispatch
+
+            if not _is_transient_status(status):
+                updated = store.update_dispatch(
+                    dispatch_id,
+                    status="failed",
+                    stage="webhook_rejected",
+                    error_code="WEBHOOK_REJECTED",
+                    error_detail=f"Grok Bot webhook rejected dispatch (HTTP {status})",
+                    transient=False,
+                    webhook_attempts=attempt,
+                    event_class="webhook.rejected",
+                    event_payload={"attempt": attempt, "http_status": status},
+                    only_if_non_terminal=True,
+                )
+                return updated or dispatch
+
+            last_error = detail or f"HTTP {status}"
+
+        store.update_dispatch(
+            dispatch_id,
+            webhook_attempts=attempt,
+            event_class="webhook.retry",
+            event_payload={
+                "attempt": attempt,
+                "max_attempts": max_attempts,
+                "http_status": status,
+                "reason": last_error,
+            },
+            only_if_non_terminal=True,
+        )
+
+        if attempt < max_attempts:
+            delay = min(config.retry_max_delay_s, config.retry_base_delay_s * (2 ** (attempt - 1)))
+            if delay > 0:
+                sleep_fn(delay)
+
+    updated = store.update_dispatch(
+        dispatch_id,
+        status="failed",
+        stage="webhook_delivery_failed",
+        error_code="WEBHOOK_DELIVERY_FAILED",
+        error_detail=f"Grok Bot webhook delivery failed after {max_attempts} attempts ({last_error})",
+        transient=True,
+        webhook_attempts=max_attempts,
+        event_class="webhook.failed",
+        event_payload={"attempts": max_attempts, "reason": last_error, "transient": True},
+        only_if_non_terminal=True,
+    )
+    return updated or dispatch

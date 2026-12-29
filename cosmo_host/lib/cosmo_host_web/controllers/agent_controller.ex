@@ -23,19 +23,44 @@ defmodule CosmoHostWeb.AgentController do
   plug :require_session when action not in [:create, :index, :approvals, :revive]
 
   def create(conn, _params) do
-    case Map.fetch(conn.body_params, "title") do
+    with {:ok, title_opts} <- parse_title_opt(conn.body_params),
+         {:ok, provider_opts} <- parse_provider_opt(conn.body_params) do
+      open(conn, title_opts ++ provider_opts)
+    else
+      {:error, message} -> bad_request(conn, message)
+    end
+  end
+
+  defp parse_title_opt(params) do
+    case Map.fetch(params, "title") do
       :error ->
-        open(conn, [])
+        {:ok, []}
 
       {:ok, title} ->
         if text?(title, @max_title) do
-          open(conn, title: String.trim(title))
+          {:ok, [title: String.trim(title)]}
         else
-          bad_request(
-            conn,
-            "title must be a non-blank string of at most #{@max_title} characters"
-          )
+          {:error, "title must be a non-blank string of at most #{@max_title} characters"}
         end
+    end
+  end
+
+  defp parse_provider_opt(params) do
+    case Map.fetch(params, "provider") do
+      :error ->
+        {:ok, []}
+
+      {:ok, nil} ->
+        {:ok, []}
+
+      {:ok, name} when is_binary(name) ->
+        case CosmoHost.Agent.Provider.resolve(name) do
+          {:ok, mod} -> {:ok, [provider: mod]}
+          {:error, :invalid_provider} -> {:error, "provider must be one of: muse, grokbot"}
+        end
+
+      {:ok, _other} ->
+        {:error, "provider must be one of: muse, grokbot"}
     end
   end
 

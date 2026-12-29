@@ -154,16 +154,19 @@ defmodule CosmoHost.DispatchWait do
   def handle_call({:start_wait, prompt, opts}, _from, state) do
     window_ms = Keyword.get(opts, :window_ms, @default_window_ms)
     title = Keyword.get(opts, :title, @default_title)
+    provider_opt = Keyword.get(opts, :provider)
 
-    # Checked before submitting: a bad window must not orphan a dispatch.
+    # Checked before submitting: a bad window or provider must not orphan a dispatch.
     with :ok <- check_window(window_ms),
-         {:ok, dispatch_id} <- submit(state, prompt, title) do
+         {:ok, provider_name} <- SessionProvider.resolve_provider(provider_opt),
+         {:ok, dispatch_id} <- submit(state, prompt, title, provider_opt) do
       node_id = @graph <> "/" <> dispatch_id
 
       wait = %{
         "node_id" => node_id,
         "dispatch_id" => dispatch_id,
         "title" => title,
+        "provider" => Atom.to_string(provider_name),
         "phase" => "queued",
         "claimed_by" => "",
         "submitted_at" => Continuum.iso_now(),
@@ -307,7 +310,9 @@ defmodule CosmoHost.DispatchWait do
 
       detail =
         wait
-        |> Map.take(~w(node_id dispatch_id title submitted_at deadline_at_ms window_ms activated))
+        |> Map.take(
+          ~w(node_id dispatch_id title provider submitted_at deadline_at_ms window_ms activated)
+        )
         |> Jason.encode!()
 
       open_id = "rcpt-wait-" <> wait["dispatch_id"]
@@ -377,7 +382,7 @@ defmodule CosmoHost.DispatchWait do
   defp activated(_ok), do: :ok
 
   defp observe(wait, state) do
-    case state.provider.fetch(wait["dispatch_id"]) do
+    case fetch_dispatch(state.provider, wait) do
       {:ok, meta} ->
         case classify(meta) do
           :completed -> complete(wait, meta, state)
@@ -420,7 +425,7 @@ defmodule CosmoHost.DispatchWait do
 
   defp complete(wait, meta, state) do
     node_id = wait["node_id"]
-    events = state.provider.fetch_events(wait["dispatch_id"])
+    events = fetch_dispatch_events(state.provider, wait)
     reply = reply_text(state.provider.extract_reply(meta, events))
     receipt_id = "rcpt-dispatch-" <> wait["dispatch_id"]
 
@@ -555,13 +560,48 @@ defmodule CosmoHost.DispatchWait do
 
   defp open?(%{"phase" => phase}), do: phase in ["queued", "claimed"]
 
-  defp submit(state, prompt, title) do
-    state.provider.submit(prompt,
+  defp submit(state, prompt, title, provider_opt) do
+    base_opts = [
       reason: "Omega Prime rewrite W5 — dispatch-wait hello",
       title: title
-    )
+    ]
+
+    opts =
+      if is_nil(provider_opt),
+        do: base_opts,
+        else: Keyword.put(base_opts, :provider, provider_opt)
+
+    state.provider.submit(prompt, opts)
   catch
     kind, reason -> {:error, {kind, reason}}
+  end
+
+  defp fetch_dispatch(provider_mod, wait) do
+    case wait["provider"] do
+      p when p in [nil, "muse"] ->
+        provider_mod.fetch(wait["dispatch_id"])
+
+      p ->
+        if function_exported?(provider_mod, :fetch, 2) do
+          provider_mod.fetch(wait["dispatch_id"], provider: p)
+        else
+          provider_mod.fetch(wait["dispatch_id"])
+        end
+    end
+  end
+
+  defp fetch_dispatch_events(provider_mod, wait) do
+    case wait["provider"] do
+      p when p in [nil, "muse"] ->
+        provider_mod.fetch_events(wait["dispatch_id"])
+
+      p ->
+        if function_exported?(provider_mod, :fetch_events, 2) do
+          provider_mod.fetch_events(wait["dispatch_id"], provider: p)
+        else
+          provider_mod.fetch_events(wait["dispatch_id"])
+        end
+    end
   end
 
   # The boundary for one wait's step: a raise or exit from a
