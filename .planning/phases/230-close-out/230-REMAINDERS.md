@@ -7,7 +7,7 @@ rulings. HTIL questions are on the shared bus, project `cosmo`, graph `v26-open-
 
 | ID | Item | Holder | Next step |
 |---|---|---|---|
-| R26-01 | Resolved: PRs #338–#341 are merged (`main` `4b6dd21e`, host-ci run 52415273945 green). The close-out PR is still to merge | orchestrator | Merge it, then complete COSMO-30, 124–127, 105, 106, 109, 131 |
+| R26-01 | Resolved: PRs #338–#341 (`main` `4b6dd21e`, host-ci run 52415273945 green) and the close-out #343 are merged; Plane reconciled | orchestrator | None |
 | R26-02 | Resolved: 226.4.1 ran on merged `4b6dd21e` (`226-VERIFICATION.md`); 226.4.2 is written | none | None |
 | R26-03 | Resolved: executor suite 71/71 in CI, twice, including without `openat2`. The stall at 8 or more threads was seen only in the agent sandbox | none | None |
 

@@ -15,7 +15,7 @@ deployed. BULK-02, BULK-03, AUD-01, AUD-03 and CLO-02 wait for owner acts.
 | 228 | #339 | merged `b1947a48`, 2026-12-28T23:49:05Z | all 4 findings false positive (dispositions on the PR) |
 | 226 | #340 | merged `4b6dd21e`, 2026-12-29T00:15:13Z | 3 review rounds |
 | 225 | #341 | merged `dc630993`, 2026-12-29T00:02:23Z | 3 review rounds |
-| 227, 229, 230 records | close-out PR | ships these records | docs only |
+| 227, 229, 230 records | #343 | merged `84663a2e`, 2026-12-29 | docs only |
 
 Merged under the owner's ruling: all CI green, no 5/5 review score required.
 
@@ -40,7 +40,7 @@ Merged under the owner's ruling: all CI green, no 5/5 review score required.
 | TRD-01 | met | gate policy default `paper_only`; no funds, keys or live path added |
 | TRD-02 | met | P3 not started; no ruling recorded |
 | TRD-03 | met | no trading code changed |
-| CLO-01 | **partial** | Plane partly updated; the rest follows the close-out PR (`230-SUMMARY.md`) |
+| CLO-01 | met | Plane states match the merged PRs and records (2026-12-29); owner-gated issues stay open (`230-SUMMARY.md`) |
 | CLO-02 | **not met** | production does not run a v26 commit |
 | CLO-03 | met | `230-REMAINDERS.md` |
 
