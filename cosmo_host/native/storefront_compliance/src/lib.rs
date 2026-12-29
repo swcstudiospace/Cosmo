@@ -10,7 +10,7 @@
 //! function in this crate creates, edits or completes a document —
 //! the §3.4.1 hard line is structural, not a policy flag.
 
-use serde_json::{json, Value};
+use serde_json::json;
 
 mod engine {
     use serde_json::{json, Value};
@@ -50,13 +50,21 @@ mod engine {
             .as_str()
             .ok_or("invalid input: provenance.doc_kind (string expected)")?;
         if doc_kind == "none" {
-            return Ok(json!({"tier": "none", "reasons": ["no supply-chain document recorded"]})
-                .to_string());
+            return Ok(
+                json!({"tier": "none", "reasons": ["no supply-chain document recorded"]})
+                    .to_string(),
+            );
         }
         // Receipt-class documents can never be invoice-grade, however
         // complete their metadata (§3.1): Amazon routinely rejects
         // them for gating and authenticity.
-        const RECEIPT_CLASS: [&str; 5] = ["receipt", "order_confirmation", "packing_slip", "pro_forma", "quote"];
+        const RECEIPT_CLASS: [&str; 5] = [
+            "receipt",
+            "order_confirmation",
+            "packing_slip",
+            "pro_forma",
+            "quote",
+        ];
         if RECEIPT_CLASS.contains(&doc_kind) {
             return Ok(json!({
                 "tier": "receipt_only",
@@ -192,13 +200,21 @@ mod engine {
         for item in items {
             let class = item.get("class").and_then(|v| v.as_str()).unwrap_or("");
             let name = item.get("item").and_then(|v| v.as_str()).unwrap_or("");
-            let result = item.get("result").and_then(|v| v.as_str()).unwrap_or("not_checked");
-            let evidence = item.get("evidence_ref").and_then(|v| v.as_str()).unwrap_or("");
+            let result = item
+                .get("result")
+                .and_then(|v| v.as_str())
+                .unwrap_or("not_checked");
+            let evidence = item
+                .get("evidence_ref")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
             match result {
                 "fail" => failing.push(format!("{class}: {name}")),
                 "pass" => {
                     if evidence.is_empty() {
-                        missing.push(format!("{class}: {name} (passed without an evidence reference)"));
+                        missing.push(format!(
+                            "{class}: {name} (passed without an evidence reference)"
+                        ));
                     }
                 }
                 _ => missing.push(format!("{class}: {name}")),
@@ -226,13 +242,31 @@ mod engine {
     // recorded facts for a human; the composer refuses on them.
 
     const DISEASE_CLAIMS: [&str; 12] = [
-        "cures", "cure for", "treats", "treatment for", "prevents", "prevention of",
-        "diagnoses", "heals", "remedy for", "anti-cancer", "anti cancer", "lowers blood pressure",
+        "cures",
+        "cure for",
+        "treats",
+        "treatment for",
+        "prevents",
+        "prevention of",
+        "diagnoses",
+        "heals",
+        "remedy for",
+        "anti-cancer",
+        "anti cancer",
+        "lowers blood pressure",
     ];
 
     const RESTRICTED_KEYWORDS: [&str; 10] = [
-        "laser pointer", "replica", "counterfeit", "inspired by", "designer copy",
-        "tobacco", "e-cigarette", "vape", "surveillance camera hidden", "pepper spray",
+        "laser pointer",
+        "replica",
+        "counterfeit",
+        "inspired by",
+        "designer copy",
+        "tobacco",
+        "e-cigarette",
+        "vape",
+        "surveillance camera hidden",
+        "pepper spray",
     ];
 
     /// Word-sequence matching for the screens: bare substring
@@ -309,7 +343,8 @@ mod engine {
             .ok_or("invalid input: ddp.incoterm (string expected)")?;
         let forwarder_is_importer = req_bool(&req, "forwarder_is_importer_of_record", "ddp")?;
         let suspiciously_low = req_bool(&req, "all_in_price_suspiciously_low", "ddp")?;
-        let flagged = incoterm.eq_ignore_ascii_case("DDP") && forwarder_is_importer && suspiciously_low;
+        let flagged =
+            incoterm.eq_ignore_ascii_case("DDP") && forwarder_is_importer && suspiciously_low;
         Ok(json!({
             "flagged": flagged,
             "reason": if flagged {
@@ -396,18 +431,7 @@ fn condition_guard(request_json: String) -> String {
     wrap(engine::condition_guard, request_json)
 }
 
-rustler::init!(
-    "Elixir.CosmoHost.Storefront.Native.Compliance",
-    [
-        derive_tier,
-        gate_arithmetic,
-        evaluate_checklist,
-        checklist_template,
-        screen_text,
-        ddp_flag,
-        condition_guard
-    ]
-);
+rustler::init!("Elixir.CosmoHost.Storefront.Native.Compliance");
 
 #[cfg(test)]
 mod tests {
@@ -425,7 +449,9 @@ mod tests {
             "units_on_doc": 500,
             "units_needed": 500
         });
-        base.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        base.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
         engine::derive_tier(&base.to_string()).unwrap()
     }
 
@@ -440,10 +466,8 @@ mod tests {
         // F-2: 0 < 0 is false — without an explicit guard, an
         // invoice carrying no quantities graded invoice_grade
         // with zero documented lot coverage.
-        let v: serde_json::Value = serde_json::from_str(
-            &invoice(json!({"units_on_doc": 0, "units_needed": 0})),
-        )
-        .unwrap();
+        let v: serde_json::Value =
+            serde_json::from_str(&invoice(json!({"units_on_doc": 0, "units_needed": 0}))).unwrap();
         assert_eq!(v["tier"], json!("receipt_only"));
         let reasons = v["reasons"].to_string();
         assert!(reasons.contains("unit coverage"), "{reasons}");
@@ -491,7 +515,10 @@ mod tests {
         let v: serde_json::Value =
             serde_json::from_str(&invoice(json!({"units_on_doc": 100}))).unwrap();
         assert_eq!(v["tier"], json!("receipt_only"));
-        assert!(v["reasons"][0].as_str().unwrap().contains("covers 100 units"));
+        assert!(v["reasons"][0]
+            .as_str()
+            .unwrap()
+            .contains("covers 100 units"));
     }
 
     #[test]
@@ -521,7 +548,8 @@ mod tests {
     #[test]
     fn disease_claim_screen_trips() {
         let out = engine::screen_text(
-            &json!({"text": "This herbal blend cures insomnia and lowers blood pressure"}).to_string(),
+            &json!({"text": "This herbal blend cures insomnia and lowers blood pressure"})
+                .to_string(),
         )
         .unwrap();
         let v: serde_json::Value = serde_json::from_str(&out).unwrap();
@@ -540,7 +568,8 @@ mod tests {
         assert_eq!(v["flagged"], json!(true));
 
         let out = engine::condition_guard(
-            &json!({"source_kind": "retail_purchase", "opened": false, "damaged": false}).to_string(),
+            &json!({"source_kind": "retail_purchase", "opened": false, "damaged": false})
+                .to_string(),
         )
         .unwrap();
         let v: serde_json::Value = serde_json::from_str(&out).unwrap();

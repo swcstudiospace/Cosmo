@@ -11,7 +11,7 @@
 //! `review` ≥ 0.60, otherwise `no_match`. A human confirms every
 //! `review`; nothing in this crate approves a product.
 
-use serde_json::{json, Value};
+use serde_json::json;
 
 mod engine {
     use serde_json::{json, Value};
@@ -294,9 +294,10 @@ mod engine {
                 for d in dims {
                     match d.as_i64() {
                         Some(v) if v > 0 => vol *= v,
-                        _ => {
-                            return Err("invalid input: weight.dims_cm (array of 3 positive integers expected)".into())
-                        }
+                        _ => return Err(
+                            "invalid input: weight.dims_cm (array of 3 positive integers expected)"
+                                .into(),
+                        ),
                     }
                 }
                 match mode {
@@ -370,18 +371,7 @@ fn hamming(a: u64, b: u64) -> u32 {
     engine::hamming(a, b)
 }
 
-rustler::init!(
-    "Elixir.CosmoHost.Storefront.Native.Match",
-    [
-        normalise_row,
-        match_score,
-        moq_reality,
-        chargeable_weight,
-        title_similarity,
-        image_phash,
-        hamming
-    ]
-);
+rustler::init!("Elixir.CosmoHost.Storefront.Native.Match");
 
 #[cfg(test)]
 mod tests {
@@ -453,7 +443,6 @@ mod tests {
         assert_eq!(v["effective_order_value_cents"], json!(150_000));
     }
 
-    #[test]
     #[test]
     fn chargeable_weight_rejects_non_integer_dims() {
         // F-54/F-68: same discipline as the margin engine — a

@@ -80,7 +80,4 @@ fn fee_tables() -> String {
     .to_string()
 }
 
-rustler::init!(
-    "Elixir.CosmoHost.Storefront.Native.Margin",
-    [evaluate, fees_estimate, fee_tables]
-);
+rustler::init!("Elixir.CosmoHost.Storefront.Native.Margin");

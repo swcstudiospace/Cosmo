@@ -121,13 +121,22 @@ fn validate_ranges(req: &Map<String, Value>, rate_micros: i64, rail_bp: i64) -> 
     if goods_price <= 0 {
         return Err("invalid input: goods.price_cents (positive integer expected)".into());
     }
-    check_bp(req_i64(req, "payment_fee_bp", "request")?, "request.payment_fee_bp")?;
+    check_bp(
+        req_i64(req, "payment_fee_bp", "request")?,
+        "request.payment_fee_bp",
+    )?;
     check_bp(
         req_i64(req, "agent_commission_bp", "request")?,
         "request.agent_commission_bp",
     )?;
-    check_bp(req_i64(req, "insurance_bp", "request")?, "request.insurance_bp")?;
-    check_non_negative(req_i64(req, "qc_total_cents", "request")?, "request.qc_total_cents")?;
+    check_bp(
+        req_i64(req, "insurance_bp", "request")?,
+        "request.insurance_bp",
+    )?;
+    check_non_negative(
+        req_i64(req, "qc_total_cents", "request")?,
+        "request.qc_total_cents",
+    )?;
 
     let duty = obj(field(req, "duty", "request")?, "duty")?;
     check_bp(req_i64(duty, "rate_bp", "duty")?, "duty.rate_bp")?;
@@ -137,7 +146,10 @@ fn validate_ranges(req: &Map<String, Value>, rate_micros: i64, rail_bp: i64) -> 
     )?;
 
     let border = obj(field(req, "border", "request")?, "border")?;
-    check_non_negative(req_i64(border, "broker_cents", "border")?, "border.broker_cents")?;
+    check_non_negative(
+        req_i64(border, "broker_cents", "border")?,
+        "border.broker_cents",
+    )?;
     check_non_negative(
         req_i64(border, "port_local_cents", "border")?,
         "border.port_local_cents",
@@ -396,10 +408,7 @@ struct SellOut {
     deductions: i64,
 }
 
-fn sell_side(
-    sell: &Map<String, Value>,
-    req: &Map<String, Value>,
-) -> Result<SellOut, String> {
+fn sell_side(sell: &Map<String, Value>, req: &Map<String, Value>) -> Result<SellOut, String> {
     let price = req_i64(sell, "price_cents", "sell")?;
     if price <= 0 {
         return Err("invalid input: sell.price_cents (positive integer expected)".into());
@@ -439,20 +448,19 @@ fn sell_side(
             let actual_g = req_i64(req, "weight_grams_per_unit", "request")?;
             // Parcels ship at the greater of unit and dimensional
             // weight (L×W×H ÷ 4,000) [S3].
-            let shipping_g = match req.get("dims_cm") {
-                Some(Value::Array(dims)) if dims.len() == 3 && tier == "parcel" => {
-                    let vol = dims_product(dims)?;
-                    actual_g.max(vol * 1_000 / 4_000)
-                }
-                Some(Value::Array(dims)) if dims.len() == 3 => actual_g,
-                Some(_) => {
-                    return Err(
+            let shipping_g =
+                match req.get("dims_cm") {
+                    Some(Value::Array(dims)) if dims.len() == 3 && tier == "parcel" => {
+                        let vol = dims_product(dims)?;
+                        actual_g.max(vol * 1_000 / 4_000)
+                    }
+                    Some(Value::Array(dims)) if dims.len() == 3 => actual_g,
+                    Some(_) => return Err(
                         "invalid input: request.dims_cm (array of 3 positive integers expected)"
                             .to_string(),
-                    )
-                }
-                None => actual_g,
-            };
+                    ),
+                    None => actual_g,
+                };
             match tables::fba_fee_cents(tier, shipping_g, price) {
                 Some(fee) => (fee, "fee_table".to_string()),
                 None => {
@@ -518,7 +526,8 @@ fn sell_side(
     let removal = req_i64(sell, "removal_cents_per_unit", "sell")?;
     let disposal = req_i64(sell, "disposal_cents_per_unit", "sell")?;
 
-    let deductions = referral + fba + storage + plan_per_unit + returns + compliance_cost + removal + disposal;
+    let deductions =
+        referral + fba + storage + plan_per_unit + returns + compliance_cost + removal + disposal;
     Ok(SellOut {
         revenue_ex_gst,
         referral,
@@ -543,8 +552,8 @@ fn sell_side(
 /// the table version so callers never mistake it for an SP-API
 /// estimate (DESIGN §4.2 `store_fees_estimate`).
 pub fn fees_estimate(request_json: &str) -> Result<String, String> {
-    let parsed: Value =
-        serde_json::from_str(request_json).map_err(|e| format!("request is not valid JSON: {e}"))?;
+    let parsed: Value = serde_json::from_str(request_json)
+        .map_err(|e| format!("request is not valid JSON: {e}"))?;
     let req = obj(&parsed, "fees")?;
     let category = req_str(req, "category", "fees")?;
     let price = req_i64(req, "price_cents", "fees")?;
@@ -578,8 +587,8 @@ pub fn fees_estimate(request_json: &str) -> Result<String, String> {
 /// Evaluate one request JSON document. Returns the evaluation JSON
 /// or a named-input error.
 pub fn evaluate(request_json: &str) -> Result<String, String> {
-    let parsed: Value =
-        serde_json::from_str(request_json).map_err(|e| format!("request is not valid JSON: {e}"))?;
+    let parsed: Value = serde_json::from_str(request_json)
+        .map_err(|e| format!("request is not valid JSON: {e}"))?;
     let req = obj(&parsed, "request")?;
 
     let units = req_i64(req, "units", "request")?;
@@ -703,7 +712,8 @@ pub fn evaluate(request_json: &str) -> Result<String, String> {
         }
         worst.unwrap_or(net)
     };
-    let stressed_margin_bp = tables::round_div(stressed_net as i128 * 10_000, s.revenue_ex_gst as i128);
+    let stressed_margin_bp =
+        tables::round_div(stressed_net as i128 * 10_000, s.revenue_ex_gst as i128);
     let stressed_per_kg = tables::round_div(stressed_net as i128 * 1_000, chargeable_g as i128);
 
     // Kill-rules, evaluated in DESIGN §2.4 order; the first firing
@@ -726,7 +736,8 @@ pub fn evaluate(request_json: &str) -> Result<String, String> {
     let price = req_i64(sell, "price_cents", "sell")?;
     if price < shape_price && freight_unit > freight_near_zero {
         if let Some(lowest) = opt_i64(sell, "au_lowest_price_cents", "sell")? {
-            let ceiling = tables::round_div(lowest as i128 * (10_000 + shape_gap_bp) as i128, 10_000);
+            let ceiling =
+                tables::round_div(lowest as i128 * (10_000 + shape_gap_bp) as i128, 10_000);
             if price <= ceiling {
                 fired.push(5);
             }
@@ -735,8 +746,9 @@ pub fn evaluate(request_json: &str) -> Result<String, String> {
     // Rule 6 fires only when the unstressed evaluation passed
     // rules 2–4 but the stressed one fails any of them.
     let unstressed_core_pass = !(fired.contains(&2) || fired.contains(&3) || fired.contains(&4));
-    let stressed_core_fail =
-        stressed_net < min_net || stressed_per_kg < min_per_kg || stressed_margin_bp < margin_floor_bp;
+    let stressed_core_fail = stressed_net < min_net
+        || stressed_per_kg < min_per_kg
+        || stressed_margin_bp < margin_floor_bp;
     if unstressed_core_pass && stressed_core_fail {
         fired.push(6);
     }

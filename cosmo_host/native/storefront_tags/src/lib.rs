@@ -9,7 +9,7 @@
 //! (`complementary_pair:<listing_id>`, `variation_gap:<theme>:<value>`)
 //! are single strings here, exactly as recorded.
 
-use serde_json::{json, Value};
+use serde_json::json;
 
 mod engine {
     use serde_json::{json, Value};
@@ -110,7 +110,9 @@ mod engine {
                     };
                     let eligible = (other_tags.iter().any(|t| t == "bundle_role:bundle_anchor")
                         || other_tags.iter().any(|t| t == "bundle_role:bundle_addon"))
-                        && !other_tags.iter().any(|t| t == "bundle_role:bundle_ineligible");
+                        && !other_tags
+                            .iter()
+                            .any(|t| t == "bundle_role:bundle_ineligible");
                     if eligible {
                         let (a, b) = if subject.as_str() < other {
                             (subject.clone(), other.to_string())
@@ -122,7 +124,7 @@ mod engine {
                 }
             }
         }
-        pairs.sort_by(|x, y| x.to_string().cmp(&y.to_string()));
+        pairs.sort_by_key(|x| x.to_string());
         pairs.dedup();
         Ok(json!({"pairs": pairs, "count": pairs.len()}).to_string())
     }
@@ -196,10 +198,7 @@ fn vocabulary() -> String {
     engine::vocabulary().to_string()
 }
 
-rustler::init!(
-    "Elixir.CosmoHost.Storefront.Native.Tags",
-    [facet_match, bundle_pairs, variation_gaps, vocabulary]
-);
+rustler::init!("Elixir.CosmoHost.Storefront.Native.Tags");
 
 #[cfg(test)]
 mod tests {

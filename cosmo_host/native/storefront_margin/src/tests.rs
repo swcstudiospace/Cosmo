@@ -164,19 +164,34 @@ fn drinkware_landed_fixture() {
 fn unsourced_inputs_have_no_defaults() {
     // DESIGN §2.3: broker/port/removal/disposal are required inputs.
     let mut req = example_a();
-    req["border"].as_object_mut().unwrap().remove("broker_cents");
+    req["border"]
+        .as_object_mut()
+        .unwrap()
+        .remove("broker_cents");
     let err = engine::evaluate(&req.to_string()).unwrap_err();
-    assert!(err.contains("border.broker_cents"), "error names the line: {err}");
+    assert!(
+        err.contains("border.broker_cents"),
+        "error names the line: {err}"
+    );
 
     let mut req = example_a();
-    req["sell"].as_object_mut().unwrap().remove("removal_cents_per_unit");
+    req["sell"]
+        .as_object_mut()
+        .unwrap()
+        .remove("removal_cents_per_unit");
     let err = engine::evaluate(&req.to_string()).unwrap_err();
-    assert!(err.contains("sell.removal_cents_per_unit"), "error names the line: {err}");
+    assert!(
+        err.contains("sell.removal_cents_per_unit"),
+        "error names the line: {err}"
+    );
 
     let mut req = example_a();
     req.as_object_mut().unwrap().remove("freight_quote");
     let err = engine::evaluate(&req.to_string()).unwrap_err();
-    assert!(err.contains("freight_quote"), "freight is a required quote (F1): {err}");
+    assert!(
+        err.contains("freight_quote"),
+        "freight is a required quote (F1): {err}"
+    );
 }
 
 #[test]
@@ -231,7 +246,11 @@ fn break_even_shape_rule_needs_a_known_au_lowest() {
     req["sell"]["category"] = json!("consumer_electronics");
     req["sell"]["fba"]["size_tier"] = json!("small_envelope");
     let out = eval(req.clone());
-    assert_eq!(out["verdict"], json!("pass"), "no AU lowest known: rule 5 cannot fire");
+    assert_eq!(
+        out["verdict"],
+        json!("pass"),
+        "no AU lowest known: rule 5 cannot fire"
+    );
 
     req["sell"]["au_lowest_price_cents"] = json!(4500);
     let out = eval(req);

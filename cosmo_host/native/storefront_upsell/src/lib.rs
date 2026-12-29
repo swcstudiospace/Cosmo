@@ -11,7 +11,7 @@
 //! lifetime/churn figure, so the curve is an explicit assumption in
 //! every plan record, never an imported vendor percentage.
 
-use serde_json::{json, Value};
+use serde_json::json;
 
 mod engine {
     use serde_json::{json, Value};
@@ -161,10 +161,7 @@ mod engine {
             .collect::<Result<Vec<_>, _>>()?
             .iter()
             .sum();
-        let bundle_price = round_div(
-            sum_prices as i128 * (10_000 - discount_bp) as i128,
-            10_000,
-        );
+        let bundle_price = round_div(sum_prices as i128 * (10_000 - discount_bp) as i128, 10_000);
         let bundle_referral = round_div(bundle_price as i128 * referral_bp as i128, 10_000);
         let mut bundle_costs = bundle_referral;
         let mut separate_contribution = 0i64;
@@ -338,16 +335,7 @@ fn overlap_check(request_json: String) -> String {
     wrap(engine::overlap_check, request_json)
 }
 
-rustler::init!(
-    "Elixir.CosmoHost.Storefront.Native.Upsell",
-    [
-        sns_forecast,
-        aplus_forecast,
-        bundle_forecast,
-        coupon_forecast,
-        overlap_check
-    ]
-);
+rustler::init!("Elixir.CosmoHost.Storefront.Native.Upsell");
 
 #[cfg(test)]
 mod tests {
@@ -425,7 +413,12 @@ mod tests {
         .unwrap();
         let v: serde_json::Value = serde_json::from_str(&out).unwrap();
         assert_eq!(v["refused"], json!(true), "bundle output: {v}");
-        assert!(v["naive_net_ignoring_cannibalisation_cents"].as_i64().unwrap() > 0);
+        assert!(
+            v["naive_net_ignoring_cannibalisation_cents"]
+                .as_i64()
+                .unwrap()
+                > 0
+        );
         assert!(v["forecast_net_cents"].as_i64().unwrap() <= 0);
     }
 
@@ -451,8 +444,16 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&out).unwrap();
         // price 5940 after the 1% bundle discount; revenue ex-GST
         // 5400; costs 772 referral + 2 x (600 + 1200 + 100).
-        assert_eq!(v["bundle_contribution_cents"], json!(828), "bundle output: {v}");
-        assert_eq!(v["separate_contribution_cents"], json!(874), "bundle output: {v}");
+        assert_eq!(
+            v["bundle_contribution_cents"],
+            json!(828),
+            "bundle output: {v}"
+        );
+        assert_eq!(
+            v["separate_contribution_cents"],
+            json!(874),
+            "bundle output: {v}"
+        );
     }
 
     #[test]
