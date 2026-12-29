@@ -31,11 +31,21 @@ defmodule CosmoHost.Storefront.Ledger do
       kind: :snapshot,
       key: "candidate_id",
       columns: [
-        {"candidate_id", :string}, {"node_id", :string}, {"source_lane", :string},
-        {"source_ref", :string}, {"asin", :string}, {"upc_ean", :string},
-        {"title_claim", :string}, {"weight_kg", :float}, {"dims_cm", :json},
-        {"moq_units", :int}, {"scope_score", :float}, {"history_signal", :string},
-        {"stage", :string}, {"brand", :string}, {"category", :string},
+        {"candidate_id", :string},
+        {"node_id", :string},
+        {"source_lane", :string},
+        {"source_ref", :string},
+        {"asin", :string},
+        {"upc_ean", :string},
+        {"title_claim", :string},
+        {"weight_kg", :float},
+        {"dims_cm", :json},
+        {"moq_units", :int},
+        {"scope_score", :float},
+        {"history_signal", :string},
+        {"stage", :string},
+        {"brand", :string},
+        {"category", :string},
         {"updated_at", :string}
       ]
     },
@@ -43,31 +53,55 @@ defmodule CosmoHost.Storefront.Ledger do
       kind: :event,
       key: "event_id",
       columns: [
-        {"event_id", :string}, {"candidate_id", :string}, {"seq", :int},
-        {"kind", :string}, {"payload", :json}, {"at", :string}, {"actor", :string}
+        {"event_id", :string},
+        {"candidate_id", :string},
+        {"seq", :int},
+        {"kind", :string},
+        {"payload", :json},
+        {"at", :string},
+        {"actor", :string}
       ]
     },
     "storefront_margin_evaluations" => %{
       kind: :event,
       key: "evaluation_id",
       columns: [
-        {"evaluation_id", :string}, {"candidate_id", :string},
-        {"engine_version", :string}, {"fee_table_version", :string},
-        {"params", :json}, {"detail", :json}, {"cash_landed_aud", :int}, {"economic_landed_aud", :int},
-        {"net_aud_per_unit", :int}, {"margin_pct", :float}, {"margin_per_kg", :int},
-        {"roi_on_landed", :float}, {"fx_stressed_net", :int}, {"verdict", :string},
-        {"kill_rule", :int}, {"at", :string}
+        {"evaluation_id", :string},
+        {"candidate_id", :string},
+        {"engine_version", :string},
+        {"fee_table_version", :string},
+        {"params", :json},
+        {"detail", :json},
+        {"cash_landed_aud", :int},
+        {"economic_landed_aud", :int},
+        {"net_aud_per_unit", :int},
+        {"margin_pct", :float},
+        {"margin_per_kg", :int},
+        {"roi_on_landed", :float},
+        {"fx_stressed_net", :int},
+        {"verdict", :string},
+        {"kill_rule", :int},
+        {"at", :string}
       ]
     },
     "storefront_provenance_records" => %{
       kind: :event,
       key: "provenance_id",
       columns: [
-        {"provenance_id", :string}, {"asin", :string}, {"lot_ref", :string},
-        {"tier", :string}, {"doc_kind", :string}, {"supplier_name", :string},
-        {"buyer_name_match", :bool}, {"doc_date", :string}, {"units_on_doc", :int},
-        {"units_covered", :int}, {"pricing_only_redaction", :bool},
-        {"file_ref", :string}, {"verified_by", :string}, {"verified_at", :string},
+        {"provenance_id", :string},
+        {"asin", :string},
+        {"lot_ref", :string},
+        {"tier", :string},
+        {"doc_kind", :string},
+        {"supplier_name", :string},
+        {"buyer_name_match", :bool},
+        {"doc_date", :string},
+        {"units_on_doc", :int},
+        {"units_covered", :int},
+        {"pricing_only_redaction", :bool},
+        {"file_ref", :string},
+        {"verified_by", :string},
+        {"verified_at", :string},
         {"supersedes_id", :string}
       ]
     },
@@ -75,18 +109,30 @@ defmodule CosmoHost.Storefront.Ledger do
       kind: :event,
       key: "check_id",
       columns: [
-        {"check_id", :string}, {"account_ref", :string}, {"subject", :string},
-        {"gate_kind", :string}, {"state", :string}, {"config_used", :json},
-        {"source", :string}, {"checked_at", :string}, {"ttl_until", :string}
+        {"check_id", :string},
+        {"account_ref", :string},
+        {"subject", :string},
+        {"gate_kind", :string},
+        {"state", :string},
+        {"config_used", :json},
+        {"source", :string},
+        {"checked_at", :string},
+        {"ttl_until", :string}
       ]
     },
     "storefront_compliance_checks" => %{
       kind: :event,
       key: "check_id",
       columns: [
-        {"check_id", :string}, {"candidate_id", :string}, {"asin", :string},
-        {"class", :string}, {"standard_ref", :string}, {"item", :string},
-        {"result", :string}, {"evidence_ref", :string}, {"checked_at", :string},
+        {"check_id", :string},
+        {"candidate_id", :string},
+        {"asin", :string},
+        {"class", :string},
+        {"standard_ref", :string},
+        {"item", :string},
+        {"result", :string},
+        {"evidence_ref", :string},
+        {"checked_at", :string},
         {"checker", :string}
       ]
     },
@@ -94,11 +140,18 @@ defmodule CosmoHost.Storefront.Ledger do
       kind: :snapshot,
       key: "listing_id",
       columns: [
-        {"listing_id", :string}, {"node_id", :string}, {"candidate_id", :string},
-        {"asin", :string}, {"sku", :string}, {"kind", :string},
-        {"condition_assertion", :string}, {"price_aud", :int},
-        {"provenance_tier_at_draft", :string}, {"mode", :string},
-        {"spapi_submission_ref", :string}, {"brand_registry", :bool},
+        {"listing_id", :string},
+        {"node_id", :string},
+        {"candidate_id", :string},
+        {"asin", :string},
+        {"sku", :string},
+        {"kind", :string},
+        {"condition_assertion", :string},
+        {"price_aud", :int},
+        {"provenance_tier_at_draft", :string},
+        {"mode", :string},
+        {"spapi_submission_ref", :string},
+        {"brand_registry", :bool},
         {"updated_at", :string}
       ]
     },
@@ -106,17 +159,27 @@ defmodule CosmoHost.Storefront.Ledger do
       kind: :event,
       key: "event_id",
       columns: [
-        {"event_id", :string}, {"listing_id", :string}, {"seq", :int},
-        {"kind", :string}, {"payload", :json}, {"at", :string}, {"actor", :string}
+        {"event_id", :string},
+        {"listing_id", :string},
+        {"seq", :int},
+        {"kind", :string},
+        {"payload", :json},
+        {"at", :string},
+        {"actor", :string}
       ]
     },
     "storefront_tag_assignments" => %{
       kind: :event,
       key: "assignment_id",
       columns: [
-        {"assignment_id", :string}, {"subject", :string}, {"facet", :string},
-        {"tag", :string}, {"provenance", :string}, {"evidence_ref", :string},
-        {"at", :string}, {"supersedes_id", :string}
+        {"assignment_id", :string},
+        {"subject", :string},
+        {"facet", :string},
+        {"tag", :string},
+        {"provenance", :string},
+        {"evidence_ref", :string},
+        {"at", :string},
+        {"supersedes_id", :string}
       ]
     },
     "storefront_tag_vocabulary" => %{
@@ -124,28 +187,44 @@ defmodule CosmoHost.Storefront.Ledger do
       # One row per (version, facet, tag); row_id is the composite.
       key: "row_id",
       columns: [
-        {"row_id", :string}, {"vocab_version", :string}, {"facet", :string},
-        {"tag", :string}, {"definition", :string}, {"auto_rule", :string},
-        {"added_at", :string}, {"retired_at", :string}
+        {"row_id", :string},
+        {"vocab_version", :string},
+        {"facet", :string},
+        {"tag", :string},
+        {"definition", :string},
+        {"auto_rule", :string},
+        {"added_at", :string},
+        {"retired_at", :string}
       ]
     },
     "storefront_upsell_plans" => %{
       kind: :event,
       key: "plan_id",
       columns: [
-        {"plan_id", :string}, {"node_id", :string}, {"listing_id", :string},
-        {"mechanic", :string}, {"rank", :int}, {"forecast", :json},
-        {"eligibility", :json}, {"overlap_guard", :string},
-        {"overlap_detail", :json}, {"execution_checklist", :json}, {"at", :string}
+        {"plan_id", :string},
+        {"node_id", :string},
+        {"listing_id", :string},
+        {"mechanic", :string},
+        {"rank", :int},
+        {"forecast", :json},
+        {"eligibility", :json},
+        {"overlap_guard", :string},
+        {"overlap_detail", :json},
+        {"execution_checklist", :json},
+        {"at", :string}
       ]
     },
     "storefront_keepa_snapshots" => %{
       kind: :event,
       key: "snapshot_id",
       columns: [
-        {"snapshot_id", :string}, {"asin", :string}, {"marketplace", :string},
-        {"fetched_at", :string}, {"tokens_spent", :int},
-        {"request_fingerprint", :string}, {"payload_ref", :string},
+        {"snapshot_id", :string},
+        {"asin", :string},
+        {"marketplace", :string},
+        {"fetched_at", :string},
+        {"tokens_spent", :int},
+        {"request_fingerprint", :string},
+        {"payload_ref", :string},
         {"summary", :json}
       ]
     },
@@ -153,8 +232,12 @@ defmodule CosmoHost.Storefront.Ledger do
       kind: :config,
       key: "config_version",
       columns: [
-        {"config_version", :int}, {"key", :string}, {"value", :json},
-        {"set_by", :string}, {"set_at", :string}, {"source_note", :string}
+        {"config_version", :int},
+        {"key", :string},
+        {"value", :json},
+        {"set_by", :string},
+        {"set_at", :string},
+        {"source_note", :string}
       ]
     }
   }
@@ -310,7 +393,9 @@ defmodule CosmoHost.Storefront.Ledger do
   defp sql_literal(true), do: "TRUE"
   defp sql_literal(false), do: "FALSE"
   defp sql_literal(value) when is_binary(value), do: "'" <> ContinuumLedger.esc(value) <> "'"
-  defp sql_literal(value) when is_map(value) or is_list(value), do: sql_literal(Jason.encode!(value))
+
+  defp sql_literal(value) when is_map(value) or is_list(value),
+    do: sql_literal(Jason.encode!(value))
 
   defp present_columns(spec, record) do
     Enum.filter(spec.columns, fn {col, _type} -> Map.has_key?(record, col) end)
@@ -332,9 +417,10 @@ defmodule CosmoHost.Storefront.Ledger do
   defp sql_put(table, spec, record) do
     key_value = record[spec.key]
 
-    with :ok <- ContinuumLedger.exec(
-           "DELETE FROM #{table} WHERE #{spec.key} = #{sql_literal(key_value)}"
-         ) do
+    with :ok <-
+           ContinuumLedger.exec(
+             "DELETE FROM #{table} WHERE #{spec.key} = #{sql_literal(key_value)}"
+           ) do
       sql_insert(table, spec, record)
     else
       {:error, reason} -> {:error, "storefront ledger put failed: #{inspect(reason)}"}

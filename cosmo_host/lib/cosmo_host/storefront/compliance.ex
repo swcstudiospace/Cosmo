@@ -14,7 +14,9 @@ defmodule CosmoHost.Storefront.Compliance do
   alias CosmoHost.Continuum
   alias CosmoHost.Storefront.{Ledger, Native, Nodes, Scope}
 
-  defp unique_id(prefix), do: prefix <> "-" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
+  defp unique_id(prefix),
+    do: prefix <> "-" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
+
   defp now, do: Continuum.iso_now()
   defp actor(args), do: args["actor"] || "storefront"
 

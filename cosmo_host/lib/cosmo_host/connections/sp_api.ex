@@ -42,7 +42,9 @@ defmodule CosmoHost.Connections.SpApi do
   @doc "True when every credential placeholder value is present."
   def configured? do
     cfg = config()
-    not is_nil(cfg[:client_id]) and not is_nil(cfg[:client_secret]) and not is_nil(cfg[:refresh_token])
+
+    not is_nil(cfg[:client_id]) and not is_nil(cfg[:client_secret]) and
+      not is_nil(cfg[:refresh_token])
   end
 
   @doc "Credential presence by key (booleans only, for `store_status`)."

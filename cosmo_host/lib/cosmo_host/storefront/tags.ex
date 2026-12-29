@@ -14,7 +14,9 @@ defmodule CosmoHost.Storefront.Tags do
   alias CosmoHost.Continuum
   alias CosmoHost.Storefront.{Ledger, Native}
 
-  defp unique_id(prefix), do: prefix <> "-" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
+  defp unique_id(prefix),
+    do: prefix <> "-" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
+
   defp now, do: Continuum.iso_now()
   defp actor(args), do: args["actor"] || "storefront"
 
@@ -56,32 +58,83 @@ defmodule CosmoHost.Storefront.Tags do
 
   defp definition(facet, tag) do
     case {facet, tag} do
-      {"replenishment", "replenishable"} -> "genuinely replenishable: a repeat-purchase consumable cycle exists"
-      {"replenishment", "consumable"} -> "used up in normal use"
-      {"replenishment", "durable"} -> "long-life durable good"
-      {"replenishment", "seasonal"} -> "demand is seasonal"
-      {"bundle_role", "bundle_anchor"} -> "may anchor a virtual bundle"
-      {"bundle_role", "bundle_addon"} -> "may be added to a virtual bundle"
-      {"bundle_role", "complementary_pair:"} -> "complementary_pair:<listing_id> — pairs with the named listing"
-      {"bundle_role", "bundle_ineligible"} -> "may not appear in bundles"
-      {"family", "variation_parent"} -> "parent of a variation family"
-      {"family", "variation_child"} -> "child of a variation family"
-      {"family", "variation_gap:"} -> "variation_gap:<theme>:<value> — a missing variant worth sourcing"
-      {"family", "standalone"} -> "not part of a variation family"
-      {"offer", "sns_eligible"} -> "eligible for Subscribe & Save"
-      {"offer", "sns_funded_5"} -> "S&S at 5% seller funding"
-      {"offer", "sns_funded_10"} -> "S&S at 10% seller funding"
-      {"offer", "coupon_candidate"} -> "candidate for a coupon vehicle"
-      {"offer", "deal_candidate"} -> "candidate for a deal vehicle"
-      {"offer", "btp_candidate"} -> "candidate for a business/pricing vehicle"
-      {"risk", "receipt_only_stock"} -> "stock covered only by receipt-class provenance (auto from §3.1 tier)"
-      {"risk", "gate_adjacent"} -> "same brand as a gated ASIN"
-      {"risk", "aged_stock_watch"} -> "modelled stock age over 180 days"
-      {"risk", "fx_sensitive"} -> "fails at +5% FX stress, passes unstressed"
-      {"channel", "fba"} -> "fulfilled by Amazon"
-      {"channel", "fbm"} -> "fulfilled by merchant"
-      {"channel", "global_store_competing"} -> "the same item is sold via Amazon Global Store — the arbitrage gap is already closed to the customer"
-      _ -> ""
+      {"replenishment", "replenishable"} ->
+        "genuinely replenishable: a repeat-purchase consumable cycle exists"
+
+      {"replenishment", "consumable"} ->
+        "used up in normal use"
+
+      {"replenishment", "durable"} ->
+        "long-life durable good"
+
+      {"replenishment", "seasonal"} ->
+        "demand is seasonal"
+
+      {"bundle_role", "bundle_anchor"} ->
+        "may anchor a virtual bundle"
+
+      {"bundle_role", "bundle_addon"} ->
+        "may be added to a virtual bundle"
+
+      {"bundle_role", "complementary_pair:"} ->
+        "complementary_pair:<listing_id> — pairs with the named listing"
+
+      {"bundle_role", "bundle_ineligible"} ->
+        "may not appear in bundles"
+
+      {"family", "variation_parent"} ->
+        "parent of a variation family"
+
+      {"family", "variation_child"} ->
+        "child of a variation family"
+
+      {"family", "variation_gap:"} ->
+        "variation_gap:<theme>:<value> — a missing variant worth sourcing"
+
+      {"family", "standalone"} ->
+        "not part of a variation family"
+
+      {"offer", "sns_eligible"} ->
+        "eligible for Subscribe & Save"
+
+      {"offer", "sns_funded_5"} ->
+        "S&S at 5% seller funding"
+
+      {"offer", "sns_funded_10"} ->
+        "S&S at 10% seller funding"
+
+      {"offer", "coupon_candidate"} ->
+        "candidate for a coupon vehicle"
+
+      {"offer", "deal_candidate"} ->
+        "candidate for a deal vehicle"
+
+      {"offer", "btp_candidate"} ->
+        "candidate for a business/pricing vehicle"
+
+      {"risk", "receipt_only_stock"} ->
+        "stock covered only by receipt-class provenance (auto from §3.1 tier)"
+
+      {"risk", "gate_adjacent"} ->
+        "same brand as a gated ASIN"
+
+      {"risk", "aged_stock_watch"} ->
+        "modelled stock age over 180 days"
+
+      {"risk", "fx_sensitive"} ->
+        "fails at +5% FX stress, passes unstressed"
+
+      {"channel", "fba"} ->
+        "fulfilled by Amazon"
+
+      {"channel", "fbm"} ->
+        "fulfilled by merchant"
+
+      {"channel", "global_store_competing"} ->
+        "the same item is sold via Amazon Global Store — the arbitrage gap is already closed to the customer"
+
+      _ ->
+        ""
     end
   end
 
@@ -157,7 +210,7 @@ defmodule CosmoHost.Storefront.Tags do
   defp remove(subject, facet, tag, provenance) do
     cond do
       facet == "risk" and tag == "receipt_only_stock" and
-          String.starts_with?(provenance, "human:") and receipt_only_tier_stands?(subject) ->
+        String.starts_with?(provenance, "human:") and receipt_only_tier_stands?(subject) ->
         {:error,
          "refused: risk:receipt_only_stock is auto-applied from the provenance tier and cannot be human-removed while the tier stands (DESIGN §9)"}
 
@@ -223,7 +276,9 @@ defmodule CosmoHost.Storefront.Tags do
   @doc "Every current assignment (optionally for one subject)."
   def current_assignments(subject \\ nil) do
     all = Ledger.all("storefront_tag_assignments")
-    superseded_ids = MapSet.new(Enum.map(all, fn row -> row["supersedes_id"] end) |> Enum.reject(&is_nil/1))
+
+    superseded_ids =
+      MapSet.new(Enum.map(all, fn row -> row["supersedes_id"] end) |> Enum.reject(&is_nil/1))
 
     all
     |> Enum.reject(fn row -> not is_nil(row["supersedes_id"]) end)

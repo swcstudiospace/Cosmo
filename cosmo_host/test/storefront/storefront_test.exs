@@ -236,13 +236,17 @@ defmodule CosmoHost.StorefrontTest do
     candidate_id = add_candidate(%{"weight_kg" => 0.6})
     record_invoice_grade("B0PASS0001")
 
-    {:ok, killed} = Margin.evaluate(%{"candidate_id" => candidate_id, "params" => example_a_params()})
+    {:ok, killed} =
+      Margin.evaluate(%{"candidate_id" => candidate_id, "params" => example_a_params()})
+
     assert killed["verdict"] == "kill"
     assert killed["kill_rule"] == 4
     assert killed["node_phase"] == "held"
 
     # Re-evaluation without the REPROPOSE path is refused by name.
-    assert {:error, error} = Margin.evaluate(%{"candidate_id" => candidate_id, "params" => pass_params()})
+    assert {:error, error} =
+             Margin.evaluate(%{"candidate_id" => candidate_id, "params" => pass_params()})
+
     assert error =~ "REPROPOSE"
 
     # The changed parameter set also restates the unit weight (the
@@ -294,12 +298,21 @@ defmodule CosmoHost.StorefrontTest do
 
     # Fresh approved checks for every gate the candidate faces make
     # receipt-only sufficient (§3.1) — the retry lands.
-    for {subject, kind} <- [{"B0PASS0001", "asin"}, {"Acme", "brand"}, {"home_and_kitchen", "category"}] do
-      assert {:ok, _} = Gates.check(%{"subject" => subject, "gate_kind" => kind, "state" => "approved"})
+    for {subject, kind} <- [
+          {"B0PASS0001", "asin"},
+          {"Acme", "brand"},
+          {"home_and_kitchen", "category"}
+        ] do
+      assert {:ok, _} =
+               Gates.check(%{"subject" => subject, "gate_kind" => kind, "state" => "approved"})
     end
 
     {:ok, retried} =
-      Margin.evaluate(%{"candidate_id" => candidate_id, "params" => pass_params(), "repropose" => true})
+      Margin.evaluate(%{
+        "candidate_id" => candidate_id,
+        "params" => pass_params(),
+        "repropose" => true
+      })
 
     assert retried["verdict"] == "pass"
     assert retried["node_outcome"] =~ "landed"
@@ -390,7 +403,10 @@ defmodule CosmoHost.StorefrontTest do
       })
 
     {:ok, validated} =
-      Listing.validate(%{"listing_id" => drafted["listing"]["listing_id"], "category" => "clothing"})
+      Listing.validate(%{
+        "listing_id" => drafted["listing"]["listing_id"],
+        "category" => "clothing"
+      })
 
     assert validated["verdict"] == "fail"
     assert "variation_theme" in validated["failed_checks"]
@@ -450,7 +466,8 @@ defmodule CosmoHost.StorefrontTest do
         {:ok, fixtures |> Path.join("fees_estimate.json") |> File.read!() |> Jason.decode!()}
 
       :listings_restrictions, _params ->
-        {:ok, fixtures |> Path.join("restrictions_approved.json") |> File.read!() |> Jason.decode!()}
+        {:ok,
+         fixtures |> Path.join("restrictions_approved.json") |> File.read!() |> Jason.decode!()}
 
       _operation, _params ->
         {:error, :unexpected_operation}
@@ -525,11 +542,18 @@ defmodule CosmoHost.StorefrontTest do
 
     assert error =~ "controlled vocabulary"
 
-    assert {:ok, _} = Tags.set(%{"subject" => "cand-x", "facet" => "offer", "tag" => "coupon_candidate"})
+    assert {:ok, _} =
+             Tags.set(%{"subject" => "cand-x", "facet" => "offer", "tag" => "coupon_candidate"})
+
     assert [%{"tag" => "coupon_candidate"}] = Tags.current_assignments("cand-x")
 
     assert {:ok, removed} =
-             Tags.set(%{"subject" => "cand-x", "facet" => "offer", "tag" => "coupon_candidate", "remove" => true})
+             Tags.set(%{
+               "subject" => "cand-x",
+               "facet" => "offer",
+               "tag" => "coupon_candidate",
+               "remove" => true
+             })
 
     assert removed["action"] == "removed"
     assert Tags.current_assignments("cand-x") == []
@@ -579,7 +603,10 @@ defmodule CosmoHost.StorefrontTest do
       |> Jason.decode!()
 
     previous = Application.get_env(:cosmo_host, :keepa_transport)
-    Application.put_env(:cosmo_host, :keepa_transport, fn _asin, _marketplace -> {:ok, payload} end)
+
+    Application.put_env(:cosmo_host, :keepa_transport, fn _asin, _marketplace ->
+      {:ok, payload}
+    end)
 
     on_exit(fn ->
       if previous,

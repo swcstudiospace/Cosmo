@@ -22,7 +22,9 @@ defmodule CosmoHost.Storefront.Scope do
   @doc "The source lanes a candidate may be scoped from."
   def lanes, do: @lanes
 
-  defp unique_id(prefix), do: prefix <> "-" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
+  defp unique_id(prefix),
+    do: prefix <> "-" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
+
   defp now, do: Continuum.iso_now()
   defp actor(args), do: args["actor"] || "storefront"
 
@@ -169,7 +171,9 @@ defmodule CosmoHost.Storefront.Scope do
     candidates =
       Ledger.all("storefront_candidates")
       |> Enum.filter(fn c -> is_nil(args["stage"]) or c["stage"] == args["stage"] end)
-      |> Enum.filter(fn c -> is_nil(args["source_lane"]) or c["source_lane"] == args["source_lane"] end)
+      |> Enum.filter(fn c ->
+        is_nil(args["source_lane"]) or c["source_lane"] == args["source_lane"]
+      end)
       |> Enum.sort_by(fn c -> c["candidate_id"] end)
       |> Enum.take(limit)
       |> Enum.map(&candidate_view/1)
@@ -264,8 +268,14 @@ defmodule CosmoHost.Storefront.Scope do
   @doc "Update a candidate snapshot's stage (derived state) after an evaluation or check."
   def set_stage(candidate_id, stage) do
     case Ledger.get("storefront_candidates", candidate_id) do
-      nil -> {:error, "not_found: no candidate #{candidate_id}"}
-      snapshot -> Ledger.put("storefront_candidates", Map.merge(snapshot, %{"stage" => stage, "updated_at" => now()}))
+      nil ->
+        {:error, "not_found: no candidate #{candidate_id}"}
+
+      snapshot ->
+        Ledger.put(
+          "storefront_candidates",
+          Map.merge(snapshot, %{"stage" => stage, "updated_at" => now()})
+        )
     end
   end
 
@@ -288,7 +298,9 @@ defmodule CosmoHost.Storefront.Scope do
           end
 
         latest_evaluation =
-          Ledger.filter("storefront_margin_evaluations", fn e -> e["candidate_id"] == candidate_id end)
+          Ledger.filter("storefront_margin_evaluations", fn e ->
+            e["candidate_id"] == candidate_id
+          end)
           |> Enum.max_by(fn e -> e["at"] || "" end, fn -> nil end)
 
         stage =
