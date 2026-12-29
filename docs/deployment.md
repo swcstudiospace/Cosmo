@@ -49,6 +49,25 @@ delegation client (see [The Wanda delegation client](wanda.md)), and the
 ledger's credential file path for Databend (see
 [The dataplane](dataplane.md)).
 
+## The AgentOS side machine
+
+Two commands, on the host, as the service user:
+
+```sh
+cosmo_host/deploy/agentos.sh    # no sudo, restarts nothing
+cosmo_host/deploy/release.sh    # asks for sudo to restart cosmo-host
+```
+
+`agentos.sh` downloads the pinned sidecar and coreutils package into
+`/data/administrator/agentos`, checks their SHA-256, makes the shared folder
+and writes `COSMO_AGENTOS_SHARED`, `_SIDECAR` and `_SOFTWARE` to
+`~/.omega-host/env`. `release.sh` builds the port and restarts the host, which
+then serves the `agentos_*` tools (see `cosmo_host/priv/spec/agentos/SPEC.md`).
+To turn it off, remove those three lines and restart.
+
+The VM runs inside the host service: it has no cgroup limit of its own. The
+tools are not on the connector allowlist.
+
 ## The health watchdog
 
 A BEAM that answers with errors is still "up" to systemd, so the host has a
