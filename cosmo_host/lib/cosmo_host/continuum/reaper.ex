@@ -73,7 +73,16 @@ defmodule CosmoHost.Continuum.Reaper do
       |> Enum.join(": ")
 
     transition = Keyword.get(opts, :transition, &Driver.transition/3)
-    transition.(node_id, %{"type" => "STOP", "reason" => detail}, opts)
+
+    # The parent-close rule binds the reaper too (review F-3 on
+    # PR #418): a stale parent's live children are reparented to no
+    # parent — recorded REPARENTs — as part of the close, never left
+    # pointing at a held node.
+    transition.(
+      node_id,
+      %{"type" => "STOP", "reason" => detail, "reparentTo" => ""},
+      opts
+    )
   end
 
   @doc """

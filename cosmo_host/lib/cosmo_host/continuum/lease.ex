@@ -171,10 +171,13 @@ defmodule CosmoHost.Continuum.Lease do
 
     with {:ok, machine} <- read(node_id, opts) do
       if expired?(machine, now) do
+        # The event carries the judgement instant as its `at`, so the
+        # Driver's own lapse precheck judges the same moment.
         drive(
           node_id,
           %{
             "type" => "EXPIRE",
+            "at" => DateTime.to_iso8601(now),
             "reason" =>
               "lease expired: holder #{inspect(holder(machine))} silent past " <>
                 "#{sla_seconds(machine)}s SLA"
@@ -219,7 +222,12 @@ defmodule CosmoHost.Continuum.Lease do
 
         true ->
           event =
-            %{"type" => "TRANSFER", "newHolder" => new_holder, "reason" => reason}
+            %{
+              "type" => "TRANSFER",
+              "holder" => holder(machine),
+              "newHolder" => new_holder,
+              "reason" => reason
+            }
             |> put_sla(opts)
 
           drive(node_id, event, opts)
@@ -299,26 +307,67 @@ defmodule CosmoHost.Continuum.Lease do
       graph = Continuum.graph_of(parent_id)
 
       with {:ok, node_ids} <- Ledger.nodes_under_prefix(graph <> "/") do
-        children =
-          Enum.filter(node_ids, fn node_id ->
-            node_id != parent_id and live_child?(node_id, parent_id)
-          end)
-
-        {:ok, children}
+        node_ids
+        |> Enum.reject(&(&1 == parent_id))
+        |> Enum.reduce_while({:ok, []}, fn node_id, {:ok, acc} ->
+          case live_child(node_id, parent_id) do
+            {:ok, true} -> {:cont, {:ok, [node_id | acc]}}
+            {:ok, false} -> {:cont, {:ok, acc}}
+            {:error, _} = error -> {:halt, error}
+          end
+        end)
+        |> case do
+          {:ok, children} -> {:ok, Enum.reverse(children)}
+          error -> error
+        end
       end
     else
       {:ok, []}
     end
   end
 
-  defp live_child?(node_id, parent_id) do
+  # Fail-closed (review F-8 on PR #418): a node enumerated in the
+  # graph whose snapshot cannot be read might be a live child this
+  # guard cannot see — that is an error, never a silent "not a
+  # child", or the parent-close rule fails open exactly where the
+  # record is already damaged.
+  defp live_child(node_id, parent_id) do
     case Ledger.fetch_snapshot(node_id) do
       {:ok, snapshot} ->
         machine = Machine.from_persisted_snapshot(snapshot)
-        parent(machine) == parent_id and Machine.state(machine) not in @terminal_phases
+        {:ok, parent(machine) == parent_id and Machine.state(machine) not in @terminal_phases}
 
-      _ ->
-        false
+      :none ->
+        {:error, {:child_snapshot_missing, node_id}}
+
+      {:error, reason} ->
+        {:error, {:child_snapshot_unreadable, node_id, reason}}
+    end
+  end
+
+  # True iff `candidate` appears in the recorded ancestry of
+  # `node_id` (walking snapshot parents, bounded at 32 hops). Used
+  # to refuse a REPARENT that would close a parent cycle. With the
+  # ledger disabled there is no ancestry to walk: false.
+  @spec ancestor?(String.t(), String.t(), non_neg_integer()) :: boolean()
+  def ancestor?(node_id, candidate, depth \\ 32)
+  def ancestor?(_node_id, _candidate, 0), do: false
+
+  def ancestor?(node_id, candidate, depth) do
+    if Ledger.enabled?() do
+      case Ledger.fetch_snapshot(node_id) do
+        {:ok, snapshot} ->
+          case parent(Machine.from_persisted_snapshot(snapshot)) do
+            nil -> false
+            ^candidate -> true
+            next -> ancestor?(next, candidate, depth - 1)
+          end
+
+        _ ->
+          false
+      end
+    else
+      false
     end
   end
 

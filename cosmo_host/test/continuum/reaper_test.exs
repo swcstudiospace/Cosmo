@@ -56,7 +56,11 @@ defmodule CosmoHost.Continuum.ReaperTest do
 
     # No holder is consulted: the reaper is the authority.
     assert {:ok, record} =
-             Reaper.close_record(id, "abandoned runtime record", Keyword.put(opts, :evidence_ref, "census://f364"))
+             Reaper.close_record(
+               id,
+               "abandoned runtime record",
+               Keyword.put(opts, :evidence_ref, "census://f364")
+             )
 
     assert record["event"] == "STOP"
     assert record["to"] == "held"

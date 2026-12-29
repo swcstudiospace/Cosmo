@@ -102,9 +102,10 @@ defmodule CosmoHost.Continuum.Driver do
 
     result =
       with :ok <- check_node_id(node_id),
-           :ok <- close_precheck(event, node_id, opts, mirror),
            :ok <- land_precheck(event, node_id),
-           {:ok, _pid} <- Node.ensure_node(node_id) do
+           :ok <- close_precheck(event, node_id, opts, mirror),
+           {:ok, _pid} <- Node.ensure_node(node_id),
+           :ok <- lease_precheck(event, node_id) do
         case Node.transition(node_id, event, &mirror(mirror, node_id, event, &1, &2)) do
           {:refused, state} ->
             {:refused, "machine refused #{event["type"]} in state #{state}", state}
@@ -165,23 +166,40 @@ defmodule CosmoHost.Continuum.Driver do
     do: if(Continuum.valid_id?(node_id), do: :ok, else: {:error, :invalid_node_id})
 
   # The parent-close rule (edge-case fixes W1, EC-8): a node with live
-  # children cannot be closed (LAND) over them — the census specimen
-  # was a zombie left as the parent of a live lane. The LAND must name
+  # children cannot be closed over them — the census specimen was a
+  # zombie left as the parent of a live lane. The rule binds both
+  # closing verbs, LAND and STOP (the reaper's close included: the
+  # reaper names `reparentTo` itself). The event must name
   # `reparentTo` (a node id, or "" for no parent); each live child is
-  # REPARENTed first, recorded, and only then does the LAND proceed.
-  # Without the key the LAND is refused with the children named.
-  defp close_precheck(%{"type" => "LAND"} = event, node_id, opts, mirror) do
+  # REPARENTed first, recorded, and only then does the close proceed.
+  # Without the key the close is refused with the children named.
+  # `reparentTo` may not be the closing node itself, nor one of the
+  # live children being reparented (that would leave the children
+  # parented into the closing subtree). The LAND evidence check runs
+  # before this precheck, so a LAND refused on evidence grounds has
+  # reparented nothing (review F-2/F-3/F-7 on PR #418).
+  defp close_precheck(%{"type" => type} = event, node_id, opts, mirror)
+       when type in ["LAND", "STOP"] do
     case Lease.live_children(node_id, opts) do
       {:ok, []} ->
         :ok
 
       {:ok, children} ->
-        if Map.has_key?(event, "reparentTo") do
-          reparent_children(children, event["reparentTo"] || "", node_id, opts, mirror)
-        else
-          {:refused,
-           "node #{node_id} has live children (#{Enum.join(children, ", ")}): " <>
-             "reparent them first or name reparentTo on the LAND"}
+        target = event["reparentTo"]
+
+        cond do
+          not Map.has_key?(event, "reparentTo") ->
+            {:refused,
+             "node #{node_id} has live children (#{Enum.join(children, ", ")}): " <>
+               "reparent them first or name reparentTo on the #{type}"}
+
+          target == node_id or target in children ->
+            {:refused,
+             "reparentTo #{inspect(target)} cannot receive the live children of " <>
+               "#{node_id}: it is the closing node or one of those children"}
+
+          true ->
+            reparent_children(children, target || "", node_id, opts, mirror)
         end
 
       {:error, reason} ->
@@ -190,6 +208,79 @@ defmodule CosmoHost.Continuum.Driver do
   end
 
   defp close_precheck(_event, _node_id, _opts, _mirror), do: :ok
+
+  # The lease prechecks (edge-case fixes W1; review F-9/F-11 on
+  # PR #418): the generic Driver path enforces the same holder rules
+  # as the Lease surface, so a direct Driver caller cannot bypass
+  # them. HEARTBEAT renews only for the recorded holder; EXPIRE fires
+  # only when the lease has actually lapsed at the event's `at`;
+  # TRANSFER, when it names its caller in `holder`, must name the
+  # recorded holder. Other events pass.
+  defp lease_precheck(%{"type" => "HEARTBEAT"} = event, node_id) do
+    with {:ok, machine} <- Node.read(node_id) do
+      cond do
+        Machine.state(machine) != "active" ->
+          {:refused, "heartbeat on a #{Machine.state(machine)} node (#{node_id})"}
+
+        Lease.holder(machine) != event["holder"] ->
+          {:refused,
+           "heartbeat from #{inspect(event["holder"])} refused: #{node_id} is held by " <>
+             "#{inspect(Lease.holder(machine))}"}
+
+        true ->
+          :ok
+      end
+    end
+  end
+
+  defp lease_precheck(%{"type" => "EXPIRE"} = event, node_id) do
+    with {:ok, machine} <- Node.read(node_id) do
+      now =
+        case DateTime.from_iso8601(event["at"] || "") do
+          {:ok, datetime, _offset} -> datetime
+          _ -> DateTime.utc_now()
+        end
+
+      if Lease.expired?(machine, now) do
+        :ok
+      else
+        {:refused, "lease on #{node_id} has not lapsed; EXPIRE refused"}
+      end
+    end
+  end
+
+  defp lease_precheck(%{"type" => "TRANSFER"} = event, node_id) do
+    if Map.has_key?(event, "holder") do
+      with {:ok, machine} <- Node.read(node_id) do
+        if Lease.holder(machine) == event["holder"] do
+          :ok
+        else
+          {:refused,
+           "transfer by #{inspect(event["holder"])} refused: #{node_id} is held by " <>
+             "#{inspect(Lease.holder(machine))}"}
+        end
+      end
+    else
+      :ok
+    end
+  end
+
+  # A REPARENT may not close a parent cycle: walking the new parent's
+  # recorded ancestry (snapshots) must not reach this node. With the
+  # ledger disabled there is no ancestry to walk and the machine's
+  # self-parent refusal is the guard (review F-12 on PR #418).
+  defp lease_precheck(%{"type" => "REPARENT"} = event, node_id) do
+    new_parent = event["newParent"]
+
+    if is_binary(new_parent) and new_parent != "" and
+         Lease.ancestor?(new_parent, node_id) do
+      {:refused, "reparenting #{node_id} under #{new_parent} would close a parent cycle"}
+    else
+      :ok
+    end
+  end
+
+  defp lease_precheck(_event, _node_id), do: :ok
 
   defp reparent_children(children, new_parent, parent_id, opts, mirror) do
     child_opts = Keyword.put(opts, :mirror, mirror)

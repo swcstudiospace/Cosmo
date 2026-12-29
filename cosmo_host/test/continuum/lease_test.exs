@@ -159,7 +159,12 @@ defmodule CosmoHost.Continuum.LeaseTest do
     fresh = Machine.new("g/n2", "t", "owner-1")
     {fresh, record} = send!(fresh, %{"type" => "STOP", "reason" => "stale proposal"})
     assert Machine.state(fresh) == "held"
-    assert record["origin"] == "none"
+    assert record["origin"] == "proposed"
+
+    # And a stopped proposal resumes to proposed — never to active
+    # without an ACTIVATE (review F-4 on PR #418).
+    {fresh, _} = send!(fresh, %{"type" => "RESUME"})
+    assert Machine.state(fresh) == "proposed"
   end
 
   # ----------------------------------------------------------------
@@ -230,7 +235,7 @@ defmodule CosmoHost.Continuum.LeaseTest do
   # ----------------------------------------------------------------
   # Parent-close rule at the Driver
 
-  test "a LAND over live children is refused until they are reparented" do
+  test "a close over live children is refused until they are reparented" do
     parent = unique_id("parent")
     child = unique_id("child")
     mirror = recording_mirror()
@@ -246,19 +251,13 @@ defmodule CosmoHost.Continuum.LeaseTest do
                mirror: mirror
              )
 
-    assert {:refused, why} =
-             Driver.transition(
-               parent,
-               %{"type" => "LAND", "evidenceRef" => "ledger://receipts/x"},
-               opts
-             )
-
+    # STOP (the reaper's close verb) is bound by the same rule.
+    assert {:refused, why} = Driver.transition(parent, %{"type" => "STOP", "reason" => "x"}, opts)
     assert why =~ "live children"
     assert why =~ child
 
-    # With reparentTo the child is reparented first (recorded), and
-    # the LAND then reaches the evidence layer — which refuses in the
-    # test env (ledger disabled), proving the close guard passed.
+    # A LAND refused on evidence grounds reparents nothing: the
+    # evidence check runs before the parent-close precheck (F-2).
     assert {:refused, evidence_why} =
              Driver.transition(
                parent,
@@ -271,6 +270,18 @@ defmodule CosmoHost.Continuum.LeaseTest do
              )
 
     assert evidence_why =~ "evidence"
+    assert {:ok, child_machine} = Node.read(child)
+    assert Lease.parent(child_machine) == parent
+
+    # With reparentTo named, the STOP reparents first, then closes.
+    assert {:ok, record} =
+             Driver.transition(
+               parent,
+               %{"type" => "STOP", "reason" => "done", "reparentTo" => ""},
+               opts
+             )
+
+    assert record["to"] == "held"
     assert {:ok, child_machine} = Node.read(child)
     assert Lease.parent(child_machine) == nil
   end

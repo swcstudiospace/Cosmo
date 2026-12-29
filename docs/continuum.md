@@ -39,7 +39,7 @@ transitions are:
 | proposed / active / gated | `STOP` | held, with reason (the reaper's close) |
 | orphaned | `HOLD` or `BLOCK` | held |
 | active / gated | `TRANSFER` | the same phase (recorded succession) |
-| any non-terminal phase | `REPARENT` | the same phase (recorded parent change) |
+| proposed / active / gated / orphaned | `REPARENT` | the same phase (recorded parent change) |
 
 No other transition exists. Whether a transition is legal is computed by the
 native layer — `CosmoHost.Native.phase_step`, the Rust twin of the kernel's

@@ -409,8 +409,8 @@ defmodule CosmoHost.Continuum.Node do
 
   # The event that produced a row: the machine records its payload as
   # the row's note (and, for LAND, the evidence ref). Machine 1.2.0
-  # lease events (ACTIVATE / ADOPT / TRANSFER / REPARENT, and a RESUME
-  # back into active) record a JSON payload in the note when the lease
+  # lease events (ACTIVATE / ADOPT / TRANSFER / REPARENT) record a
+  # JSON payload in the note when the lease
   # differs from the defaults; replay merges the payload's known keys
   # back into the event so the lease, holder and parent are rebuilt
   # exactly. A plain-text note never decodes to those keys.

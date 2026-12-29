@@ -66,7 +66,7 @@ A unit of work is a node with a title, an owner and a history. It is always in e
 | proposed / active / gated | `STOP` | held, with reason and the origin recorded (the reaper's close) |
 | orphaned | `HOLD` or `BLOCK` | held |
 | active / gated | `TRANSFER` | the same phase (a continuation takes the node: old holder, new holder, reason — the only way) |
-| any non-terminal phase | `REPARENT` | the same phase (the node's parent changes, recorded) |
+| proposed / active / gated / orphaned | `REPARENT` | the same phase (the node's parent changes, recorded) |
 
 No other transition exists. A refused transition changes nothing; do not work around it.
 

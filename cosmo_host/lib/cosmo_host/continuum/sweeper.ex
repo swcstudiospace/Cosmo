@@ -32,12 +32,19 @@ defmodule CosmoHost.Continuum.Sweeper do
   def start_link(arg), do: GenServer.start_link(__MODULE__, arg, name: __MODULE__)
 
   @doc "Run one sweep now (the same work a tick does) and return both outcome lists."
-  @spec sweep_now(keyword()) :: {:ok, %{expired: [tuple()], reaped: [tuple()]}}
+  @spec sweep_now(keyword()) ::
+          {:ok, %{expired: [tuple()], reaped: [tuple()]}} | {:error, term()}
   def sweep_now(opts \\ []) do
     opts = Keyword.put_new(opts, :prefix, sweep_prefix())
-    {:ok, expired} = Lease.sweep(opts)
-    {:ok, reaped} = Reaper.sweep(opts)
-    {:ok, %{expired: expired, reaped: reaped}}
+
+    # A failed enumeration is a logged outcome, never a crash: the
+    # tick reschedules regardless, so a ledger outage cannot
+    # crash-loop the sweeper under its supervisor (review F-5 on
+    # PR #418).
+    with {:ok, expired} <- Lease.sweep(opts),
+         {:ok, reaped} <- Reaper.sweep(opts) do
+      {:ok, %{expired: expired, reaped: reaped}}
+    end
   end
 
   # The enumeration scope: `:continuum_sweep_prefix` (default "" — the
@@ -63,9 +70,15 @@ defmodule CosmoHost.Continuum.Sweeper do
 
   @impl true
   def handle_info(:sweep, state) do
-    {:ok, %{expired: expired, reaped: reaped}} = sweep_now()
-    log_outcomes("lease expiry", expired)
-    log_outcomes("reaper close", reaped)
+    case sweep_now() do
+      {:ok, %{expired: expired, reaped: reaped}} ->
+        log_outcomes("lease expiry", expired)
+        log_outcomes("reaper close", reaped)
+
+      {:error, reason} ->
+        Logger.warning("continuum sweeper: sweep failed: #{inspect(reason)}")
+    end
+
     Process.send_after(self(), :sweep, state.interval_ms)
     {:noreply, state}
   end

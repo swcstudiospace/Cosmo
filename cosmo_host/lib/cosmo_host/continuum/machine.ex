@@ -52,10 +52,11 @@ defmodule CosmoHost.Continuum.Machine do
       — from orphaned it is the node's own stop; from the other live
       phases it is the reaper's close verb
       (`CosmoHost.Continuum.Reaper`).
-    * `REPARENT` (any non-terminal phase, self-step) changes the
-      node's recorded `parent` — the reparenting step the driver's
-      parent-close rule requires before a node with live children can
-      LAND.
+    * `REPARENT` (proposed / active / gated / orphaned, self-step)
+      changes the node's recorded `parent` — the reparenting step the
+      driver's parent-close rule requires before a node with live
+      children can LAND. A held node's parentage is changed only
+      after it leaves held (RESUME / REPROPOSE).
     * Lease payloads that differ from the defaults ride the history
       record's `note` as a JSON object (the LAND evidence pattern), so
       ledger replay reconstructs holder, SLA and parent exactly.
@@ -142,7 +143,7 @@ defmodule CosmoHost.Continuum.Machine do
       when type in @events and is_binary(from) do
     held_from = context["holdOrigin"] || "none"
 
-    if payload_guard?(type, event) do
+    if payload_guard?(context, type, event) do
       case Native.phase_step(from, type, held_from, evidence?(event)) do
         {:ok, {true, to, origin}} -> transition(context, from, to, type, origin, event)
         _refused -> :refused
@@ -156,11 +157,15 @@ defmodule CosmoHost.Continuum.Machine do
 
   # Holder-bearing events name their holder in the machine itself:
   # an ADOPT or TRANSFER that names nobody is not a succession, it is
-  # a label — refused, like a LAND without evidence.
-  defp payload_guard?("ADOPT", event), do: non_empty?(event["holder"])
-  defp payload_guard?("TRANSFER", event), do: non_empty?(event["newHolder"])
-  defp payload_guard?("REPARENT", event), do: Map.has_key?(event, "newParent")
-  defp payload_guard?(_type, _event), do: true
+  # a label — refused, like a LAND without evidence. A REPARENT that
+  # names the node itself as its own parent is likewise refused.
+  defp payload_guard?(_context, "ADOPT", event), do: non_empty?(event["holder"])
+  defp payload_guard?(_context, "TRANSFER", event), do: non_empty?(event["newHolder"])
+
+  defp payload_guard?(context, "REPARENT", event),
+    do: Map.has_key?(event, "newParent") and event["newParent"] != context["nodeId"]
+
+  defp payload_guard?(_context, _type, _event), do: true
 
   defp non_empty?(value), do: is_binary(value) and value != ""
 
@@ -208,19 +213,17 @@ defmodule CosmoHost.Continuum.Machine do
 
   defp note(_context, "GATE", event), do: event["question"]
   defp note(_context, "LAND", event), do: event["evidenceRef"]
+
   defp note(_context, type, event) when type in ["HOLD", "BLOCK", "GATE_REJECT", "STOP"],
     do: event["reason"]
 
   defp note(_context, "EXPIRE", event), do: event["reason"] || "lease expired"
-  defp note(_context, type, event) when type in ["GATE_APPROVE", "REPROPOSE"], do: event["note"]
+
+  defp note(_context, type, event) when type in ["GATE_APPROVE", "REPROPOSE", "RESUME"],
+    do: event["note"]
+
   defp note(context, "ACTIVATE", event), do: lease_note(activate_payload(context, event))
   defp note(context, "HEARTBEAT", event), do: lease_note(heartbeat_payload(context, event))
-
-  defp note(context, "RESUME", event) do
-    if resume_target(context) == "active",
-      do: lease_note(resume_payload(context, event)),
-      else: event["note"]
-  end
 
   defp note(_context, "ADOPT", event) do
     lease_note(%{
@@ -261,20 +264,6 @@ defmodule CosmoHost.Continuum.Machine do
     |> put_unless(
       "leaseSlaSeconds",
       context["leaseSlaSeconds"] || @default_lease_sla_seconds,
-      @default_lease_sla_seconds
-    )
-  end
-
-  defp resume_payload(context, event) do
-    %{}
-    |> put_unless(
-      "holder",
-      event["holder"] || context["holder"] || context["owner"],
-      context["owner"]
-    )
-    |> put_unless(
-      "leaseSlaSeconds",
-      lease_sla(event, context),
       @default_lease_sla_seconds
     )
   end
@@ -394,10 +383,14 @@ defmodule CosmoHost.Continuum.Machine do
     context = Map.drop(context, ["holdReason", "holdOrigin"])
 
     if target == "active" do
+      # The lease re-issues to the recorded holder, never to a holder
+      # the RESUME event names: succession is TRANSFER's recorded
+      # step, and a RESUME that could rename the holder would be an
+      # unrecorded one (review F-10 on PR #418).
       issue_lease(
         context,
-        event["holder"] || context["holder"] || context["owner"],
-        lease_sla(event, context),
+        context["holder"] || context["owner"],
+        lease_sla(%{}, context),
         event["at"] || ""
       )
     else
@@ -482,6 +475,7 @@ defmodule CosmoHost.Continuum.Machine do
   # a hold out of a gate returns to the gate; 1.2.0 adds orphaned).
   defp resume_target(%{"holdOrigin" => "gated"}), do: "gated"
   defp resume_target(%{"holdOrigin" => "orphaned"}), do: "orphaned"
+  defp resume_target(%{"holdOrigin" => "proposed"}), do: "proposed"
   defp resume_target(_context), do: "active"
 
   defp hold(context, origin, event),

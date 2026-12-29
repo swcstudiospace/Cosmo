@@ -50,6 +50,7 @@ pub enum Origin {
     Active,
     Gated,
     Orphaned,
+    Proposed,
 }
 
 /// The result of one step.
@@ -145,6 +146,7 @@ impl Origin {
             Origin::Active => "active",
             Origin::Gated => "gated",
             Origin::Orphaned => "orphaned",
+            Origin::Proposed => "proposed",
         }
     }
 
@@ -156,6 +158,7 @@ impl Origin {
             "active" => Some(Origin::Active),
             "gated" => Some(Origin::Gated),
             "orphaned" => Some(Origin::Orphaned),
+            "proposed" => Some(Origin::Proposed),
             _ => None,
         }
     }
@@ -180,10 +183,11 @@ pub fn step(state: State, event: Event, origin: Origin, evidence: bool) -> Step 
         (State::Active, Event::Expire) => Some((State::Orphaned, Origin::None)),
         (State::Orphaned, Event::Adopt) => Some((State::Active, Origin::None)),
         (State::Orphaned, Event::Hold | Event::Block) => Some((State::Held, Origin::Orphaned)),
-        // STOP closes any live phase into held, origin recorded; from
-        // proposed the origin is none (RESUME doctrine does not apply to
-        // a stopped record — REPROPOSE is the way back).
-        (State::Proposed, Event::Stop) => Some((State::Held, Origin::None)),
+        // STOP closes any live phase into held, origin recorded. From
+        // proposed the origin is proposed itself, so RESUME returns a
+        // stopped proposal to proposed — never to active without an
+        // ACTIVATE (review F-4 on PR #418).
+        (State::Proposed, Event::Stop) => Some((State::Held, Origin::Proposed)),
         (State::Active, Event::Stop) => Some((State::Held, Origin::Active)),
         (State::Gated, Event::Stop) => Some((State::Held, Origin::Gated)),
         (State::Orphaned, Event::Stop) => Some((State::Held, Origin::Orphaned)),
@@ -198,6 +202,7 @@ pub fn step(state: State, event: Event, origin: Origin, evidence: bool) -> Step 
         (State::Held, Event::Resume) => Some(match origin {
             Origin::Gated => (State::Gated, Origin::None),
             Origin::Orphaned => (State::Orphaned, Origin::None),
+            Origin::Proposed => (State::Proposed, Origin::None),
             Origin::Active | Origin::None => (State::Active, Origin::None),
         }),
         (State::Held, Event::Repropose) => Some((State::Proposed, Origin::None)),
@@ -244,7 +249,10 @@ mod tests {
 
     #[test]
     fn stop_closes_any_live_phase_with_origin() {
-        assert_eq!(step("proposed", "STOP", "none").origin, Origin::None);
+        assert_eq!(step("proposed", "STOP", "none").origin, Origin::Proposed);
+        // A stopped proposal resumes to proposed, never to active.
+        let s = step("held", "RESUME", "proposed");
+        assert!(s.accepted && s.state == State::Proposed);
         assert_eq!(step("active", "STOP", "none").origin, Origin::Active);
         assert_eq!(step("gated", "STOP", "none").origin, Origin::Gated);
         assert_eq!(step("orphaned", "STOP", "none").origin, Origin::Orphaned);
