@@ -113,7 +113,10 @@ defmodule CosmoHost.Agent.Tools.Superpose.ArchiveTest do
     assert by_n[1]["excerpt"] == "the winning text"
     assert by_n[1]["status"] == "answered"
     refute Map.has_key?(by_n[2], "excerpt")
-    assert by_n[2]["digest"] == Base.encode16(:crypto.hash(:sha256, "an invented text"), case: :lower)
+
+    assert by_n[2]["digest"] ==
+             Base.encode16(:crypto.hash(:sha256, "an invented text"), case: :lower)
+
     assert by_n[2]["veto"] == true
     assert by_n[2]["truth"] == 20
   end

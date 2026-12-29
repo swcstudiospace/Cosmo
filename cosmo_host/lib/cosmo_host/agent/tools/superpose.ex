@@ -386,8 +386,7 @@ defmodule CosmoHost.Agent.Tools.Superpose do
               context
             )
 
-          {:ok,
-           report_all_vetoed(power?, candidates, answered, scores, withheld, record)}
+          {:ok, report_all_vetoed(power?, candidates, answered, scores, withheld, record)}
 
         {:choice_refused, why} ->
           record =
@@ -547,7 +546,8 @@ defmodule CosmoHost.Agent.Tools.Superpose do
         "It was judged unclear. Rewrite it so it is clear, simple and coherent, " <>
         "changing nothing of its substance: every claim, number and recommendation " <>
         "stays. Return only the rewritten answer.\n\n" <>
-        "Task:\n" <> clip(task, @judge_task_bytes) <> "\n\nAnswer:\n" <> clip(answer, @winner_bytes)
+        "Task:\n" <>
+        clip(task, @judge_task_bytes) <> "\n\nAnswer:\n" <> clip(answer, @winner_bytes)
 
     child(content, context, "beauty rework", tools: [], timeout: @rework_timeout_ms)
   end
@@ -643,8 +643,7 @@ defmodule CosmoHost.Agent.Tools.Superpose do
             {:error, "no recorded superposition run #{graph_id}"}
 
           {:error, :ledger_disabled} ->
-            {:error,
-             "the continuum ledger is unavailable, so the choice cannot be recorded"}
+            {:error, "the continuum ledger is unavailable, so the choice cannot be recorded"}
 
           {:error, reason} ->
             {:error, "the recorded run could not be read: #{inspect(reason)}"}
@@ -664,12 +663,10 @@ defmodule CosmoHost.Agent.Tools.Superpose do
         {:error, "run #{graph_id} has no candidate #{choice}"}
 
       branch["power_veto"] == true ->
-        {:error,
-         "candidate #{choice} is power-vetoed; a choice never overrides a Power veto"}
+        {:error, "candidate #{choice} is power-vetoed; a choice never overrides a Power veto"}
 
       not Map.has_key?(branch, "truth") ->
-        {:error,
-         "candidate #{choice} was not scored in that run, so it cannot be collapsed to"}
+        {:error, "candidate #{choice} was not scored in that run, so it cannot be collapsed to"}
 
       Archive.branch_state(graph_id, choice) == "landed" ->
         {:error, "candidate #{choice} already landed on run #{graph_id}; the decision stands"}
@@ -700,8 +697,11 @@ defmodule CosmoHost.Agent.Tools.Superpose do
 
     decision_line =
       case receipt do
-        {:ok, id} -> "decision: ledger://receipts/" <> id
-        {:error, reason} -> "decision: NOT recorded (#{inspect(reason)}) — the branches below were driven, but the decision itself has no receipt"
+        {:ok, id} ->
+          "decision: ledger://receipts/" <> id
+
+        {:error, reason} ->
+          "decision: NOT recorded (#{inspect(reason)}) — the branches below were driven, but the decision itself has no receipt"
       end
 
     "choice recorded on #{graph_id}: candidate #{branch["n"]} (#{branch["lens"]}) " <>

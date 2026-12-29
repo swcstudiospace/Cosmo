@@ -134,6 +134,7 @@ defmodule CosmoHost.Agent.Tools.SuperposeTest do
 
     assert result =~
              "winner: candidate 2 (robust)\ncollapse: the sole branch above the 0.92 Truth floor\n\nanswer by robust"
+
     assert result =~ "candidate 1 (direct): 92/70/60"
     assert result =~ "candidate 3 (contrarian): 85/50/50 vetoed: fails Truth"
     assert result =~ "[candidate 1 direct]\nanswer by direct"
@@ -626,6 +627,7 @@ defmodule CosmoHost.Agent.Tools.SuperposeTest do
     events = drove()
     branch2 = for {node, event} <- events, node == "superpose-cafe/branch-2", do: event["type"]
     assert branch2 == ["GATE_APPROVE", "LAND"]
+
     assert event_with?(
              events,
              "superpose-cafe/branch-1",
@@ -633,6 +635,7 @@ defmodule CosmoHost.Agent.Tools.SuperposeTest do
              "reason",
              "the gate owner chose candidate 2"
            )
+
     # The power-vetoed branch is left exactly as recorded.
     refute Enum.any?(events, fn {node, _} -> node == "superpose-cafe/branch-3" end)
 

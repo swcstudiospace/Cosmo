@@ -162,7 +162,11 @@ defmodule CosmoHost.Agent.Tools.Superpose.Archive do
         %{"type" => "HOLD", "reason" => "candidate failed: " <> branch.failure, "at" => run.at}
 
       branch.scores == nil ->
-        %{"type" => "HOLD", "reason" => "not scored: no agreed score was recorded", "at" => run.at}
+        %{
+          "type" => "HOLD",
+          "reason" => "not scored: no agreed score was recorded",
+          "at" => run.at
+        }
 
       branch.scores.power_veto ->
         %{
