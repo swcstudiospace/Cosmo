@@ -105,22 +105,41 @@ fn lesson_key_secret_path_from(override_value: Option<std::ffi::OsString>, opted
     PathBuf::from(LESSON_KEY_SECRET_PATH)
 }
 
-fn lesson_key_secret_path() -> PathBuf {
+fn lesson_key_secret_path() -> Result<PathBuf, String> {
     let opted_in = env::var(LESSON_KEY_OVERRIDE_OPT_IN_ENV).map(|v| v == "1").unwrap_or(false);
+    let raw_override = env::var_os(LESSON_KEY_SECRET_PATH_ENV);
     // Canonicalise the override before judging it: `..` segments
     // and symlinks are resolved, so the test-path check runs on the
     // path that would actually be opened (review F-8). A dangling
     // override (target does not exist) fails canonicalisation and
     // is dropped entirely — it can never downgrade a run whose
     // prepared secret is present (review F-9).
-    let canonical_override = env::var_os(LESSON_KEY_SECRET_PATH_ENV).and_then(|value| {
+    let canonical_override = raw_override.as_ref().and_then(|value| {
         if value.is_empty() {
             None
         } else {
-            std::fs::canonicalize(PathBuf::from(&value)).ok().map(|p| p.into_os_string())
+            std::fs::canonicalize(PathBuf::from(value)).ok().map(|p| p.into_os_string())
         }
     });
-    lesson_key_secret_path_from(canonical_override, opted_in)
+    let chosen = lesson_key_secret_path_from(canonical_override.clone(), opted_in);
+    // An ARMED override that does not govern is a hard error, never
+    // a silent fallthrough: a shadow/test run must never execute
+    // under the owner key (or the dev default) while its operator
+    // believes the test key is in force (review F-14, PR #421).
+    // An UNARMED override variable is simply ignored — production
+    // is governed by the prepared path alone.
+    if opted_in {
+        if let Some(value) = raw_override.as_ref() {
+            if !value.is_empty() && chosen == PathBuf::from(LESSON_KEY_SECRET_PATH) {
+                return Err(format!(
+                    "lesson key override is armed ({LESSON_KEY_OVERRIDE_OPT_IN_ENV}=1) but the \
+                     override target is dangling or not a test/shadow path; refusing to fall \
+                     through to the prepared path"
+                ));
+            }
+        }
+    }
+    Ok(chosen)
 }
 
 /// The keyring a session runs under, consuming the W5 seam
@@ -169,6 +188,33 @@ fn runner_keyring(secret_path: &Path) -> Result<RunnerKeyring, String> {
                     "lesson key provisioning: secret file {} is a symlink; refusing to follow it",
                     secret_path.display()
                 ));
+            }
+            // Only a regular file may provision: a directory errors
+            // opaquely downstream and a FIFO would block the runner
+            // on read (review F-16, PR #421).
+            if !metadata.is_file() {
+                return Err(format!(
+                    "lesson key provisioning: secret path {} is not a regular file",
+                    secret_path.display()
+                ));
+            }
+            // The prepared owner path carries the D1 prep's install
+            // contract (mode 0600, owner-only): a group/world-
+            // readable production secret is refused, not used
+            // (review F-17, PR #421). Test/shadow override files
+            // are throwaway material and are not held to it.
+            #[cfg(unix)]
+            if secret_path == Path::new(LESSON_KEY_SECRET_PATH) {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = metadata.permissions().mode();
+                if mode & 0o077 != 0 {
+                    return Err(format!(
+                        "lesson key provisioning: secret file {} has mode {:o}; the prepared \
+                         owner secret must be owner-only (0600)",
+                        secret_path.display(),
+                        mode & 0o777
+                    ));
+                }
             }
             let provisioned =
                 provision_keyring(&KeySource::SecretFile(secret_path.to_path_buf()))?;
@@ -437,8 +483,22 @@ fn run(dir: &Path, run_id: &str, out_file: Option<&Path>) -> Result<String, Stri
     // secret file when the owner's act has installed it, else the
     // labelled dev default — either way the posture is surfaced
     // in the report, never hidden (see `runner_keyring`).
-    let secret_path = lesson_key_secret_path();
+    let secret_path = lesson_key_secret_path()?;
     let runner_keyring = runner_keyring(&secret_path)?;
+    // An override that governed at resolution time but vanished
+    // before the stat must not downgrade the run to the dev
+    // default behind the operator's back (review F-20, PR #421):
+    // a dev-default outcome is only legitimate for the prepared
+    // path itself.
+    if matches!(runner_keyring, RunnerKeyring::DevDefault(_))
+        && secret_path != Path::new(LESSON_KEY_SECRET_PATH)
+    {
+        return Err(format!(
+            "lesson key override target {} vanished before provisioning; refusing to fall back \
+             to the dev default under an armed override",
+            secret_path.display()
+        ));
+    }
     // The posture decision is never silent: it is announced on
     // stderr (the operator log) as well as stamped into the report,
     // so a downgrade to the dev default can never pass unnoticed
@@ -622,6 +682,15 @@ mod tests {
         assert!(result.is_err(), "a symlink secret path must be refused, not followed");
         std::fs::remove_file(&link).unwrap();
         std::fs::remove_file(&target).unwrap();
+    }
+
+    #[test]
+    fn directory_at_secret_path_is_refused() {
+        let path = temp_secret_path("a-directory");
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).unwrap();
+        assert!(runner_keyring(&path).is_err());
+        std::fs::remove_dir_all(&path).unwrap();
     }
 
     #[test]
