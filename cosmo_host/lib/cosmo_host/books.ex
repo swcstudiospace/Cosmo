@@ -386,10 +386,17 @@ defmodule CosmoHost.Books do
     # assemble (default) | create_set | revise_set | get_set |
     # list_sets | scan | qa_list | qa_resolve.
     case args["action"] || "assemble" do
-      "create_set" -> colouring_register(args)
-      "revise_set" -> colouring_register(args)
-      "get_set" -> Colouring.get_set(args)
-      "list_sets" -> Colouring.get_set(%{})
+      "create_set" ->
+        colouring_register(args)
+
+      "revise_set" ->
+        colouring_register(args)
+
+      "get_set" ->
+        Colouring.get_set(args)
+
+      "list_sets" ->
+        Colouring.get_set(%{})
 
       "scan" ->
         with {:ok, raster} <- decode_raster(args),
@@ -401,8 +408,7 @@ defmodule CosmoHost.Books do
       "qa_list" ->
         {:ok,
          %{
-           "qa_queue" =>
-             CosmoHost.Books.ColourScan.queue(%{"state" => args["state"]})
+           "qa_queue" => CosmoHost.Books.ColourScan.queue(%{"state" => args["state"]})
          }}
 
       "qa_resolve" ->

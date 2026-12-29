@@ -324,6 +324,7 @@ defmodule CosmoHost.BooksW4Test do
     assert kids_report["state"] == "landed"
     assert kids_report["structure"]["recto_only_designs"] == true
     assert kids_report["structure"]["blank_versos"] == true
+
     assert kids_report["structure"]["front_matter"] == [
              "title-page",
              "copyright-page",
