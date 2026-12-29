@@ -106,6 +106,33 @@ if config_env() != :test do
     config :cosmo_host, :web_search, web_search
   end
 
+  # The vendors and machine views of the estate tools. Each stays unconfigured
+  # until its token and projects are both named.
+  listed = fn name ->
+    name |> System.get_env("") |> String.split(",", trim: true) |> Enum.map(&String.trim/1)
+  end
+
+  if token = System.get_env("COSMO_VERCEL_TOKEN") do
+    config :cosmo_host, :vercel,
+      token: token,
+      projects: listed.("COSMO_VERCEL_PROJECTS"),
+      team_id: System.get_env("COSMO_VERCEL_TEAM_ID")
+  end
+
+  if token = System.get_env("COSMO_RAILWAY_TOKEN") do
+    projects =
+      for pair <- listed.("COSMO_RAILWAY_PROJECTS"),
+          [name, id] <- [String.split(pair, "=", parts: 2)],
+          into: %{},
+          do: {name, id}
+
+    config :cosmo_host, :railway, token: token, projects: projects
+  end
+
+  if units = System.get_env("COSMO_ESTATE_UNITS") do
+    config :cosmo_host, :estate_ops, units: String.split(units, ",", trim: true)
+  end
+
   # The MCP servers mcp_call may start: a JSON object of name to argv list.
   if raw = System.get_env("COSMO_MCP_SERVERS") do
     config :cosmo_host, :mcp_servers, Jason.decode!(raw)

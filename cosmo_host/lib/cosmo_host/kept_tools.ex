@@ -143,6 +143,12 @@ defmodule CosmoHost.KeptTools do
     * **`dap_stop`:** one workspace program run under an operator-named debug
       adapter to one breakpoint, with the stack there (`CosmoHost.DapStop`);
       approval-required.
+    * **The estate tools:** `web_vercel_deployments`/`promote`/`rollback`
+      (`CosmoHost.Vercel`), `infra_railway_status`/`logs`/`variable_names`/
+      `redeploy` (`CosmoHost.Railway`), `infra_tailscale_status` and
+      `infra_vps_units` (`CosmoHost.EstateOps`) and `web_preview_check`
+      (`CosmoHost.Web`). Vercel and Railway answer only for the projects the
+      operator names; promote, rollback and redeploy are approval-required.
 
   Every invocation writes invocation telemetry (K13) before it
   returns — the census defect (no usage evidence) is not repeated.
@@ -334,6 +340,16 @@ defmodule CosmoHost.KeptTools do
   # breakpoint (CosmoHost.DapStop). It executes the program: approval-required.
   @dap ["dap_stop"]
 
+  # The estate tools: Vercel (CosmoHost.Vercel), Railway (CosmoHost.Railway),
+  # the tailnet and systemd units (CosmoHost.EstateOps) and a single-address
+  # check (CosmoHost.Web). They disclose estate state, so every read is
+  # sensitive; the three that move production are approval-required.
+  @ops_writes ~w(web_vercel_promote web_vercel_rollback infra_railway_redeploy)
+  @ops_reads ~w(web_preview_check web_vercel_deployments infra_railway_status
+                infra_railway_logs infra_railway_variable_names infra_tailscale_status
+                infra_vps_units)
+  @ops @ops_reads ++ @ops_writes
+
   @tools @gate_trio ++
            @desk_reads ++
            @ult_reads ++
@@ -341,7 +357,7 @@ defmodule CosmoHost.KeptTools do
            @desk_core ++
            @state_writes ++
            @bounded_compute ++
-           @lsp_tools ++ @books ++ @storefront ++ @agentos ++ @web ++ @mcp ++ @dap
+           @lsp_tools ++ @books ++ @storefront ++ @agentos ++ @web ++ @mcp ++ @dap ++ @ops
 
   # Approval-required in the Python originals (catalogue, tag
   # python-build-final-2026-12-23): these refuse without an
@@ -355,7 +371,7 @@ defmodule CosmoHost.KeptTools do
                        ~w(book_fulfil_submit) ++
                        ~w(store_listing_submit) ++
                        ~w(agentos_fs_write agentos_fs_move agentos_fs_remove agentos_exec) ++
-                       ~w(mcp_call dap_stop)
+                       ~w(mcp_call dap_stop) ++ @ops_writes
 
   @doc "The restored desk-core tools that require approval before they run."
   def approval_required_tools, do: @approval_required
@@ -378,7 +394,8 @@ defmodule CosmoHost.KeptTools do
   # which includes memory notes and agent journals.
   @sensitive ~w(qua_secret_scan lead_doctor ult_session_get ult_sessions_list ult_status
                 lead_roster_status durable_status lead_brief ult_ship_assess lead_receipt_check) ++
-               @desk_core_sensitive ++ ["infra_db_health"] ++ @lsp_tools ++ @agentos_reads ++ @web
+               @desk_core_sensitive ++
+               ["infra_db_health"] ++ @lsp_tools ++ @agentos_reads ++ @web ++ @ops_reads
 
   # The Wave 3 bounded-compute reads: the pure transforms, the
   # anchor pair and the mob compute four. `checkpoint` is a write
@@ -1762,6 +1779,17 @@ defmodule CosmoHost.KeptTools do
     end
   end
 
+  # The estate tools
+
+  defp dispatch(tool, args) when tool in @ops do
+    if tool in @approval_required and args["approved"] != true do
+      {:error,
+       "approval_required: #{tool} requires approval — re-run with \"approved\" => true once the operator has approved; nothing was done"}
+    else
+      dispatch_ops(tool, args)
+    end
+  end
+
   # The web tools — work in CosmoHost.Web
 
   defp dispatch("web_fetch", args), do: CosmoHost.Web.fetch(args)
@@ -1849,6 +1877,23 @@ defmodule CosmoHost.KeptTools do
 
   defp dispatch_desk("qua_contract_ack_status", args),
     do: CosmoHost.DeskCore.contract_ack_status(args)
+
+  defp dispatch_ops("web_preview_check", args), do: CosmoHost.Web.preview_check(args)
+  defp dispatch_ops("web_vercel_deployments", args), do: CosmoHost.Vercel.deployments(args)
+  defp dispatch_ops("web_vercel_promote", args), do: CosmoHost.Vercel.promote(args)
+  defp dispatch_ops("web_vercel_rollback", args), do: CosmoHost.Vercel.rollback(args)
+  defp dispatch_ops("infra_railway_status", args), do: CosmoHost.Railway.status(args)
+  defp dispatch_ops("infra_railway_logs", args), do: CosmoHost.Railway.logs(args)
+
+  defp dispatch_ops("infra_railway_variable_names", args),
+    do: CosmoHost.Railway.variable_names(args)
+
+  defp dispatch_ops("infra_railway_redeploy", args), do: CosmoHost.Railway.redeploy(args)
+
+  defp dispatch_ops("infra_tailscale_status", args),
+    do: CosmoHost.EstateOps.tailscale_status(args)
+
+  defp dispatch_ops("infra_vps_units", args), do: CosmoHost.EstateOps.vps_units(args)
 
   # ------------------------------------------------------------------
   # The state writes (Wave 2) — work in CosmoHost.StateWrites

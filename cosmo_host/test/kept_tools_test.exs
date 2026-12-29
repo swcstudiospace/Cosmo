@@ -109,7 +109,17 @@ defmodule CosmoHost.KeptToolsTest do
              "web_extract",
              "web_search",
              "mcp_call",
-             "dap_stop"
+             "dap_stop",
+             "web_preview_check",
+             "web_vercel_deployments",
+             "infra_railway_status",
+             "infra_railway_logs",
+             "infra_railway_variable_names",
+             "infra_tailscale_status",
+             "infra_vps_units",
+             "web_vercel_promote",
+             "web_vercel_rollback",
+             "infra_railway_redeploy"
            ]
 
     assert {:error, why} = KeptTools.run("mob_device_list")

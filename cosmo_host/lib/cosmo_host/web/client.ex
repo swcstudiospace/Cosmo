@@ -20,14 +20,18 @@ defmodule CosmoHost.Web.Client do
           truncated: boolean()
         }
 
-  @doc "Fetch a public URL, keeping at most `limit` bytes of the body."
-  @spec get(String.t(), pos_integer()) :: {:ok, response()} | {:error, String.t()}
-  def get(url, limit) do
+  @doc """
+  Fetch a public URL, keeping at most `limit` bytes of the body. With
+  `follow: false` a redirect is returned as it is.
+  """
+  @spec get(String.t(), pos_integer(), keyword()) :: {:ok, response()} | {:error, String.t()}
+  def get(url, limit, opts \\ []) do
     ensure_profile()
     deadline = System.monotonic_time(:millisecond) + @timeout_ms
 
     # Its own process: a late reply or stream part dies with it.
-    task = Task.async(fn -> follow(url, limit, deadline, @max_redirects) end)
+    redirects = if Keyword.get(opts, :follow, true), do: @max_redirects, else: :none
+    task = Task.async(fn -> follow(url, limit, deadline, redirects) end)
 
     case Task.yield(task, @timeout_ms + 1_000) || Task.shutdown(task, :brutal_kill) do
       {:ok, result} -> result
@@ -38,7 +42,9 @@ defmodule CosmoHost.Web.Client do
   defp follow(url, limit, deadline, redirects) do
     with {:ok, target} <- Guard.check(url),
          {:ok, response} <- request(target, limit, deadline) do
-      case {response.status in @redirects, response.headers["location"]} do
+      redirected = redirects != :none and response.status in @redirects
+
+      case {redirected, response.headers["location"]} do
         {true, location} when is_binary(location) and redirects > 0 ->
           next = target.uri |> URI.merge(location) |> URI.to_string()
           follow(next, limit, deadline, redirects - 1)
@@ -141,7 +147,9 @@ defmodule CosmoHost.Web.Client do
     if port == URI.default_port(scheme), do: host, else: "#{host}:#{port}"
   end
 
-  defp tls(host) do
+  @doc "Client TLS options that verify the peer against `host`."
+  @spec tls(String.t()) :: keyword()
+  def tls(host) do
     base = [
       verify: :verify_peer,
       cacerts: :public_key.cacerts_get(),
