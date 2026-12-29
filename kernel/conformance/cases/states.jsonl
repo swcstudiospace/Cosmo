@@ -1,0 +1,7 @@
+{"module": "states", "fn": "resolve", "args": {"position_resolves": true, "receipts_resolve": true}, "expect": {"accepted": true}}
+{"module": "states", "fn": "resolve", "args": {"position_resolves": true, "receipts_resolve": false}, "expect": {"accepted": false}}
+{"module": "states", "fn": "resolve", "args": {"position_resolves": false, "receipts_resolve": true}, "expect": {"accepted": false}}
+{"module": "states", "fn": "resolve", "args": {"position_resolves": false, "receipts_resolve": false}, "expect": {"accepted": false}}
+{"module": "states", "fn": "supersedes", "args": {"later_seq": 7, "earlier_seq": 3}, "expect": true}
+{"module": "states", "fn": "supersedes", "args": {"later_seq": 3, "earlier_seq": 3}, "expect": false}
+{"module": "states", "fn": "supersedes", "args": {"later_seq": 2, "earlier_seq": 3}, "expect": false}

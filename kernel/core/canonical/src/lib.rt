@@ -1,0 +1,212 @@
+//! Canonical serialisation (CognitiveOS SPEC §8.2, adopting Spacetime
+//! Kernel SPEC 1.0.0 §4.1 wholesale) and the hashes built on it
+//! (Spacetime §4: `cut_hash`, `params_hash`, `assembly_id`).
+//!
+//! RECONSTRUCTION (Cosmo 50 Logic Upgrades W2, register unit L-03,
+//! 2026-12-29): this module is the Rattle source that
+//! `cosmo_host/lib/cosmo_host/cognitiveos/canonical.ex` cites — "the
+//! Elixir twin of the CognitiveOS Rattle kernel `canonical.rt`" — and
+//! that was missing from kernel/core at authoring time (no canonical
+//! crate among cycle/edit/evidence/kernel_port/main/phase/protocol/
+//! skill_call/tool_call/turn/verify_port; census CE §2, ambiguity A3).
+//! It is re-derived rule-for-rule from that Elixir twin, by the W4
+//! method used for measures.rt. Case-swept against the Elixir twin
+//! itself (loaded read-only from the repo, run standalone under elixir
+//! on Texas): 36/36 value cases identical, including the Spacetime
+//! §4.2 normative test vector (cut_hash, params_hash and assembly_id
+//! reproduced byte-for-byte) and the CognitiveOS §10 snapshot-0
+//! weights hash. The 2 remaining cases are the twin's refusals
+//! (negative integer, float: no `encode` clause, FunctionClauseError)
+//! — refused here by the u64 type instead; see divergence D-1 in the
+//! sweep record. Sweep: the programme's
+//! w2/canonical/sweep/ (reference_elixir.jsonl, canonical_sweep.py).
+//!
+//! STAGED: not yet compiled or proved under the Rattle toolchain — the
+//! canonical checkout was occupied by another lane at authoring time.
+//! Compilation + proof under the standing scope (panic-freedom,
+//! termination, the ensures below) is the landing step, run in CI with
+//! the correspondence harness. Nothing here claims a proof that has
+//! not run.
+//!
+//! Shape of the reconstruction (the staged modules' standing pattern —
+//! states, linkcheck, skill_identity): the kernel judges the DECISIONS
+//! of the serialisation; byte emission and the hash FUNCTION belong to
+//! the host/evidence side.
+//!   - String escaping is decided per BYTE. This is exactly the twin's
+//!     per-codepoint rule restricted to valid UTF-8: the only escaped
+//!     codepoints (quote U+0022, backslash U+005C, controls below
+//!     U+0020) are single-byte ASCII, and every byte of a multi-byte
+//!     UTF-8 sequence is >= 0x80, hence raw. Byte and codepoint views
+//!     therefore agree on every valid UTF-8 input, which is the only
+//!     input the twin accepts (String.codepoints/1 on a binary).
+//!   - Object key order is decided by `key_precedes`: lexicographic
+//!     byte order on the keys' UTF-8 bytes, which for valid UTF-8 is
+//!     Unicode code-point order (the twin's stated rule; Elixir binary
+//!     term ordering). A cut is sorted by the same predicate on its
+//!     NodeIds (Spacetime §4.1).
+//!   - Numbers are u64 only: `u64_digits` fixes the unsigned decimal
+//!     rendering's length (the twin's Integer.to_string/1 on a
+//!     non-negative integer). Negative integers and floats have no
+//!     encoding — the twin raises; a total function cannot, so the
+//!     question is only ever asked of a u64 (divergence D-1, named in
+//!     the sweep record, same posture as measures' ln_ratio bound).
+//!   - SHA-256 is the evidence crate's function, not re-specified here
+//!     (verification.md: its standard-conformance is test-covered, NOT
+//!     proved — this module claims nothing stronger). A Hash is an
+//!     opaque 32-byte digest, rendered host-side as
+//!     "sha256:" ++ lowercase-hex(digest); `hex_digit` fixes the
+//!     lowercase-hex rendering's one decision. `cut_hash`,
+//!     `params_hash` and `assembly_id` are then the SAME hash decision
+//!     applied to three different canonical byte strings (Spacetime
+//!     §4.1), and `assembly_field_included` fixes assembly_id's one
+//!     extra rule: the field serialised EXCLUDING `assembly_id` itself
+//!     and EXCLUDING `status`.
+
+#![targets("x86_64-linux")]
+#![total]
+
+#[cfg(test)]
+mod tests;
+
+/// How one byte of a string is escaped in canonical form.
+#[derive(Clone, Copy)]
+pub enum Escape {
+    /// Emitted as itself (1 byte).
+    Raw,
+    /// `"` emitted as `\"` (2 bytes).
+    Quote,
+    /// `\` emitted as `\\` (2 bytes).
+    Backslash,
+    /// A control byte below U+0020, emitted as `\u00xx` (6 bytes,
+    /// lowercase hex).
+    Control,
+}
+
+/// The escaping decision for one byte (SPEC §4.1): only quote,
+/// backslash and control bytes below 0x20 are escaped; every other
+/// byte — including 0x7F and every byte >= 0x80 of a multi-byte UTF-8
+/// sequence — is raw.
+pub fn escape_kind(byte: u8) -> Escape {
+    if byte == 34 {
+        Escape::Quote
+    } else if byte == 92 {
+        Escape::Backslash
+    } else if byte < 32 {
+        Escape::Control
+    } else {
+        Escape::Raw
+    }
+}
+
+/// The lowercase hex digit for a nibble 0..15, as a byte
+/// (`0`..`9` = 48..57, `a`..`f` = 97..102). Callers hold nibble < 16
+/// (a byte's two halves); larger values are outside the question.
+pub fn hex_digit(nibble: u8) -> u8
+    requires { nibble < 16 }
+    ensures digit { nibble < 10 → result ≡ 48 + nibble }
+    ensures letter { 10 ≤ nibble → result ≡ 87 + nibble }
+{
+    if nibble < 10 {
+        48 + nibble
+    } else {
+        87 + nibble
+    }
+}
+
+/// The length in bytes of the canonical escaping of `bytes` (without
+/// the surrounding quotes): 2 per quote/backslash, 6 per control byte,
+/// 1 per raw byte. The full string token is this plus 2 (the quotes).
+pub fn escaped_len(bytes: &[u8]) -> usize
+    requires { length bytes.now ≤ 3074457345618258601 }
+{
+    let mut total: usize = 0;
+    for i in 0..bytes.len() {
+        match escape_kind(bytes[i]) {
+            Escape::Raw => {
+                total = total + 1;
+            }
+            Escape::Quote => {
+                total = total + 2;
+            }
+            Escape::Backslash => {
+                total = total + 2;
+            }
+            Escape::Control => {
+                total = total + 6;
+            }
+        }
+    }
+    total
+}
+
+/// Lexicographic byte order on UTF-8 key bytes: true iff `a` sorts
+/// strictly before `b` — the first differing byte decides, and a
+/// proper prefix sorts before its extension. For valid UTF-8 this is
+/// Unicode code-point order (the twin's key sort). Object keys are
+/// emitted in this order; a cut's pairs are sorted by this predicate
+/// on NodeId.
+pub fn key_precedes(a: &[u8], b: &[u8]) -> bool {
+    for i in 0..a.len() {
+        if i < b.len() && a[i] != b[i] {
+            return a[i] < b[i];
+        }
+    }
+    a.len() < b.len()
+}
+
+/// The number of unsigned decimal digits of a u64: 1 for 0, else the
+/// count of divisions by 10. This fixes the length of the twin's
+/// Integer.to_string/1 rendering; the digits themselves are the
+/// repeated remainder by 10, most significant first.
+pub fn u64_digits(value: u64) -> usize {
+    let mut digits: usize = 1;
+    let mut rest: u64 = value;
+    for k in 0..20 {
+        if rest >= 10 {
+            rest = rest / 10;
+            digits = k + 2;
+        }
+    }
+    digits
+}
+
+/// Two Hash digests are the same Hash iff all 32 bytes are equal.
+/// `cut_hash`, `params_hash` and `assembly_id` are each a Hash under
+/// this equality (Spacetime §4.1) — they differ only in which
+/// canonical byte string was hashed, never in the hash decision.
+pub fn digests_equal(a: &[u8; 32], b: &[u8; 32]) -> bool {
+    let mut same: bool = true;
+    for idx in 0..32 {
+        if a[idx] != b[idx] {
+            same = false;
+        }
+    }
+    same
+}
+
+/// Which part of a field record a serialisation is being asked about,
+/// for the assembly_id exclusion rule.
+#[derive(Clone, Copy)]
+pub enum FieldPart {
+    /// The field's own `assembly_id` entry.
+    AssemblyId,
+    /// The field's `status` entry (a derived view, Spacetime §2.2).
+    Status,
+    /// Any other entry of the field.
+    Other,
+}
+
+/// Whether a field part enters the canonical serialisation whose hash
+/// is `assembly_id` (Spacetime §4.1): every part except `assembly_id`
+/// itself and `status`. Including status would make a field's identity
+/// change when it is collapsed, contradicting I3 and I6.
+pub fn assembly_field_included(part: FieldPart) -> bool
+    ensures sound { result ≡ true → part ≡ types.Other }
+    ensures complete { part ≡ types.Other → result ≡ true }
+{
+    match part {
+        FieldPart::AssemblyId => false,
+        FieldPart::Status => false,
+        FieldPart::Other => true,
+    }
+}

@@ -1,0 +1,5 @@
+from RattleGenerated.Prelude use ThisTarget, ◌≤◌, ◌*◌, length
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.cosmo_canonical.crate.given use escaped_len-given
+abbrev pub escaped_len {𝓁} : escaped_len-given {𝓁, _}
+escaped_len = record { loop-i = λ now. now.total ≤ 6 * now.i; }
