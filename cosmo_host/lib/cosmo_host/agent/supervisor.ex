@@ -18,6 +18,7 @@ defmodule CosmoHost.Agent.Supervisor do
       {Registry, keys: :unique, name: CosmoHost.Agent.Registry},
       {Task.Supervisor, name: CosmoHost.Agent.TaskSupervisor},
       CosmoHost.Agent.Verifier,
+      CosmoHost.Agent.DistroVerifier,
       CosmoHost.Agent.Journal.Memory,
       CosmoHost.Agent.Graph.Memory,
       {DynamicSupervisor,

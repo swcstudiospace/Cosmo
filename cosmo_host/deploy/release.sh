@@ -21,11 +21,11 @@ git -C "$dir" checkout --quiet --detach "$sha"
 	set -u
 	mix deps.get
 	mix compile
-	# The turn core and the verifier run as processes of their own
-	# (CosmoHost.Agent.Core.Port, CosmoHost.Agent.Verifier).
+	# The turn core and the verifiers run as processes of their own
+	# (CosmoHost.Agent.Core.Port, CosmoHost.Agent.Verifier, CosmoHost.Agent.DistroVerifier).
 	cargo build --release --manifest-path native/cosmo_kernel/Cargo.toml \
-		--bin cosmo_turn_port --bin cosmo_verify_port --target-dir native/cosmo_kernel/target
-	for bin in cosmo_turn_port cosmo_verify_port; do
+		--bin cosmo_turn_port --bin cosmo_verify_port --bin cosmo_distro_port --target-dir native/cosmo_kernel/target
+	for bin in cosmo_turn_port cosmo_verify_port cosmo_distro_port; do
 		install -D -m 755 "native/cosmo_kernel/target/release/$bin" "priv/native/$bin"
 	done
 )

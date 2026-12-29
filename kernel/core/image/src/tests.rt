@@ -69,6 +69,10 @@ fn definitions_are_checked()
     assert!(matches!(defined(upper), Ok(None)));
     let no_size = b"{\"name\":\"cosmo-guest\",\"entries\":[{\"path\":\"etc/hostname\",\"sha256\":\"e346432021b04179518d9614f3560ccd71354a4ee101ddcb893d6959a9d6301c\"}]}";
     assert!(matches!(defined(no_size), Ok(None)));
+    // An empty definition chunk is not a chunk at all: a contentless image never verifies.
+    let empty = b"{\"name\":\"cosmo-guest\",\"entries\":[]}";
+    assert!(matches!(defined(empty), Ok(None)));
+    assert!(matches!(judged(empty, b"{\"entries\":[]}"), Err(Reason::Descriptor)));
 }
 
 #[test]
@@ -152,6 +156,9 @@ fn seal_checks_the_count_and_then_the_digests()
         _ => assert!(false),
     }
     assert!(matches!(seal(None, None), Err(Reason::Descriptor)));
+    // An empty seal list seals nothing, even against itself.
+    let empty_list: &[u8] = b"";
+    assert!(matches!(seal(Some(empty_list), Some(empty_list)), Err(Reason::Descriptor)));
     assert!(packed(b"[\"e346\"]").is_none());
     assert!(packed(b"[1]").is_none());
     assert!(packed(b"{}").is_none());
