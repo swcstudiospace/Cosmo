@@ -98,6 +98,7 @@ defmodule CosmoHost.BoundedComputeTest do
              })
 
     assert result["count"] == 1
+
     assert [%{"text" => "a + a", "captures" => [%{"name" => "A", "text" => "a"}]}] =
              result["matches"]
   end
@@ -111,6 +112,7 @@ defmodule CosmoHost.BoundedComputeTest do
              })
 
     assert result["count"] == 1
+
     assert [%{"captures" => [%{"name" => "ARGS", "many" => true, "text" => text}]}] =
              result["matches"]
 
@@ -168,7 +170,13 @@ defmodule CosmoHost.BoundedComputeTest do
              })
 
     assert %{"name" => "A", "text" => "41"} = Enum.find(caps, &(&1["name"] == "A"))
-    assert {:error, _} = BoundedCompute.ast_search(%{"path" => "../escape.py", "pattern" => "$A", "language" => "python"})
+
+    assert {:error, _} =
+             BoundedCompute.ast_search(%{
+               "path" => "../escape.py",
+               "pattern" => "$A",
+               "language" => "python"
+             })
   end
 
   test "ast_edit: rewrites every topmost match and counts them" do
@@ -253,16 +261,30 @@ defmodule CosmoHost.BoundedComputeTest do
     write(workspace, "a.txt", "one\n")
 
     assert {:ok, _} =
-             BoundedCompute.checkpoint(%{"action" => "capture", "label" => "snap1", "paths" => ["a.txt"]})
+             BoundedCompute.checkpoint(%{
+               "action" => "capture",
+               "label" => "snap1",
+               "paths" => ["a.txt"]
+             })
 
     assert {:error, why} =
-             BoundedCompute.checkpoint(%{"action" => "capture", "label" => "snap1", "paths" => ["a.txt"]})
+             BoundedCompute.checkpoint(%{
+               "action" => "capture",
+               "label" => "snap1",
+               "paths" => ["a.txt"]
+             })
 
     assert why =~ "already exists"
     assert {:error, why} = BoundedCompute.checkpoint(%{"action" => "status", "label" => "nope"})
     assert why =~ "unknown checkpoint label"
     assert {:error, _} = BoundedCompute.checkpoint(%{"action" => "bogus"})
-    assert {:error, _} = BoundedCompute.checkpoint(%{"action" => "capture", "label" => "../evil", "paths" => ["a.txt"]})
+
+    assert {:error, _} =
+             BoundedCompute.checkpoint(%{
+               "action" => "capture",
+               "label" => "../evil",
+               "paths" => ["a.txt"]
+             })
   end
 
   test "checkpoint: the store itself cannot be tracked", %{workspace: workspace} do
@@ -391,14 +413,19 @@ defmodule CosmoHost.BoundedComputeTest do
     assert {:error, why} = BoundedCompute.anchor_verify(%{"record" => extra})
     assert why =~ "unknown field(s) rejected: extra"
 
-    assert {:error, why} = BoundedCompute.anchor_verify(%{"record" => %{"payload" => record["payload"]}})
+    assert {:error, why} =
+             BoundedCompute.anchor_verify(%{"record" => %{"payload" => record["payload"]}})
+
     assert why =~ "anchor_hash"
 
     assert {:ok, mirrored} =
              BoundedCompute.anchor_verify(%{"record" => record, "freshness" => "mirror"})
 
     assert mirrored["freshness"] == "mirror"
-    assert {:error, _} = BoundedCompute.anchor_verify(%{"record" => record, "freshness" => "live-ish"})
+
+    assert {:error, _} =
+             BoundedCompute.anchor_verify(%{"record" => record, "freshness" => "live-ish"})
+
     assert {:error, _} = BoundedCompute.anchor_verify(%{})
   end
 
@@ -558,12 +585,18 @@ defmodule CosmoHost.BoundedComputeTest do
     git_fixture(workspace)
 
     assert {:error, why} =
-             BoundedCompute.mob_risk_check(%{"base_ref" => "--upload-pack=x", "head_ref" => "HEAD"})
+             BoundedCompute.mob_risk_check(%{
+               "base_ref" => "--upload-pack=x",
+               "head_ref" => "HEAD"
+             })
 
     assert why =~ "not a usable git ref"
 
     assert {:error, why} =
-             BoundedCompute.mob_entitlements_diff(%{"base_ref" => "no-such-ref", "head_ref" => "HEAD"})
+             BoundedCompute.mob_entitlements_diff(%{
+               "base_ref" => "no-such-ref",
+               "head_ref" => "HEAD"
+             })
 
     assert why =~ "git diff failed"
   end
