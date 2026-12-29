@@ -17,6 +17,9 @@ defmodule CosmoHost.AgentOs do
 
   use GenServer
 
+  alias CosmoHost.Continuum.Ledger
+  alias CosmoHost.{SafeText, Telemetry}
+
   require Logger
 
   @max_frame 4_194_304
@@ -48,6 +51,71 @@ defmodule CosmoHost.AgentOs do
   catch
     :exit, _ -> {:error, "agentos_unavailable: the side machine did not answer"}
   end
+
+  @doc """
+  File a receipt for a change or a command: what was done, to which path, and
+  the digest of what was written. File contents and command text are never
+  stored. Reads file none.
+  """
+  @spec receipt(map(), {:ok, map()} | {:error, String.t()}, String.t()) :: :ok
+  def receipt(%{"op" => op} = request, result, correlation)
+      when op in ["write", "move", "remove", "exec"] do
+    if Ledger.enabled?() do
+      outcome = if match?({:ok, _}, result), do: "ok", else: "error"
+
+      with {:error, reason} <-
+             Telemetry.record("agentos." <> op, outcome, detail(request, result), correlation) do
+        Logger.warning("agentos: receipt not filed: #{SafeText.reason(reason)}")
+      end
+    end
+
+    :ok
+  end
+
+  def receipt(_request, _result, _correlation), do: :ok
+
+  @doc "The receipt text for one request and its result."
+  @spec detail(map(), {:ok, map()} | {:error, String.t()}) :: String.t()
+  def detail(%{"op" => "write"} = request, _result) do
+    bytes = written(request)
+    "path=#{field(request, "path")} sha256=#{digest(bytes)} bytes=#{byte_size(bytes)}"
+  end
+
+  def detail(%{"op" => "move"} = request, _result),
+    do: "from=#{field(request, "from")} to=#{field(request, "to")}"
+
+  def detail(%{"op" => "remove"} = request, _result),
+    do: "path=#{field(request, "path")} recursive=#{request["recursive"] == true}"
+
+  def detail(%{"op" => "exec"} = request, result) do
+    exit_code =
+      case result do
+        {:ok, %{"exit_code" => code}} -> to_string(code)
+        _ -> "none"
+      end
+
+    "command_sha256=#{digest(field(request, "command"))} exit=#{exit_code}"
+  end
+
+  # The bytes the port writes: the content, decoded when it came as base64.
+  defp written(%{"encoding" => "base64", "content" => content}) when is_binary(content) do
+    case Base.decode64(content) do
+      {:ok, bytes} -> bytes
+      :error -> content
+    end
+  end
+
+  defp written(%{"content" => content}) when is_binary(content), do: content
+  defp written(_request), do: ""
+
+  defp field(request, name) do
+    case request[name] do
+      value when is_binary(value) -> SafeText.bounded_binary(value)
+      _ -> ""
+    end
+  end
+
+  defp digest(bytes), do: :sha256 |> :crypto.hash(bytes) |> Base.encode16(case: :lower)
 
   defp config do
     options = Application.get_env(:cosmo_host, :agentos, [])
