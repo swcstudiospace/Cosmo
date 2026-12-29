@@ -269,7 +269,7 @@ defmodule CosmoHost.KeptTools do
     "lsp_hover",
     "lsp_symbols",
     "lsp_status",
-    # The desk alias of the one  build (Wave 5
+    # The desk alias of the one lsp_diagnostics build (Wave 5
     # remainder): the shelved roster served both names (tag
     # python-build-final-2026-12-23, roster YAML + catalogue).
     "sys_lsp_diagnostics"
