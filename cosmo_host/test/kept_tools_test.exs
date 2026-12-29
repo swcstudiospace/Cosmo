@@ -186,3 +186,5 @@ defmodule CosmoHost.KeptToolsTest do
     assert "agent-curator" in names
   end
 end
+
+# note: the dap_stop tool is served by CosmoHost.DapStop
