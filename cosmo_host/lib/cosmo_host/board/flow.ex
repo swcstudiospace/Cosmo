@@ -22,12 +22,12 @@ defmodule CosmoHost.Board.Flow do
   def subscribe, do: Phoenix.PubSub.subscribe(CosmoHost.PubSub, @topic)
 
   @doc """
-  Announce a persisted change. An error is the JetStream publish's; it is
-  logged here and must not fail the write.
+  Announce a persisted change. A failure is logged here and must not fail
+  the write; the returned error is the JetStream publish's.
   """
   @spec publish(entity(), verb(), pos_integer() | nil) :: :ok | {:error, term()}
   def publish(entity, verb, task_id) do
-    :ok = Phoenix.PubSub.broadcast(CosmoHost.PubSub, @topic, {:board, entity, verb, task_id})
+    notify({:board, entity, verb, task_id})
     subject = "continuum.board.#{entity}.#{verb}"
 
     case publish_event(subject, %{"task_id" => task_id}) do
@@ -38,6 +38,16 @@ defmodule CosmoHost.Board.Flow do
         Logger.warning("board flow: publish of #{subject} failed: #{inspect(reason)}")
         error
     end
+  end
+
+  # A PubSub that is down raises on its unknown registry.
+  defp notify(message) do
+    with {:error, reason} <- Phoenix.PubSub.broadcast(CosmoHost.PubSub, @topic, message) do
+      Logger.warning("board flow: local notice failed: #{inspect(reason)}")
+    end
+  rescue
+    error in ArgumentError ->
+      Logger.warning("board flow: local notice failed: #{Exception.message(error)}")
   end
 
   # A dead or stuck flow process exits the caller.

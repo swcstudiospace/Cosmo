@@ -201,6 +201,7 @@ defmodule CosmoHost.Board.Write do
     case Board.canonical() do
       :host -> :ok
       :space -> {:error, :space_is_canonical}
+      other -> {:error, {:invalid_canonical, other}}
     end
   end
 
@@ -348,19 +349,20 @@ defmodule CosmoHost.Board.Write do
   # as stored (after crash repair) must verify first.
   defp reseal(task, done) when chained(task) do
     with {:ok, entries} <- Ledger.where(:entries, :task_id, task.id),
-         {:ok, task} <- adopt_tail(task, entries),
-         {:ok, %{ok: intact?}} <- Chain.verify(task, entries) do
+         {:ok, adopted} <- adopt_tail(task, entries),
+         {:ok, %{ok: intact?}} <- Chain.verify(adopted, entries) do
       entries = Enum.map(entries, &if(&1.id == done.id, do: done, else: &1))
 
       cond do
+        # A broken chain keeps its stored head, adopted tail or not.
         not intact? ->
           {:ok, task, [done]}
 
-        done.id < task.chain_genesis_entry_id ->
-          reseal_checkpoint(task, done, entries)
+        done.id < adopted.chain_genesis_entry_id ->
+          reseal_checkpoint(adopted, done, entries)
 
         true ->
-          relink(task, Enum.drop_while(entries, &(&1.id < done.id)), done.prev_hash)
+          relink(adopted, Enum.drop_while(entries, &(&1.id < done.id)), done.prev_hash)
       end
     end
   end

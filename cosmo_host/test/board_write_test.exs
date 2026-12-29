@@ -233,11 +233,36 @@ defmodule CosmoHost.BoardWriteTest do
     {:ok, %{id: call}} = Write.start_call(1, %{"toolName" => "bash", "summary" => "s"})
     {:ok, %{id: later}} = Write.log_update(1, "what happened")
     :ok = Ledger.put(:entries, [%{entry_of(1, later) | body: "rewritten"}])
+    {:ok, [before]} = Ledger.where(:tasks, :id, 1)
+    {:ok, _} = Write.log_update(1, "written, head lost")
+    :ok = Ledger.put(:tasks, [before])
 
     assert {:ok, _} = Write.complete_call(1, call, %{"body" => "passed"})
 
     assert %{tool_status: "ok", body: "passed"} = entry_of(1, call)
     refute detail(1).chain.ok
+    # The lost tail is not adopted onto a chain that does not verify.
+    {:ok, [task]} = Ledger.where(:tasks, :id, 1)
+    assert task.chain_head_hash == before.chain_head_hash
+    assert task.chain_head_entry_id == before.chain_head_entry_id
+  end
+
+  test "a write succeeds while PubSub is down" do
+    host()
+    child = Phoenix.PubSub.child_spec(name: CosmoHost.PubSub).id
+    :ok = Supervisor.terminate_child(CosmoHost.Supervisor, child)
+    on_exit(fn -> {:ok, _} = Supervisor.restart_child(CosmoHost.Supervisor, child) end)
+
+    assert {:ok, %{id: id}} = new_task()
+    assert {:ok, _} = Board.get_task(id)
+  end
+
+  test "a mistyped canonical side refuses imports and writes" do
+    Application.put_env(:cosmo_host, Board, canonical: :hots)
+
+    assert Board.import_payload(payload()) == {:error, {:invalid_canonical, :hots}}
+    assert new_task() == {:error, {:invalid_canonical, :hots}}
+    assert {:ok, []} = Ledger.all(:tasks)
   end
 
   test "completing a call adopts an entry whose head write was lost, then reseals" do

@@ -82,8 +82,11 @@ defmodule CosmoHost.Board do
   @doc "Create the board tables (a no-op when the ledger is disabled)."
   defdelegate ensure_tables(), to: Ledger
 
-  @doc "The side that owns the rows: `:space` (default) or `:host`."
-  @spec canonical() :: :space | :host
+  @doc """
+  The side that owns the rows: `:space` (default) or `:host`. Any other
+  configured value is returned as is; imports and writes refuse it.
+  """
+  @spec canonical() :: :space | :host | term()
   def canonical do
     :cosmo_host |> Application.get_env(__MODULE__, []) |> Keyword.get(:canonical, :space)
   end
@@ -219,15 +222,21 @@ defmodule CosmoHost.Board do
           {:ok, %{results: [map()], total: non_neg_integer()}}
           | {:error, :invalid_input | term()}
   def search_entries(query, opts \\ []) do
-    opts = Keyword.validate!(opts, task_id: nil, kind: nil, tool_status: nil, limit: 50)
-
-    with {:ok, query} <- search_query(query),
+    with {:ok, opts} <- search_opts(opts),
+         {:ok, query} <- search_query(query),
          :ok <- search_filters(Map.new(opts)),
          {:ok, %{rows: rows, total: total}} <- Ledger.search(query, opts),
          {:ok, titles} <- titles(rows) do
       lower = String.downcase(query)
 
       {:ok, %{results: Enum.map(rows, &result(&1, titles, lower)), total: total}}
+    end
+  end
+
+  defp search_opts(opts) do
+    case Keyword.validate(opts, task_id: nil, kind: nil, tool_status: nil, limit: 50) do
+      {:ok, _} = ok -> ok
+      {:error, _unknown} -> {:error, :invalid_input}
     end
   end
 
@@ -364,6 +373,7 @@ defmodule CosmoHost.Board do
     case canonical() do
       :space -> import_mirror(payload)
       :host -> {:error, :host_is_canonical}
+      other -> {:error, {:invalid_canonical, other}}
     end
   end
 

@@ -113,7 +113,8 @@ defmodule CosmoHost.BoardReadTest do
           {" ", []},
           {String.duplicate("q", 301), []},
           {"q", [limit: 201]},
-          {"q", [kind: "nope"]}
+          {"q", [kind: "nope"]},
+          {"q", [offset: 1]}
         ] do
       assert {:error, :invalid_input} = Board.search_entries(query, opts)
     end
