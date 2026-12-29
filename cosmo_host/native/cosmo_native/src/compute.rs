@@ -349,10 +349,14 @@ fn captures_out(caps: &Captures) -> Vec<(String, bool, String)> {
         .collect()
 }
 
+/// A prepared pattern: (pattern tree, placeholder map, translated
+/// pattern source).
+type PreparedPattern = (tree_sitter::Tree, HashMap<String, (String, bool)>, String);
+
 fn prepare_pattern(
     pattern: &str,
     lang: &tree_sitter::Language,
-) -> Result<(tree_sitter::Tree, HashMap<String, (String, bool)>, String), String> {
+) -> Result<PreparedPattern, String> {
     if pattern.len() > MAX_PATTERN_BYTES {
         return Err("pattern exceeds the 64 KiB bound".to_string());
     }
@@ -727,7 +731,7 @@ fn hex_encode(bytes: &[u8]) -> String {
 }
 
 fn hex_decode(text: &str) -> Result<Vec<u8>, String> {
-    if text.len() % 2 != 0 {
+    if !text.len().is_multiple_of(2) {
         return Err("corrupt manifest: odd hex length".to_string());
     }
     let mut out = Vec::with_capacity(text.len() / 2);
@@ -965,12 +969,12 @@ fn hash_file(path: &Path) -> Result<(String, u64), String> {
     Ok((sha256_hex(&bytes), bytes.len() as u64))
 }
 
-/// The tracked set's current state against a manifest:
-/// (same, changed, missing, added) relative paths, each sorted.
-fn diff_against(
-    root: &Path,
-    manifest: &Manifest,
-) -> Result<(Vec<String>, Vec<String>, Vec<String>, Vec<String>), String> {
+/// A checkpoint diff's four sets: (same, changed, missing, added)
+/// relative paths, each sorted.
+type CkptDiff = (Vec<String>, Vec<String>, Vec<String>, Vec<String>);
+
+/// The tracked set's current state against a manifest.
+fn diff_against(root: &Path, manifest: &Manifest) -> Result<CkptDiff, String> {
     let mut same = Vec::new();
     let mut changed = Vec::new();
     let mut missing = Vec::new();
@@ -1288,12 +1292,13 @@ fn entitlement_key_in(content: &str) -> Option<String> {
     }
 }
 
-/// Entitlement / usage-description diff over unified-diff text:
-/// (usage_added, usage_removed, entitlements_added, entitlements_removed).
+/// An entitlement scan's four sets: (usage_added, usage_removed,
+/// entitlements_added, entitlements_removed).
+type EntitlementScan = (Vec<String>, Vec<String>, Vec<String>, Vec<String>);
+
+/// Entitlement / usage-description diff over unified-diff text.
 #[rustler::nif(schedule = "DirtyCpu")]
-fn mob_entitlements_scan(
-    diff_text: String,
-) -> NifResult<(Vec<String>, Vec<String>, Vec<String>, Vec<String>)> {
+fn mob_entitlements_scan(diff_text: String) -> NifResult<EntitlementScan> {
     if diff_text.len() > MAX_DIFF_BYTES {
         return Err(rustler::Error::BadArg);
     }
