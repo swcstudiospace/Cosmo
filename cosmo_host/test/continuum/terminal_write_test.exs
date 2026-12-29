@@ -149,6 +149,45 @@ defmodule CosmoHost.Continuum.TerminalWriteTest do
              Ledger.terminal_write_check(id, lying)
   end
 
+  test "a context tamper riding a genuine extension is refused by the replay (F-22/F-26)",
+       %{tmp_dir: tmp} do
+    id = "test-terminal/held-context-ride"
+    stored = held_machine(id)
+    {:ok, resumed, _} = Machine.send(stored, %{"type" => "RESUME"})
+    # Rows served from the resumed machine: the RESUME is genuine.
+    # But the incoming snapshot rewrites the owner in its context —
+    # replaying the recorded events from the stored snapshot does
+    # not produce it.
+    serve_snapshot(tmp, stored, resumed)
+
+    tampered = put_in(resumed, ["context", "owner"], "foreign-writer")
+
+    assert {:error, {:terminal_snapshot_write_refused, ^id, "held"}} =
+             Ledger.terminal_write_check(id, tampered)
+  end
+
+  test "a stored snapshot with an unknown state fails closed, not open (F-23)", %{tmp_dir: tmp} do
+    id = "test-terminal/bogus-state"
+    stored = held_machine(id)
+
+    snapshot =
+      stored |> Machine.persisted_snapshot() |> Map.put("value", "bogus") |> Jason.encode!()
+
+    test = self()
+
+    TestDatabend.start!(tmp, fn
+      "SELECT state, snapshot FROM continuum_snapshots" <> _ ->
+        [["bogus", snapshot]]
+
+      sql ->
+        send(test, {:write_sql, sql})
+        []
+    end)
+
+    assert {:error, {:terminal_snapshot_unreadable, ^id, "bogus"}} =
+             Ledger.terminal_write_check(id, held_machine(id))
+  end
+
   test "an extension by an event that cannot leave held is refused, row or no row (F-11/F-18)",
        %{tmp_dir: tmp} do
     id = "test-terminal/held-bad-exit"

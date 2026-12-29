@@ -186,7 +186,17 @@ defmodule CosmoHost.Continuum.Attempts do
                   {:budget_exhausted, fp, n, hold}
 
                 {:skipped, state} ->
-                  {:skipped, state}
+                  # The node turned terminal while the step ran
+                  # (review F-24 on PR #423): the step's own error
+                  # is the result — the skip is the recorder's
+                  # outcome, logged here, never a replacement for
+                  # the failure the caller must see.
+                  Logger.warning(
+                    "continuum attempts: #{step} failed on #{node_id} as it " <>
+                      "turned #{state}; the attempt was not counted (EC-2)"
+                  )
+
+                  {:error, error}
 
                 {:error, record_error} ->
                   Logger.warning(

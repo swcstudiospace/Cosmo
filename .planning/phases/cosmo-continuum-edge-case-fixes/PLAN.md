@@ -208,3 +208,23 @@ the rest dispositioned in writing on the PR):
   unresolvable child ref is a loud error outcome, never a close.
 - Live proof re-run on the round-3 code: proof6, 25/25 checks
   PASS, graph `w2proof1798586875`.
+
+Round-4 addendum (PR #423 review, round 3: 3/5; the outstanding
+list again carries every earlier finding verbatim — the ledger
+carry-over defect; dispositions on the PR are the record. New
+findings F-21…F-27 triaged: four fixed here, F-21 dispositioned
+not-real with the Driver's normalisation cited, F-25/F-27
+dispositioned as recorded bounds):
+
+- F-22/F-26: the held-extension check is now a replay — the
+  appended records' events, rebuilt from their ledger rows, are
+  re-run through the machine from the stored snapshot, and the
+  result must equal the incoming snapshot exactly. No state,
+  context or history field can ride a genuine record rewritten.
+- F-23: a stored snapshot whose state is not a known phase fails
+  the guard closed (`:terminal_snapshot_unreadable`), not open.
+- F-24: `Attempts.run/4` returns the step's own error when the
+  node turned terminal mid-step; the uncounted attempt is logged.
+- Live proof re-run on the round-4 code: proof7, 25/25 checks
+  PASS, graph `w2proof1798587776` — the driven RESUME passes the
+  replay guard against the real ledger.

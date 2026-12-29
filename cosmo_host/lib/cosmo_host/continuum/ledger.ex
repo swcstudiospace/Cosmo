@@ -545,6 +545,7 @@ defmodule CosmoHost.Continuum.Ledger do
   end
 
   @terminal_states ["held", "landed"]
+  @all_states ["proposed", "active", "gated", "orphaned", "held", "landed"]
 
   @doc """
   The sticky-terminal conformance check (edge-case fixes W2,
@@ -587,10 +588,24 @@ defmodule CosmoHost.Continuum.Ledger do
         {:ok, {_column_state, stored}} ->
           stored_state = stored["value"]
 
-          if stored_state in @terminal_states do
-            check_terminal_write(node_id, stored, stored_state, machine)
-          else
-            :ok
+          cond do
+            stored_state in @terminal_states ->
+              check_terminal_write(node_id, stored, stored_state, machine)
+
+            stored_state in @all_states ->
+              :ok
+
+            true ->
+              # A stored snapshot whose state is not a phase the
+              # machine knows is not "non-terminal" — it is
+              # unreadable, and the guard fails closed on it
+              # (review F-23 on PR #423).
+              Logger.warning(
+                "continuum ledger: refused a snapshot write over an unreadable " <>
+                  "stored snapshot for #{node_id} (state #{inspect(stored_state)})"
+              )
+
+              {:error, {:terminal_snapshot_unreadable, node_id, stored_state}}
           end
 
         :none ->
@@ -614,12 +629,7 @@ defmodule CosmoHost.Continuum.Ledger do
         :ok
 
       stored_state == "held" and strict_extension?(stored_history, incoming_history) ->
-        recorded_extension(
-          node_id,
-          stored_history,
-          incoming_history,
-          Continuum.Machine.state(machine)
-        )
+        recorded_extension(node_id, stored, incoming, stored_history, incoming_history)
 
       true ->
         refuse_terminal_write(node_id, stored_state)
@@ -645,22 +655,16 @@ defmodule CosmoHost.Continuum.Ledger do
 
   # …and the records past the stored prefix are the host's own:
   # each one must stand in the ledger as the transition row of its
-  # seq, agreeing on (from, to, event); each must be an exit the
-  # machine allows from held (RESUME / REPROPOSE); and the incoming
-  # snapshot's state must be where the last appended record lands.
-  # The host's write order
+  # seq, agreeing on (from, to, event), and replaying those events
+  # through the machine from the stored snapshot must produce
+  # exactly the incoming snapshot. The host's write order
   # (row first, snapshot second) means a genuine continuation
   # always satisfies this; a fabricated one cannot, short of
   # writing the row itself through the append-only, seq-checked
   # insert — at which point the transition is recorded and the
   # reconciler, not this guard, is its judge. An unreadable
   # transition record fails closed.
-  # The only events that can leave `held` — the machine's own exit
-  # set. An appended record naming anything else is not a
-  # continuation of a held node, whatever rows stand behind it.
-  @held_exits ["RESUME", "REPROPOSE"]
-
-  defp recorded_extension(node_id, stored_history, incoming_history, incoming_state) do
+  defp recorded_extension(node_id, stored, incoming, stored_history, incoming_history) do
     case transitions(node_id) do
       {:ok, rows} ->
         by_seq = Map.new(rows, fn row -> {row["seq"], row} end)
@@ -681,18 +685,7 @@ defmodule CosmoHost.Continuum.Ledger do
             end
           end)
 
-        # Record agreement alone is not the whole continuation
-        # (review F-11/F-18 on PR #423): the appended records must
-        # be exits the machine allows from held, and the snapshot
-        # being written must stand where the last of them lands —
-        # a writer may not pair a genuine RESUME record with a
-        # state (or, by extension, a context) the record does not
-        # produce.
-        exits_only = Enum.all?(appended, fn {record, _seq} -> record["event"] in @held_exits end)
-        {last_record, _seq} = List.last(appended)
-        lands_where_it_says = incoming_state == last_record["to"]
-
-        if records_match and exits_only and lands_where_it_says do
+        if records_match and recompute_matches?(stored, incoming, appended, by_seq) do
           :ok
         else
           refuse_terminal_write(node_id, "held")
@@ -700,6 +693,42 @@ defmodule CosmoHost.Continuum.Ledger do
 
       {:error, _} = error ->
         error
+    end
+  end
+
+  # The strongest form of the continuation check (review F-22/F-26
+  # on PR #423): replay the appended records' events — rebuilt
+  # from their ledger rows (type, at, evidence, note) — through
+  # the machine from the stored snapshot, and require the result
+  # to be EXACTLY the incoming snapshot. Record agreement says the
+  # transitions happened; this says the snapshot being written is
+  # the one those transitions produce — no state, context or
+  # history field can ride along rewritten. A replay the machine
+  # refuses (an event that cannot leave held, a second exit after
+  # the first) is not a continuation at all.
+  defp recompute_matches?(stored, incoming, appended, by_seq) do
+    stored_machine = Continuum.Machine.from_persisted_snapshot(stored)
+
+    replayed =
+      Enum.reduce_while(appended, {:ok, stored_machine}, fn {record, seq}, {:ok, machine} ->
+        row = by_seq[seq]
+
+        event = %{
+          "type" => record["event"],
+          "at" => row["at"],
+          "evidenceRef" => row["evidence"],
+          "reason" => row["note"]
+        }
+
+        case Continuum.Machine.send(machine, event) do
+          {:ok, next, _record} -> {:cont, {:ok, next}}
+          :refused -> {:halt, :refused}
+        end
+      end)
+
+    case replayed do
+      {:ok, machine} -> Continuum.Machine.persisted_snapshot(machine) == incoming
+      :refused -> false
     end
   end
 
