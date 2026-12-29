@@ -25,6 +25,12 @@ out=${OUT:-$scratch/out}
 build_dir=${BUILD_DIR:-$scratch/build}
 name=cosmo-guest-distro
 
+# Canonicalise the artefact paths before anything changes directory, so a
+# relative OUT/BUILD_DIR cannot land somewhere else after the cd below.
+out=$(mkdir -p "$out" && cd "$out" && pwd)
+mkdir -p "$build_dir"
+build_dir=$(cd "$build_dir" && pwd)
+
 mkosi_bin=${MKOSI:-$scratch/tools/mkosi-venv/bin/mkosi}
 [[ -x $mkosi_bin ]] || mkosi_bin=$(command -v mkosi || true)
 [[ -n ${mkosi_bin:-} && -x $mkosi_bin ]] || {
@@ -44,32 +50,71 @@ fi
 # reuse, no rebuild). It is sourced at build time, never checked in: from
 # the estate's built cosmo-guest image when one is present on the host,
 # else the cargo musl build of cosmo_host/native/cosmo_executor.
+# definition.json pins the image-sourced binary's sha256
+# (executor_sha256): a sourced or pre-existing binary that does not match
+# the pin is refused, so the guest's entry binary is part of the reviewed
+# definition, not whatever a local image happens to hold.
 executor="$here/definition/files/usr/local/bin/cosmo-executor"
-if [[ ! -f $executor ]]; then
+pin=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("executor_sha256", ""))' "$here/definition/definition.json")
+
+executor_ok() {
+  # ELF magic + non-empty. The pin is checked separately by the caller:
+  # it binds the pre-existing and image-sourced binary (the reviewed
+  # path); a cargo fallback build cannot match an image pin by
+  # construction, so its digest is printed for the record instead.
+  local file=$1
+  [[ -s $file ]] || return 1
+  [[ $(od -An -tx1 -N4 "$file" | tr -d ' \n') == 7f454c46 ]] || return 1
+  return 0
+}
+
+pin_ok() {
+  [[ -z $pin ]] && return 0
+  [[ $(sha256sum "$1" | cut -d' ' -f1) == "$pin" ]]
+}
+
+if ! { executor_ok "$executor" && pin_ok "$executor"; }; then
   echo "== sourcing cosmo-executor"
   mkdir -p "$(dirname "$executor")"
-  image=$(docker images --format '{{.Repository}}:{{.ID}}' | awk -F: '$1 == "cosmo-guest" {print $2; exit}')
-  if [[ -n ${image:-} ]]; then
-    cid=$(docker create "cosmo-guest:$image")
-    docker cp "$cid:/usr/local/bin/cosmo-executor" "$executor"
+  tmp_executor=$(mktemp "$(dirname "$executor")/.executor.XXXXXX")
+  trap 'rm -f "$tmp_executor"' EXIT
+  image_id=$(docker images --format '{{.ID}} {{.Repository}}' | awk '$2 == "cosmo-guest" {print $1; exit}')
+  sourced_from=""
+  if [[ -n ${image_id:-} ]]; then
+    cid=$(docker create "$image_id")
+    if ! docker cp "$cid:/usr/local/bin/cosmo-executor" "$tmp_executor"; then
+      docker rm "$cid" > /dev/null
+      echo "build: docker cp from cosmo-guest image $image_id failed" >&2
+      exit 1
+    fi
     docker rm "$cid" > /dev/null
-    chmod +x "$executor"
-    echo "sourced from cosmo-guest image $image"
+    sourced_from="cosmo-guest image $image_id"
   elif [[ -f $here/../../native/cosmo_executor/Cargo.toml ]]; then
     (cd "$here/../../native/cosmo_executor" && cargo build --release --target x86_64-unknown-linux-musl)
-    cp "$here/../../native/cosmo_executor/target/x86_64-unknown-linux-musl/release/cosmo_executor" "$executor"
-    echo "sourced from the cargo musl build"
+    cp "$here/../../native/cosmo_executor/target/x86_64-unknown-linux-musl/release/cosmo_executor" "$tmp_executor"
+    sourced_from="the cargo musl build (unpinned path; digest recorded in the measured manifest)"
   else
     echo "build: no cosmo-guest image and no executor crate; cannot source cosmo-executor" >&2
     exit 1
   fi
+  chmod +x "$tmp_executor"
+  if ! executor_ok "$tmp_executor"; then
+    echo "build: sourced cosmo-executor failed the sanity check; refusing it" >&2
+    exit 1
+  fi
+  if [[ $sourced_from == cosmo-guest* ]] && ! pin_ok "$tmp_executor"; then
+    echo "build: image-sourced cosmo-executor does not match the definition's executor_sha256 pin; refusing it" >&2
+    exit 1
+  fi
+  echo "sourced from $sourced_from"
+  mv "$tmp_executor" "$executor"
+  trap - EXIT
 fi
 
 echo "== render"
 python3 "$here/manifest.py" render "$here/definition/definition.json" "$build_dir"
 
 echo "== mkosi build (Format=directory) with $mkosi_bin"
-mkdir -p "$out"
 (cd "$build_dir" && "$mkosi_bin" --output-dir "$out" build)
 
 tree=$out/$name
