@@ -14,16 +14,24 @@ defmodule CosmoHost.Connections.Exec do
 
   @tail_bytes 400
 
+  # `$0` is the command and `$@` its arguments, so nothing is interpolated.
+  @all_open_files ~S{ulimit -n "$(ulimit -Hn)"; exec "$0" "$@"}
+
   @doc """
   Run `cmd` with `args` under a `timeout_s` cap. `:tail_bytes` sets how
-  much output a failure keeps; other options are passed to
+  much output a failure keeps and `open_files: :max` raises the child's
+  soft open-file limit to the hard one; other options are passed to
   `System.cmd/3` (e.g. `cd: repo_path`). Returns `{:ok, stdout}` or
   `{:error, %{exit: code, output: tail}}`.
   """
   def cmd(cmd, args, timeout_s, opts \\ []) do
     {tail_bytes, opts} = Keyword.pop(opts, :tail_bytes, @tail_bytes)
-    argv = [Integer.to_string(timeout_s), cmd | args]
-    run("timeout", argv, opts, tail_bytes)
+    {open_files, opts} = Keyword.pop(opts, :open_files)
+
+    command =
+      if open_files == :max, do: ["sh", "-c", @all_open_files, cmd | args], else: [cmd | args]
+
+    run("timeout", [Integer.to_string(timeout_s) | command], opts, tail_bytes)
   end
 
   @doc """

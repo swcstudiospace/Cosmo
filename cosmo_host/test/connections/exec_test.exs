@@ -42,4 +42,13 @@ defmodule CosmoHost.Connections.ExecTest do
 
     assert {:error, %{exit: 3, output: ^out}} = Exec.cmd("sh", args, 10, tail_bytes: 2_000)
   end
+
+  test "open_files: :max gives the child the hard open-file limit" do
+    hard = "ulimit -Hn" |> then(&System.cmd("sh", ["-c", &1])) |> elem(0) |> String.trim()
+
+    assert {:ok, out} =
+             CosmoHost.Connections.Exec.cmd("sh", ["-c", "ulimit -n"], 10, open_files: :max)
+
+    assert String.trim(out) == hard
+  end
 end
