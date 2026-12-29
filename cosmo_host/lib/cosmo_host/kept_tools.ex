@@ -86,6 +86,20 @@ defmodule CosmoHost.KeptTools do
       is this host's own ruling), in the same arg-carried form
       as Waves 1–2; the other eight are reads.
 
+    * **The LSP broker reads (Cosmo LSP B1, 2026-12-29):** the
+      six `lsp_*` reads — `lsp_diagnostics`, `lsp_definition`,
+      `lsp_references`, `lsp_hover`, `lsp_symbols`, `lsp_status`
+      — over `CosmoHost.Lsp`, the host's own broker over the
+      estate's real language servers (registry adopted 1:1 from
+      omp-polyglot; one supervised session per (workspace,
+      server); warmup is a structured result, never a hang).
+      They are advisory only — never landing evidence, never a
+      substitute for the gates — and they disclose workspace
+      file contents and paths, so they sit with the sensitive
+      reads: primary sessions, or a scoped principal only when
+      granted. `lsp_rename` is not served in B1; there is no
+      `lsp_format` and no completion.
+
   Every invocation writes invocation telemetry (K13) before it
   returns — the census defect (no usage evidence) is not repeated.
 
@@ -176,9 +190,21 @@ defmodule CosmoHost.KeptTools do
     "mob_review_risk_check"
   ]
 
+  # The LSP broker reads (Cosmo LSP B1): the six `lsp_*` reads,
+  # implemented in CosmoHost.Lsp over the broker core.
+  @lsp_tools [
+    "lsp_diagnostics",
+    "lsp_definition",
+    "lsp_references",
+    "lsp_hover",
+    "lsp_symbols",
+    "lsp_status"
+  ]
+
   @tools @gate_trio ++
            @desk_reads ++
-           @ult_reads ++ @bounded_actions ++ @desk_core ++ @state_writes ++ @bounded_compute
+           @ult_reads ++
+           @bounded_actions ++ @desk_core ++ @state_writes ++ @bounded_compute ++ @lsp_tools
 
   # Approval-required in the Python originals (catalogue, tag
   # python-build-final-2026-12-23): these refuse without an
@@ -211,7 +237,7 @@ defmodule CosmoHost.KeptTools do
   # which includes memory notes and agent journals.
   @sensitive ~w(qua_secret_scan lead_doctor ult_session_get ult_sessions_list ult_status
                 lead_roster_status durable_status lead_brief ult_ship_assess lead_receipt_check) ++
-               @desk_core_sensitive ++ ["infra_db_health"]
+               @desk_core_sensitive ++ ["infra_db_health"] ++ @lsp_tools
 
   # The Wave 3 bounded-compute reads: the pure transforms, the
   # anchor pair and the mob compute four. `checkpoint` is a write
@@ -223,10 +249,17 @@ defmodule CosmoHost.KeptTools do
 
   # The gate trio's `qua_gates_run` runs tests, so it is not a read.
   @scans ["qua_secret_scan", "qua_supply_chain_check"]
+  # The LSP reads join the read sum and are then subtracted back
+  # out by @sensitive above — the same treatment as the other
+  # content-disclosing reads: served to primary sessions, held by
+  # a scoped principal only when granted.
   @read_tools (@scans ++
                  @desk_reads ++
                  @ult_reads ++
-                 @desk_core_reads ++ ["skill_read", "infra_db_health"] ++ @compute_reads) --
+                 @desk_core_reads ++
+                 ["skill_read", "infra_db_health"] ++
+                 @compute_reads ++
+                 @lsp_tools) --
                 @sensitive
 
   @doc "The read tools that need more than a plain read grant."
@@ -1557,6 +1590,14 @@ defmodule CosmoHost.KeptTools do
     end
   end
 
+  # The LSP broker reads (B1) — work in CosmoHost.Lsp. None is
+  # approval-required; `lsp_rename` (the one write-shaped verb)
+  # is not served in B1 at all.
+
+  defp dispatch(tool, args) when tool in @lsp_tools do
+    dispatch_lsp(tool, args)
+  end
+
   # Approval gate (the Python registry's requires_approval, in
   # this host's arg-carried form): without an explicit approval
   # the tool refuses with a structured error and does nothing.
@@ -1663,6 +1704,16 @@ defmodule CosmoHost.KeptTools do
 
   defp dispatch_compute("mob_review_risk_check", args),
     do: CosmoHost.BoundedCompute.mob_risk_check(args)
+
+  # ------------------------------------------------------------------
+  # The LSP broker reads (B1) — work in CosmoHost.Lsp
+
+  defp dispatch_lsp("lsp_diagnostics", args), do: CosmoHost.Lsp.diagnostics(args)
+  defp dispatch_lsp("lsp_definition", args), do: CosmoHost.Lsp.definition(args)
+  defp dispatch_lsp("lsp_references", args), do: CosmoHost.Lsp.references(args)
+  defp dispatch_lsp("lsp_hover", args), do: CosmoHost.Lsp.hover(args)
+  defp dispatch_lsp("lsp_symbols", args), do: CosmoHost.Lsp.symbols(args)
+  defp dispatch_lsp("lsp_status", args), do: CosmoHost.Lsp.status(args)
 
   # A forge trial: propose the job, and — when candidate files are
   # supplied — write and verify the candidate. The artefact stays

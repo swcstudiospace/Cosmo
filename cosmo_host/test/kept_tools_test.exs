@@ -3,7 +3,7 @@ defmodule CosmoHost.KeptToolsTest do
 
   alias CosmoHost.KeptTools
 
-  test "the kept surface is exactly K6 + K7 + K8 + the Wave 1 desk core + the Wave 2 state writes + the Wave 3 bounded compute — nothing archived returns" do
+  test "the kept surface is exactly K6 + K7 + K8 + the Wave 1 desk core + the Wave 2 state writes + the Wave 3 bounded compute + the LSP broker reads — nothing archived returns" do
     assert KeptTools.tools() == [
              "qua_gates_run",
              "qua_secret_scan",
@@ -57,7 +57,13 @@ defmodule CosmoHost.KeptToolsTest do
              "mob_artifact_size_delta",
              "mob_lint_baseline_diff",
              "mob_entitlements_diff",
-             "mob_review_risk_check"
+             "mob_review_risk_check",
+             "lsp_diagnostics",
+             "lsp_definition",
+             "lsp_references",
+             "lsp_hover",
+             "lsp_symbols",
+             "lsp_status"
            ]
 
     assert {:error, why} = KeptTools.run("mob_device_list")
