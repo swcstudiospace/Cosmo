@@ -1,0 +1,24 @@
+{
+  "body": {
+    "content": "<content>\nCarried from clean-room: authored for Cosmo from the Evot census name and function only; no Evot source consulted (Spectrum Web Co (clean-room authorship)). Tool and command names in it are that project's: use this host's own, and its approval rules.\n\n# Session Search\n\nSession search finds prior work in past session transcripts: decisions, instructions, results, and context that the current session does not hold.\n\n## When to search\n\n- Before re-asking the user something they may already have answered.\n- When continuing work another session started, to find its exact stopping point.\n- When a claim about the past matters: what was said, ruled, or promised, and when.\n\n## How to search\n\n- Search with the user's own terms first: names, artefact ids, and distinctive phrases beat generic keywords.\n- Read the matching transcript around the hit, not just the hit line: context decides what a line meant.\n- Prefer the most recent authoritative record when sessions disagree, and note the disagreement.\n\n## Use what you find\n\n- Cite the session and date when reporting what a past session established.\n- A search with no hits proves nothing except that those terms found nothing: widen the terms or say the record was not found.\n- Never present a paraphrase of a past instruction as the instruction itself when the exact words are retrievable.\n</content>"
+  },
+  "bots": [],
+  "description": "Clean-room authored for Cosmo from the census name and function only (Evot builtin skill \"session-search\"). How to search past sessions and transcripts to recover what was said, decided, or done before.",
+  "gates": [],
+  "id": "evot/session-search",
+  "links": [],
+  "name": "session-search",
+  "pack": "evot",
+  "provenance": {
+    "converted_from": "evot/session-search/SKILL.md",
+    "license": "Spectrum Web Co (clean-room authorship)",
+    "source_bytes": 1339,
+    "source_commit": "clean-room-2026-12-30",
+    "source_format": "Markdown with YAML frontmatter",
+    "source_repo": "clean-room: authored for Cosmo from the Evot census name and function only; no Evot source consulted",
+    "source_sha256": "65c91d4c5e4a2e393113e08c24be43f490f62fa01505ac0ca5d03e52ef9ede18",
+    "uncarried_files": []
+  },
+  "referenced_files": [],
+  "schema_version": "1.0.0"
+}

@@ -1,0 +1,24 @@
+{
+  "body": {
+    "content": "<content>\nCarried from https://github.com/can1357/oh-my-pi.git (MIT). Tool and command names in it are that project's: use this host's own, and its approval rules.\n\n<critical>\nMUST continue until current branch CI green; NEVER stop after one fix attempt.\n</critical>\n\n<instruction>\nSHOULD use `github` with `op: run_watch` and no other args, if available; else `gh` cli.\nWorkflow runs for current HEAD: source of truth after each push.\n</instruction>\n\n<procedure>\n1. Watch workflow runs for current HEAD commit.\n2. Failed run → inspect failing job output and logs.\n3. Identify root cause; make minimal correct fix.\n4. Run local verification if it reduces chance of another failed push.\n{% if headTag %}5. Push branch and tag `{{headTag}}` atomically: `git push --atomic \"{{remote}}\" \"{{branch}}\" \"+refs/tags/{{headTag}}\"`.{% else %}5. Push branch.{% endif %}\n6. Watch workflow runs for new HEAD commit.\n7. Repeat until workflow runs for latest HEAD commit succeed.\n</procedure>\n\n<caution>\nEach push: fresh CI attempt; immediately re-watch new HEAD.\nInsufficient watcher output → inspect underlying workflow or job context before code changes.\n</caution>\n\n{% if headTag %}\n<instruction>\nPush branch/tag together: tag NEVER points at un-pushed or non-green commit. `--atomic`: branch/tag updates succeed or fail as one ref transaction; `+refs/tags/{{headTag}}`: force-moves tag to new HEAD. NEVER push branch first and retag later.\n</instruction>\n{% endif %}\n\n<critical>\nComplete only when workflow runs for latest HEAD commit succeed.\n{% if headTag %}Latest HEAD commit MUST carry tag `{{headTag}}`, pushed atomically with branch via `git push --atomic`.{% endif %}\n</critical>\n</content>"
+  },
+  "bots": [],
+  "description": "Omp bundled product command pack, prompt text only (the TypeScript command code does not carry): the ci-green request template - iterate on CI failures until the branch is green.",
+  "gates": [],
+  "id": "omp/ci-green",
+  "links": [],
+  "name": "ci-green",
+  "pack": "omp",
+  "provenance": {
+    "converted_from": "omp/ci-green/SKILL.md",
+    "license": "MIT",
+    "source_bytes": 1732,
+    "source_commit": "16d329db66903ffacaf09dbe5855d89d45025f6b",
+    "source_format": "Markdown with YAML frontmatter",
+    "source_repo": "https://github.com/can1357/oh-my-pi.git",
+    "source_sha256": "892706d2e0f0dbbee16ef7a43f06a498f3d2879906532912a21201d0d72ec69e",
+    "uncarried_files": []
+  },
+  "referenced_files": [],
+  "schema_version": "1.0.0"
+}
