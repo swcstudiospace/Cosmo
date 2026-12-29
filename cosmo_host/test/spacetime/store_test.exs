@@ -248,6 +248,11 @@ defmodule CosmoHost.Spacetime.StoreTest do
     }
 
     assert {:ok, store, [mark]} = Store.propagate_change(store, change, [])
+
+    # Repeating the same change writes no second mark: marks are
+    # idempotent on (node, changed ref, change kind).
+    assert {:ok, store, []} = Store.propagate_change(store, change, [])
+    assert length(Store.marks(store)) == 1
     assert mark["node_id"] == "g/n"
     assert mark["change_kind"] == "repropose"
     assert Store.marks(store) == [mark]

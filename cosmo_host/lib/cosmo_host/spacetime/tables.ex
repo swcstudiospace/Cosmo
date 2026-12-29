@@ -191,9 +191,9 @@ defmodule CosmoHost.Spacetime.Tables do
              "WHERE assembly_id = #{lit(assembly_id)}"
          ) do
       {:ok, [[field_json] | _]} ->
-        case Jason.decode(field_json) do
+        case is_binary(field_json) && Jason.decode(field_json) do
           {:ok, field} -> {:ok, field}
-          {:error, _} -> {:error, :undecodable_field}
+          _ -> {:error, :undecodable_field}
         end
 
       {:ok, []} ->
@@ -289,19 +289,8 @@ defmodule CosmoHost.Spacetime.Tables do
              "evidence_ref, collapse_receipt_id FROM continuum_spacetime_collapses " <>
              "WHERE collapse_id = #{lit(collapse_id)}"
          ) do
-      {:ok, [[id, node, graph, kind, assembly, seq, question, evidence, receipt] | _]} ->
-        {:ok,
-         %{
-           "collapse_id" => id,
-           "node_id" => node,
-           "graph_id" => graph,
-           "kind" => kind,
-           "assembly_id" => assembly,
-           "transition_seq" => to_int(seq),
-           "question" => question,
-           "evidence_ref" => evidence,
-           "collapse_receipt_id" => receipt
-         }}
+      {:ok, [row | _]} ->
+        {:ok, collapse_record(row)}
 
       {:ok, []} ->
         :none
@@ -309,6 +298,32 @@ defmodule CosmoHost.Spacetime.Tables do
       {:error, _} = error ->
         error
     end
+  end
+
+  @doc "Every collapse row recorded for a node (the live facade's hydration reads these)."
+  def collapses_for_node(node_id) do
+    case Ledger.query(
+           "SELECT collapse_id, node_id, graph_id, kind, assembly_id, transition_seq, question, " <>
+             "evidence_ref, collapse_receipt_id FROM continuum_spacetime_collapses " <>
+             "WHERE node_id = #{lit(node_id)} ORDER BY collapse_id"
+         ) do
+      {:ok, rows} -> {:ok, Enum.map(rows, &collapse_record/1)}
+      {:error, _} = error -> error
+    end
+  end
+
+  defp collapse_record([id, node, graph, kind, assembly, seq, question, evidence, receipt]) do
+    %{
+      "collapse_id" => id,
+      "node_id" => node,
+      "graph_id" => graph,
+      "kind" => kind,
+      "assembly_id" => assembly,
+      "transition_seq" => to_int(seq),
+      "question" => question,
+      "evidence_ref" => evidence,
+      "collapse_receipt_id" => receipt
+    }
   end
 
   @doc """

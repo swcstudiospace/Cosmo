@@ -215,13 +215,19 @@ defmodule CosmoHost.Continuum.Branches do
   end
 
   defp outcome(row) do
-    %{
+    base = %{
       "event" => row["event"],
       "evidence_ref" => row["evidence_ref"],
       "from" => row["from"],
       "origin" => row["origin"],
       "to" => row["to"]
     }
+
+    # Mirror the digest rule in the report: a GATE row's question
+    # is part of its outcome, so a question-only divergence shows
+    # its cause instead of two identical outcomes with different
+    # digests.
+    if row["event"] == "GATE", do: Map.put(base, "question", row["note"]), else: base
   end
 
   # The report is plain data, safe to JSON-encode: digests ride as

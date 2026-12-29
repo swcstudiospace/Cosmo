@@ -204,6 +204,24 @@ defmodule CosmoHost.Continuum.BranchesTest do
              report["conflicts"]
   end
 
+  test "check_confluence: a GATE question divergence is a conflict and the report shows the questions" do
+    a = [row("g/n", 1, "gated", %{"event" => "GATE", "from" => "active", "note" => "ship it?"})]
+    b = [row("g/n", 1, "gated", %{"event" => "GATE", "from" => "active", "note" => "hold off?"})]
+
+    assert {:ok, report} =
+             Branches.check_confluence("graph-a", "graph-b", ledger: confluence_seam(a, b))
+
+    refute report["confluent"]
+
+    assert [
+             %{
+               "a" => %{"outcome" => %{"question" => "ship it?"}},
+               "b" => %{"outcome" => %{"question" => "hold off?"}}
+             }
+           ] =
+             report["conflicts"]
+  end
+
   test "check_confluence: disjoint records are trivially confluent and say so" do
     a = [row("g/n", 1, "active")]
     b = [row("h/n", 1, "active")]

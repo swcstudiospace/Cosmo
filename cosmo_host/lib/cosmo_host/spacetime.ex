@@ -93,11 +93,42 @@ defmodule CosmoHost.Spacetime do
   def record_assembly_live(field) do
     with :ok <- Tables.ensure_tables() do
       case Tables.insert_assembly(field) do
-        outcome when outcome in [:inserted, :already_recorded] -> {:ok, outcome}
-        {:error, _} = error -> error
+        :inserted ->
+          {:ok, :inserted}
+
+        :already_recorded ->
+          verify_same_field(field)
+
+        {:error, _} = error ->
+          error
       end
     end
   end
+
+  # An already-recorded id is the same field only if the presented
+  # field's identity content (everything but the id itself and
+  # the derived status) equals the stored row's: a caller
+  # presenting mutated contents under a recorded id is refused,
+  # never silently collapsed onto the stored field.
+  defp verify_same_field(field) do
+    case Tables.fetch_assembly(field["assembly_id"]) do
+      {:ok, stored} ->
+        if CosmoHost.Spacetime.Canonical.encode(identity_content(stored)) ==
+             CosmoHost.Spacetime.Canonical.encode(identity_content(field)) do
+          {:ok, :already_recorded}
+        else
+          {:error, :field_mismatch}
+        end
+
+      :none ->
+        {:error, :field_mismatch}
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  defp identity_content(field), do: Map.drop(field, ["assembly_id", "status"])
 
   @doc """
   Gate collapse against the live ledger, after the driver has
@@ -184,6 +215,7 @@ defmodule CosmoHost.Spacetime do
           Enum.reduce_while(marks, {:ok, marks}, fn mark, {:ok, _} ->
             case Tables.insert_mark(mark) do
               :ok -> {:cont, {:ok, marks}}
+              :already_recorded -> {:cont, {:ok, marks}}
               {:error, _} = error -> {:halt, error}
             end
           end)
@@ -228,15 +260,20 @@ defmodule CosmoHost.Spacetime do
   # tables' own check (persist_collapse/2 runs it before any write);
   # the pure store's duplicate guard covers the in-memory
   # composition.
+  # Hydration loads the node's recorded assembly AND its recorded
+  # collapses: the pure guards (duplicate detection above all)
+  # must judge the record as it stands, not a store whose
+  # collapses map is empty by construction.
   defp hydrate(field) do
-    with :ok <- Tables.ensure_tables() do
+    with :ok <- Tables.ensure_tables(),
+         {:ok, collapses} <- Tables.collapses_for_node(field["node_id"]) do
       case Tables.fetch_assembly(field["assembly_id"]) do
         {:ok, recorded} ->
           {_outcome, store} = Store.record_assembly(Store.new(), recorded)
-          {:ok, store}
+          {:ok, Enum.reduce(collapses, store, &Store.load_collapse(&2, &1))}
 
         :none ->
-          {:ok, Store.new()}
+          {:ok, Enum.reduce(collapses, Store.new(), &Store.load_collapse(&2, &1))}
 
         {:error, _} = error ->
           error

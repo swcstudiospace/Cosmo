@@ -64,6 +64,18 @@ defmodule CosmoHost.Spacetime.Store do
   @spec fetch_assembly(t(), String.t()) :: {:ok, map()} | :error
   def fetch_assembly(store, assembly_id), do: Map.fetch(store.assemblies, assembly_id)
 
+  @doc """
+  Load a recorded collapse row into the store (the live facade's
+  hydration seam): the pure guards — duplicate detection above
+  all — must see the collapses the record already holds, or they
+  judge a fiction. Loading is not writing: no receipt is
+  fabricated for the row (its receipt lives in the ledger, not in
+  this map).
+  """
+  @spec load_collapse(t(), map()) :: t()
+  def load_collapse(store, record),
+    do: put_in(store.collapses[record["collapse_id"]], record)
+
   @doc "Every recorded field assembled for a node, in assembly_id order."
   @spec assemblies_for_node(t(), String.t()) :: [map()]
   def assemblies_for_node(store, node_id) do
@@ -336,6 +348,15 @@ defmodule CosmoHost.Spacetime.Store do
     if is_map(ref) and kind in ["repropose", "receipt_superseded", "constraint_changed"] do
       landed = MapSet.new(landed_nodes)
 
+      # Marks are idempotent on their natural key (node, changed
+      # ref, change kind): repeating the same change adds no new
+      # marks — the returned list is only the marks this call
+      # actually wrote.
+      existing =
+        MapSet.new(store.marks, fn mark ->
+          {mark["node_id"], mark["changed_provenance_ref"], mark["change_kind"]}
+        end)
+
       marks =
         store
         |> dependents(ref)
@@ -347,6 +368,12 @@ defmodule CosmoHost.Spacetime.Store do
             "change_kind" => kind,
             "detected_at_cut" => change["detected_at_cut"]
           }
+        end)
+        |> Enum.reject(fn mark ->
+          MapSet.member?(
+            existing,
+            {mark["node_id"], mark["changed_provenance_ref"], mark["change_kind"]}
+          )
         end)
 
       {:ok, %{store | marks: store.marks ++ marks}, marks}
