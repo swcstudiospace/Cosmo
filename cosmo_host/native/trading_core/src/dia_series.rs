@@ -60,6 +60,13 @@ pub const POLL_SCHEMA_VERSION: u32 = 1;
 pub const MAX_PAYLOAD_BYTES: usize = 1_048_576;
 pub const MAX_POLL_RECORDS: usize = 100_000;
 
+/// Cap on the poll log's total size, checked from file metadata
+/// BEFORE the file is read (PR #424 findings F-21/F-25): without a
+/// pre-read bound, a planted multi-gigabyte log is buffered whole
+/// before the per-record caps can fire. A real window is ~600 polls
+/// of ~400 bytes; 64 MiB is generous headroom, not a working limit.
+pub const MAX_LOG_BYTES: u64 = 67_108_864;
+
 /// File names inside a series archive directory.
 pub const POLL_LOG_FILE: &str = "polls.jsonl";
 pub const ARCHIVE_FILE: &str = "archive.jsonl";
@@ -201,10 +208,24 @@ pub fn append_poll_record(path: &Path, record: &PollRecord) -> Result<(), String
             record.payload.len()
         ));
     }
+    // F-20: the incoming record must satisfy the same envelope
+    // rules parse_poll_log enforces on read — schema, pinned route,
+    // and non-decreasing ingest time against the log's tail — so an
+    // invalid record is refused at append, not discovered at rebuild.
+    if record.schema_version != POLL_SCHEMA_VERSION {
+        return Err(format!(
+            "dia series: record schema_version {}, supported {}",
+            record.schema_version, POLL_SCHEMA_VERSION
+        ));
+    }
+    if record.url != DIA_PLUME_URL {
+        return Err(format!(
+            "dia series: record url {:?} is not the DIA PLUME route",
+            record.url
+        ));
+    }
     let existing = if path.exists() {
-        let text = std::fs::read_to_string(path)
-            .map_err(|e| format!("dia series: read poll log {}: {e}", path.display()))?;
-        parse_poll_log(&text)?
+        read_poll_log(path)?
     } else {
         Vec::new()
     };
@@ -214,6 +235,14 @@ pub fn append_poll_record(path: &Path, record: &PollRecord) -> Result<(), String
             record.seq,
             existing.len()
         ));
+    }
+    if let Some(prev) = existing.last() {
+        if record.ingest_ts < prev.ingest_ts {
+            return Err(format!(
+                "dia series: append ingest_ts {} regresses below the log tail {} (append-only in time)",
+                record.ingest_ts, prev.ingest_ts
+            ));
+        }
     }
     let mut options = std::fs::OpenOptions::new();
     options.create(true).append(true);
@@ -237,8 +266,19 @@ pub fn append_poll_record(path: &Path, record: &PollRecord) -> Result<(), String
     Ok(())
 }
 
-/// Read and validate the poll log at `path`.
+/// Read and validate the poll log at `path`. The file's size is
+/// checked from its metadata first (F-21/F-25): an oversized log is
+/// refused before a single byte is buffered.
 pub fn read_poll_log(path: &Path) -> Result<Vec<PollRecord>, String> {
+    let meta = std::fs::metadata(path)
+        .map_err(|e| format!("dia series: stat poll log {}: {e}", path.display()))?;
+    if meta.len() > MAX_LOG_BYTES {
+        return Err(format!(
+            "dia series: poll log {} is {} bytes, over the {MAX_LOG_BYTES}-byte cap (refused before reading)",
+            path.display(),
+            meta.len()
+        ));
+    }
     let text = std::fs::read_to_string(path)
         .map_err(|e| format!("dia series: read poll log {}: {e}", path.display()))?;
     parse_poll_log(&text)
@@ -633,6 +673,41 @@ mod tests {
         )
         .unwrap();
         assert_eq!(read_poll_log(&path).unwrap().len(), 2);
+        // F-20: the incoming record's own envelope is validated at
+        // append — regressed ingest, foreign route, wrong schema.
+        let mut bad = PollRecord::new(
+            2,
+            1_700_000_000,
+            200,
+            quotation("2026-12-30T00:04:00Z", "0.0105", "102"),
+        );
+        assert!(append_poll_record(&path, &bad)
+            .unwrap_err()
+            .contains("regresses"));
+        bad.ingest_ts = 1_700_000_060;
+        bad.url = "https://example.invalid/".to_string();
+        assert!(append_poll_record(&path, &bad)
+            .unwrap_err()
+            .contains("not the DIA PLUME route"));
+        bad.url = DIA_PLUME_URL.to_string();
+        bad.schema_version = 99;
+        assert!(append_poll_record(&path, &bad)
+            .unwrap_err()
+            .contains("schema_version"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_poll_log_refuses_oversize_file_before_reading() {
+        // F-21/F-25: a sparse file over the cap is refused from its
+        // metadata alone — the test never allocates the bytes.
+        let dir = std::env::temp_dir().join(format!("dia-series-big-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(POLL_LOG_FILE);
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_len(MAX_LOG_BYTES + 1).unwrap();
+        drop(file);
+        assert!(read_poll_log(&path).unwrap_err().contains("over the"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

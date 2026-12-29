@@ -354,10 +354,23 @@ fn rebuild(dir: &Path, write: bool) -> Result<(), String> {
     // read/build/write, and run the symlink check under it — a
     // concurrent poll can no longer append mid-read, and the
     // check-to-write window is closed to cooperating processes.
-    let _lock = PollLock::acquire(&dir)?;
-    if write {
+    // Verify stays genuinely read-only (F-22): it creates nothing —
+    // it refuses to run while a lock shows a writer is active, and
+    // a writer starting mid-verify can only make the comparisons
+    // fail loudly, never pass silently.
+    let _lock = if write {
+        let lock = PollLock::acquire(&dir)?;
         refuse_symlinked_files(&dir)?;
-    }
+        Some(lock)
+    } else {
+        if dir.join(".poll.lock").exists() {
+            return Err(
+                "a dia_series_ingest writer holds this archive dir's lock; verify during a write is refused"
+                    .to_string(),
+            );
+        }
+        None
+    };
     let records = read_poll_log(&dir.join(POLL_LOG_FILE))?;
     let (bytes, manifest, build) = rebuild_series(&records)?;
     let manifest_json =
