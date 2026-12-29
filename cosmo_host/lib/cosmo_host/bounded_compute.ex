@@ -72,8 +72,6 @@ defmodule CosmoHost.BoundedCompute do
 
   @store_dir ".cosmo-checkpoints"
   @max_matches 100
-  # The NIF core's own match cap (compute.rs MAX_MATCHES).
-  @core_match_cap 10_000
   @max_list 200
   # The NIF source bound (compute.rs MAX_SOURCE_BYTES).
   @max_source_bytes 4 * 1024 * 1024
@@ -102,20 +100,22 @@ defmodule CosmoHost.BoundedCompute do
   0-based `column`, byte span, node kind, text and captures.
   `count` reports the matches the core returned; `truncated` is
   true when either this page size or the core's own 10,000-match
-  cap cut the result (review F-2).
+  cap cut the result — the core reports the cap case exactly, so
+  an exact-fit 10,000th match is not a truncation (review
+  F-2/F-40).
   """
   def ast_search(args) do
     with {:ok, pattern} <- req_string("ast_grep", args, "pattern"),
          {:ok, language} <- req_string("ast_grep", args, "language"),
          {:ok, source} <- take_source("ast_grep", args) do
       case Native.ast_search(source, pattern, language) do
-        {:ok, matches} ->
+        {:ok, {matches, core_truncated}} ->
           {:ok,
            %{
              "language" => language,
              "pattern" => pattern,
              "count" => length(matches),
-             "truncated" => length(matches) > @max_matches or length(matches) >= @core_match_cap,
+             "truncated" => core_truncated or length(matches) > @max_matches,
              "matches" => matches |> Enum.take(@max_matches) |> Enum.map(&shape_match/1)
            }}
 

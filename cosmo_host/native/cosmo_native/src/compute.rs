@@ -425,7 +425,7 @@ fn ast_search(
     source: String,
     pattern: String,
     language_name: String,
-) -> Result<Vec<AstMatchOut>, String> {
+) -> Result<(Vec<AstMatchOut>, bool), String> {
     if source.len() > MAX_SOURCE_BYTES {
         return Err("source exceeds the 4 MiB bound".to_string());
     }
@@ -439,6 +439,12 @@ fn ast_search(
     let source_bytes = source.as_bytes();
     let pattern_bytes = pattern_source.as_bytes();
     let mut matches = Vec::new();
+    let mut core_truncated = false;
+    // Past the cap the walk continues in probe mode (review F-40):
+    // one further match proves truncation; a completed probe
+    // proves the result exact — an exact-fit final match is not
+    // reported as a truncation.
+    let mut probing = false;
     let mut budget = MAX_MATCH_WORK;
     let mut stack = vec![tree.root_node()];
     while let Some(node) = stack.pop() {
@@ -452,6 +458,10 @@ fn ast_search(
             &mut caps,
             &mut budget,
         ) {
+            if probing {
+                core_truncated = true;
+                break;
+            }
             let position = node.start_position();
             matches.push((
                 node.start_byte(),
@@ -463,7 +473,7 @@ fn ast_search(
                 captures_out(&caps),
             ));
             if matches.len() >= MAX_MATCHES {
-                break;
+                probing = true;
             }
         }
         // Preorder: push children reversed so the walk visits in order.
@@ -480,7 +490,7 @@ fn ast_search(
         }
     }
     matches.sort_by_key(|entry| (entry.0, entry.1));
-    Ok(matches)
+    Ok((matches, core_truncated))
 }
 
 /// Render one rewrite template against a match's captures, substituting
@@ -923,7 +933,16 @@ fn expand_dir(
     let read = fs::read_dir(dir).map_err(|error| format!("cannot list {rel_prefix}: {error}"))?;
     for entry in read {
         let entry = entry.map_err(|error| format!("cannot list {rel_prefix}: {error}"))?;
-        let name = entry.file_name().to_string_lossy().into_owned();
+        // Refuse a non-UTF-8 name rather than lossy-convert it
+        // (review F-41): the converted path would not round-trip
+        // to the real file.
+        let name = entry
+            .file_name()
+            .to_str()
+            .ok_or_else(|| {
+                format!("a non-UTF-8 file name under {rel_prefix} cannot be tracked")
+            })?
+            .to_owned();
         entries.push((name, entry.path()));
     }
     entries.sort();
@@ -942,6 +961,11 @@ fn expand_dir(
             files.insert(rel);
         } else if metadata.is_dir() {
             expand_dir(root, &path, &rel, files)?;
+        } else {
+            // A fifo/socket/device in a tracked directory refuses
+            // (review F-41): silently skipping it would make the
+            // snapshot quietly incomplete.
+            return Err(format!("not a regular file or directory: {rel}"));
         }
         if files.len() > MAX_CKPT_FILES {
             return Err(format!(
@@ -1050,7 +1074,9 @@ fn diff_against(root: &Path, manifest: &Manifest) -> Result<CkptDiff, String> {
             Err(_) => missing.push(rel.clone()),
         }
     }
-    let mut added = Vec::new();
+    // Deduplicated (review F-48): overlapping manifest roots must
+    // not report the same added file twice.
+    let mut added = BTreeSet::new();
     for root_rel in &manifest.roots {
         // A captured root that no longer exists contributes no
         // added files — its manifest files already read as missing
@@ -1062,11 +1088,11 @@ fn diff_against(root: &Path, manifest: &Manifest) -> Result<CkptDiff, String> {
         }
         for rel in expand_set(root, std::slice::from_ref(root_rel))? {
             if !manifest.files.contains_key(&rel) {
-                added.push(rel);
+                added.insert(rel);
             }
         }
     }
-    Ok((same, changed, missing, added))
+    Ok((same, changed, missing, added.into_iter().collect()))
 }
 
 /// Expand the tracked set (walk only). The Elixir policy layer checks
@@ -1188,11 +1214,14 @@ fn ckpt_restore(
     let store = Path::new(&store);
     let manifest = read_manifest(store, &label)?;
     let blob_dir = store.join(&label).join("blobs");
-    // Verify every blob — present, and true to the manifest's hash
-    // and size — before touching the tree: the store is
-    // content-addressed, so a restore that did not check would land
-    // corrupt bytes silently (review F-10). Nothing is restored on
-    // a bad blob.
+    // Pass 1 — read and verify every blob (present, and true to
+    // the manifest's hash and size), holding the verified bytes:
+    // the store is content-addressed, so a restore that did not
+    // check would land corrupt bytes silently (review F-10), and
+    // the write pass lands exactly the bytes that verified rather
+    // than re-reading them (review F-50). Nothing is touched yet.
+    let mut verified: Vec<(&String, Vec<u8>)> = Vec::new();
+    let mut held: u64 = 0;
     for (rel, (hash, size)) in &manifest.files {
         let bytes = fs::read(blob_dir.join(hash))
             .map_err(|_| format!("snapshot blob missing for {rel}; nothing was restored"))?;
@@ -1201,32 +1230,29 @@ fn ckpt_restore(
                 "snapshot blob for {rel} fails its integrity check; nothing was restored"
             ));
         }
+        held += bytes.len() as u64;
+        if held > MAX_CKPT_TOTAL_BYTES {
+            return Err("snapshot exceeds the total size bound".to_string());
+        }
+        verified.push((rel, bytes));
     }
     let (_same, _changed, _missing, added) = diff_against(root, &manifest)?;
-    let mut restored = 0;
-    for (rel, (hash, _)) in &manifest.files {
+    // Pass 2 — pre-flight every target chain before writing
+    // anything (review F-36): a refusal anywhere in the set leaves
+    // the whole tree untouched, not half-restored. Never write
+    // through a symlink: a linked component in a target's chain
+    // would land the bytes outside the root (review F-10).
+    // Missing components are fine — they are created as real
+    // directories in the write pass.
+    for (rel, _) in &verified {
         let path = join_rel(root, rel)?;
-        // Never write through a symlink: a linked component in the
-        // target's chain would land the bytes outside the root
-        // (review F-10). Missing components are fine — they are
-        // created as real directories below.
         refuse_existing_symlink_components(root, &path)?;
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|error| format!("cannot create directory for {rel}: {error}"))?;
-            refuse_symlink_components(root, parent)?;
-        }
         if let Ok(metadata) = fs::symlink_metadata(&path) {
             if metadata.file_type().is_symlink() {
                 return Err(format!("refusing to overwrite a symlink: {rel}"));
             }
         }
-        let bytes = fs::read(blob_dir.join(hash))
-            .map_err(|error| format!("cannot read blob for {rel}: {error}"))?;
-        fs::write(&path, &bytes).map_err(|error| format!("cannot restore {rel}: {error}"))?;
-        restored += 1;
     }
-    let mut removed = 0;
     for rel in &added {
         let path = join_rel(root, rel)?;
         // Unlinking never follows the leaf itself, but a linked
@@ -1234,6 +1260,22 @@ fn ckpt_restore(
         if let Some(parent) = path.parent() {
             refuse_existing_symlink_components(root, parent)?;
         }
+    }
+    // Pass 3 — write the verified bytes, then remove the additions.
+    let mut restored = 0;
+    for (rel, bytes) in &verified {
+        let path = join_rel(root, rel)?;
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|error| format!("cannot create directory for {rel}: {error}"))?;
+            refuse_symlink_components(root, parent)?;
+        }
+        fs::write(&path, bytes).map_err(|error| format!("cannot restore {rel}: {error}"))?;
+        restored += 1;
+    }
+    let mut removed = 0;
+    for rel in &added {
+        let path = join_rel(root, rel)?;
         fs::remove_file(&path).map_err(|error| format!("cannot remove {rel}: {error}"))?;
         removed += 1;
     }

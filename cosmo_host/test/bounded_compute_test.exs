@@ -862,6 +862,48 @@ defmodule CosmoHost.BoundedComputeTest do
     assert result["source"] == "g(1, 2, 3)\n"
   end
 
+  test "checkpoint: a refusal in the restore set leaves the whole tree untouched",
+       %{workspace: workspace} do
+    outside =
+      Path.join(System.tmp_dir!(), "cosmo-w3-outside2-#{System.unique_integer([:positive])}")
+
+    File.mkdir_p!(outside)
+    on_exit(fn -> File.rm_rf!(outside) end)
+    write(workspace, "a/x.txt", "x1\n")
+    write(workspace, "b/y.txt", "y1\n")
+
+    assert {:ok, _} =
+             BoundedCompute.checkpoint(%{
+               "action" => "capture",
+               "label" => "snap1",
+               "paths" => ["a", "b"]
+             })
+
+    File.write!(Path.join(workspace, "a/x.txt"), "x-drifted\n")
+    File.rm_rf!(Path.join(workspace, "b"))
+    File.ln_s!(outside, Path.join(workspace, "b"))
+
+    assert {:error, why} = BoundedCompute.checkpoint(%{"action" => "rewind", "label" => "snap1"})
+    assert why =~ "symlink"
+    # The first file was not restored before the refusal.
+    assert File.read!(Path.join(workspace, "a/x.txt")) == "x-drifted\n"
+    refute File.exists?(Path.join(outside, "y.txt"))
+  end
+
+  test "ast_grep: the core reports its cap exactly — an exact-fit result is not truncated" do
+    # At the wrapper level a 10,000-match result is of course
+    # page-truncated (100 returned); the core's own flag is the
+    # exact one (review F-40): a probe past the cap finds no
+    # further match, so the cap did not cut anything.
+    assert {:ok, {matches, false}} =
+             CosmoHost.Native.ast_search(String.duplicate("x = 1\n", 10_000), "$A = 1", "python")
+
+    assert length(matches) == 10_000
+
+    assert {:ok, {_capped, true}} =
+             CosmoHost.Native.ast_search(String.duplicate("x = 1\n", 10_001), "$A = 1", "python")
+  end
+
   test "ast_grep: a combinatorial pattern hits the match work bound, not the scheduler" do
     args = Enum.map_join(1..200, ", ", &Integer.to_string/1)
 

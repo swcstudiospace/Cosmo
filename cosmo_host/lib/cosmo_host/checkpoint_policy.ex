@@ -299,21 +299,51 @@ defmodule CosmoHost.CheckpointPolicy do
   @doc """
   Read a file's content for the JSON-content rule: the bytes when
   the file is a regular file of at most the content cap, else
-  `nil` (name rules alone judge it). Judged by `lstat`: a symlink
-  is not a regular file, so a linked file's content never feeds
-  the classification. Never raises.
+  `nil` (name rules alone judge it). No component of the path —
+  ancestors included — may be a symlink (review F-38): the
+  content feeds a classification, and content reached through a
+  linked directory is outside the tree being judged. Any anomaly
+  reads as `nil`, the same fail-safe as an unreadable file.
+  Never raises.
   """
   @spec read_content(Path.t()) :: binary() | nil
   def read_content(path) do
-    case File.lstat(path) do
-      {:ok, %File.Stat{type: :regular, size: size}} when size <= @content_cap ->
-        case File.read(path) do
-          {:ok, bytes} -> bytes
-          {:error, _} -> nil
-        end
+    if symlink_free_path?(path) do
+      case File.lstat(path) do
+        {:ok, %File.Stat{type: :regular, size: size}} when size <= @content_cap ->
+          case File.read(path) do
+            {:ok, bytes} -> bytes
+            {:error, _} -> nil
+          end
 
-      _ ->
-        nil
+        _ ->
+          nil
+      end
+    else
+      nil
+    end
+  end
+
+  defp symlink_free_path?(path) do
+    path
+    |> Path.split()
+    |> Enum.reduce_while(nil, fn
+      part, nil ->
+        {:cont, part}
+
+      part, current ->
+        joined = Path.join(current, part)
+
+        case File.lstat(joined) do
+          {:ok, %File.Stat{type: :symlink}} -> {:halt, :symlink}
+          {:ok, _stat} -> {:cont, joined}
+          {:error, _reason} -> {:halt, :error}
+        end
+    end)
+    |> case do
+      :symlink -> false
+      :error -> false
+      _current -> true
     end
   end
 

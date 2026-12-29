@@ -158,7 +158,7 @@ defmodule CosmoHost.Native do
   identical code. Runs on a dirty CPU scheduler.
   """
   @spec ast_search(String.t(), String.t(), String.t()) ::
-          {:ok, [ast_match()]} | {:error, String.t()}
+          {:ok, {[ast_match()], boolean()}} | {:error, String.t()}
   def ast_search(_source, _pattern, _language), do: :erlang.nif_error(:nif_not_loaded)
 
   @doc """
