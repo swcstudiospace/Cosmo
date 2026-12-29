@@ -60,11 +60,12 @@ defmodule CosmoHost.Storefront.Listing do
          :ok <- require_landed(candidate),
          :ok <- check_asin(args, candidate),
          {:ok, kind} <- fetch_kind(args),
+         :ok <- require_price_and_title(args),
          :ok <- screen_content(args),
          :ok <- check_condition(args) do
       listing_id = unique_id("lst")
       node_id = Nodes.listing_node(listing_id)
-      provenance = Provenance.latest_for(candidate["asin"])
+      provenance = Provenance.latest_for(candidate["asin"], candidate["lot_ref"])
 
       listing = %{
         "listing_id" => listing_id,
@@ -73,7 +74,8 @@ defmodule CosmoHost.Storefront.Listing do
         "asin" => candidate["asin"],
         "sku" => args["sku"],
         "kind" => kind,
-        "condition_assertion" => args["condition_assertion"],
+        "condition_assertion" => normalise_condition(args["condition_assertion"]),
+        "lot_ref" => candidate["lot_ref"],
         "price_aud" => args["price_cents"],
         "provenance_tier_at_draft" => if(provenance, do: provenance["tier"]),
         "mode" => SpApi.mode(),
@@ -95,6 +97,9 @@ defmodule CosmoHost.Storefront.Listing do
             "bullets" => args["bullets"] || [],
             "components" => args["components"] || [],
             "theme" => args["theme"],
+            "condition_source_kind" => args["condition_source_kind"],
+            "condition_opened" => args["condition_opened"],
+            "condition_damaged" => args["condition_damaged"],
             "image_brief" => args["image_brief"],
             "parallel_import" => args["parallel_import"] || false
           },
@@ -104,14 +109,16 @@ defmodule CosmoHost.Storefront.Listing do
 
       {:ok, _} = Nodes.ensure(node_id, args["title"] || listing_id, actor(args))
 
-      # The receipt-only risk tag follows the ASIN, not the
-      # moment provenance was recorded: a listing drafted after
-      # the record must carry it too (the hook scans by ASIN and
-      # assigns where missing).
+      # F-75/F-87: the receipt-only risk tag follows the (ASIN,
+      # lot), not the moment provenance was recorded — a listing
+      # drafted after the record must carry it, scoped to this
+      # listing (the lot-scoped latest tier decides, F-65).
       if provenance && provenance["tier"] == "receipt_only" do
-        CosmoHost.Storefront.Tags.apply_provenance_risk(
-          candidate["asin"],
-          "receipt_only",
+        CosmoHost.Storefront.Tags.assign(
+          listing_id,
+          "risk",
+          "receipt_only_stock",
+          "auto:provenance-tier",
           provenance["provenance_id"]
         )
       end
@@ -194,26 +201,59 @@ defmodule CosmoHost.Storefront.Listing do
     end
   end
 
+  # F-104: a draft must carry a title and a price — a draft with
+  # price_cents nil (stored as price_aud=nil) or no title is
+  # refused by name, never composed.
+  defp require_price_and_title(args) do
+    cond do
+      not (is_binary(args["title"]) and args["title"] != "") ->
+        {:error, "title_required: a listing draft requires a title (F-104)"}
+
+      not (is_integer(args["price_cents"]) and args["price_cents"] > 0) ->
+        {:error,
+         "price_required: a listing draft requires price_cents, a positive integer in AUD cents (F-104) — a draft with no price is refused by name"}
+
+      true ->
+        :ok
+    end
+  end
+
+  # F-105: condition is normalised case-insensitively before the
+  # crate guard runs — "new"/"NEW" must not bypass the guard, a
+  # non-string condition is refused by name, and a passing New
+  # assertion is stored in its canonical form ("New").
+  defp normalise_condition(condition) when is_binary(condition) do
+    if String.downcase(condition) == "new", do: "New", else: condition
+  end
+
+  defp normalise_condition(condition), do: condition
+
   defp check_condition(args) do
-    if args["condition_assertion"] == "New" do
-      guard_args = %{
-        "source_kind" => args["condition_source_kind"] || "unknown",
-        "opened" => args["condition_opened"] || false,
-        "damaged" => args["condition_damaged"] || false
-      }
+    cond do
+      not is_nil(args["condition_assertion"]) and not is_binary(args["condition_assertion"]) ->
+        {:error, "condition_assertion must be a string (F-105)"}
 
-      case Native.call(&Native.Compliance.condition_guard/1, guard_args) do
-        {:ok, %{"may_assert_new" => true}} ->
-          :ok
+      is_binary(args["condition_assertion"]) and
+          String.downcase(args["condition_assertion"]) == "new" ->
+        guard_args = %{
+          "source_kind" => args["condition_source_kind"] || "unknown",
+          "opened" => args["condition_opened"] || false,
+          "damaged" => args["condition_damaged"] || false
+        }
 
-        {:ok, %{"reason" => reason}} ->
-          {:error, "refused: condition New cannot be asserted — #{reason}"}
+        case Native.call(&Native.Compliance.condition_guard/1, guard_args) do
+          {:ok, %{"may_assert_new" => true}} ->
+            :ok
 
-        {:error, error} ->
-          {:error, error}
-      end
-    else
-      :ok
+          {:ok, %{"reason" => reason}} ->
+            {:error, "refused: condition New cannot be asserted — #{reason}"}
+
+          {:error, error} ->
+            {:error, error}
+        end
+
+      true ->
+        :ok
     end
   end
 
@@ -232,6 +272,7 @@ defmodule CosmoHost.Storefront.Listing do
       checks = %{
         "variation_theme" => variation_check(listing, draft, args),
         "bundle_content" => bundle_check(listing, draft),
+        "condition_guard" => condition_check(listing, draft),
         "fee_reestimate" => fee_check(listing, args),
         "restriction_requery" => restriction_check(listing)
       }
@@ -326,12 +367,43 @@ defmodule CosmoHost.Storefront.Listing do
     end
   end
 
+  # F-116: the candidate's recorded category is authoritative —
+  # a caller-supplied category may only fill a gap, never override
+  # the record the draft was composed from.
   defp theme_category(args, listing) do
-    args["category"] ||
-      case Scope.candidate_record(listing["candidate_id"]) do
-        nil -> nil
-        candidate -> candidate["category"]
-      end
+    case Scope.candidate_record(listing["candidate_id"]) do
+      %{"category" => category} when is_binary(category) and category != "" ->
+        category
+
+      _ ->
+        args["category"]
+    end
+  end
+
+  # F-115: validation re-checks the condition guard over the
+  # draft's stored assertion and source facts — the guard is not
+  # a draft-time-only check.
+  defp condition_check(listing, draft) do
+    case listing["condition_assertion"] do
+      nil ->
+        %{"result" => "not_applicable", "detail" => "no condition assertion on the draft"}
+
+      _assertion ->
+        args = %{
+          "condition_assertion" => listing["condition_assertion"],
+          "condition_source_kind" => draft["condition_source_kind"],
+          "condition_opened" => draft["condition_opened"],
+          "condition_damaged" => draft["condition_damaged"]
+        }
+
+        case check_condition(args) do
+          :ok ->
+            %{"result" => "pass", "detail" => "condition guard re-checked at validation (F-115)"}
+
+          {:error, error} ->
+            %{"result" => "fail", "detail" => error}
+        end
+    end
   end
 
   defp bundle_check(listing, draft) do

@@ -44,6 +44,7 @@ defmodule CosmoHost.Storefront.Scope do
   def add(args) do
     with {:ok, lane} <- req_string(args, "source_lane"),
          :ok <- check_lane(lane),
+         :ok <- check_classes(args),
          {:ok, source_ref} <- req_string(args, "source_ref"),
          {:ok, title} <- req_string(args, "title_claim") do
       candidate_id = unique_id("cand")
@@ -61,6 +62,8 @@ defmodule CosmoHost.Storefront.Scope do
         "brand" => args["brand"],
         "category" => args["category"],
         "classes" => args["classes"] || [],
+        "lot_ref" => args["lot_ref"],
+        "no_mandatory_classes" => args["no_mandatory_classes"] == true,
         "moq" => moq,
         "demand_signal" => args["demand_signal"],
         "gap_signal" => args["gap_signal"],
@@ -94,12 +97,19 @@ defmodule CosmoHost.Storefront.Scope do
         "stage" => "scoped",
         "brand" => args["brand"],
         "category" => args["category"],
+        "lot_ref" => args["lot_ref"],
         "updated_at" => now()
       }
 
       {:ok, _} = Ledger.put("storefront_candidates", snapshot)
       {:ok, _} = Nodes.ensure(node_id, title, actor(args))
       {:ok, _} = Nodes.transition(node_id, %{"type" => "ACTIVATE"})
+
+      # F-87: provenance recorded BEFORE this candidate was scoped
+      # must still land its risk tier on the candidate — the
+      # receipt-only tag follows the (ASIN, lot), not the moment
+      # the provenance record happened to be written.
+      apply_existing_provenance_risk(args["asin"], args["lot_ref"], candidate_id)
 
       {:ok,
        %{
@@ -111,6 +121,51 @@ defmodule CosmoHost.Storefront.Scope do
        }}
     end
   end
+
+  # F-32: the candidate's mandatory-standard classes must be
+  # accounted for at scope time. Omitting them (or passing an
+  # empty list) without an explicit `no_mandatory_classes`
+  # assertion is a compliance bypass by omission and is refused
+  # by name; the margin evaluation gates on the same condition
+  # for records that predate this check.
+  defp check_classes(args) do
+    classes = args["classes"]
+    asserted = args["no_mandatory_classes"] == true
+
+    cond do
+      is_list(classes) and classes != [] and Enum.all?(classes, &is_binary/1) ->
+        :ok
+
+      (is_nil(classes) or classes == []) and asserted ->
+        :ok
+
+      is_nil(classes) or classes == [] ->
+        {:error,
+         "classes_required: a candidate must carry its mandatory-standard classes (DESIGN §3.3), or explicitly assert \"no_mandatory_classes\" => true — an omitted/empty class list is a compliance bypass by omission (F-32)"}
+
+      true ->
+        {:error, "classes must be a list of class name strings"}
+    end
+  end
+
+  defp apply_existing_provenance_risk(asin, lot_ref, candidate_id)
+       when is_binary(asin) and asin != "" do
+    case CosmoHost.Storefront.Provenance.latest_for(asin, lot_ref) do
+      %{"tier" => "receipt_only", "provenance_id" => provenance_id} ->
+        CosmoHost.Storefront.Tags.assign(
+          candidate_id,
+          "risk",
+          "receipt_only_stock",
+          "auto:provenance-tier",
+          provenance_id
+        )
+
+      _ ->
+        :ok
+    end
+  end
+
+  defp apply_existing_provenance_risk(_asin, _lot_ref, _candidate_id), do: :ok
 
   defp check_lane(lane) do
     if lane in @lanes,
@@ -158,6 +213,8 @@ defmodule CosmoHost.Storefront.Scope do
 
         Map.merge(snapshot, %{
           "classes" => scoped["payload"]["classes"] || [],
+          "lot_ref" => scoped["payload"]["lot_ref"] || snapshot["lot_ref"],
+          "no_mandatory_classes" => scoped["payload"]["no_mandatory_classes"] || false,
           "moq" => scoped["payload"]["moq"],
           "supplier_verification" => scoped["payload"]["supplier_verification"]
         })
@@ -332,6 +389,7 @@ defmodule CosmoHost.Storefront.Scope do
       "stage",
       "brand",
       "category",
+      "lot_ref",
       "updated_at"
     ])
   end

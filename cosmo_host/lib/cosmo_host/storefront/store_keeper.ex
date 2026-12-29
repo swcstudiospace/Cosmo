@@ -38,13 +38,27 @@ defmodule CosmoHost.Storefront.StoreKeeper do
     GenServer.start_link(__MODULE__, :ok, name: __MODULE__)
   end
 
-  @doc "Drop every record in every table (test isolation)."
-  def reset do
-    Enum.each(@tables, fn table ->
-      if :ets.whereis(table) != :undefined, do: :ets.delete_all_objects(table)
-    end)
+  # Compile-time test-build flag, following the host's data-mesh
+  # precedent for test seams (`@test_build Mix.env() == :test`).
+  @test_build Mix.env() == :test
 
-    :ok
+  @doc """
+  Drop every record in every table (test isolation). **Test-only
+  (F-96):** in a non-test build this raises — a public, unguarded
+  wipe of every storefront ETS table must not be reachable from
+  production code or a future tool wiring mistake.
+  """
+  def reset do
+    if @test_build do
+      Enum.each(@tables, fn table ->
+        if :ets.whereis(table) != :undefined, do: :ets.delete_all_objects(table)
+      end)
+
+      :ok
+    else
+      raise RuntimeError,
+            "StoreKeeper.reset/0 is a test-only seam (F-96) and is disabled in non-test builds"
+    end
   end
 
   @impl true

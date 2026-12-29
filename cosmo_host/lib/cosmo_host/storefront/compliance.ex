@@ -47,7 +47,9 @@ defmodule CosmoHost.Storefront.Compliance do
   """
   def check(args) do
     with {:ok, candidate_id} <- req_string(args, "candidate_id"),
-         {:ok, candidate} <- fetch_candidate(candidate_id) do
+         {:ok, candidate} <- fetch_candidate(candidate_id),
+         :ok <- validate_items(args),
+         :ok <- validate_classes(args) do
       # The verdict is computed over the UNION of the candidate's
       # recorded classes and any caller-supplied classes — a
       # caller-supplied subset must never narrow the checklist
@@ -96,6 +98,48 @@ defmodule CosmoHost.Storefront.Compliance do
          "failing" => failing,
          "missing" => missing
        }}
+    end
+  end
+
+  # F-103: malformed `items`/`classes` shapes refuse with a named
+  # structured error — a non-list items argument or a non-map item
+  # must never raise Protocol.UndefinedError/BadMapError inside
+  # the tool call.
+  defp validate_items(args) do
+    case args["items"] do
+      nil ->
+        :ok
+
+      items when is_list(items) ->
+        if Enum.all?(items, fn item ->
+             is_map(item) and is_binary(item["class"]) and is_binary(item["item"]) and
+               is_binary(item["result"])
+           end) do
+          :ok
+        else
+          {:error,
+           "items_malformed: every compliance item must be an object with string class, item and result (F-103)"}
+        end
+
+      _ ->
+        {:error, "items_malformed: items must be a list of item objects (F-103)"}
+    end
+  end
+
+  defp validate_classes(args) do
+    case args["classes"] do
+      nil ->
+        :ok
+
+      classes when is_list(classes) ->
+        if Enum.all?(classes, &is_binary/1) do
+          :ok
+        else
+          {:error, "classes_malformed: classes must be a list of class name strings (F-103)"}
+        end
+
+      _ ->
+        {:error, "classes_malformed: classes must be a list of class name strings (F-103)"}
     end
   end
 

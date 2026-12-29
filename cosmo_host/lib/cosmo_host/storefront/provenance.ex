@@ -116,9 +116,16 @@ defmodule CosmoHost.Storefront.Provenance do
     end
   end
 
-  @doc "The latest provenance record for an ASIN, or nil."
-  def latest_for(asin) do
-    Ledger.filter("storefront_provenance_records", fn r -> r["asin"] == asin end)
+  @doc """
+  The latest provenance record for an ASIN, or nil. With a
+  `lot_ref`, the latest record **for that lot** (F-65: provenance
+  attaches to (ASIN, lot), DESIGN §3.1 — an invoice_grade record
+  for one lot must never clear another lot's stock).
+  """
+  def latest_for(asin, lot_ref \\ nil) do
+    Ledger.filter("storefront_provenance_records", fn r ->
+      r["asin"] == asin and (is_nil(lot_ref) or r["lot_ref"] == lot_ref)
+    end)
     |> Enum.max_by(fn r -> r["verified_at"] || "" end, fn -> nil end)
   end
 
@@ -217,9 +224,14 @@ defmodule CosmoHost.Storefront.Provenance do
         {false, "no ASIN matched yet — no provenance can attach"}
 
       true ->
-        case latest_for(asin) do
+        case latest_for(asin, candidate["lot_ref"]) do
           nil ->
-            {false, "no provenance record for ASIN #{asin}"}
+            if candidate["lot_ref"] do
+              {false,
+               "no provenance record for ASIN #{asin} lot #{candidate["lot_ref"]} (F-65: provenance is lot-scoped, DESIGN §3.1)"}
+            else
+              {false, "no provenance record for ASIN #{asin}"}
+            end
 
           %{"tier" => "invoice_grade"} ->
             {true, "invoice_grade provenance"}

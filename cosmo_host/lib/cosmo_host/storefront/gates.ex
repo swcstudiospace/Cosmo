@@ -48,9 +48,10 @@ defmodule CosmoHost.Storefront.Gates do
          {:ok, gate_kind} <- req_string(args, "gate_kind"),
          :ok <- check_kind(gate_kind),
          {:ok, state, source} <- resolve_state(args),
+         :ok <- check_checker(args, source),
+         {:ok, ttl_hours} <- ttl_hours(),
          {:ok, config_used} <- config_used(args) do
       checked_at = DateTime.utc_now()
-      ttl_hours = Config.get("gate_ttl_hours")
 
       record = %{
         "check_id" => unique_id("gate"),
@@ -75,6 +76,45 @@ defmodule CosmoHost.Storefront.Gates do
          "gate_check" => record,
          "note" => "a gate check is evidence of a live query result, never an approval grant"
        }}
+    end
+  end
+
+  # F-25: a manual (Seller Central) check must carry a checker
+  # identity — an explicitly supplied checker/actor that is empty
+  # or not a string is refused by name rather than stored as an
+  # anonymous approval. The stored identity is `checker(args)`
+  # (the supplied checker, else the tool actor), recorded on the
+  # F-5 ledger column.
+  defp check_checker(args, "seller_central_manual") do
+    cond do
+      is_binary(args["checker"]) and args["checker"] != "" ->
+        :ok
+
+      is_binary(args["actor"]) and args["actor"] != "" ->
+        :ok
+
+      Map.has_key?(args, "checker") or Map.has_key?(args, "actor") ->
+        {:error,
+         "checker_required: a manual gate check must name its checker (a non-empty \"checker\" identity, DESIGN §3.2) (F-25)"}
+
+      true ->
+        :ok
+    end
+  end
+
+  defp check_checker(_args, _source), do: :ok
+
+  # F-102: the TTL comes from versioned config; a malformed row
+  # (nil, string, float) must refuse by name, never raise inside
+  # DateTime.add/3 in the middle of a tool call.
+  defp ttl_hours do
+    case Config.get("gate_ttl_hours") do
+      hours when is_integer(hours) and hours > 0 ->
+        {:ok, hours}
+
+      other ->
+        {:error,
+         "gate_ttl_hours config must be a positive integer number of hours, got: #{inspect(other)} (F-102)"}
     end
   end
 

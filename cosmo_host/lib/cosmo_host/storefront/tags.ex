@@ -276,7 +276,14 @@ defmodule CosmoHost.Storefront.Tags do
           Ledger.get("storefront_listings", subject)["asin"]
 
         true ->
-          nil
+          # F-112: the subject may BE an ASIN (a direct ASIN-shaped
+          # subject) — resolve its tier from the ASIN itself rather
+          # than treating it as tier-less and letting the protected
+          # tag be removed.
+          case CosmoHost.Storefront.Provenance.latest_for(subject) do
+            %{"tier" => _tier} -> subject
+            _ -> nil
+          end
       end
 
     case asin &&
