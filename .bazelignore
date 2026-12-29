@@ -22,3 +22,6 @@ kernel
 # Cargo build output of the NIF and of the Rust kernel twin.
 cosmo_host/native/cosmo_native/target
 cosmo_host/native/cosmo_kernel/target
+# Forge harness reference snapshot (2026-12-24): preserved reference material,
+# not part of this workspace's build — its BUILD files belong to the Forge workspace.
+docs/reference/forge-snapshot-2026-12-24

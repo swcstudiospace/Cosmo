@@ -1,0 +1,61 @@
+# Origin: forge
+load("//toolchain:elixir_test.bzl", "elixir_test")
+
+filegroup(
+    name = "lib",
+    srcs = glob(["lib/**/*.ex"]),
+    visibility = ["//visibility:public"],
+)
+
+elixir_test(
+    name = "coding_text_test",
+    size = "small",
+    srcs = [":lib"],
+    tests = ["test/coding_text_test.exs"],
+)
+
+elixir_test(
+    name = "core_port_test",
+    size = "small",
+    srcs = [":lib"],
+    tests = ["test/core_port_test.exs"],
+)
+
+elixir_test(
+    name = "guest_test",
+    size = "small",
+    srcs = [":lib"],
+    data = ["//guest:forge-executor"],
+    tests = ["test/guest_test.exs"],
+)
+
+elixir_test(
+    name = "journal_test",
+    size = "small",
+    srcs = [":lib"],
+    tests = ["test/journal_test.exs"],
+)
+
+elixir_test(
+    name = "lease_test",
+    size = "small",
+    srcs = [":lib"],
+    tests = ["test/lease_test.exs"],
+)
+
+elixir_test(
+    name = "projection_test",
+    size = "small",
+    srcs = [":lib"],
+    tests = ["test/projection_test.exs"],
+)
+
+elixir_test(
+    name = "format_test",
+    size = "small",
+    data = glob([
+        "lib/**/*.ex",
+        "test/**/*.exs",
+    ]),
+    tests = ["//toolchain:format_check.exs"],
+)
