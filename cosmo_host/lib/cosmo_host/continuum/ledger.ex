@@ -298,6 +298,54 @@ defmodule CosmoHost.Continuum.Ledger do
   end
 
   # ------------------------------------------------------------------
+  # Refusal records (50-upgrades W3, L-06 — the Phases model's
+  # refusal recording: a refused crossing-attempt written as a
+  # receipt, never as a transition row)
+
+  @doc """
+  Record a refused phase-step attempt as a receipt: tool
+  `continuum.driver`, outcome `refused`, detail the attempt
+  (node, event, state, why, at) as JSON. The receipt id is
+  deterministic over the attempt, so recording the same attempt
+  twice is one row. A refusal record is evidence about boundary
+  pressure; it is not a transition and moves nothing.
+
+  When the ledger is disabled this is a no-op `:ok` — a refusal's
+  own result never depends on its record being written.
+  """
+  @spec record_refusal(String.t(), String.t(), String.t() | nil, String.t(), String.t()) ::
+          :ok | {:error, term()}
+  def record_refusal(node_id, event, state, why, at) do
+    if enabled?() do
+      detail =
+        Jason.encode!(%{
+          "node" => node_id,
+          "event" => event,
+          "state" => state,
+          "why" => why,
+          "at" => at
+        })
+
+      digest =
+        :crypto.hash(
+          :sha256,
+          node_id <> "|" <> event <> "|" <> (state || "") <> "|" <> why <> "|" <> at
+        )
+        |> Base.encode16(case: :lower)
+
+      seed_receipt(
+        "refusal-" <> binary_part(digest, 0, 40),
+        "continuum.driver",
+        "refused",
+        detail,
+        Continuum.graph_of(node_id)
+      )
+    else
+      :ok
+    end
+  end
+
+  # ------------------------------------------------------------------
   # Transitions + snapshots (SPEC §6)
 
   @doc "How many transition rows the ledger holds for a node."
@@ -414,6 +462,28 @@ defmodule CosmoHost.Continuum.Ledger do
           {:ok, snapshot} -> {:ok, {state, snapshot}}
           {:error, _} -> {:error, :undecodable_snapshot}
         end
+      else
+        {:ok, []} -> :none
+        {:error, _} = error -> error
+      end
+    else
+      :none
+    end
+  end
+
+  @doc """
+  The persisted snapshot's stored bytes, exactly as the column
+  carries them: `{:ok, binary} | :none | {:error, _}`. The States
+  counterpart (L-04) commits over these bytes, never over a
+  re-serialisation it invented.
+  """
+  @spec fetch_snapshot_bytes(String.t()) :: {:ok, binary()} | :none | {:error, term()}
+  def fetch_snapshot_bytes(node_id) do
+    if enabled?() do
+      with {:ok, node} <- lit(node_id),
+           {:ok, [[raw] | _]} <-
+             query("SELECT snapshot FROM continuum_snapshots WHERE node_id = #{node}") do
+        {:ok, raw}
       else
         {:ok, []} -> :none
         {:error, _} = error -> error
@@ -834,12 +904,158 @@ defmodule CosmoHost.Continuum.Ledger do
   # exist; that is "no retirements", not an outage. The match names
   # this table specifically, so a missing database or schema — whose
   # error names that instead — still surfaces as an error.
-  defp no_such_table?(reason) when is_binary(reason),
-    do:
-      String.contains?(reason, "continuum_graph_retirements") and
-        String.contains?(reason, "does not exist")
+  defp no_such_table?(reason), do: no_such_table?(reason, "continuum_graph_retirements")
 
-  defp no_such_table?(_reason), do: false
+  defp no_such_table?(reason, table) when is_binary(reason),
+    do: String.contains?(reason, table) and String.contains?(reason, "does not exist")
+
+  defp no_such_table?(_reason, _table), do: false
+
+  # ------------------------------------------------------------------
+  # Graph branch journal (50-upgrades W3, L-05 — the Continuums
+  # model's named branch relation between graphs: a child graph
+  # records the parent graph + the seq position it forked from.
+  # The well-formedness decision is CosmoHost.Continuum.Branches';
+  # this section is the journal it writes to.)
+
+  @branch_ddl """
+  CREATE TABLE IF NOT EXISTS continuum_graph_branches (
+      graph_id        VARCHAR NOT NULL,
+      parent_graph_id VARCHAR,
+      fork_seq        BIGINT,
+      recorded_at     VARCHAR,
+      recorded_by     VARCHAR,
+      note            VARCHAR
+  )
+  """
+
+  @doc "The branch journal's DDL (additive only — the kernel schema rule)."
+  def branch_ddl, do: @branch_ddl
+
+  @doc "Create the branch journal if absent (idempotent)."
+  @spec ensure_branch_table() :: :ok | {:error, term()}
+  def ensure_branch_table, do: exec(@branch_ddl)
+
+  @doc "How many transition rows the ledger holds under a graph — the graph record's length."
+  @spec graph_record_length(String.t()) :: {:ok, non_neg_integer()} | {:error, term()}
+  def graph_record_length(graph_id) do
+    with {:ok, graph} <- lit(graph_id) do
+      case query("SELECT count() FROM continuum_transitions WHERE graph_id = #{graph}") do
+        {:ok, [[n] | _]} -> {:ok, to_int(n)}
+        {:ok, []} -> {:ok, 0}
+        {:error, _} = error -> error
+      end
+    end
+  end
+
+  @doc "All transition rows under a graph, in (node_id, seq) order, as maps."
+  @spec graph_transitions(String.t()) :: {:ok, [map()]} | {:error, term()}
+  def graph_transitions(graph_id) do
+    with {:ok, graph} <- lit(graph_id),
+         {:ok, rows} <-
+           query(
+             "SELECT node_id, seq, from_state, to_state, event, origin_state, evidence_ref, at, note " <>
+               "FROM continuum_transitions WHERE graph_id = #{graph} ORDER BY node_id, seq"
+           ) do
+      {:ok,
+       Enum.map(rows, fn [node, seq, from, to, event, origin, evidence, at, note] ->
+         %{
+           "node_id" => node,
+           "seq" => to_int(seq),
+           "from" => from,
+           "to" => to,
+           "event" => event,
+           "origin" => origin,
+           "evidence_ref" => evidence,
+           "at" => at,
+           "note" => note
+         }
+       end)}
+    end
+  end
+
+  @doc """
+  Write one branch relation row (insert only). Idempotent on the
+  child graph: the same relation recorded again returns
+  `{:ok, existing}` and writes nothing; a *different* parent or
+  fork position for an already-branched child is
+  `{:error, {:branch_conflict, existing}}` — the first recording
+  stands and the disagreement is surfaced, never silently resolved.
+  """
+  @spec insert_branch(String.t(), String.t(), integer(), String.t(), String.t()) ::
+          {:ok, map()} | {:error, term()}
+  def insert_branch(graph_id, parent_graph_id, fork_seq, recorded_by \\ "", note \\ "") do
+    with :ok <- ensure_branch_table(),
+         {:ok, existing} <- graph_branches() do
+      case Enum.find(existing, &(&1["graph_id"] == graph_id)) do
+        %{"parent_graph_id" => ^parent_graph_id, "fork_seq" => ^fork_seq} = row ->
+          {:ok, row}
+
+        %{} = row ->
+          {:error, {:branch_conflict, row}}
+
+        nil ->
+          row = %{
+            "graph_id" => graph_id,
+            "parent_graph_id" => parent_graph_id,
+            "fork_seq" => fork_seq,
+            "recorded_at" => Continuum.iso_now(),
+            "recorded_by" => recorded_by,
+            "note" => note
+          }
+
+          values = [
+            row["graph_id"],
+            row["parent_graph_id"],
+            row["fork_seq"],
+            row["recorded_at"],
+            row["recorded_by"],
+            row["note"]
+          ]
+
+          with {:ok, literals} <- lits(values) do
+            case exec(
+                   "INSERT INTO continuum_graph_branches (graph_id, parent_graph_id, fork_seq, recorded_at, recorded_by, note) " <>
+                     "VALUES (#{Enum.join(literals, ", ")})"
+                 ) do
+              :ok -> {:ok, row}
+              {:error, _} = error -> error
+            end
+          end
+      end
+    end
+  end
+
+  @doc "Every recorded branch relation — one row per child graph (`{:ok, []}` until the first)."
+  @spec graph_branches() :: {:ok, [map()]} | {:error, term()}
+  def graph_branches do
+    if enabled?() do
+      case query(
+             "SELECT graph_id, parent_graph_id, fork_seq, recorded_at, recorded_by, note " <>
+               "FROM continuum_graph_branches ORDER BY graph_id"
+           ) do
+        {:ok, rows} ->
+          {:ok,
+           Enum.map(rows, fn [graph_id, parent, fork_seq, at, by, note] ->
+             %{
+               "graph_id" => graph_id,
+               "parent_graph_id" => parent,
+               "fork_seq" => to_int(fork_seq),
+               "recorded_at" => at,
+               "recorded_by" => by,
+               "note" => note
+             }
+           end)}
+
+        {:error, reason} ->
+          if no_such_table?(reason, "continuum_graph_branches"),
+            do: {:ok, []},
+            else: {:error, reason}
+      end
+    else
+      {:ok, []}
+    end
+  end
 
   @doc "Ledger table counts — the durable journal's shape."
   @spec counts() :: {:ok, map()} | {:error, term()}
