@@ -136,6 +136,19 @@ defmodule CosmoHost.KeptTools do
       `CosmoHost.Web` (public addresses only; sensitive). `web_search`
       refuses by name until a provider is configured.
 
+    * **The tool-pack machinery (Cosmo tool re-port Wave 4,
+      2026-12-30):** `app_tools_load` — the dynamic tool registry
+      in `CosmoHost.ToolPacks`: pack mounting per ticket under
+      `MAX_LIVE_TOOLS = 20`, at most 5 tools per pack, mount /
+      unmount lifecycle, approval-required (the catalogue's
+      ruling). Mounted packs' tools join the served surface
+      while mounted and leave it on unmount. The three
+      historical packs (DeskLanes, KanbanOS, ClippyOS) are
+      registered with their Wave 0(b) backend verdicts — DEAD /
+      DEAD / effectively dead (ND-1) — and are never mounted as
+      if live; the machinery is proven on fixture packs, and
+      Wave 8 (the backends) stays gated off.
+
     * **`mcp_call`:** one tool call on an MCP server the operator names
       (`CosmoHost.McpCall`); approval-required. A caller never passes a
       command.
@@ -326,13 +339,20 @@ defmodule CosmoHost.KeptTools do
   # starts a process and the remote tool may change things: approval-required.
   @mcp ["mcp_call"]
 
+  # The Wave 4 tool-pack machinery (Cosmo tool re-port): the one
+  # roster tool `app_tools_load`, implemented in
+  # CosmoHost.ToolPacks. Mounted packs' tools are served
+  # dynamically on top of this static roster (see served_tools/0).
+  @pack_machinery ["app_tools_load"]
+
   @tools @gate_trio ++
            @desk_reads ++
            @ult_reads ++
            @bounded_actions ++
            @desk_core ++
            @state_writes ++
-           @bounded_compute ++ @lsp_tools ++ @books ++ @storefront ++ @agentos ++ @web ++ @mcp
+           @bounded_compute ++
+           @lsp_tools ++ @books ++ @storefront ++ @agentos ++ @web ++ @mcp ++ @pack_machinery
 
   # Approval-required in the Python originals (catalogue, tag
   # python-build-final-2026-12-23): these refuse without an
@@ -346,7 +366,8 @@ defmodule CosmoHost.KeptTools do
                        ~w(book_fulfil_submit) ++
                        ~w(store_listing_submit) ++
                        ~w(agentos_fs_write agentos_fs_move agentos_fs_remove agentos_exec) ++
-                       ~w(mcp_call)
+                       ~w(mcp_call) ++
+                       ~w(app_tools_load)
 
   @doc "The restored desk-core tools that require approval before they run."
   def approval_required_tools, do: @approval_required
@@ -361,6 +382,19 @@ defmodule CosmoHost.KeptTools do
 
   @doc "The kept tool surface, enumerable live (parity P14's shape)."
   def tools, do: @tools
+
+  @doc """
+  The live served surface: the static roster plus the tools of
+  any packs currently mounted through `app_tools_load` (Wave 4).
+  With nothing mounted this is exactly `tools/0`.
+  """
+  def served_tools do
+    if Process.whereis(CosmoHost.ToolPacks) do
+      @tools ++ CosmoHost.ToolPacks.mounted_tool_names()
+    else
+      @tools
+    end
+  end
 
   # Reads that disclose findings, session contents or host state: the agent
   # asks first and serves them to primary sessions only, and a scoped principal
@@ -433,8 +467,11 @@ defmodule CosmoHost.KeptTools do
 
   defp served?(tool) when tool in @tools, do: true
 
-  defp served?(tool) when is_binary(tool),
-    do: CosmoHost.Forge.Registry.production_state(tool) == :promoted
+  defp served?(tool) when is_binary(tool) do
+    (Process.whereis(CosmoHost.ToolPacks) != nil and
+       CosmoHost.ToolPacks.mounted?(tool)) or
+      CosmoHost.Forge.Registry.production_state(tool) == :promoted
+  end
 
   defp served?(_tool), do: false
 
@@ -516,6 +553,23 @@ defmodule CosmoHost.KeptTools do
   def run(tool, args \\ %{})
 
   def run(tool, args) when tool in @tools do
+    run_served(tool, args)
+  end
+
+  # A pack tool mounted through app_tools_load (Wave 4) is served
+  # dynamically while mounted; an unmounted pack tool name falls
+  # through to the closed-surface refusal in the clauses below.
+  def run(tool, args)
+      when is_binary(tool) do
+    if Process.whereis(CosmoHost.ToolPacks) != nil and
+         CosmoHost.ToolPacks.mounted?(tool) do
+      run_served(tool, args)
+    else
+      run_forge_or_refuse(tool, args)
+    end
+  end
+
+  defp run_served(tool, args) do
     # Non-map args are a caller bug: refuse explicitly (enveloped)
     # instead of silently coercing to %{} (F-5).
     original_args = args
@@ -528,7 +582,15 @@ defmodule CosmoHost.KeptTools do
       end
 
     started = System.monotonic_time(:millisecond)
-    result = result0 || safe_invoke(fn -> dispatch(tool, args) end)
+    result =
+      result0 ||
+        safe_invoke(fn ->
+          if tool in @tools do
+            dispatch(tool, args)
+          else
+            CosmoHost.ToolPacks.call_tool(tool, args)
+          end
+        end)
     elapsed = System.monotonic_time(:millisecond) - started
 
     outcome = outcome_name(result)
@@ -561,7 +623,7 @@ defmodule CosmoHost.KeptTools do
     {:error, "unknown or archived tool: #{safe_tool_text(tool)} — the kept surface is closed"}
   end
 
-  def run(tool, args) do
+  defp run_forge_or_refuse(tool, args) do
     # Do not coerce before the promoted branch: is_map(args) must
     # still see the original so non-map args refuse enveloped.
     # Forged artefacts (Learning Continuum W4, design §5.1): a
@@ -1697,6 +1759,18 @@ defmodule CosmoHost.KeptTools do
       {:ok, receipt} -> {:ok, receipt}
       {:error, reason} when is_binary(reason) -> {:error, reason}
       {:error, reason} -> {:error, "dispatch: " <> SafeText.reason(reason)}
+    end
+  end
+
+  # ------------------------------------------------------------------
+  # The tool-pack machinery (Wave 4) — work in CosmoHost.ToolPacks
+
+  defp dispatch("app_tools_load", args) do
+    if args["approved"] == true do
+      CosmoHost.ToolPacks.load(args)
+    else
+      {:error,
+       "approval_required: app_tools_load requires approval — re-run with \"approved\" => true once the operator has approved; nothing was done"}
     end
   end
 

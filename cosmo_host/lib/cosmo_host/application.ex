@@ -110,6 +110,11 @@ defmodule CosmoHost.Application do
       # The dispatch-wait surface (Wave 5): supervised waits on
       # bridge dispatches, surfaced as continuum events.
       CosmoHost.DispatchWait,
+      # The tool-pack machinery (Cosmo tool re-port Wave 4): the
+      # dynamic pack registry behind app_tools_load — mounts are
+      # host-local state, restored to the built-in pack set on
+      # restart.
+      CosmoHost.ToolPacks,
       # The Personalised Books toolset (Books W3): the operational
       # store behind the book_* tools, mirroring into the books_*
       # ledger tables whenever the plane is enabled.
