@@ -179,6 +179,18 @@ fn phase_event(name: &[u8]) -> Option<Event> {
         Some(Event::Repropose)
     } else if is(name, b"LAND") {
         Some(Event::Land)
+    } else if is(name, b"HEARTBEAT") {
+        Some(Event::Heartbeat)
+    } else if is(name, b"EXPIRE") {
+        Some(Event::Expire)
+    } else if is(name, b"ADOPT") {
+        Some(Event::Adopt)
+    } else if is(name, b"STOP") {
+        Some(Event::Stop)
+    } else if is(name, b"TRANSFER") {
+        Some(Event::Transfer)
+    } else if is(name, b"REPARENT") {
+        Some(Event::Reparent)
     } else {
         None
     }
@@ -225,6 +237,7 @@ fn phase_reply(accepted: bool, state: State, origin: Origin) -> Vec<u8> {
         State::Gated => b"gated",
         State::Held => b"held",
         State::Landed => b"landed",
+        State::Orphaned => b"orphaned",
     };
     out.extend_from_slice(state);
     out.extend_from_slice(b"\",\"origin\":\"");
@@ -232,6 +245,8 @@ fn phase_reply(accepted: bool, state: State, origin: Origin) -> Vec<u8> {
         Origin::NoOrigin => b"none",
         Origin::FromActive => b"active",
         Origin::FromGated => b"gated",
+        Origin::FromOrphaned => b"orphaned",
+        Origin::FromProposed => b"proposed",
     };
     out.extend_from_slice(origin);
     out.extend_from_slice(b"\"}");

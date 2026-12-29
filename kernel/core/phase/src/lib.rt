@@ -1,5 +1,13 @@
 //! The phase of one unit of work as a pure state machine. A refused event changes nothing.
 //! `landed` is terminal and is reached only from `active`, with evidence.
+//!
+//! Machine 1.2.0 (continuum edge-case fixes W1, EC-1/EC-8/EC-9): a sixth
+//! phase, `orphaned` — the executor is gone; nobody chose to hold the node.
+//! `EXPIRE` fires when the active node's heartbeat lease lapses
+//! (active → orphaned), `ADOPT` re-seats an orphaned node under a new
+//! holder, `STOP` closes any live phase into `held` with its origin
+//! recorded, `TRANSFER` / `HEARTBEAT` / `REPARENT` are recorded self-steps
+//! that change the holder, the lease or the parent without changing phase.
 
 #![targets("x86_64-linux")]
 #![total]
@@ -8,14 +16,14 @@
 mod tests;
 
 #[derive(Clone, Copy)]
-pub enum State { Proposed, Active, Gated, Held, Landed }
+pub enum State { Proposed, Active, Gated, Held, Landed, Orphaned }
 
 #[derive(Clone, Copy)]
-pub enum Event { Activate, Gate, GateApprove, GateReject, Hold, Block, Resume, Repropose, Land }
+pub enum Event { Activate, Gate, GateApprove, GateReject, Hold, Block, Resume, Repropose, Land, Heartbeat, Expire, Adopt, Stop, Transfer, Reparent }
 
 /// Where a held unit was, so that `Resume` can put it back.
 #[derive(Clone, Copy)]
-pub enum Origin { NoOrigin, FromActive, FromGated }
+pub enum Origin { NoOrigin, FromActive, FromGated, FromOrphaned, FromProposed }
 
 #[derive(Clone, Copy)]
 pub struct Step {
@@ -52,6 +60,8 @@ pub fn step(state: State, event: Event, origin: Origin, evidence: bool) -> Step
     match state {
         State::Proposed => match event {
             Event::Activate => return accept(State::Active, Origin::NoOrigin),
+            Event::Stop => return accept(State::Held, Origin::FromProposed),
+            Event::Reparent => return accept(State::Proposed, Origin::NoOrigin),
             _ => return refuse(state, origin),
         },
         State::Active => match event {
@@ -63,6 +73,11 @@ pub fn step(state: State, event: Event, origin: Origin, evidence: bool) -> Step
                 return refuse(state, origin);
             }
             Event::Hold | Event::Block => return accept(State::Held, Origin::FromActive),
+            Event::Heartbeat => return accept(State::Active, Origin::NoOrigin),
+            Event::Expire => return accept(State::Orphaned, Origin::NoOrigin),
+            Event::Stop => return accept(State::Held, Origin::FromActive),
+            Event::Transfer => return accept(State::Active, Origin::NoOrigin),
+            Event::Reparent => return accept(State::Active, Origin::NoOrigin),
             _ => return refuse(state, origin),
         },
         State::Gated => match event {
@@ -70,11 +85,23 @@ pub fn step(state: State, event: Event, origin: Origin, evidence: bool) -> Step
             Event::GateReject | Event::Hold | Event::Block => {
                 return accept(State::Held, Origin::FromGated);
             }
+            Event::Stop => return accept(State::Held, Origin::FromGated),
+            Event::Transfer => return accept(State::Gated, Origin::NoOrigin),
+            Event::Reparent => return accept(State::Gated, Origin::NoOrigin),
+            _ => return refuse(state, origin),
+        },
+        State::Orphaned => match event {
+            Event::Adopt => return accept(State::Active, Origin::NoOrigin),
+            Event::Hold | Event::Block => return accept(State::Held, Origin::FromOrphaned),
+            Event::Stop => return accept(State::Held, Origin::FromOrphaned),
+            Event::Reparent => return accept(State::Orphaned, Origin::NoOrigin),
             _ => return refuse(state, origin),
         },
         State::Held => match event {
             Event::Resume => match origin {
                 Origin::FromGated => return accept(State::Gated, Origin::NoOrigin),
+                Origin::FromOrphaned => return accept(State::Orphaned, Origin::NoOrigin),
+                Origin::FromProposed => return accept(State::Proposed, Origin::NoOrigin),
                 Origin::FromActive | Origin::NoOrigin => {
                     return accept(State::Active, Origin::NoOrigin);
                 }
