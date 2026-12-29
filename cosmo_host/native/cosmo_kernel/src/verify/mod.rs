@@ -511,6 +511,15 @@ mod tests {
         let mut not_hex = seal;
         not_hex["measured"][1] = json!("zz");
         assert_eq!(ask_distro(&not_hex), json!({"error": "bad request"}));
+        // A contentless image never verifies: an empty chunk and an empty seal are
+        // descriptor failures.
+        let empty_chunk = json!({"machine": "image", "event": "CHUNK",
+                                 "definition": {"name": "cosmo-guest", "entries": []},
+                                 "measured": {"entries": []}});
+        assert_eq!(distro_reason(&empty_chunk), "descriptor");
+        let empty_seal = json!({"machine": "image", "event": "SEAL",
+                                "definition": [], "measured": []});
+        assert_eq!(distro_reason(&empty_seal), "descriptor");
     }
 
     #[test]
@@ -546,5 +555,18 @@ mod tests {
             ask_distro(&gate("e346", "verified", "guests", "cosmo")),
             json!({"error": "bad request"})
         );
+        // Two targets of one name make the policy a descriptor failure.
+        let mut duplicate_policy = policy();
+        duplicate_policy["targets"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"name": "guests",
+                         "images": ["ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"],
+                         "principals": ["ove"]}));
+        let duplicate_gate = json!({"machine": "deploy", "event": "GATE",
+                                    "policy": duplicate_policy, "target": "guests",
+                                    "image": image, "verdict": "verified",
+                                    "principal": "cosmo"});
+        assert_eq!(distro_reason(&duplicate_gate), "descriptor");
     }
 }

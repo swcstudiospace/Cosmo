@@ -132,7 +132,7 @@ pub fn definition(input: &[u8], nodes: &[Node], at: usize) -> Result<Option<Chun
         return Ok(None);
     }
     let places = document::children(nodes, entries.at);
-    if places.len() > MAX_ENTRIES {
+    if places.is_empty() || places.len() > MAX_ENTRIES {
         return Ok(None);
     }
     let mut out = Vec::new();
@@ -341,6 +341,10 @@ pub fn seal(definition: Option<&[u8]>, measured: Option<&[u8]>) -> Result<Vec<u8
         Some(list) => list,
         None => return Err(Reason::Descriptor),
     };
+    // An empty definition list seals nothing: a contentless image never verifies.
+    if definition.is_empty() {
+        return Err(Reason::Descriptor);
+    }
     let measured = match measured {
         Some(list) => list,
         None => return Err(Reason::Descriptor),

@@ -100,6 +100,14 @@ impl<'a> Policy<'a> {
             let Some(target) = Target::read(item)? else {
                 return Ok(None);
             };
+            // Two targets of one name make the policy ambiguous: the gate would judge
+            // only the first, so the descriptor itself is invalid.
+            if out
+                .iter()
+                .any(|existing: &Target<'_>| existing.name == target.name)
+            {
+                return Ok(None);
+            }
             out.push(target);
         }
         Ok(Some(Self { targets: out }))

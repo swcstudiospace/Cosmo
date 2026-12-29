@@ -150,7 +150,16 @@ pub fn policy(input: &[u8], nodes: &[Node], at: usize) -> Result<Option<Policy>,
     let mut out = Vec::new();
     for &place in &places {
         match target(input, nodes, place)? {
-            Some(target) => out.push(target),
+            Some(target) => {
+                // Two targets of one name make the policy ambiguous: the gate would judge
+                // only the first, so the descriptor itself is invalid.
+                for existing in &out {
+                    if equal(&existing.name, &target.name) {
+                        return Ok(None);
+                    }
+                }
+                out.push(target);
+            }
             None => return Ok(None),
         }
     }

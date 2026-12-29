@@ -82,15 +82,28 @@ defmodule CosmoHost.Agent.DistroVerifier do
     do: %{"verdict" => Atom.to_string(verdict), "reason" => reason, "sha256" => sha256}
 
   defp request(body) do
-    payload = Jason.encode_to_iodata!(body)
+    case encode(body) do
+      {:ok, payload} ->
+        if IO.iodata_length(payload) > @max_frame do
+          unavailable()
+        else
+          GenServer.call(__MODULE__, {:request, payload}, @call_timeout_ms)
+        end
 
-    if IO.iodata_length(payload) > @max_frame do
-      unavailable()
-    else
-      GenServer.call(__MODULE__, {:request, payload}, @call_timeout_ms)
+      :error ->
+        unavailable()
     end
   catch
     :exit, _ -> unavailable()
+  end
+
+  # A term Jason cannot encode (a tuple in a manifest, an invalid-UTF-8
+  # binary, ...) is a request the verifier cannot answer: it fails closed
+  # like any other unavailability, never a raise in the caller.
+  defp encode(body) do
+    {:ok, Jason.encode_to_iodata!(body)}
+  rescue
+    _ -> :error
   end
 
   defp unavailable, do: %{verdict: :failed, reason: "distro_verifier_unavailable", sha256: nil}

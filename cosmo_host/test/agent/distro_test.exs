@@ -90,9 +90,16 @@ defmodule CosmoHost.Agent.DistroTest do
     assert %{verdict: :allowed, reason: "ok", sha256: @hostname} =
              Distro.gate(policy(), "guests", @hostname, "verified", "cosmo")
 
-    # A verdict map from the image judge is taken by its verdict.
+    # A verdict map from the image judge is taken by its verdict, bound to
+    # the image by its sha256.
     assert %{verdict: :allowed} =
-             Distro.gate(policy(), "guests", @hostname, %{verdict: :verified}, "cosmo")
+             Distro.gate(
+               policy(),
+               "guests",
+               @hostname,
+               %{verdict: :verified, sha256: @hostname},
+               "cosmo"
+             )
 
     assert %{verdict: :failed, reason: "unverified"} =
              Distro.gate(policy(), "guests", @hostname, "failed", "cosmo")
@@ -132,6 +139,85 @@ defmodule CosmoHost.Agent.DistroTest do
     put_env(:agent_distro_binary, :delete)
     assert Process.whereis(DistroVerifier) == pid
     assert %{verdict: :verified} = Distro.chunk(definition(), measured())
+  end
+
+  test "a verdict map is bound to the image it judged" do
+    # A SEAL verdict for a different digest does not gate this image.
+    assert %{verdict: :failed, reason: "verdict_mismatch", sha256: @hostname} =
+             Distro.gate(
+               policy(),
+               "guests",
+               @hostname,
+               %{verdict: :verified, reason: "ok", sha256: @image_digest},
+               "cosmo"
+             )
+
+    # A verdict map with no digest at all is likewise not bound.
+    assert %{verdict: :failed, reason: "verdict_mismatch"} =
+             Distro.gate(policy(), "guests", @hostname, %{verdict: :verified}, "cosmo")
+
+    # The matching SEAL verdict is judged by the gate.
+    assert %{verdict: :allowed, reason: "ok", sha256: @hostname} =
+             Distro.gate(
+               policy(),
+               "guests",
+               @hostname,
+               %{verdict: :verified, reason: "ok", sha256: @hostname},
+               "cosmo"
+             )
+  end
+
+  test "a contentless image never verifies" do
+    empty_definition = %{"name" => "cosmo-guest", "entries" => []}
+    empty_measured = %{"entries" => []}
+
+    assert %{verdict: :failed, reason: "descriptor"} =
+             Distro.chunk(empty_definition, empty_measured)
+
+    assert %{verdict: :failed, reason: "descriptor"} = Distro.seal([], [])
+  end
+
+  test "an unencodable manifest fails closed instead of raising" do
+    assert %{verdict: :failed, reason: "distro_verifier_unavailable", sha256: nil} =
+             Distro.chunk(%{"name" => {:not, :encodable}, "entries" => []}, measured())
+  end
+
+  test "settle fails closed on malformed verdicts in enforce mode only" do
+    put_env(:agent_distro_verify, :delete)
+    assert DistroVerifier.mode() == :enforce
+
+    # A failed verdict without a reason is still a failure.
+    no_reason = %{verdict: :failed, sha256: nil}
+    assert {:error, ^no_reason} = Distro.settle(no_reason, "deploy gate")
+
+    # A string-verdict map, the shape decoded JSON produces, is handled.
+    string_failed = %{verdict: "failed"}
+    assert {:error, ^string_failed} = Distro.settle(string_failed, "deploy gate")
+
+    assert :ok = Distro.settle(%{verdict: "verified"}, "image chunk")
+    assert :ok = Distro.settle(%{"verdict" => "allowed"}, "deploy gate")
+
+    # Garbage verdict terms never raise; under :enforce they are errors.
+    assert {:error, :nonsense} = Distro.settle(:nonsense, "deploy gate")
+    assert {:error, 42} = Distro.settle(42, "deploy gate")
+
+    # The gate itself refuses a garbage verdict term instead of raising.
+    assert %{verdict: :failed, reason: "unverified"} =
+             Distro.gate(policy(), "guests", @hostname, 42, "cosmo")
+
+    assert %{verdict: :failed, reason: "unverified"} =
+             Distro.gate(
+               policy(),
+               "guests",
+               @hostname,
+               %{verdict: 42, sha256: @hostname},
+               "cosmo"
+             )
+
+    # Under :record the same malformed verdicts are logged, never blocking.
+    put_env(:agent_distro_verify, :record)
+    assert :ok = Distro.settle(no_reason, "deploy gate")
+    assert :ok = Distro.settle(:nonsense, "deploy gate")
   end
 
   test "the record of a verdict is the journal shape" do

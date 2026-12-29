@@ -42,6 +42,10 @@ fn policies_are_checked()
     assert!(matches!(policied(no_principals), Ok(None)));
     let bad_label = b"{\"targets\":[{\"name\":\"guests\",\"images\":[],\"principals\":[\"co\\\"smo\"]}]}";
     assert!(matches!(policied(bad_label), Ok(None)));
+    // Two targets of one name: the descriptor is invalid, and the gate names it as such.
+    let duplicate = b"{\"targets\":[{\"name\":\"guests\",\"images\":[\"e346432021b04179518d9614f3560ccd71354a4ee101ddcb893d6959a9d6301c\"],\"principals\":[\"cosmo\"]},{\"name\":\"guests\",\"images\":[\"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\"],\"principals\":[\"ove\"]}]}";
+    assert!(matches!(policied(duplicate), Ok(None)));
+    assert!(matches!(gated(duplicate, b"guests", IMG, b"verified", b"cosmo"), Err(Reason::Descriptor)));
 }
 
 #[test]

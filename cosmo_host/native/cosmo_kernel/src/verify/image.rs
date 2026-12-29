@@ -102,6 +102,9 @@ impl<'a> Chunk<'a> {
         let Some(items) = entries.and_then(|entries| json::items(entries, MAX_ENTRIES)) else {
             return Ok(None);
         };
+        if items.is_empty() {
+            return Ok(None);
+        }
         let mut out: Vec<Entry<'a>> = Vec::new();
         for item in items {
             let Some(entry) = Entry::read(item)? else {
@@ -204,6 +207,10 @@ fn chunk_list(value: Option<&RawValue>) -> Result<Vec<u8>, Reason> {
 ///
 /// The first check that failed.
 pub fn seal(definition: &[u8], measured: &[u8]) -> Result<[u8; 32], Reason> {
+    // An empty definition list seals nothing: a contentless image never verifies.
+    if definition.is_empty() {
+        return Err("descriptor");
+    }
     if definition.len() != measured.len() {
         return Err("count");
     }
