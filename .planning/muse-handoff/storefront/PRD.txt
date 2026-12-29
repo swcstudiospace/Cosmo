@@ -1,0 +1,50 @@
+```
+PRD — Cosmo Storefront Toolset (monetisation domains)
+Commissioned: Ove, 2026-12-29 11:16 AEDT via #gsd-poteto + standard prefix.
+Plan: HAND-AUTHORED (genuine Ultrathink loop start output safeguard-flagged and
+discarded unread; NO server verdict exists — see UPLIFT-RECORD.md).
+
+GOAL
+A complete Storefront Toolset in Cosmo's logic for the reselling flow:
+scope proven sellers (Alibaba + related sourcing sites, Amazon US) ->
+repost onto an Amazon AU storefront -> tag and manage items ->
+realistic upselling. Deep research first, then build.
+
+OWNER DIRECTION
+All programming directly in the Texas project directory
+/home/administrator/src/repos/Cosmo. VM workspace holds records only.
+
+DESIGN LAW
+Cosmo superlean: Rust-bulk logic, Phoenix/Elixir host, no TypeScript/Python
+in the host proper; SKILL.json XML-tagged; continuums, not loops;
+Databend ledger.
+
+WAVES
+W1 Deep research — sourcing economics (Alibaba/1688 MOQs, Trade Assurance,
+   freight/landed cost to AU, QC), Amazon US->AU arbitrage (price gaps,
+   referral + FBA fees, GST/import duties, FX, shipping models), Amazon
+   rules as they actually stand (arbitrage/reselling policy, brand gating,
+   IP, restricted products; what an Amazon AU Storefront is operationally),
+   tooling landscape (Keepa, Jungle Scout, Helium 10, SellerAmp, Tactical
+   Arbitrage), realistic upsell mechanics (bundles, variations, coupons,
+   Subscribe & Save) with margin maths. Deliverable: RESEARCH.md, sourced.
+   Compliance: legitimate arbitrage only — no counterfeit/IP-evasion tactics.
+W2 Toolset design — domains into Cosmo: scope/candidate pipeline, margin
+   engine, listing composer, tag taxonomy, upsell planner; host tool
+   surface + Rust crates; Databend ledger data model. Deliverable: DESIGN.md.
+W3 Build: scoping + margin engine (Rust crate + host wiring).
+W4 Build: listing composer + reposting workflow + tagging. SP-API boundary:
+   build to it; live posting needs Ove's seller credentials — Decision card
+   to the main seat when reached.
+W5 Build: upsell planner (bundles/variations/offers) with margin guards.
+W6 Integration & gates — leverage pass (qua_gates_run + roster receipts),
+   conformance, end-to-end dry run on paper data (no live selling).
+W7 Verification & close — full gates, docs, .planning write-back.
+
+GATES
+Fresh Realm binding PASS before coding in the Cosmo workspace (per
+resumption). Merge: review continuum up to 10 rounds toward 5/5, findings
+to the originating session, final score recorded on the PR, merge on
+all-green CI (Ove 2026-12-29 06:29/06:31). Questions take defaults;
+Decisions via HTIL cards.
+```

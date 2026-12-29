@@ -1,0 +1,88 @@
+{
+ "slug": "cosmo-storefront-toolset-2026-12-29",
+ "programme": "Cosmo Storefront Toolset (monetisation domains)",
+ "goal_id": "goal_3b7fb8c88406",
+ "space_task": 145,
+ "status": "running — Wave 3 of 7 queued for the Cosmo tree",
+ "wave": "Wave 3 of 7 QUEUED (tree) — 2 of 7 waves ticked",
+ "waves": {
+  "w1": {
+   "goal_id": "goal_43d2ca8202bc",
+   "title": "W1 Deep research — sourcing economics, US→AU arbitrage, Amazon rules, tooling landscape, upsell mechanics (RESEARCH.md)",
+   "status": "done"
+  },
+  "w2": {
+   "goal_id": "goal_c5b2ae78b94c",
+   "title": "W2 Toolset design — domains into Cosmo, host surface, ledger model (DESIGN.md)",
+   "status": "done"
+  },
+  "w3": {
+   "goal_id": "goal_571cec7dc813",
+   "title": "W3 Build: scoping + margin engine (Rust crate + host wiring)",
+   "status": "running"
+  },
+  "w4": {
+   "goal_id": "goal_55f244f3b839",
+   "title": "W4 Build: listing composer + reposting workflow + tagging (SP-API boundary)",
+   "status": "pending"
+  },
+  "w5": {
+   "goal_id": "goal_a3a0c316ae88",
+   "title": "W5 Build: upsell planner (bundles/variations/offers, margin guards)",
+   "status": "pending"
+  },
+  "w6": {
+   "goal_id": "goal_521cadcacc3a",
+   "title": "W6 Integration & gates — leverage pass, conformance, paper-data dry run",
+   "status": "pending"
+  },
+  "w7": {
+   "goal_id": "goal_f5ab0f4bd4e9",
+   "title": "W7 Verification & close — full gates, docs, .planning write-back",
+   "status": "pending"
+  }
+ },
+ "current_activity": "W3 builds queued behind logic landing, omp-sandbox removal, .wt/.receipts reconcile; fresh Realm PASS before coding",
+ "heartbeat": "2026-12-29T15:09:34+11:00",
+ "updated_at": "2026-12-29T15:09:34+11:00",
+ "scaffolded_by": "scaffold-programme.py (Wave 2, Agent Tasks SOTA)",
+ "plane": {
+  "project": "COSMO",
+  "project_id": "6c09dc45-e03b-4a27-9eef-e7304295d137",
+  "parent_issue": {
+   "identifier": "COSMO-167",
+   "id": "db4368ff-655f-4a24-97c6-a121885455bc"
+  },
+  "sub_issues": {
+   "w1": {
+    "identifier": "COSMO-168",
+    "id": "31a0b370-7ac6-4b98-9764-cbbaaecb9e0d"
+   },
+   "w2": {
+    "identifier": "COSMO-169",
+    "id": "0a7d8db9-d532-47e5-8ba2-d51577d3b4d6"
+   },
+   "w3": {
+    "identifier": "COSMO-170",
+    "id": "48f77a36-63a8-4d76-a626-4b4088033355"
+   },
+   "w4": {
+    "identifier": "COSMO-171",
+    "id": "e1e57178-1bea-432d-b007-adeb06f95146"
+   },
+   "w5": {
+    "identifier": "COSMO-172",
+    "id": "3dfe7aca-7320-485a-9196-5710657993c2"
+   },
+   "w6": {
+    "identifier": "COSMO-173",
+    "id": "a1b52aca-f3c1-49eb-929b-7408a72ecd31"
+   },
+   "w7": {
+    "identifier": "COSMO-174",
+    "id": "177003f1-b956-4fe5-831d-024c0ad694db"
+   }
+  },
+  "verified_at": "2026-12-29T11:21:12+11:00"
+ }
+}
