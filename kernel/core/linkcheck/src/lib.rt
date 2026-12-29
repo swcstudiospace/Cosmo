@@ -46,7 +46,7 @@ mod tests;
 pub fn level_len(leaves: usize) -> usize
     ensures shape { result ≡ (leaves + 1) / 2 }
 {
-    (leaves + 1) / 2
+    leaves / 2 + leaves % 2
 }
 
 /// Depth of the tree over `leaves` leaves: the number of folds to a
@@ -55,22 +55,22 @@ pub fn level_len(leaves: usize) -> usize
 pub fn depth(leaves: usize) -> usize {
     let mut n: usize = leaves;
     let mut d: usize = 0;
-    while n > 1 {
-        n = (n + 1) / 2;
-        d = d + 1;
+    for k in 0..64 {
+        if n > 1 {
+            n = n / 2 + n % 2;
+            d = k + 1;
+        }
     }
     d
 }
 
 /// A presented hash matches the registry hash for its path.
 pub fn leaf_matches(presented: &[u8; 32], registry: &[u8; 32]) -> bool {
-    let mut i: usize = 0;
     let mut same: bool = true;
-    while i < 32 {
-        if presented[i] != registry[i] {
+    for idx in 0..32 {
+        if presented[idx] != registry[idx] {
             same = false;
         }
-        i = i + 1;
     }
     same
 }

@@ -42,13 +42,11 @@ pub fn identity_matches(
     if presented_bytes != manifest_bytes {
         return false;
     }
-    let mut i: usize = 0;
     let mut same: bool = true;
-    while i < 32 {
-        if presented_hash[i] != manifest_hash[i] {
+    for idx in 0..32 {
+        if presented_hash[idx] != manifest_hash[idx] {
             same = false;
         }
-        i = i + 1;
     }
     same
 }

@@ -39,13 +39,11 @@ pub struct Resolution {
 
 /// Two States are equal iff their commitments are equal (W2 §3).
 pub fn commitments_equal(a: Commitment, b: Commitment) -> bool {
-    let mut i: usize = 0;
     let mut same: bool = true;
-    while i < 32 {
-        if a.bytes[i] != b.bytes[i] {
+    for idx in 0..32 {
+        if a.bytes[idx] != b.bytes[idx] {
             same = false;
         }
-        i = i + 1;
     }
     same
 }
@@ -58,10 +56,10 @@ pub fn commitments_equal(a: Commitment, b: Commitment) -> bool {
 /// bytes and the rows.
 pub fn resolve(position_resolves: bool, receipts_resolve: bool) -> Resolution
     ensures sound {
-        result.accepted ≡ true → position_resolves × receipts_resolve
+        result.accepted ≡ true → (position_resolves ≡ true) × (receipts_resolve ≡ true)
     }
     ensures complete {
-        position_resolves × receipts_resolve → result.accepted ≡ true
+        (position_resolves ≡ true) × (receipts_resolve ≡ true) → result.accepted ≡ true
     }
 {
     Resolution { accepted: position_resolves && receipts_resolve }
@@ -73,7 +71,7 @@ pub fn resolve(position_resolves: bool, receipts_resolve: bool) -> Resolution
 /// commitment is a provenance defect for the caller to surface, not a
 /// supersession.
 pub fn supersedes(later_seq: u64, earlier_seq: u64) -> bool
-    ensures strict { result ≡ true → later_seq > earlier_seq }
+    ensures strict { result ≡ true → earlier_seq < later_seq }
 {
     later_seq > earlier_seq
 }

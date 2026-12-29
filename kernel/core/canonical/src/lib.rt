@@ -102,8 +102,9 @@ pub fn escape_kind(byte: u8) -> Escape {
 /// (`0`..`9` = 48..57, `a`..`f` = 97..102). Callers hold nibble < 16
 /// (a byte's two halves); larger values are outside the question.
 pub fn hex_digit(nibble: u8) -> u8
+    requires { nibble < 16 }
     ensures digit { nibble < 10 → result ≡ 48 + nibble }
-    ensures letter { nibble >= 10 → result ≡ 87 + nibble }
+    ensures letter { 10 ≤ nibble → result ≡ 87 + nibble }
 {
     if nibble < 10 {
         48 + nibble
@@ -115,10 +116,11 @@ pub fn hex_digit(nibble: u8) -> u8
 /// The length in bytes of the canonical escaping of `bytes` (without
 /// the surrounding quotes): 2 per quote/backslash, 6 per control byte,
 /// 1 per raw byte. The full string token is this plus 2 (the quotes).
-pub fn escaped_len(bytes: &[u8]) -> usize {
+pub fn escaped_len(bytes: &[u8]) -> usize
+    requires { length bytes.now ≤ 3074457345618258601 }
+{
     let mut total: usize = 0;
-    let mut i: usize = 0;
-    while i < bytes.len() {
+    for i in 0..bytes.len() {
         match escape_kind(bytes[i]) {
             Escape::Raw => {
                 total = total + 1;
@@ -133,7 +135,6 @@ pub fn escaped_len(bytes: &[u8]) -> usize {
                 total = total + 6;
             }
         }
-        i = i + 1;
     }
     total
 }
@@ -145,12 +146,10 @@ pub fn escaped_len(bytes: &[u8]) -> usize {
 /// emitted in this order; a cut's pairs are sorted by this predicate
 /// on NodeId.
 pub fn key_precedes(a: &[u8], b: &[u8]) -> bool {
-    let mut i: usize = 0;
-    while i < a.len() && i < b.len() {
-        if a[i] != b[i] {
+    for i in 0..a.len() {
+        if i < b.len() && a[i] != b[i] {
             return a[i] < b[i];
         }
-        i = i + 1;
     }
     a.len() < b.len()
 }
@@ -162,9 +161,11 @@ pub fn key_precedes(a: &[u8], b: &[u8]) -> bool {
 pub fn u64_digits(value: u64) -> usize {
     let mut digits: usize = 1;
     let mut rest: u64 = value;
-    while rest >= 10 {
-        rest = rest / 10;
-        digits = digits + 1;
+    for k in 0..20 {
+        if rest >= 10 {
+            rest = rest / 10;
+            digits = k + 2;
+        }
     }
     digits
 }
@@ -174,13 +175,11 @@ pub fn u64_digits(value: u64) -> usize {
 /// this equality (Spacetime §4.1) — they differ only in which
 /// canonical byte string was hashed, never in the hash decision.
 pub fn digests_equal(a: &[u8; 32], b: &[u8; 32]) -> bool {
-    let mut i: usize = 0;
     let mut same: bool = true;
-    while i < 32 {
-        if a[i] != b[i] {
+    for idx in 0..32 {
+        if a[idx] != b[idx] {
             same = false;
         }
-        i = i + 1;
     }
     same
 }
@@ -202,8 +201,8 @@ pub enum FieldPart {
 /// itself and `status`. Including status would make a field's identity
 /// change when it is collapsed, contradicting I3 and I6.
 pub fn assembly_field_included(part: FieldPart) -> bool
-    ensures sound { result ≡ true → part ≡ FieldPart::Other }
-    ensures complete { part ≡ FieldPart::Other → result ≡ true }
+    ensures sound { result ≡ true → part ≡ types.Other }
+    ensures complete { part ≡ types.Other → result ≡ true }
 {
     match part {
         FieldPart::AssemblyId => false,

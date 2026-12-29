@@ -28,8 +28,8 @@ mod tests;
 /// in the parent record (1 <= fork_seq <= parent_last_seq; positions
 /// are 1-based in the ledger's seq order).
 pub fn branch_well_formed(child: u64, parent: u64, fork_seq: u64, parent_last_seq: u64) -> bool
-    ensures acyclic { result ≡ true → child != parent }
-    ensures grounded { result ≡ true → fork_seq >= 1 × fork_seq <= parent_last_seq }
+    ensures acyclic { result ≡ true → ¬ (child ≡ parent) }
+    ensures grounded { result ≡ true → (1 ≤ fork_seq) × (fork_seq ≤ parent_last_seq) }
 {
     child != parent && fork_seq >= 1 && fork_seq <= parent_last_seq
 }
@@ -45,17 +45,13 @@ pub fn confluent(a: &[[u8; 32]], b: &[[u8; 32]]) -> bool {
     if a.len() != b.len() {
         return false;
     }
-    let mut i: usize = 0;
     let mut same: bool = true;
-    while i < a.len() {
-        let mut j: usize = 0;
-        while j < 32 {
-            if a[i][j] != b[i][j] {
+    for i in 0..a.len() {
+        for k in 0..32 {
+            if a[i][k] != b[i][k] {
                 same = false;
             }
-            j = j + 1;
         }
-        i = i + 1;
     }
     same
 }

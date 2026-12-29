@@ -1,0 +1,98 @@
+//! The serialisation decisions of lib.rt (SPEC §8.2 / Spacetime
+//! §4.1): escaping per byte, lowercase hex, key order, digit counts,
+//! digest equality and the assembly_id exclusion rule.
+
+use crate::{
+    Escape, FieldPart, assembly_field_included, digests_equal, escape_kind, escaped_len, hex_digit,
+    key_precedes, u64_digits,
+};
+
+fn escape_code(kind: Escape) -> u8 {
+    match kind {
+        Escape::Raw => 0,
+        Escape::Quote => 1,
+        Escape::Backslash => 2,
+        Escape::Control => 3,
+    }
+}
+
+#[test]
+fn only_quote_backslash_and_control_bytes_are_escaped()
+    panics_only_if { ⊤ }
+{
+    assert!(escape_code(escape_kind(34)) == 1);
+    assert!(escape_code(escape_kind(92)) == 2);
+    assert!(escape_code(escape_kind(0)) == 3);
+    assert!(escape_code(escape_kind(31)) == 3);
+    assert!(escape_code(escape_kind(32)) == 0);
+    assert!(escape_code(escape_kind(65)) == 0);
+    assert!(escape_code(escape_kind(127)) == 0);
+    assert!(escape_code(escape_kind(128)) == 0);
+    assert!(escape_code(escape_kind(255)) == 0);
+}
+
+#[test]
+fn hex_digits_are_lowercase()
+    panics_only_if { ⊤ }
+{
+    assert!(hex_digit(0) == 48);
+    assert!(hex_digit(9) == 57);
+    assert!(hex_digit(10) == 97);
+    assert!(hex_digit(15) == 102);
+}
+
+#[test]
+fn escaped_length_counts_the_emitted_bytes()
+    panics_only_if { ⊤ }
+{
+    assert!(escaped_len(b"") == 0);
+    assert!(escaped_len(b"abc") == 3);
+    assert!(escaped_len(b"a\"b") == 4);
+    assert!(escaped_len(b"\\") == 2);
+    assert!(escaped_len(b"\x01") == 6);
+    assert!(escaped_len(b"a\x01\"\\") == 11);
+}
+
+#[test]
+fn keys_sort_in_lexicographic_byte_order()
+    panics_only_if { ⊤ }
+{
+    assert!(key_precedes(b"abc", b"abd"));
+    assert!(!key_precedes(b"abd", b"abc"));
+    assert!(key_precedes(b"ab", b"abc"));
+    assert!(!key_precedes(b"abc", b"ab"));
+    assert!(!key_precedes(b"abc", b"abc"));
+    assert!(key_precedes(b"", b"a"));
+    assert!(!key_precedes(b"a", b""));
+    assert!(!key_precedes(b"b", b"abc"));
+}
+
+#[test]
+fn digit_counts_are_unsigned_decimal_lengths()
+    panics_only_if { ⊤ }
+{
+    assert!(u64_digits(0) == 1);
+    assert!(u64_digits(9) == 1);
+    assert!(u64_digits(10) == 2);
+    assert!(u64_digits(99) == 2);
+    assert!(u64_digits(100) == 3);
+    assert!(u64_digits(18_446_744_073_709_551_615) == 20);
+}
+
+#[test]
+fn digests_are_equal_iff_every_byte_is_equal()
+    panics_only_if { ⊤ }
+{
+    assert!(digests_equal(&[0; 32], &[0; 32]));
+    assert!(digests_equal(&[3; 32], &[3; 32]));
+    assert!(!digests_equal(&[0; 32], &[1; 32]));
+}
+
+#[test]
+fn assembly_id_excludes_itself_and_status()
+    panics_only_if { ⊤ }
+{
+    assert!(assembly_field_included(FieldPart::Other));
+    assert!(!assembly_field_included(FieldPart::AssemblyId));
+    assert!(!assembly_field_included(FieldPart::Status));
+}
