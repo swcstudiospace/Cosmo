@@ -184,6 +184,8 @@ defmodule CosmoHost.Agent.Tools.Superpose.ArchiveTest do
 
   test "a decision whose receipt cannot be seeded drives no node" do
     seams(%{
+      # The branch nodes exist, so the refusal under test is the seeding one.
+      fetch_snapshot_row: fn _node -> {:ok, {"gated", %{}}} end,
       seed_receipt: fn id, _tool, _outcome, _detail, _correlation ->
         if String.contains?(id, "-decision-") do
           {:error, :no_seed}
