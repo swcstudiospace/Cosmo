@@ -890,6 +890,65 @@ defmodule CosmoHost.BoundedComputeTest do
     refute File.exists?(Path.join(outside, "y.txt"))
   end
 
+  test "checkpoint: a directory at a restore target refuses before any write",
+       %{workspace: workspace} do
+    write(workspace, "a/x.txt", "x1\n")
+    write(workspace, "b/y.txt", "y1\n")
+
+    assert {:ok, _} =
+             BoundedCompute.checkpoint(%{
+               "action" => "capture",
+               "label" => "snap1",
+               "paths" => ["a", "b"]
+             })
+
+    File.write!(Path.join(workspace, "a/x.txt"), "x-drifted\n")
+    File.rm!(Path.join(workspace, "b/y.txt"))
+    File.mkdir_p!(Path.join(workspace, "b/y.txt"))
+
+    assert {:error, why} = BoundedCompute.checkpoint(%{"action" => "rewind", "label" => "snap1"})
+    assert why =~ "directory"
+    assert File.read!(Path.join(workspace, "a/x.txt")) == "x-drifted\n"
+  end
+
+  test "ast_grep: nesting past the depth bound refuses structurally, search and edit" do
+    source = "x = " <> String.duplicate("[", 600) <> "1" <> String.duplicate("]", 600)
+
+    assert {:error, why} =
+             BoundedCompute.ast_search(%{
+               "source" => source,
+               "pattern" => "$A",
+               "language" => "python"
+             })
+
+    assert why =~ "nests deeper"
+
+    assert {:error, why} =
+             BoundedCompute.ast_edit(%{
+               "source" => source,
+               "pattern" => "$A = 1",
+               "replacement" => "y = 2",
+               "language" => "python"
+             })
+
+    assert why =~ "nests deeper"
+  end
+
+  test "ast_grep: match text past the materialization cap reports truncated" do
+    core = "\"" <> String.duplicate("a", 100_000) <> "\""
+    source = String.duplicate("[", 400) <> core <> String.duplicate("]", 400)
+
+    assert {:ok, result} =
+             BoundedCompute.ast_search(%{
+               "source" => source,
+               "pattern" => "$A",
+               "language" => "python"
+             })
+
+    assert result["truncated"] == true
+    assert result["count"] < 400
+  end
+
   test "ast_grep: the core reports its cap exactly — an exact-fit result is not truncated" do
     # At the wrapper level a 10,000-match result is of course
     # page-truncated (100 returned); the core's own flag is the

@@ -50,6 +50,15 @@ const MAX_MATCHES: usize = 10_000;
 /// schedulers, while ordinary queries — even a `$$$` spanning
 /// thousands of siblings — stay far below it.
 const MAX_MATCH_WORK: usize = 2_000_000;
+/// Deepest tree nesting the matcher/rewrite walk recurses into
+/// (review F-58): past it the call refuses structurally instead
+/// of riding the scheduler thread's stack.
+const MAX_DEPTH: usize = 512;
+/// Total materialized match-text bytes one search returns
+/// (review F-59): the count cap alone would let 10,000 matches
+/// carry unbounded text (a whole-source match repeated down a
+/// deep tree); past the byte cap the result reports truncated.
+const MAX_MATCH_TEXT_BYTES: usize = 32 * 1024 * 1024;
 const MAX_DIFF_BYTES: usize = 16 * 1024 * 1024;
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -208,11 +217,21 @@ fn meta_of(
     placeholders.get(node_text(node, source)).cloned()
 }
 
-fn bind_single(name: &str, node: tree_sitter::Node, source: &[u8], caps: &mut Captures) -> bool {
+fn bind_single(
+    name: &str,
+    node: tree_sitter::Node,
+    source: &[u8],
+    caps: &mut Captures,
+    budget: &mut usize,
+) -> bool {
     if name == "_" {
         return true; // $_ is the anonymous wildcard: matches, never binds
     }
     let text = node_text(node, source).to_string();
+    // Binding copies the node's text; charge the copy to the work
+    // budget per KiB so copy amplification is bounded too
+    // (review F-59).
+    *budget = budget.saturating_sub(text.len() / 1024 + 1);
     match caps.get(name) {
         // A repeated metavariable must capture identical code.
         Some(Capture::Single(existing)) => *existing == text,
@@ -224,10 +243,12 @@ fn bind_single(name: &str, node: tree_sitter::Node, source: &[u8], caps: &mut Ca
     }
 }
 
-fn bind_many(name: &str, texts: Vec<String>, caps: &mut Captures) -> bool {
+fn bind_many(name: &str, texts: Vec<String>, caps: &mut Captures, budget: &mut usize) -> bool {
     if name == "_" {
         return true;
     }
+    let copied: usize = texts.iter().map(|text| text.len() / 1024 + 1).sum();
+    *budget = budget.saturating_sub(copied);
     match caps.get(name) {
         Some(Capture::Many(existing)) => *existing == texts,
         Some(Capture::Single(_)) => false,
@@ -238,6 +259,7 @@ fn bind_many(name: &str, texts: Vec<String>, caps: &mut Captures) -> bool {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn match_node(
     pattern: tree_sitter::Node,
     pattern_source: &[u8],
@@ -246,16 +268,26 @@ fn match_node(
     placeholders: &HashMap<String, (String, bool)>,
     caps: &mut Captures,
     budget: &mut usize,
+    depth: usize,
+    depth_blown: &mut bool,
 ) -> bool {
     if *budget == 0 {
         return false;
     }
     *budget -= 1;
+    // The matcher recurses over tree depth; a pathological
+    // nesting (tens of thousands of parentheses in a small
+    // source) must meet a bound, not the scheduler thread's
+    // stack (review F-58).
+    if depth > MAX_DEPTH {
+        *depth_blown = true;
+        return false;
+    }
     if let Some((name, many)) = meta_of(pattern, pattern_source, placeholders) {
         if many {
             return false; // many-metavars are bound by sequence matching
         }
-        return bind_single(&name, node, source, caps);
+        return bind_single(&name, node, source, caps, budget);
     }
     if pattern.kind() != node.kind() {
         return false;
@@ -278,9 +310,12 @@ fn match_node(
         placeholders,
         caps,
         budget,
+        depth,
+        depth_blown,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn match_children(
     pattern: &[tree_sitter::Node],
     pattern_source: &[u8],
@@ -289,6 +324,8 @@ fn match_children(
     placeholders: &HashMap<String, (String, bool)>,
     caps: &mut Captures,
     budget: &mut usize,
+    depth: usize,
+    depth_blown: &mut bool,
 ) -> bool {
     if pattern.is_empty() {
         return nodes.is_empty();
@@ -319,7 +356,7 @@ fn match_children(
             if *budget == 0 {
                 return false;
             }
-            if bind_many(&name, texts, &mut trial)
+            if bind_many(&name, texts, &mut trial, budget)
                 && match_children(
                     &pattern[1..],
                     pattern_source,
@@ -328,6 +365,8 @@ fn match_children(
                     placeholders,
                     &mut trial,
                     budget,
+                    depth,
+                    depth_blown,
                 )
             {
                 *caps = trial;
@@ -348,6 +387,8 @@ fn match_children(
         placeholders,
         &mut trial,
         budget,
+        depth + 1,
+        depth_blown,
     ) && match_children(
         &pattern[1..],
         pattern_source,
@@ -356,6 +397,8 @@ fn match_children(
         placeholders,
         &mut trial,
         budget,
+        depth,
+        depth_blown,
     ) {
         *caps = trial;
         return true;
@@ -446,8 +489,12 @@ fn ast_search(
     // reported as a truncation.
     let mut probing = false;
     let mut budget = MAX_MATCH_WORK;
-    let mut stack = vec![tree.root_node()];
-    while let Some(node) = stack.pop() {
+    let mut text_bytes: usize = 0;
+    let mut depth_blown = false;
+    // The walk carries each node's depth alongside it (the stack
+    // is the traversal state; depth rides for the F-58 bound).
+    let mut stack = vec![(tree.root_node(), 0usize)];
+    while let Some((node, depth)) = stack.pop() {
         let mut caps = Captures::new();
         if match_node(
             pattern_node,
@@ -457,20 +504,37 @@ fn ast_search(
             &placeholders,
             &mut caps,
             &mut budget,
+            depth,
+            &mut depth_blown,
         ) {
             if probing {
                 core_truncated = true;
                 break;
             }
             let position = node.start_position();
+            let text = node_text(node, source_bytes).to_string();
+            let captures = captures_out(&caps);
+            let size = text.len()
+                + captures
+                    .iter()
+                    .map(|(_, _, captured)| captured.len())
+                    .sum::<usize>();
+            if text_bytes + size > MAX_MATCH_TEXT_BYTES {
+                // This match exists but cannot be materialized
+                // within the byte cap — a genuine truncation
+                // (review F-59).
+                core_truncated = true;
+                break;
+            }
+            text_bytes += size;
             matches.push((
                 node.start_byte(),
                 node.end_byte(),
                 position.row,
                 position.column,
                 node.kind().to_string(),
-                node_text(node, source_bytes).to_string(),
-                captures_out(&caps),
+                text,
+                captures,
             ));
             if matches.len() >= MAX_MATCHES {
                 probing = true;
@@ -479,8 +543,13 @@ fn ast_search(
         // Preorder: push children reversed so the walk visits in order.
         for i in (0..node.child_count()).rev() {
             if let Some(child) = node.child(i as u32) {
-                stack.push(child);
+                stack.push((child, depth + 1));
             }
+        }
+        if depth_blown {
+            return Err(format!(
+                "source nests deeper than the {MAX_DEPTH}-level bound"
+            ));
         }
         if budget == 0 {
             return Err(
@@ -573,12 +642,19 @@ fn ast_rewrite(
         replacement: &str,
         splices: &mut Vec<(usize, usize, String)>,
         budget: &mut usize,
+        depth: usize,
+        depth_blown: &mut bool,
     ) -> Result<(), String> {
         if *budget == 0 {
             return Err(
                 "match work bound exceeded: the pattern is too combinatorial for this source"
                     .to_string(),
             );
+        }
+        if depth > MAX_DEPTH {
+            return Err(format!(
+                "source nests deeper than the {MAX_DEPTH}-level bound"
+            ));
         }
         let mut caps = Captures::new();
         if match_node(
@@ -589,11 +665,18 @@ fn ast_rewrite(
             placeholders,
             &mut caps,
             budget,
+            depth,
+            depth_blown,
         ) {
             // Topmost match wins; do not descend into it.
             let rendered = render_template(replacement, &caps)?;
             splices.push((node.start_byte(), node.end_byte(), rendered));
             return Ok(());
+        }
+        if *depth_blown {
+            return Err(format!(
+                "source nests deeper than the {MAX_DEPTH}-level bound"
+            ));
         }
         for i in 0..node.child_count() {
             if let Some(child) = node.child(i as u32) {
@@ -606,12 +689,15 @@ fn ast_rewrite(
                     replacement,
                     splices,
                     budget,
+                    depth + 1,
+                    depth_blown,
                 )?;
             }
         }
         Ok(())
     }
     let mut budget = MAX_MATCH_WORK;
+    let mut depth_blown = false;
     visit(
         tree.root_node(),
         pattern_node,
@@ -621,6 +707,8 @@ fn ast_rewrite(
         &replacement,
         &mut splices,
         &mut budget,
+        0,
+        &mut depth_blown,
     )?;
     let count = splices.len();
     let mut out = source.clone();
@@ -868,6 +956,41 @@ fn refuse_symlink_components(root: &Path, path: &Path) -> Result<(), String> {
 /// exist yet). Restore uses this where the stricter
 /// `refuse_symlink_components` cannot: a restore target may not
 /// exist yet.
+/// Pre-flight the target's shape (review F-57): every existing
+/// ancestor under the root must be a directory (a regular file
+/// where a directory belongs makes the write fail mid-pass) and
+/// the leaf, when it exists, must not be a directory. Missing
+/// components end the walk — they are created in the write pass.
+fn refuse_misshapen_target(root: &Path, path: &Path, rel: &str) -> Result<(), String> {
+    let relative = path
+        .strip_prefix(root)
+        .map_err(|_| "path outside the root".to_string())?;
+    let components: Vec<_> = relative.components().collect();
+    let mut current = root.to_path_buf();
+    for (index, component) in components.iter().enumerate() {
+        if let Component::Normal(name) = component {
+            current.push(name);
+            match fs::symlink_metadata(&current) {
+                Ok(metadata) => {
+                    let leaf = index + 1 == components.len();
+                    if leaf && metadata.is_dir() {
+                        return Err(format!(
+                            "refusing to restore over a directory: {rel}"
+                        ));
+                    }
+                    if !leaf && !metadata.is_dir() {
+                        return Err(format!(
+                            "restore target's parent is not a directory: {rel}"
+                        ));
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+    }
+    Ok(())
+}
+
 fn refuse_existing_symlink_components(root: &Path, path: &Path) -> Result<(), String> {
     let mut current = root.to_path_buf();
     let relative = path
@@ -1247,6 +1370,7 @@ fn ckpt_restore(
     for (rel, _) in &verified {
         let path = join_rel(root, rel)?;
         refuse_existing_symlink_components(root, &path)?;
+        refuse_misshapen_target(root, &path, rel)?;
         if let Ok(metadata) = fs::symlink_metadata(&path) {
             if metadata.file_type().is_symlink() {
                 return Err(format!("refusing to overwrite a symlink: {rel}"));
