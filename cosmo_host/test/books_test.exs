@@ -80,7 +80,7 @@ defmodule CosmoHost.BooksTest do
 
     assert "book_fulfil_submit" in KeptTools.approval_required_tools()
     # 53 before Books; + 15 book_* + 6 lsp_* = 74.
-    assert length(KeptTools.tools()) == 74
+    assert length(KeptTools.tools()) == 93
   end
 
   test "title registration validates the age-band page budget" do
@@ -329,12 +329,11 @@ defmodule CosmoHost.BooksTest do
 
     assert {:ok, projection} = Books.catalogue_sync(%{"title_id" => "letter-quest-one"})
 
-    if "store_candidate_add" in KeptTools.tools() do
-      assert projection["state"] == "synced"
-    else
-      assert projection["state"] == "sibling_surface_pending"
-      assert "picture_book" in projection["vocabulary_requests"]["format"]
-    end
+    # The Storefront tools are served, but their vocabulary has no format or
+    # personalisation facet yet, so the projection waits.
+    assert "store_candidate_add" in KeptTools.tools()
+    assert projection["state"] == "sibling_surface_pending"
+    assert "picture_book" in projection["vocabulary_requests"]["format"]
   end
 
   test "book_status reports mode, profile verification and the open W5 gates" do

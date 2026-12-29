@@ -23,7 +23,8 @@ defmodule CosmoHost.DeskCoreTest do
                         qua_receipt_approve qua_contract_ack)
 
   # The full approval-required set across the restored waves
-  # (Wave 1's ten plus Wave 2's seven plus Wave 3's checkpoint),
+  # (Wave 1's ten plus Wave 2's seven plus Wave 3's checkpoint,
+  # plus Storefront W3's store_listing_submit),
   # pinned exactly (review
   # F-4 on PR #337: a subset assertion would let an
   # approval-required regression through).
@@ -32,7 +33,8 @@ defmodule CosmoHost.DeskCoreTest do
                               ult_session_mark substrate_graph_claim substrate_graph_release
                               substrate_graph_complete) ++
                            ~w(checkpoint) ++
-                           ~w(book_fulfil_submit)
+                           ~w(book_fulfil_submit) ++
+                           ~w(store_listing_submit)
 
   setup do
     uniq = System.unique_integer([:positive])
@@ -100,7 +102,7 @@ defmodule CosmoHost.DeskCoreTest do
       assert tool in KeptTools.tools(), "#{tool} missing from the served roster"
     end
 
-    assert length(KeptTools.tools()) == 74
+    assert length(KeptTools.tools()) == 93
 
     assert Enum.sort(KeptTools.approval_required_tools()) ==
              Enum.sort(@approval_required_all)

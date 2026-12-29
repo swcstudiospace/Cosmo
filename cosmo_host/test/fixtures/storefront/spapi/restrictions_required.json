@@ -1,0 +1,1 @@
+{"fixture":true,"restrictions":[{"conditionType":"new_new","reasons":[{"links":[],"message":"Approval is required to list this ASIN in New condition.","reasonCode":"APPROVAL_REQUIRED"}]}],"source":"SP-API Listings Restrictions shape as consumed by the transport seam (fixture, W4.4)","state":"required"}

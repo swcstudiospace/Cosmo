@@ -1,0 +1,1 @@
+{"fixture":true,"inventorySummaries":[{"asin":"B0FIXTURE1","inventoryDetails":{"fulfillableQuantity":38,"inboundReceivingQuantity":0,"inboundShippedQuantity":0,"inboundWorkingQuantity":0,"reservedQuantity":{"totalReservedQuantity":2}},"sellerSku":"FIX-SKU-001","totalQuantity":40}],"source":"SP-API FBA Inventory shape (fixture, W4.4)"}

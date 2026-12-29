@@ -1,0 +1,1 @@
+{"financialEvents":{"shipmentEventList":[{"amazonOrderId":"503-0000000-0000000","itemFeeList":[{"feeAmount":{"currencyAmount":-5.85,"currencyCode":"AUD"},"feeType":"ReferralFee"},{"feeAmount":{"currencyAmount":-7.34,"currencyCode":"AUD"},"feeType":"FBAFees"}],"marketplaceName":"Amazon.com.au"}]},"fixture":true,"source":"SP-API Finances financial events shape (fixture, W4.4)"}

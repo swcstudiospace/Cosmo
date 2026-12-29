@@ -51,7 +51,7 @@ defmodule CosmoHost.Books.Catalogue do
           }
         ]
 
-        if "store_candidate_add" in served do
+        if "store_candidate_add" in served and sibling_takes_vocabulary?() do
           results =
             Enum.map(calls, fn call ->
               args = Map.drop(call, ["tool"])
@@ -74,7 +74,7 @@ defmodule CosmoHost.Books.Catalogue do
             "title_id" => title_id,
             "state" => "sibling_surface_pending",
             "reason" =>
-              "the sibling Storefront store_* surface is not served by this host yet — projection recorded, not faked",
+              "the sibling Storefront surface does not yet take this projection (the store_* tools and the format and personalisation facets) — recorded, not faked",
             "calls" => calls,
             "vocabulary_requests" => @requested_vocabulary
           }
@@ -84,5 +84,13 @@ defmodule CosmoHost.Books.Catalogue do
           {:ok, projection}
         end
     end
+  end
+
+  # The projection tags a title with facets this programme requested from the
+  # sibling. Until its controlled vocabulary holds them, its tools would refuse.
+  defp sibling_takes_vocabulary? do
+    Enum.all?(@requested_vocabulary, fn {facet, tags} ->
+      Enum.all?(tags, &CosmoHost.Storefront.Tags.in_vocabulary?(facet, &1))
+    end)
   end
 end

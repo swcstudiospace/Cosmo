@@ -3,7 +3,7 @@ defmodule CosmoHost.StructuredOutputTest do
   Superlean-deepening W4 — the structured-output hook conformance
   proof (design D4, Option A).
 
-  Every one of the 53 served tools is exercised through
+  Every one of the 72 served tools is exercised through
   `KeptTools.run/2`, the single choke point, and every outcome —
   success or served error — must arrive in the envelope:
   structured JSON (`Jason.encode!/1` must not raise) carrying its
@@ -146,6 +146,50 @@ defmodule CosmoHost.StructuredOutputTest do
         "anchor_hash" => String.duplicate("b", 64)
       }
     },
+    # Storefront W3: the 19 store_* tools. Paper mode throughout:
+    # submit is exercised unapproved (the refusal is enveloped);
+    # reads against absent records exercise their enveloped error
+    # paths; the Keepa read degrades to history_signal absent.
+    "store_candidate_add" => %{
+      "source_lane" => "alibaba",
+      "source_ref" => "envelope-probe",
+      "title_claim" => "envelope conformance probe candidate"
+    },
+    "store_candidate_list" => %{},
+    "store_candidate_get" => %{"candidate_id" => "cand-none"},
+    "store_margin_evaluate" => %{"candidate_id" => "cand-none", "params" => %{}},
+    "store_margin_get" => %{"evaluation_id" => "eval-none"},
+    "store_provenance_record" => %{
+      "asin" => "B0NONE0000",
+      "lot_ref" => "lot-probe",
+      "doc_kind" => "invoice"
+    },
+    "store_provenance_get" => %{"asin" => "B0NONE0000"},
+    "store_gate_check" => %{
+      "subject" => "B0NONE0000",
+      "gate_kind" => "asin",
+      "state" => "approved"
+    },
+    "store_compliance_check" => %{"candidate_id" => "cand-none"},
+    "store_listing_draft" => %{"candidate_id" => "cand-none", "kind" => "offer_existing"},
+    "store_listing_validate" => %{"listing_id" => "lst-none"},
+    "store_listing_submit" => %{"listing_id" => "lst-none"},
+    "store_tags_set" => %{
+      "subject" => "B0NONE0000",
+      "facet" => "offer",
+      "tag" => "coupon_candidate"
+    },
+    "store_tags_query" => %{},
+    "store_upsell_plan" => %{"listing_id" => "lst-none"},
+    "store_upsell_get" => %{"plan_id" => "plan-none"},
+    "store_keepa_get" => %{"asin" => "B0NONE0000"},
+    "store_fees_estimate" => %{
+      "category" => "home_and_kitchen",
+      "price_cents" => 3995,
+      "weight_grams" => 200,
+      "size_tier" => "standard_parcel"
+    },
+    "store_status" => %{},
     "mob_artifact_size_delta" => %{
       "before_path" => "no-such.apk",
       "after_path" => "no-such-2.apk"

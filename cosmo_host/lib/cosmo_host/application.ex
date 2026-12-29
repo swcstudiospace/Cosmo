@@ -114,6 +114,11 @@ defmodule CosmoHost.Application do
       # store behind the book_* tools, mirroring into the books_*
       # ledger tables whenever the plane is enabled.
       CosmoHost.Books.Store,
+      # The Storefront toolset (Storefront W3): its host-local ETS
+      # ledger keeper and the Keepa token bucket (rate pacing for
+      # the one external history feed; DESIGN §7/§8).
+      CosmoHost.Storefront.StoreKeeper,
+      CosmoHost.Connections.Keepa.TokenBucket,
       # The Learning Continuum (Learning programme Wave 3): the
       # supervised episode registry — episode open/close are host
       # operations with receipts, over the telemetry join.
