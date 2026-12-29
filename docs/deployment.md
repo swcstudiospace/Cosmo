@@ -18,12 +18,14 @@ unit sources, so a shell build and the service build see one toolchain.
 
 ## Releasing the host
 
-`cosmo_host/deploy/release.sh [ref]` (default `main`) is the release path,
-and its first rule is that **the source checkout is never read** — branch
-work in the checkout cannot reach the live host. It:
+`cosmo_host/deploy/release.sh [ref]` (default `main`) is the release path.
+It builds from the project folder on the host
+(`/data/administrator/src/repos/Cosmo`, or `COSMO_HOST_SOURCE`), not from
+GitHub, and copies **committed history only**: uncommitted edits there cannot
+reach the live host. Bring the folder's `main` up to date first. It:
 
-1. resolves the ref to a commit and clones the repository at that commit
-   into `/data/opt/cosmo-host/releases/<sha12>`;
+1. resolves the ref in that folder and clones it at that commit into
+   `/data/opt/cosmo-host/releases/<sha12>`;
 2. builds there: `mix deps.get`, `mix compile`, and a release cargo build
    of `cosmo_turn_port` and `cosmo_verify_port`, installed into
    `priv/native/`;
