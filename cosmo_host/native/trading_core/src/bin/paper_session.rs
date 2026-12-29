@@ -76,7 +76,22 @@ fn lesson_key_secret_path_from(override_value: Option<std::ffi::OsString>, opted
     if opted_in {
         if let Some(value) = override_value {
             if !value.is_empty() {
-                return PathBuf::from(value);
+                let path = PathBuf::from(value);
+                // The override exists ONLY for throwaway test/shadow
+                // material: its target must be recognisably a test
+                // path (a `test` or `shadow` component, case
+                // insensitive). An override pointing anywhere else —
+                // including at the prepared owner path — is ignored,
+                // so a poisoned environment cannot redirect
+                // production provisioning to an arbitrary file
+                // (review F-6, PR #421).
+                let is_test_path = path.components().any(|c| {
+                    let s = c.as_os_str().to_string_lossy().to_lowercase();
+                    s.contains("test") || s.contains("shadow")
+                });
+                if is_test_path {
+                    return path;
+                }
             }
         }
     }
@@ -124,7 +139,17 @@ fn runner_keyring(secret_path: &Path) -> Result<RunnerKeyring, String> {
     // well-known dev default (review F-1, PR #421). Only a genuine
     // NotFound falls back; any other metadata error propagates.
     match std::fs::symlink_metadata(secret_path) {
-        Ok(_) => {
+        Ok(metadata) => {
+            // A symlink at the secret path is refused outright:
+            // provisioning must read the owner's installed file,
+            // never follow a planted link to attacker-chosen
+            // content (review F-7, PR #421).
+            if metadata.file_type().is_symlink() {
+                return Err(format!(
+                    "lesson key provisioning: secret file {} is a symlink; refusing to follow it",
+                    secret_path.display()
+                ));
+            }
             let provisioned =
                 provision_keyring(&KeySource::SecretFile(secret_path.to_path_buf()))?;
             Ok(RunnerKeyring::Provisioned(provisioned))
@@ -525,6 +550,36 @@ mod tests {
             lesson_key_secret_path_from(Some(OsString::new()), true),
             PathBuf::from(LESSON_KEY_SECRET_PATH)
         );
+    }
+
+    #[test]
+    fn override_to_non_test_path_is_ignored_even_when_opted_in() {
+        use std::ffi::OsString;
+        // A production-looking target is not a test path: ignored.
+        assert_eq!(
+            lesson_key_secret_path_from(Some(OsString::from("/data/administrator/prod/key.secret")), true),
+            PathBuf::from(LESSON_KEY_SECRET_PATH)
+        );
+        // Even the prepared owner path itself cannot be reached
+        // through the override.
+        assert_eq!(
+            lesson_key_secret_path_from(Some(OsString::from(LESSON_KEY_SECRET_PATH)), true),
+            PathBuf::from(LESSON_KEY_SECRET_PATH)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_at_secret_path_is_refused() {
+        let target = temp_secret_path("symlink-target");
+        std::fs::write(&target, b"d1b-test-secret-material-not-a-real-key").unwrap();
+        let link = temp_secret_path("symlink-link");
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let result = runner_keyring(&link);
+        assert!(result.is_err(), "a symlink secret path must be refused, not followed");
+        std::fs::remove_file(&link).unwrap();
+        std::fs::remove_file(&target).unwrap();
     }
 
     #[test]
