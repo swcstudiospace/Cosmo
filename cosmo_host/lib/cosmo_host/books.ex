@@ -324,7 +324,7 @@ defmodule CosmoHost.Books do
   # §6.4: the same story source may not spawn two catalogue editions
   # with identical interiors. Checked on the resolved fingerprint
   # BEFORE rendering, so a refused edition is never persisted.
-  defp check_duplicate_catalogue(title, resolution) do
+  defp check_duplicate_catalogue(_title, resolution) do
     duplicate? =
       Store.list_renders()
       |> Enum.filter(&(&1["edition_class"] == "catalogue"))
