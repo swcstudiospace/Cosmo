@@ -22,7 +22,9 @@ defmodule CosmoHost.Storefront.Gates do
   @gate_kinds ["category", "brand", "asin"]
   @states ["approved", "required", "closed_to_applications", "unknown"]
 
-  defp unique_id(prefix), do: prefix <> "-" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
+  defp unique_id(prefix),
+    do: prefix <> "-" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
+
   defp now, do: Continuum.iso_now()
   defp actor(args), do: args["actor"] || "storefront"
 
@@ -60,7 +62,8 @@ defmodule CosmoHost.Storefront.Gates do
         "source" => source,
         "checker" => checker(args),
         "checked_at" => DateTime.to_iso8601(checked_at),
-        "ttl_until" => checked_at |> DateTime.add(ttl_hours * 3600, :second) |> DateTime.to_iso8601()
+        "ttl_until" =>
+          checked_at |> DateTime.add(ttl_hours * 3600, :second) |> DateTime.to_iso8601()
       }
 
       {:ok, _} = Ledger.insert("storefront_gate_checks", record)

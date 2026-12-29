@@ -68,7 +68,8 @@ defmodule CosmoHost.Connections.Keepa.TokenBucket do
   end
 
   def handle_call(:reset, _from, _state) do
-    {:reply, :ok, %{tokens: rate_per_minute() * 1.0, last_refill: System.monotonic_time(:millisecond)}}
+    {:reply, :ok,
+     %{tokens: rate_per_minute() * 1.0, last_refill: System.monotonic_time(:millisecond)}}
   end
 
   defp refill(state) do

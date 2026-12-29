@@ -25,7 +25,9 @@ defmodule CosmoHost.Storefront.Margin do
   alias CosmoHost.Continuum
   alias CosmoHost.Storefront.{Compliance, Config, Ledger, Native, Nodes, Provenance, Scope}
 
-  defp unique_id(prefix), do: prefix <> "-" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
+  defp unique_id(prefix),
+    do: prefix <> "-" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
+
   defp now, do: Continuum.iso_now()
 
   defp req_string(args, name) do
@@ -93,7 +95,10 @@ defmodule CosmoHost.Storefront.Margin do
         :ok
 
       {:ok, "gated"} ->
-        case Nodes.transition(node_id, %{"type" => "GATE_APPROVE", "note" => "evaluation inputs supplied"}) do
+        case Nodes.transition(node_id, %{
+               "type" => "GATE_APPROVE",
+               "note" => "evaluation inputs supplied"
+             }) do
           {:ok, _} -> :ok
           {:refused, why} -> {:error, "could not resume gated candidate: #{why}"}
           {:error, reason} -> {:error, "could not resume gated candidate: #{inspect(reason)}"}
@@ -108,7 +113,11 @@ defmodule CosmoHost.Storefront.Margin do
 
       {:ok, "held"} ->
         if args["repropose"] == true do
-          with {:ok, _} <- Nodes.transition(node_id, %{"type" => "REPROPOSE", "note" => "re-evaluation with a changed parameter set"}),
+          with {:ok, _} <-
+                 Nodes.transition(node_id, %{
+                   "type" => "REPROPOSE",
+                   "note" => "re-evaluation with a changed parameter set"
+                 }),
                {:ok, _} <- Nodes.transition(node_id, %{"type" => "ACTIVATE"}) do
             :ok
           else
@@ -231,7 +240,9 @@ defmodule CosmoHost.Storefront.Margin do
         end
 
       "kill" ->
-        reason = "margin kill rule #{result["kill_rule"]} (rules fired: #{inspect(result["rules_fired"])})"
+        reason =
+          "margin kill rule #{result["kill_rule"]} (rules fired: #{inspect(result["rules_fired"])})"
+
         Nodes.transition(node_id, %{"type" => "HOLD", "reason" => reason})
         Scope.set_stage(candidate_id, "held")
         "held: #{reason}"
