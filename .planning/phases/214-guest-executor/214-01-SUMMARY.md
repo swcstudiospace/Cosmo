@@ -138,3 +138,10 @@ The walk was checked against `openat2` on every path of up to four links, names 
 | `format_test.go` `TheSourcesAreFormattedAsGofmtWould` | `cargo fmt --check` step in host-ci.yml. |
 
 Added: `a_relative_link_inside_the_tree_is_followed`, `a_searchs_perl_classes_are_ascii`.
+
+## Phase 227 dispositions (2026-12-28)
+
+Against `main` `62fb624c`; full census: `.planning/phases/227-code-quality-census/227-SUMMARY.md`.
+
+- CQ227-40 Nothing talks to the executor; guest image must ship the musl binary: **fixed** — 3ae1fa0c (#320): `agent/guests/`, `deploy/guests/Dockerfile` builds the musl binary.
+- CQ227-41 `--sole`/`--hold`/`--end` tested only against a fake /proc: **fixed** — run in real guests: the job runs `--hold`, `install.sh` runs `--sole --wipe/--end`, `guests_live` 2/2 (v24 audit 219.4).

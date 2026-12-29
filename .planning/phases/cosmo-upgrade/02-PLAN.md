@@ -25,3 +25,11 @@ reboot-tested or unit-verified only, never implied.
 - Boot: `systemctl enable`d, not reboot-tested.
 - Interim: the installed unit sets the app root with `ELIXIR_ERL_OPTIONS`; after this lands, the next release plus a
   unit reinstall switches it to `COSMO_APP_ROOT`.
+
+## Phase 227 dispositions (2026-12-28)
+
+Against `main` `62fb624c`; full census: `.planning/phases/227-code-quality-census/227-SUMMARY.md`.
+
+- CQ227-30 Boot persistence never reboot-tested: **open** — host last booted 2026-12-24 17:38 UTC, before the unit was installed. Owner-gated reboot; recommended default: check at the next planned reboot (230.2 records it), do not force one.
+- CQ227-31 Health watchdog restart only tested with a stubbed restart: **open** — the timer has not been seen restarting the real unit. Holder: owner (needs a fault injected on production); recommended default: accept.
+- CQ227-32 Interim unit used ELIXIR_ERL_OPTIONS for the app root: **fixed** — the installed unit equals main and sets `COSMO_APP_ROOT`.

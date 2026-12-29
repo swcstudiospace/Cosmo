@@ -17,3 +17,9 @@ No issue tracking, by owner ruling. Stacked on 204 (operator auth).
 ## Open (needs DP3 consent)
 The live parity run against a Space export and the Texas `/console/board`
 capture; confirm `omega_plane` may create tables in `kanbanos_bridge`.
+
+## Phase 227 dispositions (2026-12-28)
+
+Against `main` `62fb624c`; full census: `.planning/phases/227-code-quality-census/227-SUMMARY.md`.
+
+- CQ227-38 Live board parity run and /console/board capture (DP3): **owned by 228** — 228.3 (also in the v23 audit).

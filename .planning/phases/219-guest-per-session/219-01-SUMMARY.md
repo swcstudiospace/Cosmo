@@ -43,3 +43,11 @@ search and a relative link on the guest tree.
 - `install.sh` builds on the Kata runtimes and Nomad of Wanda's installer (running on this server) and refuses
   without them; it does not install Nomad or Kata itself. `--uninstall` removes only Cosmo's part.
 - Jobs run as executor jobs for `shell` too; output arrives in the runner at most one second late.
+
+## Phase 227 dispositions (2026-12-28)
+
+Against `main` `62fb624c`; full census: `.planning/phases/227-code-quality-census/227-SUMMARY.md`.
+
+- CQ227-45 Credo warning in `agent/recovery.ex`; Nomad driver config not validated: **fixed** — credo passed on merged main 92359bcc; driver config proven by the live guest run (219.4).
+- CQ227-46 shellcheck never run on `deploy/*.sh`: **open** — not installed on the host and no CI step. Holder: a directed PR adding the step; recommended default: register in 230.
+- CQ227-47 Eight-job cap/kill test (`jobs_test.exs`) failed once under load: **open** — passed 6/6 on rerun; distinct from the two tests 228.2 names. Holder: the 228.2 test-stability work or 230 register.

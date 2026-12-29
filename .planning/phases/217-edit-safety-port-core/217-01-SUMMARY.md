@@ -30,3 +30,9 @@
 ## Note
 - A local checkout without `priv/native/cosmo_turn_port` uses the NIF and logs a warning at each turn. Build it
   with the two commands in `deploy/release.sh`.
+
+## Phase 227 dispositions (2026-12-28)
+
+Against `main` `62fb624c`; full census: `.planning/phases/227-code-quality-census/227-SUMMARY.md`.
+
+- CQ227-43 No release run and host CI not run: **fixed** — released 92359bcc (v24 audit); CI ran on #321.

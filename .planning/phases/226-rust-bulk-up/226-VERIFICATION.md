@@ -4,22 +4,22 @@ Requirement BULK-03. **Not complete:** 226.4.3 (release and checklist run) is ow
 
 ## Tree under test
 
-2026-12-28, 22:47–22:49 UTC: branch `feat/reported-w2-state-writes`, HEAD `56642e77`, plus the uncommitted v26 changes. The working tree also held another session's uncommitted tool re-port files (`state_writes.ex`, `connections/{substrate,ultrathink}.ex`, `kept_tools.ex`), so the scratch host compiled them too. This is not a merged commit. 226.4.1 asks for one, so it stays open until the checks run there.
+`4b6dd21e` (`main`, all v26 code merged: PRs #338, #339, #340, #341), 2026-12-29, 00:16–00:24 UTC. The working tree differed from it only in `.planning/` files.
 
 ## 226.4.1 Pre-release verification
 
+`mix test` and `cargo test` are host-ci run 52415273945 on `main` at `4b6dd21e` (conclusion `success`, so each step exited 0); they were not run locally. The same run passed compile, format, credo, dependency audit, dialyzer, sobelow and clippy. The other checks ran on Texas.
+
 | Check | Result | Exit |
 |---|---|---|
+| `mix test` (CI) | 1314 passed, 2 excluded | 0 |
+| `cargo test`, `cosmo_native` (CI) | 5 passed | 0 |
+| `cargo test`, `cosmo_kernel` (CI) | 17 passed | 0 |
+| `cargo test`, `cosmo_executor` (CI) | 71 passed, then 71 passed with `COSMO_TEST_NO_OPENAT2=1` | 0, 0 |
+| `cargo test`, `cosmo_redact` (CI) | 15 passed | 0 |
+| `cargo build --release --manifest-path native/cosmo_kernel/Cargo.toml --bin cosmo_turn_port --bin cosmo_verify_port --target-dir /tmp/cosmo-226-*` | both binaries built; the directory was removed | 0 |
 | `bash -n cosmo_host/deploy/release.sh` | syntax ok | 0 |
-| Scratch host (below) | passed | 0 (after SIGTERM) |
-| `mix test` | not run in this pass (orchestrator) | |
-| `cargo test` for cosmo_native, cosmo_kernel, cosmo_executor, cosmo_redact | not run in this pass (orchestrator) | |
-| Release build of `cosmo_turn_port` and `cosmo_verify_port` with `--target-dir` under /tmp | not run in this pass. The orchestrator's gate script built both with `--target-dir native/cosmo_kernel/target` (the form `release.sh` uses) | 0, 0 |
-
-### Gate failures in the orchestrator's log (22:44 UTC), both run by CI
-
-- `mix sobelow --threshold medium --skip --exit medium`: exit 1. `.sobelow-skips` pins the finding at `config/config.exs:43`; the added `CosmoHost.Agent.Redact` line moved `password_path` to line 44. Fix: move the new `config` line below `password_path`, or mark the skip again.
-- `mix dialyzer`: exit 2, four warnings in v26 files. The `Board.Logic.liveness/5` spec types the task as the closed map `%{sla_limit_minutes: ...}` while `board.ex:200` passes the whole task; add `optional(atom()) => any()`. The two warnings in `board_detail_live.ex` follow from it. `usage/0` in `board.latency.ex` needs a `no_return()` spec.
+| Scratch host (below) | passed | 143 (stopped by SIGTERM) |
 
 ### Scratch host
 
@@ -27,6 +27,7 @@ Differences from the plan's launch:
 
 - The scratch directory was `/data/administrator/scratch/cosmo-v26/scratch-host-226` (mode 700, tokens mode 600), not under /tmp.
 - `TMPDIR` pointed inside it.
+- The parity comparison ran in its own `mix run --no-start`: ledger forced off, `Board.import_payload` on the fixture (`mix board.import` refuses a disabled ledger), then the step 4 code.
 - `boot.exs` also redirects `:desk_root` (the desk store defaults to `cosmo_host/desk_state`) and halts before starting unless ledger, flow, reconciler and connections are off and the operator token is the scratch one.
 
 `:cosmo_host` is already loaded when the script runs, so `Application.put_env` survives `ensure_all_started`.
@@ -57,7 +58,7 @@ mix run --no-start -e "Code.require_file(\"test/support/board_fixture.ex\"); Fil
 | Agent session: create, input, read | 201, 202; assistant `ok`, `turn_end` `text_response`, state `idle` |
 | Mirror POST of the fixture | 200; 3 tasks, 4 waves, 4 entries inserted |
 | Same POST again | 200; all unchanged, nothing inserted, updated or deleted |
-| `GET /console/board`, operator | 200; #1 blocked, #2 done, #3 waiting; `Last mirrored 2026-12-28T22:48:18.719Z (0m ago)`; no "Board unavailable" |
+| `GET /console/board`, operator | 200; #1 blocked, #2 done, #3 waiting; `Last mirrored 2026-12-29T00:20:06.303Z (0m ago)`; no "Board unavailable" |
 | `GET /console/board/1`, operator | 200; `Chain verified (2 entries)` |
 | `parity_check.md` import step 4 on the fixture (memory store, ledger forced off) | tasks export=3 board=3, no `MISMATCH`, chain task 1 `true`; exit 0 |
 
@@ -65,7 +66,7 @@ The only warnings in the host log were two `board flow: publish of continuum.boa
 
 Not covered: the board on the plane (including creating `board_mirror` on the live database), NATS live updates, the connections and a real model provider. The post-release run covers them.
 
-`boot.exs`, for the rerun on the merged commit (create `connector-token` and `operator-token` in `scratch` with `umask 077` first):
+`boot.exs`, as run on `4b6dd21e` (create `connector-token` and `operator-token` in `scratch` with `umask 077` first):
 
 ```elixir
 scratch = "/data/administrator/scratch/cosmo-v26/scratch-host-226"
@@ -115,7 +116,7 @@ IO.puts("SCRATCH-HOST READY")
 
 Preconditions (owner):
 
-- 226-01..03 merged with green gates (the two failures above fixed).
+- 226-01..03 merged with green gates (met at `4b6dd21e`, host-ci run 52415273945).
 - 228.1 model bridge serving: `curl -sS http://127.0.0.1:18743/health` answers `"health": "READY"`. On 2026-12-28 `harness-kanbanos-bridge` is inactive, so a turn would end `provider_failed`.
 - For the mirror: `board_mirror` added to `COSMO_CONNECTOR_ALLOW` in `/data/dev/env.sh`. It is absent today, so the POST answers 403. The unit sources `env.sh`, which overrides `~/.omega-host/env`. The grant can delete every mirrored row; leave `board_write` out.
 

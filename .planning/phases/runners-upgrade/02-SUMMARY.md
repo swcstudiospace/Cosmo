@@ -47,3 +47,9 @@ NOT reboot-tested — no Texas reboot was authorised for this wave.
 - Plane: COSMO project issue 800e82c0-b7c4-41a2-a705-59ab726fa9a8.
 - No code PR was needed: the unit on main was already correct; this record is
   the only repo change.
+
+## Phase 227 dispositions (2026-12-28)
+
+Against `main` `62fb624c`; full census: `.planning/phases/227-code-quality-census/227-SUMMARY.md`.
+
+- CQ227-30 Boot persistence never reboot-tested: **open** — host last booted 2026-12-24 17:38 UTC, before the unit was installed. Owner-gated reboot; recommended default: check at the next planned reboot (230.2 records it), do not force one.

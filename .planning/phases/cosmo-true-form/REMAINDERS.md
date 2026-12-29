@@ -45,3 +45,16 @@ owned by the programme or surface named.
 - Spike evidence JSONs (cosmo_host/priv/spike/**) and KSEAT_OMEGA_ROOT external-root paths keep omega names deliberately — historical evidence / external contracts, per the provenance note in docs/README.md.
 - Holder: none — deliberate, closed by design.
 - Next step: none. Do not rename; these are historical evidence and external contracts.
+
+## Phase 227 dispositions (2026-12-28)
+
+Against `main` `62fb624c`; full census: `.planning/phases/227-code-quality-census/227-SUMMARY.md`.
+
+- CQ227-01 R-TF-1: console stored-record keys `omega-prime`: **refused** — moot here: `console/` was removed from the repository (33d8ebcb); no `actions.ts`/`schema.ts` is on main.
+- CQ227-02 R-TF-2 (and 206): omega-era names in carried skills: **open** — partly fixed (206 #232; superlean W2 #216); 19 lines in 11 `priv/skills` SKILL.json files still say `omega prime`/`omega-prime`. Holder: a skills pass registered by 230 (regenerate the manifest with `mix skills.build`).
+- CQ227-03 R-TF-3 and W6: gated rewrites of docs/quantum-rainforest.md and structured-output.md: **refused** — both documents were removed in the docs reset (d2747e4d, #329); PR #334 writes the replacement set.
+- CQ227-04 R-TF-4: session-provider `seat_contract_test.py` full integration run (unrun): **open** — test is on main; needs a live bridge with a queued dispatch. Holder: bridge environment, after 228.1 installs the bridge.
+- CQ227-05 R-TF-5: no systemd supervision: **fixed** — eb4bd67f (#288); installed unit is byte-identical to main.
+- CQ227-06 R-TF-6: provider runtime checkout keeps a vendored OMEGA_PRIME.xml: **refused** — a separate tree outside this repository; the bridge seat's call.
+- CQ227-07 R-TF-7: omega names in spike evidence and external-root paths: **refused** — deliberate: historical evidence and external contracts (closed by design in the register).
+- CQ227-08 W3-W5: receipts held Muse-side and claims 'unverified from this PR alone' (PD-1): **refused** — the documents making the claims were removed (#329); main is now gated by CI, and receipts outside the repo cannot be re-derived.
