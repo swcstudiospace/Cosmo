@@ -78,16 +78,23 @@ fn lesson_key_secret_path_from(override_value: Option<std::ffi::OsString>, opted
             if !value.is_empty() {
                 let path = PathBuf::from(value);
                 // The override exists ONLY for throwaway test/shadow
-                // material: its target must be recognisably a test
-                // path (a `test` or `shadow` component, case
-                // insensitive). An override pointing anywhere else —
-                // including at the prepared owner path — is ignored,
-                // so a poisoned environment cannot redirect
-                // production provisioning to an arbitrary file
-                // (review F-6, PR #421).
+                // material: some component of the (already
+                // canonicalised, see `lesson_key_secret_path`) path
+                // must carry a whole `test` / `tests` / `shadow` /
+                // `throwaway` token (split on `-`/`_`/`.`). A
+                // substring match would pass components like
+                // `latest`, and an uncanonicalised path would pass
+                // via `..` segments (review F-6/F-8, PR #421). An
+                // override pointing anywhere else — including at the
+                // prepared owner path — is ignored, so a poisoned
+                // environment cannot redirect production
+                // provisioning to an arbitrary file.
                 let is_test_path = path.components().any(|c| {
-                    let s = c.as_os_str().to_string_lossy().to_lowercase();
-                    s.contains("test") || s.contains("shadow")
+                    c.as_os_str()
+                        .to_string_lossy()
+                        .to_lowercase()
+                        .split(|ch| ch == '-' || ch == '_' || ch == '.')
+                        .any(|tok| matches!(tok, "test" | "tests" | "shadow" | "throwaway"))
                 });
                 if is_test_path {
                     return path;
@@ -100,7 +107,20 @@ fn lesson_key_secret_path_from(override_value: Option<std::ffi::OsString>, opted
 
 fn lesson_key_secret_path() -> PathBuf {
     let opted_in = env::var(LESSON_KEY_OVERRIDE_OPT_IN_ENV).map(|v| v == "1").unwrap_or(false);
-    lesson_key_secret_path_from(env::var_os(LESSON_KEY_SECRET_PATH_ENV), opted_in)
+    // Canonicalise the override before judging it: `..` segments
+    // and symlinks are resolved, so the test-path check runs on the
+    // path that would actually be opened (review F-8). A dangling
+    // override (target does not exist) fails canonicalisation and
+    // is dropped entirely — it can never downgrade a run whose
+    // prepared secret is present (review F-9).
+    let canonical_override = env::var_os(LESSON_KEY_SECRET_PATH_ENV).and_then(|value| {
+        if value.is_empty() {
+            None
+        } else {
+            std::fs::canonicalize(PathBuf::from(&value)).ok().map(|p| p.into_os_string())
+        }
+    });
+    lesson_key_secret_path_from(canonical_override, opted_in)
 }
 
 /// The keyring a session runs under, consuming the W5 seam
@@ -417,18 +437,24 @@ fn run(dir: &Path, run_id: &str, out_file: Option<&Path>) -> Result<String, Stri
     // secret file when the owner's act has installed it, else the
     // labelled dev default — either way the posture is surfaced
     // in the report, never hidden (see `runner_keyring`).
-    let runner_keyring = runner_keyring(&lesson_key_secret_path())?;
+    let secret_path = lesson_key_secret_path();
+    let runner_keyring = runner_keyring(&secret_path)?;
     // The posture decision is never silent: it is announced on
     // stderr (the operator log) as well as stamped into the report,
     // so a downgrade to the dev default can never pass unnoticed
-    // in a scheduled run (AI-security finding, PR #421).
+    // in a scheduled run (AI-security finding, PR #421). The path
+    // that governed is named, so a run provisioned from a
+    // test/shadow override is unmistakable in the log and can
+    // never masquerade as the owner's prepared secret (review
+    // F-11, PR #421).
     {
         let keyring = runner_keyring.keyring();
         let source = if keyring.is_dev_default() { "dev_default" } else { "secret_file" };
         eprintln!(
-            "lesson keyring: source={source} fingerprint={} is_dev_default={}",
+            "lesson keyring: source={source} fingerprint={} is_dev_default={} secret_path={}",
             keyring.fingerprint(),
-            keyring.is_dev_default()
+            keyring.is_dev_default(),
+            secret_path.display()
         );
     }
     let report = run_session(&config, &feeds, runner_keyring.keyring())?;
@@ -549,6 +575,22 @@ mod tests {
         assert_eq!(
             lesson_key_secret_path_from(Some(OsString::new()), true),
             PathBuf::from(LESSON_KEY_SECRET_PATH)
+        );
+    }
+
+    #[test]
+    fn override_test_token_must_be_a_whole_token() {
+        use std::ffi::OsString;
+        // `latest` merely CONTAINS `test` as a substring: ignored.
+        assert_eq!(
+            lesson_key_secret_path_from(Some(OsString::from("/data/latest/key.secret")), true),
+            PathBuf::from(LESSON_KEY_SECRET_PATH)
+        );
+        // A whole `test` token (here a `-`-separated component
+        // token) is honoured.
+        assert_eq!(
+            lesson_key_secret_path_from(Some(OsString::from("/data/x-test-throwaway/key.secret")), true),
+            PathBuf::from("/data/x-test-throwaway/key.secret")
         );
     }
 
