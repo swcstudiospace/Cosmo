@@ -7,7 +7,7 @@ defmodule CosmoHost.Books.Compose do
   composer never emits a non-conforming PDF as final.
   """
 
-  alias CosmoHost.Books.{Native, Profiles, Store}
+  alias CosmoHost.Books.{Artefacts, Native, Profiles, Store}
 
   @doc """
   Compose + preflight one resolved edition. Returns
@@ -43,6 +43,12 @@ defmodule CosmoHost.Books.Compose do
 
       verdict = pdf |> Native.preflight_pdf(profile_json) |> Jason.decode!()
 
+      # W5: the composed bytes are persisted under their content
+      # address before the render is recorded — a render record
+      # whose pdf_ref retrieves nothing is the gap the W3 workflow
+      # proof found, and it does not recur here.
+      {:ok, persisted} = Artefacts.persist(pdf)
+
       render = %{
         "render_id" => Store.new_id("render"),
         "title_id" => title["title_id"],
@@ -55,6 +61,9 @@ defmodule CosmoHost.Books.Compose do
         "page_count" => verdict["page_count"],
         "pdf_ref" => Store.content_ref(pdf),
         "pdf_bytes" => byte_size(pdf),
+        "pdf_persisted" => true,
+        "artefact_path" => persisted["path"],
+        "artefact_write_error" => persisted["write_error"],
         "preflight" => verdict,
         "state" => if(verdict["ok"], do: "landed", else: "held")
       }

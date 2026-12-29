@@ -106,6 +106,63 @@ defmodule CosmoHost.Books.Compliance do
     }
   end
 
+  @doc """
+  The full books compliance profile as one run (DESIGN §6; W5):
+  the metadata blocklist scan, the AI-disclosure derivation, the
+  reading-age match, and the duplicate-content guard state. Run
+  as part of catalogue sync and publishing-pack emission (§1.6).
+  A scan or age hit marks the run `refused` and names the hits;
+  the duplicate guard itself is enforced at render time (§6.4)
+  and reported here as the standing rule.
+  """
+  @spec profile_run(map(), [map()], map() | nil) :: map()
+  def profile_run(title, assets, metadata \\ nil) do
+    metadata = metadata || %{"title" => title["title_id"], "age_band" => title["age_band"]}
+
+    scan =
+      case scan_metadata(metadata) do
+        {:ok, []} -> %{"status" => "pass", "hits" => []}
+        {:error, hits} -> %{"status" => "refused", "hits" => hits}
+      end
+
+    metadata_band = metadata["age_band"] || title["age_band"]
+
+    age =
+      case check_age_band(title["age_band"], metadata_band) do
+        :ok ->
+          %{
+            "status" => "pass",
+            "source_band" => title["age_band"],
+            "metadata_band" => metadata_band
+          }
+
+        {:error, reason} ->
+          %{
+            "status" => "refused",
+            "reason" => reason,
+            "source_band" => title["age_band"],
+            "metadata_band" => metadata["age_band"]
+          }
+      end
+
+    %{
+      "profile" => "books",
+      "status" =>
+        if(scan["status"] == "pass" and age["status"] == "pass",
+          do: "pass",
+          else: "refused"
+        ),
+      "metadata_scan" => scan,
+      "disclosure" => disclosure(assets),
+      "reading_age" => age,
+      "duplicate_guard" => %{
+        "status" => "enforced_at_render",
+        "rule" =>
+          "a story source may not spawn two catalogue editions with identical interiors (§6.4); personalised editions are structurally barred from KDP packs (§2.3)"
+      }
+    }
+  end
+
   @doc "Reading-age check (§6.3): declared metadata age band must equal the source's."
   @spec check_age_band(String.t(), String.t()) :: :ok | {:error, String.t()}
   def check_age_band(source_band, metadata_band) do
