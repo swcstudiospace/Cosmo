@@ -346,6 +346,10 @@ defmodule CosmoHost.Books.Store do
   def get_order(order_id), do: GenServer.call(__MODULE__, {:get_order, order_id})
   def list_orders, do: GenServer.call(__MODULE__, :list_orders)
 
+  @doc "Persist composed PDF bytes under their content ref (W5 artefact persistence)."
+  def put_artefact(ref, bytes), do: GenServer.call(__MODULE__, {:put_artefact, ref, bytes})
+  def get_artefact(ref), do: GenServer.call(__MODULE__, {:get_artefact, ref})
+
   def status, do: GenServer.call(__MODULE__, :status)
 
   @doc "A unique id with the given prefix (content-independent, monotonic)."
@@ -426,6 +430,8 @@ defmodule CosmoHost.Books.Store do
       qa: %{},
       projections: %{},
       orders: %{},
+      artefacts: %{},
+      artefact_order: [],
       seq: 0,
       mirror_errors: 0,
       last_mirror_error: nil,
@@ -769,6 +775,36 @@ defmodule CosmoHost.Books.Store do
   def handle_call(:list_orders, _from, state),
     do: {:reply, state.orders |> Map.values() |> Enum.sort_by(& &1["order_id"]), state}
 
+  # The session artefact cache is bounded (review F-5): at
+  # most @max_session_artefacts distinct PDFs are held in
+  # memory, oldest evicted first. Evicted bytes stay retrievable
+  # from the disk write-through when one is configured; without
+  # one, a fetch of an evicted ref reports artefact_missing
+  # honestly rather than the host growing without bound.
+  @max_session_artefacts 128
+
+  def handle_call({:put_artefact, ref, bytes}, _from, state) do
+    {artefacts, order} =
+      if Map.has_key?(state.artefacts, ref) do
+        {Map.put(state.artefacts, ref, bytes), state.artefact_order}
+      else
+        order = state.artefact_order ++ [ref]
+        artefacts = Map.put(state.artefacts, ref, bytes)
+
+        if length(order) > @max_session_artefacts do
+          [evict | rest] = order
+          {Map.delete(artefacts, evict), rest}
+        else
+          {artefacts, order}
+        end
+      end
+
+    {:reply, :ok, %{state | artefacts: artefacts, artefact_order: order}}
+  end
+
+  def handle_call({:get_artefact, ref}, _from, state),
+    do: {:reply, Map.fetch(state.artefacts, ref), state}
+
   def handle_call(:status, _from, state) do
     status = %{
       "titles" => map_size(state.titles),
@@ -781,6 +817,8 @@ defmodule CosmoHost.Books.Store do
       "qa_open" => state.qa |> Map.values() |> Enum.count(&(&1["state"] == "flagged")),
       "last_rehydrate" => state.last_rehydrate,
       "orders" => map_size(state.orders),
+      "artefacts" => map_size(state.artefacts),
+      "artefact_bytes" => state.artefacts |> Map.values() |> Enum.map(&byte_size/1) |> Enum.sum(),
       "durable" =>
         if(Ledger.enabled?(),
           do: "ledger_mirror_databend_books_tables",

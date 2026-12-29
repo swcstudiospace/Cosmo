@@ -16,7 +16,7 @@ defmodule CosmoHost.Books.Orders do
   the compliant wording, never a blanket "no refunds".
   """
 
-  alias CosmoHost.Books.{Compose, Store, Story}
+  alias CosmoHost.Books.{Artefacts, Compose, Store, Story}
 
   @returns_copy "This is a personalised, made-to-order item: we don't accept returns for change of mind. Nothing in this policy excludes your rights under Australian Consumer Law — if the item has a major failure you are entitled to a replacement or refund."
 
@@ -83,13 +83,17 @@ defmodule CosmoHost.Books.Orders do
   def fulfil_plan(order_id, args \\ %{}) do
     with {:ok, order} <- fetch_order(order_id),
          {:ok, render} <- fetch_render(order["render_id"]),
-         :ok <- check_plannable(order, render) do
+         :ok <- check_plannable(order, render),
+         {:ok, print_bytes} <- fetch_print_file(render) do
       partner = args["partner"] || "bookvault"
 
       manifest = %{
         "order_id" => order_id,
         "partner" => partner,
         "file_ref" => render["pdf_ref"],
+        "file_bytes" => byte_size(print_bytes),
+        "file_verified" => true,
+        "artefact_path" => Artefacts.path_for(render["pdf_ref"]),
         "profile_id" => render["profile_id"],
         "page_count" => render["page_count"],
         "cost_basis" => "assumed — live AU print quote is a W5 gate",
@@ -179,6 +183,20 @@ defmodule CosmoHost.Books.Orders do
     case Store.get_order(order_id) do
       {:ok, order} -> {:ok, order}
       :error -> {:error, "unknown order: #{order_id}"}
+    end
+  end
+
+  # W5: a fulfilment plan may only reference a print file whose
+  # bytes are actually held and hash-verified under the render's
+  # content ref — a manifest pointing at dropped bytes is the
+  # runtime-proven W3 gap, and planning against it is refused.
+  defp fetch_print_file(render) do
+    case Artefacts.fetch(render["pdf_ref"]) do
+      {:ok, bytes} ->
+        {:ok, bytes}
+
+      {:error, reason} ->
+        {:error, "cannot plan fulfilment for render #{render["render_id"]}: #{reason}"}
     end
   end
 
