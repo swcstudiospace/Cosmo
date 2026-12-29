@@ -57,6 +57,16 @@ defmodule CosmoHost.Books.Store do
   def queue_flagged(template, asset),
     do: GenServer.call(__MODULE__, {:queue_flagged, template, asset})
 
+  @doc """
+  Atomically resolve one QA entry (review F-35/F-44): the entry
+  check, the decision, the superseding of any duplicate flagged
+  entries for the same asset, and the asset's qa_state transition
+  happen in one GenServer call — two concurrent resolutions cannot
+  interleave into a split state.
+  """
+  def resolve_qa(qa_id, decision, reviewer, note),
+    do: GenServer.call(__MODULE__, {:resolve_qa, qa_id, decision, reviewer, note})
+
   def get_qa(qa_id), do: GenServer.call(__MODULE__, {:get_qa, qa_id})
   def list_qa(filter \\ %{}), do: GenServer.call(__MODULE__, {:list_qa, filter})
 
@@ -87,81 +97,68 @@ defmodule CosmoHost.Books.Store do
     sets = Map.new(rows["set_payloads"] || [], &{&1["set_id"], &1})
     qa = Map.new(rows["qa_payloads"] || [], &{&1["qa_id"], &1})
 
+    # Version history folds with the live put_set semantics
+    # (review F-37): a payload whose version equals the last
+    # recorded version replaces it, otherwise it appends.
     set_versions =
-      Enum.group_by(rows["set_payloads"] || [], & &1["set_id"])
+      (rows["set_payloads"] || [])
+      |> Enum.group_by(& &1["set_id"])
+      |> Map.new(fn {set_id, payloads} ->
+        versions =
+          Enum.reduce(payloads, [], fn payload, acc ->
+            if acc != [] and List.last(acc)["version"] == payload["version"] do
+              List.replace_at(acc, -1, payload)
+            else
+              acc ++ [payload]
+            end
+          end)
+
+        {set_id, versions}
+      end)
 
     assets =
-      fold_replay_rows(rows["asset_rows"] || [], fn
-        # Current rows carry the W4 geometry fields (review
-        # F-6/F-12); legacy 9-field rows rebuild without them.
-        [
-          id,
-          title_id,
-          kind,
-          origin,
-          rights,
-          disclosure,
-          qa_state,
-          file_ref,
-          supersedes,
-          width_px,
-          height_px,
-          placed_w_in,
-          placed_h_in,
-          style_ref
-        ] ->
-          {id,
-           %{
-             "asset_id" => id,
-             "title_id" => title_id,
-             "kind" => kind,
-             "origin" => origin,
-             "rights_basis" => rights,
-             "disclosure_flag" => disclosure,
-             "qa_state" => qa_state,
-             "file_ref" => file_ref,
-             "supersedes_id" => supersedes,
-             "width_px" => width_px,
-             "height_px" => height_px,
-             "placed_w_in" => placed_w_in,
-             "placed_h_in" => placed_h_in,
-             "style_ref" => style_ref
-           }}
-
-        [id, title_id, kind, origin, rights, disclosure, qa_state, file_ref, supersedes] ->
-          {id,
-           %{
-             "asset_id" => id,
-             "title_id" => title_id,
-             "kind" => kind,
-             "origin" => origin,
-             "rights_basis" => rights,
-             "disclosure_flag" => disclosure,
-             "qa_state" => qa_state,
-             "file_ref" => file_ref,
-             "supersedes_id" => supersedes
-           }}
-
-        _malformed ->
-          :skip
-      end)
+      fold_asset_rows(rows["asset_rows"] || [])
 
     renders =
       fold_replay_rows(rows["render_rows"] || [], fn
+        [
+          id,
+          title_id,
+          edition,
+          order_id,
+          profile_id,
+          version,
+          fingerprint,
+          pdf_ref,
+          verdict,
+          _seq
+        ] ->
+          {id,
+           render_from_fields(
+             id,
+             title_id,
+             edition,
+             order_id,
+             profile_id,
+             version,
+             fingerprint,
+             pdf_ref,
+             verdict
+           )}
+
         [id, title_id, edition, order_id, profile_id, version, fingerprint, pdf_ref, verdict] ->
           {id,
-           %{
-             "render_id" => id,
-             "title_id" => title_id,
-             "edition_class" => edition,
-             "order_id" => order_id,
-             "profile_id" => profile_id,
-             "profile_version" => version,
-             "variation_fingerprint" => fingerprint,
-             "pdf_ref" => pdf_ref,
-             "preflight" => %{"ok" => verdict == "pass", "verdict" => verdict},
-             "state" => if(verdict == "pass", do: "landed", else: "held")
-           }}
+           render_from_fields(
+             id,
+             title_id,
+             edition,
+             order_id,
+             profile_id,
+             version,
+             fingerprint,
+             pdf_ref,
+             verdict
+           )}
 
         _malformed ->
           :skip
@@ -180,6 +177,155 @@ defmodule CosmoHost.Books.Store do
       seq: rows["max_event_seq"] || 0
     }
   end
+
+  defp render_from_fields(
+         id,
+         title_id,
+         edition,
+         order_id,
+         profile_id,
+         version,
+         fingerprint,
+         pdf_ref,
+         verdict
+       ) do
+    %{
+      "render_id" => id,
+      "title_id" => title_id,
+      "edition_class" => edition,
+      "order_id" => order_id,
+      "profile_id" => profile_id,
+      "profile_version" => version,
+      "variation_fingerprint" => fingerprint,
+      "pdf_ref" => pdf_ref,
+      "preflight" => %{"ok" => verdict == "pass", "verdict" => verdict},
+      "state" => if(verdict == "pass", do: "landed", else: "held")
+    }
+  end
+
+  # Asset snapshot rows are append-only: the row with the highest
+  # seq for an asset wins, whatever order the ledger returns rows
+  # in (review F-43/F-50). Rows from before the seq column carry
+  # seq 0. Malformed rows are skipped (F-23).
+  defp fold_asset_rows(rows) do
+    rows
+    |> Enum.reduce(%{}, fn row, acc ->
+      case asset_from_row(row) do
+        {id, map, seq} ->
+          case acc do
+            %{^id => {_old, prev_seq}} when prev_seq > seq -> acc
+            _ -> Map.put(acc, id, {map, seq})
+          end
+
+        :skip ->
+          acc
+      end
+    end)
+    |> Map.new(fn {id, {map, _seq}} -> {id, map} end)
+  end
+
+  # Current rows carry the W4 geometry fields and the seq
+  # (F-6/F-12/F-43); older shapes rebuild without them.
+  defp asset_from_row([
+         id,
+         title_id,
+         kind,
+         origin,
+         rights,
+         disclosure,
+         qa_state,
+         file_ref,
+         supersedes,
+         width_px,
+         height_px,
+         placed_w_in,
+         placed_h_in,
+         style_ref,
+         seq
+       ]) do
+    {id,
+     %{
+       "asset_id" => id,
+       "title_id" => title_id,
+       "kind" => kind,
+       "origin" => origin,
+       "rights_basis" => rights,
+       "disclosure_flag" => disclosure,
+       "qa_state" => qa_state,
+       "file_ref" => file_ref,
+       "supersedes_id" => supersedes,
+       "width_px" => width_px,
+       "height_px" => height_px,
+       "placed_w_in" => placed_w_in,
+       "placed_h_in" => placed_h_in,
+       "style_ref" => style_ref
+     }, row_seq(seq)}
+  end
+
+  defp asset_from_row([
+         id,
+         title_id,
+         kind,
+         origin,
+         rights,
+         disclosure,
+         qa_state,
+         file_ref,
+         supersedes,
+         width_px,
+         height_px,
+         placed_w_in,
+         placed_h_in,
+         style_ref
+       ]) do
+    {id,
+     %{
+       "asset_id" => id,
+       "title_id" => title_id,
+       "kind" => kind,
+       "origin" => origin,
+       "rights_basis" => rights,
+       "disclosure_flag" => disclosure,
+       "qa_state" => qa_state,
+       "file_ref" => file_ref,
+       "supersedes_id" => supersedes,
+       "width_px" => width_px,
+       "height_px" => height_px,
+       "placed_w_in" => placed_w_in,
+       "placed_h_in" => placed_h_in,
+       "style_ref" => style_ref
+     }, 0}
+  end
+
+  defp asset_from_row([
+         id,
+         title_id,
+         kind,
+         origin,
+         rights,
+         disclosure,
+         qa_state,
+         file_ref,
+         supersedes
+       ]) do
+    {id,
+     %{
+       "asset_id" => id,
+       "title_id" => title_id,
+       "kind" => kind,
+       "origin" => origin,
+       "rights_basis" => rights,
+       "disclosure_flag" => disclosure,
+       "qa_state" => qa_state,
+       "file_ref" => file_ref,
+       "supersedes_id" => supersedes
+     }, 0}
+  end
+
+  defp asset_from_row(_malformed), do: :skip
+
+  defp row_seq(v) when is_integer(v), do: v
+  defp row_seq(_), do: 0
 
   # Replay is defensive (review F-23): a row that matches no known
   # shape is skipped, never a FunctionClauseError that would take
@@ -331,10 +477,13 @@ defmodule CosmoHost.Books.Store do
         "height_px" => asset["height_px"],
         "placed_w_in" => asset["placed_w_in"],
         "placed_h_in" => asset["placed_h_in"],
-        "style_ref" => asset["style_ref"]
+        "style_ref" => asset["style_ref"],
+        # Append-only snapshot rows are ordered by this seq at
+        # replay, so the latest write for an asset wins (F-43).
+        "seq" => state.seq + 1
       })
 
-    {:reply, :ok, state}
+    {:reply, :ok, %{state | seq: state.seq + 1}}
   end
 
   def handle_call({:list_assets, filter}, _from, state) do
@@ -363,10 +512,11 @@ defmodule CosmoHost.Books.Store do
         "variation_fingerprint" => render["variation_fingerprint"],
         "pdf_ref" => render["pdf_ref"],
         "preflight_verdict" => if(render["preflight"]["ok"], do: "pass", else: "fail"),
-        "at" => now()
+        "at" => now(),
+        "seq" => state.seq + 1
       })
 
-    {:reply, :ok, state}
+    {:reply, :ok, %{state | seq: state.seq + 1}}
   end
 
   def handle_call({:get_render, render_id}, _from, state),
@@ -488,10 +638,63 @@ defmodule CosmoHost.Books.Store do
         "height_px" => asset["height_px"],
         "placed_w_in" => asset["placed_w_in"],
         "placed_h_in" => asset["placed_h_in"],
-        "style_ref" => asset["style_ref"]
+        "style_ref" => asset["style_ref"],
+        "seq" => state.seq + 1
       })
 
-    {:reply, entry, state}
+    {:reply, entry, %{state | seq: state.seq + 1}}
+  end
+
+  def handle_call({:resolve_qa, qa_id, decision, reviewer, note}, _from, state) do
+    case Map.fetch(state.qa, qa_id) do
+      :error ->
+        {:reply, {:error, "unknown QA entry: #{qa_id}"}, state}
+
+      {:ok, entry} ->
+        if entry["state"] != "flagged" do
+          {:reply, {:error, "QA entry #{qa_id} is already #{entry["state"]}"}, state}
+        else
+          entry = %{entry | "state" => decision, "reviewer" => reviewer, "note" => note}
+          state = %{state | qa: Map.put(state.qa, qa_id, entry)}
+          state = mirror_qa_event(state, entry)
+          state = %{state | seq: state.seq + 1}
+
+          # Duplicate flagged entries for the same asset take the
+          # same decision in the same call (F-8).
+          dupes =
+            state.qa
+            |> Map.values()
+            |> Enum.filter(&(&1["asset_id"] == entry["asset_id"] and &1["state"] == "flagged"))
+
+          state =
+            Enum.reduce(dupes, state, fn dup, st ->
+              dup = %{
+                dup
+                | "state" => decision,
+                  "reviewer" => reviewer,
+                  "note" => "superseded by #{qa_id}"
+              }
+
+              st = %{st | qa: Map.put(st.qa, dup["qa_id"], dup)}
+              st = mirror_qa_event(st, dup)
+              %{st | seq: st.seq + 1}
+            end)
+
+          state =
+            case Map.fetch(state.assets, entry["asset_id"]) do
+              :error ->
+                state
+
+              {:ok, asset} ->
+                asset = %{asset | "qa_state" => decision}
+                state = %{state | assets: Map.put(state.assets, asset["asset_id"], asset)}
+                state = mirror_asset(state, asset)
+                %{state | seq: state.seq + 1}
+            end
+
+          {:reply, {:ok, entry}, state}
+        end
+    end
   end
 
   def handle_call({:get_qa, qa_id}, _from, state),
@@ -599,6 +802,39 @@ defmodule CosmoHost.Books.Store do
   # the truth; the snapshot tables (books_titles, books_orders) are
   # derived from them, so this store mirrors events, immutable asset
   # and render rows, and versioned set rows — never snapshot rows.
+
+  defp mirror_qa_event(state, entry) do
+    mirror(state, "books_qa_events", %{
+      "event_id" => new_id("qev"),
+      "qa_id" => entry["qa_id"],
+      "asset_id" => entry["asset_id"],
+      "seq" => state.seq + 1,
+      "kind" => entry["state"] || "flagged",
+      "payload" => entry,
+      "at" => now(),
+      "actor" => "books"
+    })
+  end
+
+  defp mirror_asset(state, asset) do
+    mirror(state, "books_assets", %{
+      "asset_id" => asset["asset_id"],
+      "title_id" => asset["title_id"],
+      "kind" => asset["kind"],
+      "origin" => asset["origin"],
+      "rights_basis" => asset["rights_basis"],
+      "disclosure_flag" => asset["disclosure_flag"],
+      "qa_state" => asset["qa_state"],
+      "file_ref" => asset["file_ref"],
+      "supersedes_id" => asset["supersedes_id"],
+      "width_px" => asset["width_px"],
+      "height_px" => asset["height_px"],
+      "placed_w_in" => asset["placed_w_in"],
+      "placed_h_in" => asset["placed_h_in"],
+      "style_ref" => asset["style_ref"],
+      "seq" => state.seq + 1
+    })
+  end
 
   defp mirror(state, table, row) do
     case Tables.append(table, row) do

@@ -629,6 +629,100 @@ defmodule CosmoHost.BooksW4Test do
     assert scan["dpi_pass"] == true
   end
 
+  test "replay folds asset snapshot rows by seq, not by row order (F-43/F-50)" do
+    rows = %{
+      "asset_rows" => [
+        [
+          "a7",
+          "t7",
+          "line_art",
+          "commissioned",
+          "assigned",
+          false,
+          "passed",
+          nil,
+          nil,
+          2550,
+          3300,
+          8.5,
+          11.0,
+          nil,
+          7
+        ],
+        [
+          "a7",
+          "t7",
+          "line_art",
+          "commissioned",
+          "assigned",
+          false,
+          "flagged",
+          nil,
+          nil,
+          100,
+          100,
+          1.0,
+          1.0,
+          nil,
+          3
+        ],
+        [
+          "a7",
+          "t7",
+          "line_art",
+          "commissioned",
+          "assigned",
+          false,
+          "rejected",
+          nil,
+          nil,
+          100,
+          100,
+          1.0,
+          1.0,
+          nil,
+          nil
+        ]
+      ],
+      "render_rows" => []
+    }
+
+    state = Store.build_state_from_replay(rows)
+    # Highest seq (7, "passed") wins even though it arrives first.
+    assert state.assets["a7"]["qa_state"] == "passed"
+    assert state.assets["a7"]["width_px"] == 2550
+  end
+
+  test "a revision that omits fields keeps the existing set's values (F-34/F-46)" do
+    register_title!("keep-title")
+    designs = designs!("keep-title", 12)
+
+    assert {:ok, %{"set" => _}} =
+             Books.colouring_assemble(%{
+               "action" => "create_set",
+               "set_id" => "keep-set",
+               "title_id" => "keep-title",
+               "title" => "Keep Me",
+               "designs" => designs,
+               "niche" => @kids_niche,
+               "price_usd" => 11.99
+             })
+
+    assert {:ok, %{"set" => revised}} =
+             Books.colouring_assemble(%{
+               "action" => "revise_set",
+               "set_id" => "keep-set",
+               "title_id" => "keep-title",
+               "revision_note" => "note only"
+             })
+
+    assert revised["version"] == 2
+    assert revised["price_usd"] == 11.99
+    assert revised["title"] == "Keep Me"
+    assert revised["designs"] == designs
+    assert revised["niche"] == @kids_niche
+  end
+
   test "replay rebuilds asset geometry and carries the event seq forward (F-6/F-7)" do
     rows = %{
       "title_payloads" => [],

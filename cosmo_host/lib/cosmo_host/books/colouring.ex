@@ -42,7 +42,7 @@ defmodule CosmoHost.Books.Colouring do
       "set_id" => set_id,
       "title_id" => args["title_id"],
       "title" => args["title"],
-      "designs" => args["designs"] || [],
+      "designs" => args["designs"],
       "niche" => args["niche"],
       "price_usd" => args["price_usd"],
       "state" => "proposed",
@@ -50,17 +50,34 @@ defmodule CosmoHost.Books.Colouring do
       "revision_note" => args["revision_note"]
     }
 
-    with :ok <- check_set_id(set_id), :ok <- check_price(args), :ok <- check_niche(base) do
+    with :ok <- check_set_id(set_id), :ok <- check_price(args) do
       case Store.get_set(set_id) do
         :error ->
-          set = Map.put(base, "version", 1)
-          :ok = Store.put_set(set)
-          {:ok, public_set(set)}
+          with :ok <- check_niche(base) do
+            set = base |> Map.put("version", 1) |> Map.update!("designs", &(&1 || []))
+            :ok = Store.put_set(set)
+            {:ok, public_set(set)}
+          end
 
         {:ok, existing} ->
-          set = Map.merge(base, %{"version" => (existing["version"] || 1) + 1})
-          :ok = Store.put_set(set)
-          {:ok, public_set(set)}
+          # A revision replaces only the fields it carries
+          # (review F-34/F-46): fields omitted from the revise
+          # call keep the existing set's values instead of being
+          # silently reset to nil/empty.
+          base =
+            Enum.reduce(~w(title_id title designs niche price_usd), base, fn field, acc ->
+              if is_nil(acc[field]), do: Map.put(acc, field, existing[field]), else: acc
+            end)
+
+          with :ok <- check_niche(base) do
+            set =
+              base
+              |> Map.merge(%{"version" => (existing["version"] || 1) + 1})
+              |> Map.update!("designs", &(&1 || []))
+
+            :ok = Store.put_set(set)
+            {:ok, public_set(set)}
+          end
       end
     end
   end

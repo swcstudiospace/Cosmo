@@ -34,7 +34,7 @@ defmodule CosmoHost.Books.Tables do
         rights_basis VARCHAR, disclosure_flag BOOLEAN, qa_state VARCHAR,
         file_ref VARCHAR, supersedes_id VARCHAR,
         width_px BIGINT, height_px BIGINT, placed_w_in DOUBLE, placed_h_in DOUBLE,
-        style_ref VARCHAR
+        style_ref VARCHAR, seq BIGINT
     )
     """,
     """
@@ -50,7 +50,7 @@ defmodule CosmoHost.Books.Tables do
         render_id VARCHAR NOT NULL, title_id VARCHAR, edition_class VARCHAR,
         order_id VARCHAR, profile_id VARCHAR, profile_version BIGINT,
         variation_fingerprint VARCHAR, pdf_ref VARCHAR, preflight_verdict VARCHAR,
-        at VARCHAR
+        at VARCHAR, seq BIGINT
     )
     """,
     """
@@ -101,7 +101,11 @@ defmodule CosmoHost.Books.Tables do
     "ALTER TABLE books_assets ADD COLUMN IF NOT EXISTS height_px BIGINT",
     "ALTER TABLE books_assets ADD COLUMN IF NOT EXISTS placed_w_in DOUBLE",
     "ALTER TABLE books_assets ADD COLUMN IF NOT EXISTS placed_h_in DOUBLE",
-    "ALTER TABLE books_assets ADD COLUMN IF NOT EXISTS style_ref VARCHAR"
+    "ALTER TABLE books_assets ADD COLUMN IF NOT EXISTS style_ref VARCHAR",
+    # Snapshot-row ordering for replay (review F-43): rows written
+    # before this column existed carry NULL seq and fold as seq 0.
+    "ALTER TABLE books_assets ADD COLUMN IF NOT EXISTS seq BIGINT",
+    "ALTER TABLE books_renders ADD COLUMN IF NOT EXISTS seq BIGINT"
   ]
 
   @doc "Create the books_* tables if the ledger plane is enabled."
@@ -232,11 +236,11 @@ defmodule CosmoHost.Books.Tables do
              Ledger.query("SELECT seq, payload FROM books_qa_events ORDER BY seq"),
            {:ok, asset_rows} <-
              Ledger.query(
-               "SELECT asset_id, title_id, kind, origin, rights_basis, disclosure_flag, qa_state, file_ref, supersedes_id, width_px, height_px, placed_w_in, placed_h_in, style_ref FROM books_assets"
+               "SELECT asset_id, title_id, kind, origin, rights_basis, disclosure_flag, qa_state, file_ref, supersedes_id, width_px, height_px, placed_w_in, placed_h_in, style_ref, seq FROM books_assets ORDER BY seq"
              ),
            {:ok, render_rows} <-
              Ledger.query(
-               "SELECT render_id, title_id, edition_class, order_id, profile_id, profile_version, variation_fingerprint, pdf_ref, preflight_verdict FROM books_renders"
+               "SELECT render_id, title_id, edition_class, order_id, profile_id, profile_version, variation_fingerprint, pdf_ref, preflight_verdict, seq FROM books_renders ORDER BY seq"
              ) do
         {title_payloads, title_seq} = decode_payloads(title_rows)
         {order_payloads, order_seq} = decode_payloads(order_rows)

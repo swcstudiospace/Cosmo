@@ -144,49 +144,10 @@ defmodule CosmoHost.Books.ColourScan do
         {:error, "reviewer is required — a QA resolution names the human who decided"}
 
       true ->
-        case Store.get_qa(qa_id) do
-          :error ->
-            {:error, "unknown QA entry: #{qa_id}"}
-
-          {:ok, entry} ->
-            if entry["state"] != "flagged" do
-              {:error, "QA entry #{qa_id} is already #{entry["state"]}"}
-            else
-              entry = %{
-                entry
-                | "state" => decision,
-                  "reviewer" => reviewer,
-                  "note" => args["note"]
-              }
-
-              :ok = Store.put_qa(entry)
-
-              # Any other still-flagged entry for the same asset
-              # (a duplicate from before the one-open-entry rule)
-              # takes the same decision in the same call, so a
-              # stale entry resolved later cannot flip the asset
-              # against this decision (review F-8).
-              Store.list_qa(%{"state" => "flagged"})
-              |> Enum.filter(&(&1["asset_id"] == entry["asset_id"] and &1["qa_id"] != qa_id))
-              |> Enum.each(fn dup ->
-                :ok =
-                  Store.put_qa(%{
-                    dup
-                    | "state" => decision,
-                      "reviewer" => reviewer,
-                      "note" => "superseded by #{qa_id}"
-                  })
-              end)
-
-              case Store.list_assets(%{"title_id" => nil, "kind" => nil})
-                   |> Enum.find(&(&1["asset_id"] == entry["asset_id"])) do
-                nil -> :ok
-                asset -> Store.put_asset(%{asset | "qa_state" => decision})
-              end
-
-              {:ok, entry}
-            end
-        end
+        # The check, the decision, the superseding of duplicates
+        # and the asset transition are one atomic store call
+        # (review F-35/F-44).
+        Store.resolve_qa(qa_id, decision, reviewer, args["note"])
     end
   end
 
