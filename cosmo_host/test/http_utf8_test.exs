@@ -43,6 +43,7 @@ defmodule CosmoHost.HttpUtf8Test do
     url = "http://127.0.0.1:#{port}"
     secret = Path.join(tmp, "secret")
     File.write!(secret, "not-a-real-secret\n")
+    File.chmod!(secret, 0o600)
 
     for {key, value} <- [
           {Ledger, [enabled: true, url: url, password_path: secret]},

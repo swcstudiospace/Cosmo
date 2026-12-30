@@ -56,6 +56,28 @@ defmodule CosmoHost.Agent.Provider do
     do: Application.get_env(:cosmo_host, :agent_provider, CosmoHost.Agent.Provider.Muse)
 
   @doc """
+  Resolve a work-order / session provider name into its provider module.
+  `nil` returns `default/0` (Muse).
+  """
+  @spec resolve(term()) :: {:ok, module()} | {:error, :invalid_provider}
+  def resolve(nil), do: {:ok, default()}
+  def resolve(:muse), do: {:ok, CosmoHost.Agent.Provider.Muse}
+  def resolve("muse"), do: {:ok, CosmoHost.Agent.Provider.Muse}
+  def resolve("muse-session-provider"), do: {:ok, CosmoHost.Agent.Provider.Muse}
+  def resolve(:grokbot), do: {:ok, CosmoHost.Agent.Provider.GrokBot}
+  def resolve("grokbot"), do: {:ok, CosmoHost.Agent.Provider.GrokBot}
+  def resolve("grok-bot"), do: {:ok, CosmoHost.Agent.Provider.GrokBot}
+  def resolve("grokbot-session-provider"), do: {:ok, CosmoHost.Agent.Provider.GrokBot}
+  def resolve(mod) when is_atom(mod), do: {:ok, mod}
+  def resolve(_other), do: {:error, :invalid_provider}
+
+  @doc "Canonical provider name for a built-in provider module, or `nil`."
+  @spec name(module()) :: String.t() | nil
+  def name(CosmoHost.Agent.Provider.Muse), do: "muse"
+  def name(CosmoHost.Agent.Provider.GrokBot), do: "grokbot"
+  def name(_other), do: nil
+
+  @doc """
   The `usage` record of one reply: the provider's count, else about a token for
   every four bytes.
   """

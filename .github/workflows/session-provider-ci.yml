@@ -34,3 +34,4 @@ jobs:
         env:
           # the real-sandbox test must run here, never skip
           REQUIRE_BWRAP: "1"
+      - run: /usr/bin/python3 tests/grokbot_provider_test.py -v
