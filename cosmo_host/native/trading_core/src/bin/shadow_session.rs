@@ -92,6 +92,10 @@ fn shadow_keyring() -> Result<LessonKeyring, String> {
 /// validated before it is handed back — an invalid spec is a named
 /// refusal, never a run.
 fn load_strategy_spec(path: &Path) -> Result<BacktestSpec, String> {
+    // The spec path gets the same P3 separation as every other
+    // path this binary touches (PR #434 F-3): a spec is an input
+    // artefact, and the live window's tree is not an input surface.
+    refuse_p3_path(path, "strategy spec")?;
     let text = std::fs::read_to_string(path)
         .map_err(|e| format!("cannot read strategy spec {}: {e}", path.display()))?;
     let value: serde_json::Value = serde_json::from_str(&text)
@@ -208,55 +212,86 @@ fn run(
     ))
 }
 
-fn main() -> ExitCode {
-    let args: Vec<String> = env::args().collect();
-    // `--spec <path>` may appear anywhere after `run`; pull it out
-    // before the positional parse (B2).
+/// The parsed `run` invocation (B2; PR #434 F-1/F-2/F-4).
+#[derive(Debug)]
+struct ParsedRun {
+    series_dir: String,
+    kind: SeriesKind,
+    out_dir: String,
+    run_id: String,
+    spec_path: Option<String>,
+}
+
+const USAGE: &str =
+    "usage: shadow_session run <series-dir> <dia|sqd> <out-dir> [run-id] [--spec <strategy-spec.json>]";
+
+/// Parse the arguments after the program name. `--spec <path>` may
+/// appear anywhere after `run`. The parse fails closed: an unknown
+/// `--...` option (including the `--spec=<path>` equals form) is a
+/// named refusal, never a positional — an unrecognised token must
+/// not be able to slide into the run-id slot and silently run the
+/// default vehicle (F-1); a repeated `--spec` is refused instead of
+/// last-wins (F-2); `--spec` without a value is refused.
+fn parse_run_args(args: &[String]) -> Result<ParsedRun, String> {
+    if args.first().map(String::as_str) != Some("run") {
+        return Err(USAGE.to_string());
+    }
     let mut positional: Vec<String> = Vec::new();
     let mut spec_path: Option<String> = None;
-    let mut iter = args.iter();
-    let mut parse_error: Option<String> = None;
+    let mut iter = args[1..].iter();
     while let Some(arg) = iter.next() {
-        if arg == "--spec" && !positional.is_empty() {
+        if arg == "--spec" {
+            if spec_path.is_some() {
+                return Err("--spec given twice: refusing the ambiguous invocation".to_string());
+            }
             match iter.next() {
                 Some(path) => spec_path = Some(path.clone()),
-                None => parse_error = Some("--spec requires a path argument".to_string()),
+                None => return Err("--spec requires a path argument".to_string()),
             }
+        } else if arg.starts_with("--") {
+            return Err(format!(
+                "unknown option {arg}: the only option is --spec <path> (the equals form --spec=<path> is not accepted)"
+            ));
         } else {
             positional.push(arg.clone());
         }
     }
-    let result = match parse_error {
-        Some(e) => Err(e),
-        None => match positional.get(1).map(String::as_str) {
-            Some("run") if (5..=6).contains(&positional.len()) => {
-                let kind = match positional[3].as_str() {
-                    "dia" => Ok(SeriesKind::DiaArchive),
-                    "sqd" => Ok(SeriesKind::SqdSeries),
-                    other => Err(format!("unknown series kind {other}: expected dia|sqd")),
-                };
-                let spec = match &spec_path {
-                    Some(path) => load_strategy_spec(Path::new(path)),
-                    None => Ok(vehicle_spec()),
-                };
-                match (kind, spec) {
-                    (Ok(kind), Ok(spec)) => run(
-                        Path::new(&positional[2]),
-                        kind,
-                        Path::new(&positional[4]),
-                        positional.get(5).map(String::as_str).unwrap_or("shadow-a3"),
-                        &spec,
-                    ),
-                    (Err(e), _) => Err(e),
-                    (_, Err(e)) => Err(e),
-                }
-            }
-            _ => Err(
-                "usage: shadow_session run <series-dir> <dia|sqd> <out-dir> [run-id] [--spec <strategy-spec.json>]"
-                    .to_string(),
-            ),
-        },
+    if !(3..=4).contains(&positional.len()) {
+        return Err(USAGE.to_string());
+    }
+    let kind = match positional[1].as_str() {
+        "dia" => SeriesKind::DiaArchive,
+        "sqd" => SeriesKind::SqdSeries,
+        other => return Err(format!("unknown series kind {other}: expected dia|sqd")),
     };
+    Ok(ParsedRun {
+        series_dir: positional[0].clone(),
+        kind,
+        out_dir: positional[2].clone(),
+        run_id: positional
+            .get(3)
+            .map(String::as_str)
+            .unwrap_or("shadow-a3")
+            .to_string(),
+        spec_path,
+    })
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = env::args().skip(1).collect();
+    let result = parse_run_args(&args).and_then(|parsed| {
+        let spec = match &parsed.spec_path {
+            Some(path) => load_strategy_spec(Path::new(path))?,
+            None => vehicle_spec(),
+        };
+        run(
+            Path::new(&parsed.series_dir),
+            parsed.kind,
+            Path::new(&parsed.out_dir),
+            &parsed.run_id,
+            &spec,
+        )
+    });
     match result {
         Ok(line) => {
             println!("{line}");
@@ -336,6 +371,88 @@ mod tests {
         let err = load_strategy_spec(&path).unwrap_err();
         assert!(err.contains("short_window"), "got: {err}");
         std::fs::remove_file(&path).ok();
+    }
+
+    fn argv(parts: &[&str]) -> Vec<String> {
+        parts.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn parse_defaults_to_the_vehicle_without_spec() {
+        let parsed = parse_run_args(&argv(&["run", "/series", "dia", "/out"])).unwrap();
+        assert_eq!(parsed.series_dir, "/series");
+        assert_eq!(parsed.out_dir, "/out");
+        assert_eq!(parsed.run_id, "shadow-a3");
+        assert_eq!(parsed.spec_path, None);
+    }
+
+    #[test]
+    fn parse_accepts_spec_anywhere_after_run() {
+        let parsed = parse_run_args(&argv(&[
+            "run",
+            "--spec",
+            "/spec.json",
+            "/series",
+            "sqd",
+            "/out",
+            "my-run",
+        ]))
+        .unwrap();
+        assert_eq!(parsed.spec_path.as_deref(), Some("/spec.json"));
+        assert_eq!(parsed.run_id, "my-run");
+
+        let parsed = parse_run_args(&argv(&[
+            "run",
+            "/series",
+            "dia",
+            "/out",
+            "my-run",
+            "--spec",
+            "/spec.json",
+        ]))
+        .unwrap();
+        assert_eq!(parsed.spec_path.as_deref(), Some("/spec.json"));
+        assert_eq!(parsed.run_id, "my-run");
+    }
+
+    #[test]
+    fn parse_refuses_unknown_options_and_the_equals_form() {
+        // F-1: an unrecognised --... token must not slide into the
+        // run-id slot and silently run the default vehicle.
+        let err = parse_run_args(&argv(&["run", "/series", "dia", "/out", "--bogus"]))
+            .unwrap_err();
+        assert!(err.contains("unknown option --bogus"), "got: {err}");
+        let err = parse_run_args(&argv(&["run", "/series", "dia", "/out", "--spec=/spec.json"]))
+            .unwrap_err();
+        assert!(err.contains("unknown option --spec=/spec.json"), "got: {err}");
+    }
+
+    #[test]
+    fn parse_refuses_a_duplicate_or_valueless_spec() {
+        let err = parse_run_args(&argv(&[
+            "run",
+            "/series",
+            "dia",
+            "/out",
+            "--spec",
+            "/a.json",
+            "--spec",
+            "/b.json",
+        ]))
+        .unwrap_err();
+        assert!(err.contains("given twice"), "got: {err}");
+        let err = parse_run_args(&argv(&["run", "/series", "dia", "/out", "--spec"])).unwrap_err();
+        assert!(err.contains("requires a path"), "got: {err}");
+    }
+
+    #[test]
+    fn spec_loader_refuses_a_spec_inside_the_p3_tree() {
+        // F-3: the spec path carries the same P3 separation as the
+        // series and out dirs.
+        let path =
+            std::path::PathBuf::from("/data/administrator/paper-run-2026-12-29/spec.json");
+        let err = load_strategy_spec(&path).unwrap_err();
+        assert!(err.contains("P3 artefact tree"), "got: {err}");
     }
 
     #[test]
