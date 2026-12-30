@@ -1,40 +1,38 @@
-<!-- openwiki:v1 {"module":"cosmo_host/native/trading_core/src (5/6)","sourcesHash":"5b965ce868182dca91b9ef6deafa823a43bd242fbb7f37f8ae053fe9f9590799","sourceSha":"4c31085bdc0a2df1c4aaf1134505fca5159ba40c","sources":["cosmo_host/native/trading_core/src/quality.rs","cosmo_host/native/trading_core/src/session.rs","cosmo_host/native/trading_core/src/shadow_session.rs","cosmo_host/native/trading_core/src/source.rs"]} -->
+<!-- openwiki:v1 {"module":"cosmo_host/native/trading_core/src (5/6)","sourcesHash":"c3a46046be98138697df219094ef0d553ee7f1f8067cdbbbc8313f4d38398d32","sourceSha":"9a3a07cb8cd2c79d48c112a192df15d56e13b662","sources":["cosmo_host/native/trading_core/src/quality.rs","cosmo_host/native/trading_core/src/session.rs","cosmo_host/native/trading_core/src/shadow_session.rs","cosmo_host/native/trading_core/src/source.rs"]} -->
 # cosmo_host/native/trading_core/src (5/6)
 
 > Written by a model from the files listed below. Whoever can change those files can influence this text: check a claim in the code before relying on it.
 
-This part provides data-quality checks, governed paper and shadow session runners, and recorded-payload source adapters for normalised market events.
+This part of the codebase provides data-quality checks over market events, governed paper and shadow session runners, and parsers that convert recorded source payloads into normalised events.
 
-## Interface
+## Interface (exported names and what calls them)
 
-- `cosmo_host/native/trading_core/src/quality.rs` exports `freshness_bound_secs`, `DEFAULT_PRICE_TOLERANCE_BPS` (500), `DEFAULT_PRICE_WINDOW_SECS` (300), `FlagKind`, `DqFlag`, `check_staleness`, `check_block_gaps`, `check_price_disagreement`, `check_chain_linkage`, `check_duplicate_blocks`, and `check_all`, which calls the five gates in that order.
-- `cosmo_host/native/trading_core/src/session.rs` exports `FeedState`, `FeedInput`, `FeedStatus`, `SessionConfig`, `KeyPostureReport`, `WitnessSummary`, `SessionMetrics`, `SessionReport`, `SESSION_LIMITATIONS`, and `run_session(config, feeds, keyring) -> Result<​SessionReport, String>`.
-- `cosmo_host/native/trading_core/src/shadow_session.rs` exports `P3_ARTEFACT_TREE`, `SeriesKind`, `SeriesIdentity`, `EvaluationRecord`, `ShadowReport`, `MAX_SHADOW_TICKS` (10,000), `SHADOW_LIMITATIONS`, `resolved`, `refuse_p3_path`, `load_series`, `permit_ref`, and `run_shadow_session`; within the given sources it calls `session::run_session` once per prefix.
-- `cosmo_host/native/trading_core/src/source.rs` exports trait `SourceAdapter { name, parse(raw, ingest_ts) }`, adapters `SqdPortalAdapter`, `DiaAdapter`, `PythHermesAdapter`, `CmcAdapter`, `PYTH_FEEDS`, `CMC_PLUME_ID`, confidence constants, and `all_adapters()` returning all four boxed.
+- In `cosmo_host/native/trading_core/src/quality.rs`: `freshness_bound_secs`, `DEFAULT_PRICE_TOLERANCE_BPS`, `DEFAULT_PRICE_WINDOW_SECS`, `FlagKind`, `DqFlag`, `check_staleness`, `check_block_gaps`, `check_price_disagreement`, `check_chain_linkage`, `check_duplicate_blocks`, and `check_all`. Within the supplied sources, `check_all` calls the five individual checks; other calls are from its test module.
+- In `cosmo_host/native/trading_core/src/session.rs`: `FeedState`, `FeedInput`, `FeedStatus`, `SessionConfig`, `KeyPostureReport`, `WitnessSummary`, `SessionMetrics`, `SessionReport`, `SESSION_LIMITATIONS`, and `run_session`. `run_shadow_session` in `cosmo_host/native/trading_core/src/shadow_session.rs` calls `run_session` once per evaluation prefix.
+- In `cosmo_host/native/trading_core/src/shadow_session.rs`: `P3_ARTEFACT_TREE`, `SeriesKind`, `SeriesIdentity`, `EvaluationRecord`, `ShadowReport`, `MAX_SHADOW_TICKS`, `SHADOW_LIMITATIONS`, `resolved`, `refuse_p3_path`, `load_series`, `permit_ref`, and `run_shadow_session`. Within the supplied sources, callers are its tests.
+- In `cosmo_host/native/trading_core/src/source.rs`: the `SourceAdapter` trait (`name`, `parse`), `SqdPortalAdapter`, `DiaAdapter`, `PythHermesAdapter`, `CmcAdapter`, `all_adapters`, `PYTH_FEEDS`, `CMC_PLUME_ID`, and the `SQD_CONFIDENCE_BPS`, `DIA_CONFIDENCE_BPS`, and `CMC_CONFIDENCE_BPS` constants. Within the supplied sources, adapters are called by tests.
 
-## Contracts
+## Contracts (invariants and failure behaviour the code enforces)
 
-- Quality gates take `&[MarketEvent]` and return `Vec<​DqFlag>` without changing the input. `check_staleness` only flags `PriceTick` events whose source has a bound (`pyth_hermes` 120s, `dia` 900s, `coinmarketcap` 1800s; others none) and whose `now_ts.saturating_sub(event_ts)` exceeds it.
-- `check_block_gaps` groups `ChainBlock` events by `chain`, sorts by `block_number().unwrap_or(0)`, and emits one flag per adjacent pair with `nb > na.saturating_add(1)`. `check_chain_linkage` only inspects pairs with `na.checked_add(1) == Some(nb)` where both blocks have `block` data: a missing `parent_hash` or one unequal to the previous `hash` yields `ChainLinkBreak`. `check_duplicate_blocks` groups only blocks with `Some(block_number)` by `(chain, number)` and emits one flag when count exceeds 1.
-- `check_price_disagreement` only pairs different sources for the same instrument within `window_secs` using saturating timestamp differences. If either `price_f64()` is missing or not `> 0.0`, it emits a `PriceDisagreement` naming the unusable price; otherwise it computes `((hi-lo)/lo*10000).round() as u32` against the lower price and flags when greater than `tolerance_bps`.
-- `run_session` returns `Err` for a blank `run_id`, for `config.spec.validate()` failure, when assembled `events.is_empty()`, or when ledger and standalone lesson-capture IDs diverge after sorting. Only `FeedState::Present` feeds contribute cloned events, but every feed produces a `FeedStatus`. It always sets `mode` to `"paper"`.
-- `load_series` refuses P3 paths, reads `archive.jsonl` and `manifest.json`, calls `verify_archive` then `read_archive`, and for `SqdSeries` also requires parseable `series.json` continuity gaps. `run_shadow_session` returns `Err` for a blank `run_id`, failed `spec.validate()`, more than `MAX_SHADOW_TICKS` ticks, or fewer ticks than `spec.long_window`. Prefixes are cut by pointer position in canonically ordered events, not by timestamp.
-- Adapters return `Err(String)` rather than partial events for error bodies, missing or empty required identity strings, non-array SQD `transactions`/`logs`, wrongly typed optional string fields or log topics, unknown Pyth feed IDs, out-of-`i32` Pyth `expo`, missing/negative/unparseable Pyth `conf`, and non-finite or non-positive prices. Volumes must be finite and non-negative. SQD `parentHash` is optional only for the first block in a parse stream and required non-empty thereafter.
+- `quality.rs` returns flags and does not modify the input slice. Staleness applies only to `PriceTick` events whose source has a bound: `pyth_hermes` 120s, `dia` 900s, `coinmarketcap` 1800s; age uses `saturating_sub` and must exceed the bound. Block-gap and chain-linkage checks group `ChainBlock` events by chain, sort by `block_number().unwrap_or(0)`, and use saturating or checked addition. Price disagreement compares only different-source ticks for one instrument within the window; unusable, non-finite, or non-positive prices produce a `PriceDisagreement` flag, and usable spreads are computed relative to the lower price. Chain linkage checks only contiguous pairs and flags missing or mismatched parent hashes; pairs where either event lacks block data are skipped. Duplicate detection groups only events with `Some(block_number())` and emits one flag per duplicated `(chain, number)`.
+- `session.rs::run_session` returns `Err` for an empty `run_id`, a failed `spec.validate()`, no contributed events, a failed backtest, or divergence between ledger-recorded and standalone-captured lesson ids. Only `FeedState::Present` feeds contribute events; every feed produces a `FeedStatus`. `trial_balance_closes` returns `false` if checked cash or fee arithmetic fails, rather than returning an error.
+- `shadow_session.rs::load_series` refuses paths resolving inside `P3_ARTEFACT_TREE`, then verifies the archive against its manifest before reading events or, for `SqdSeries`, `series.json` gaps. `run_shadow_session` returns `Err` for an empty `run_id`, invalid spec, more than `MAX_SHADOW_TICKS` ticks, or fewer ticks than `long_window`. Prefixes are selected by position in canonically ordered events, not by timestamp comparison.
+- `source.rs` parsers return `Result<​_, String>` and error on malformed JSON, error bodies, missing required identity fields, wrongly typed present fields, non-array `transactions`/`logs`, invalid prices, and invalid volumes. SQD `parentHash` is optional only for the first parsed block; later blocks require a non-empty string parent hash. Pyth requires known feed ids, integer price/confidence/exponent fields, an exponent convertible to `i32`, non-negative confidence, and positive raw price.
 
-## Connections
+## Connections (what it depends on)
 
-- All four files depend on `crate::event::{EventKind, MarketEvent}`; `quality.rs` also uses `std::collections::BTreeMap`.
-- `session.rs` depends on `crate::archive::sha256_hex`, `crate::backtest::{run_backtest, BacktestResult, BacktestSpec}`, `crate::broker::Side`, `crate::governor::RISK_LIMITS_JSON`, `crate::learning`, `crate::money::Decimal`, `crate::witness`, and `serde`/`serde_json`.
-- `shadow_session.rs` depends on `crate::archive::{read_archive, verify_archive, Manifest, canonical_order, build_archive in tests}`, `crate::ledger::{Account, Ledger, Posting}`, `crate::session`, `crate::sqd_series::GapRange`, and `std::path::Path`; its `load_series` performs filesystem reads.
-- `source.rs` depends on `serde_json::Value` and `crate::event::{scaled_decimal, BlockData, LogData, MarketEvent, PriceData, TxData}` including `rfc3339_to_unix`.
+- `quality.rs` depends on `crate::event::{EventKind, MarketEvent}` and `std::collections::BTreeMap`.
+- `session.rs` depends on `crate::archive::sha256_hex`, `crate::backtest`, `crate::broker::Side`, `crate::event::MarketEvent`, `crate::governor::RISK_LIMITS_JSON`, `crate::learning`, `crate::money::Decimal`, `crate::witness`, and `serde`.
+- `shadow_session.rs` depends on `crate::archive`, `crate::backtest::BacktestSpec`, `crate::broker::Side`, `crate::event`, `crate::learning::LessonKeyring`, `crate::ledger`, `crate::money::Decimal`, `crate::session`, `crate::sqd_series::GapRange`, `serde`, and filesystem path handling.
+- `source.rs` depends on `serde_json::Value` and `crate::event::{scaled_decimal, BlockData, LogData, MarketEvent, PriceData, TxData}`.
 
-## Review notes
+## Review notes (what to check when it changes)
 
-- Check changes to saturating or checked arithmetic in `quality.rs` against `i64::MIN`/`MAX` timestamps and `u64::MAX` block numbers, and keep gap, duplicate, and linkage gates distinct for non-contiguous or duplicated blocks.
-- Check that any new source string is consistently handled by `freshness_bound_secs`, adapters, and session feed records, since an unlisted source has no staleness bound.
-- Check `session.rs` accounting changes against `trial_balance_closes`, which returns `false` on any checked-arithmetic failure, and against lesson-ID divergence detection.
-- Check `shadow_session.rs` path changes through `normalise` and `resolve_existing_bounded` (40-hop bound), attribution changes against the previous-outcomes diff, and ledger posting changes against `Ledger::append_transaction` and `trial_balance()`.
-- Check adapter changes for present-but-wrongly-typed fields, since several paths intentionally error instead of treating them as absent.
+- Check changes to freshness bounds, tolerance, window, or spread rounding, because outcomes change by source name and instrument grouping.
+- Check the `unwrap_or(0)` handling in block-gap and linkage checks against duplicate or missing block numbers, since duplicate detection excludes missing numbers but the other two do not.
+- Check `session.rs` hash inputs and lesson-id comparison when serialisation, keyring, receipt, or lesson shapes change, because divergence is an error.
+- Check shadow stepping when event ordering, duplicate timestamps, or duplicate event ids change; attribution diffs outcomes against the previous prefix and outcome precedence is filled, then rejected, then final-step expired, then signal, then hold.
+- Check `refuse_p3_path` and `resolved` for relative, `..`, and symlink routes, and check adapter changes field by field for required-versus-optional and present-but-wrongly-typed behaviour.
 
 <!-- openwiki:generated -->
 
