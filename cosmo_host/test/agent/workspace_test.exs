@@ -38,9 +38,19 @@ defmodule CosmoHost.Agent.WorkspaceTest do
 
   test "the file tools are absent without a workspace" do
     Application.delete_env(:cosmo_host, :agent_workspace)
+    Application.delete_env(:cosmo_host, :agent_workspaces)
     assert Tools.Workspace.tools() == []
     assert Tools.Shell.tools() == []
     refute Enum.any?(Tools.default(), &(&1.name == "workspace_read"))
+  end
+
+  test "the file tools follow configured workspace roots", %{root: root} do
+    Application.delete_env(:cosmo_host, :agent_workspace)
+    put_env(:agent_workspaces, [root])
+
+    assert Workspace.root() == root
+    assert [%{label: "root", path: ^root}] = Workspace.allowed()
+    assert Enum.any?(Tools.Workspace.tools(), &(&1.name == "workspace_read"))
   end
 
   defp put_env(key, value) do

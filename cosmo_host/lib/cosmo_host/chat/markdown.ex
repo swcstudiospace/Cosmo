@@ -128,14 +128,16 @@ defmodule CosmoHost.Chat.Markdown do
 
   defp code_block(%{indent: indent, marks: marks, info: info}, lines) do
     {code, rest} = Enum.split_while(lines, &(not closing_fence?(&1, marks)))
-    code = Enum.map_intersperse(code, "\n", &strip_spaces(&1, indent))
+    code = code |> Enum.map_intersperse("\n", &strip_spaces(&1, indent)) |> IO.iodata_to_binary()
+    lang = language(info)
+    {:safe, highlighted} = CosmoHost.Chat.Highlight.code(code, lang)
 
     html = [
       ~s(<div class="cc-code"><div class="cc-code-head"><span class="cc-code-lang">),
-      escape(language(info)),
+      escape(lang),
       ~s(</span><button type="button" class="cc-copy" data-cc-copy>Copy</button></div>),
-      "<pre><code>",
-      escape(IO.iodata_to_binary(code)),
+      ~s(<pre><code class="hl">),
+      highlighted,
       "</code></pre></div>"
     ]
 

@@ -6,7 +6,7 @@ defmodule CosmoHostWeb.ChatLiveTest do
   import Phoenix.LiveViewTest
 
   alias CosmoHost.Agent
-  alias CosmoHost.Agent.{Journal, Warden}
+  alias CosmoHost.Agent.{Goals, Journal, Warden}
   alias CosmoHost.Chat
 
   @moduletag :capture_log
@@ -116,7 +116,17 @@ defmodule CosmoHostWeb.ChatLiveTest do
 
     Agent.subscribe_turns()
     auth = Plug.BasicAuth.encode_basic_auth("operator", @token)
-    %{conn: put_req_header(conn, "authorization", auth), anonymous: conn}
+    %{conn: put_req_header(conn, "authorization", auth), anonymous: conn, root: root}
+  end
+
+  # A small workspace choice with a file to read, attach and mention.
+  defp workspace!(root) do
+    ws = Path.join(root, "ws-#{System.unique_integer([:positive])}")
+    write!(ws, "lib/hello.ex", "defmodule Hello do\n  def hi, do: :ok\nend\n")
+    write!(ws, "docs/readme.txt", "hello world\n")
+    write!(ws, ".git/HEAD", "ref: refs/heads/main\n")
+    put_env(:agent_workspaces, [ws])
+    ws
   end
 
   defp put_env(key, value) do
@@ -436,5 +446,167 @@ defmodule CosmoHostWeb.ChatLiveTest do
     assert html =~ "&lt;script&gt;alert(1)&lt;/script&gt;"
     refute html =~ "<script>alert"
     refute html =~ "<img src=x"
+  end
+
+  test "set_mode switches a new chat between plan and execute", %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/console/chat")
+
+    render_click(view, "set_mode", %{"mode" => "plan"})
+    assert has_element?(view, ~s([data-cc-mode-toggle][aria-pressed="true"]), "Plan mode")
+
+    render_click(view, "set_mode", %{"mode" => "execute"})
+    assert has_element?(view, ~s([data-cc-mode-toggle][aria-pressed="false"]), "Execute")
+  end
+
+  test "search filters the sidebar by title and content", %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/console/chat")
+
+    send_message(view, "alpha topic")
+    "/console/chat/" <> first = assert_patch(view)
+    turn_over(view, first)
+
+    view |> element("a.cc-nav-item", "New chat") |> render_click()
+    assert_patch(view) == "/console/chat"
+    send_message(view, "beta topic")
+    "/console/chat/" <> second = assert_patch(view)
+    turn_over(view, second)
+
+    render_change(view, "search", %{"q" => "beta"})
+    assert has_element?(view, "#chat-#{second}")
+    refute has_element?(view, "#chat-#{first}")
+
+    render_change(view, "search", %{"q" => ""})
+    assert has_element?(view, "#chat-#{first}")
+    assert has_element?(view, "#chat-#{second}")
+  end
+
+  test "withdraw removes a queued message from the chat", %{conn: conn} do
+    {view, id} = start_chat(conn, "hello")
+    Agent.subscribe(id)
+
+    send_message(view, "use tool")
+    assert_receive {:agent_event, ^id, %{"event" => "approval_requested"}}, 2_000
+    sync(view)
+
+    send_message(view, "queued words")
+    assert has_element?(view, ".cc-msg-pending .cc-withdraw")
+
+    view |> element(".cc-msg-pending .cc-withdraw") |> render_click()
+
+    refute has_element?(view, ".cc-msg-pending")
+    assert {:ok, %{"queued" => 0}} = Agent.status(id)
+  end
+
+  test "open_file shows a workspace file and close_file clears it", %{conn: conn, root: root} do
+    workspace!(root)
+    {:ok, view, _html} = live(conn, ~p"/console/chat")
+
+    render_click(view, "open_file", %{"path" => "lib/hello.ex"})
+    assert has_element?(view, "#cc-file-panel")
+    assert has_element?(view, "#cc-file-panel .cc-file-path", "lib/hello.ex")
+    html = render(view)
+    assert html =~ "Hello"
+    refute html =~ "1|defmodule"
+
+    render_click(view, "close_file", %{})
+    refute has_element?(view, "#cc-file-panel")
+
+    render_click(view, "open_file", %{"path" => "../secret"})
+    refute has_element?(view, "#cc-file-panel")
+    assert render(view) =~ "open file failed"
+  end
+
+  test "attachments are picked, removed and delivered in an envelope", %{conn: conn, root: root} do
+    workspace!(root)
+    {:ok, view, _html} = live(conn, ~p"/console/chat")
+
+    render_click(view, "attach_toggle", %{})
+    assert has_element?(view, ~s(.cc-attach-option[phx-value-path="lib/hello.ex"]))
+
+    render_click(view, "attach_add", %{"path" => "lib/hello.ex"})
+    assert has_element?(view, ".cc-attach-chip", "lib/hello.ex")
+
+    render_click(view, "attach_remove", %{"path" => "lib/hello.ex"})
+    refute has_element?(view, ".cc-attach-chip", "lib/hello.ex")
+
+    render_click(view, "attach_add", %{"path" => "lib/hello.ex"})
+    send_message(view, "look at this")
+    "/console/chat/" <> id = assert_patch(view)
+    turn_over(view, id)
+
+    assert {:ok, entries} = Agent.transcript(id)
+    input = Enum.find(entries, &(&1["kind"] == "input"))
+    assert input["content"] =~ "<cosmo_attachments>"
+    assert input["content"] =~ ~s(<attachment path="lib/hello.ex">)
+    assert input["content"] =~ "def hi, do: :ok"
+    assert String.ends_with?(input["content"], "look at this")
+
+    assert has_element?(view, "#cc-items .cc-msg-user .cc-att-chip", "lib/hello.ex")
+    assert has_element?(view, "#cc-items .cc-msg-user .cc-bubble-text", "look at this")
+    refute view |> element("#cc-items .cc-msg-user") |> render() =~ "cosmo_attachments"
+  end
+
+  test "mention pushes matching workspace files", %{conn: conn, root: root} do
+    workspace!(root)
+    {:ok, view, _html} = live(conn, ~p"/console/chat")
+
+    render_hook(view, "mention", %{"query" => "hello"})
+
+    assert_push_event(view, "mention:results", %{
+      query: "hello",
+      items: [%{path: "lib/hello.ex"}]
+    })
+  end
+
+  test "the goal bar shows a standing goal and clears it", %{conn: conn} do
+    {_view, id} = start_chat(conn, "hello")
+    {:ok, _goal} = Goals.set(id, "finish the task")
+
+    {:ok, view, _html} = live(conn, ~p"/console/chat/#{id}")
+    assert has_element?(view, ".cc-goal .cc-goal-text", "finish the task")
+
+    view |> element(~s(.cc-goal button[phx-click="clear_goal"])) |> render_click()
+
+    refute has_element?(view, ".cc-goal")
+    assert Goals.get(id) == {:error, :not_found}
+  end
+
+  test "the automations view renders schedules and goals", %{conn: conn} do
+    {:ok, empty, _html} = live(conn, ~p"/console/chat/automations")
+    assert has_element?(empty, ".cc-automations h2", "Automations")
+    assert render(empty) =~ "No schedules yet."
+
+    {_chat_view, id} = start_chat(conn, "scheduled chat")
+    {:ok, auto, _html} = live(conn, ~p"/console/chat/automations")
+
+    auto
+    |> form("#cc-auto-schedule-form", %{
+      "session_id" => id,
+      "kind" => "every",
+      "every_seconds" => "120",
+      "prompt" => "check status"
+    })
+    |> render_submit()
+
+    assert has_element?(auto, ".cc-auto-card", "check status")
+    assert has_element?(auto, ".cc-auto-card .cc-badge", "active")
+
+    auto
+    |> element(~s(.cc-auto-card button[phx-click="delete"]))
+    |> render_click()
+
+    assert render(auto) =~ "No schedules yet."
+
+    auto
+    |> form("#cc-auto-goal-form", %{"session_id" => id, "goal" => "ship it"})
+    |> render_submit()
+
+    assert has_element?(auto, ".cc-auto-card", "ship it")
+
+    auto
+    |> element(~s(.cc-auto-card button[phx-click="clear_goal"]))
+    |> render_click()
+
+    assert render(auto) =~ "No goals set."
   end
 end

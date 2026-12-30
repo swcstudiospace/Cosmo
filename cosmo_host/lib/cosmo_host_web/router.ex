@@ -212,6 +212,7 @@ defmodule CosmoHostWeb.Router do
       on_mount: {CosmoHostWeb.Plugs.OperatorAuth, :require_operator} do
       live "/console/chat", ChatLive, :new
       live "/console/chat/plugins", ChatLive, :plugins
+      live "/console/chat/automations", ChatLive, :automations
       live "/console/chat/:id", ChatLive, :show
     end
   end

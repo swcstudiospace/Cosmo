@@ -22,11 +22,33 @@ defmodule CosmoHost.Agent.Tools.Shell do
 
   @spec tools() :: [Tools.tool()]
   def tools do
-    with root when is_binary(root) <- root(),
-         {:ok, _bwrap} <- Jobs.sandbox(root) do
-      all()
+    if Guests.enabled?() or Workspace.allowed() != [] do
+      with root when is_binary(root) <- probe_root(),
+           {:ok, _bwrap} <- Jobs.sandbox(root) do
+        all()
+      else
+        _ -> []
+      end
     else
-      _ -> []
+      []
+    end
+  end
+
+  # The directory the sandbox probe runs in: the default root, else the first
+  # allowed one.
+  defp probe_root do
+    cond do
+      Guests.enabled?() ->
+        Guests.work()
+
+      root = root() ->
+        root
+
+      true ->
+        case Workspace.allowed() do
+          [%{path: path} | _] -> path
+          [] -> nil
+        end
     end
   end
 
@@ -97,7 +119,7 @@ defmodule CosmoHost.Agent.Tools.Shell do
   end
 
   defp shell(args, context) do
-    with {:ok, root, command} <- prepare(args),
+    with {:ok, root, command} <- prepare(args, context),
          {:ok, timeout} <- duration(args, "timeout_ms", @shell_timeout_ms, @max_shell_timeout_ms),
          {:ok, result} <-
            Jobs.run(context.session_id, root, command, max(timeout, 1), stream_opts(context)) do
@@ -111,7 +133,7 @@ defmodule CosmoHost.Agent.Tools.Shell do
   end
 
   defp job_start(args, context) do
-    with {:ok, root, command} <- prepare(args),
+    with {:ok, root, command} <- prepare(args, context),
          {:ok, timeout} <- duration(args, "timeout_ms", @job_timeout_ms, @max_job_timeout_ms),
          {:ok, id} <-
            Jobs.start(context.session_id, root, command, max(timeout, 1), stream_opts(context)) do
@@ -150,16 +172,25 @@ defmodule CosmoHost.Agent.Tools.Shell do
     end
   end
 
-  defp prepare(%{"command" => command})
+  defp prepare(%{"command" => command}, context)
        when is_binary(command) and command != "" and byte_size(command) <= @max_command do
     cond do
       String.contains?(command, <<0>>) -> {:error, "command must not contain NUL"}
-      root = root() -> {:ok, root, command}
+      root = root(context) -> {:ok, root, command}
       true -> {:error, "no workspace is configured"}
     end
   end
 
-  defp prepare(_args), do: {:error, "command must be a non-empty string"}
+  defp prepare(_args, _context), do: {:error, "command must be a non-empty string"}
+
+  # The calling session's own workspace, unless guests give each one its guest.
+  defp root(context) when is_map(context) do
+    if Guests.enabled?(),
+      do: Guests.work(),
+      else: Workspace.root_for(Map.get(context, :session_id))
+  end
+
+  defp root(_context), do: root()
 
   defp root, do: if(Guests.enabled?(), do: Guests.work(), else: Workspace.root())
 

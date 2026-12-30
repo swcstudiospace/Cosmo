@@ -61,4 +61,34 @@ defmodule CosmoHost.Agent.SubmitOriginalTest do
       assert Agent.submit(id, "content", original: original) == {:error, :invalid_original}
     end
   end
+
+  # The input record and the turn's effort for one submitted message.
+  defp submitted(id, opts) do
+    {:ok, _input} = Agent.submit(id, "short", opts)
+    assert_receive {:agent_event, ^id, %{"kind" => "turn_end"}}, 2_000
+
+    {:ok, records} = Journal.Memory.load(id)
+    input = Enum.find(records, &(&1["kind"] == "input"))
+    start = Enum.find(records, &(&1["kind"] == "turn_start"))
+    {input, start["effort"]}
+  end
+
+  test "an explicit effort overrides the classification", %{id: id} do
+    {input, effort} = submitted(id, effort: "high")
+    assert input["effort"] == "high"
+    assert effort == "high"
+    assert {:ok, %{"effort" => "high"}} = Agent.status(id)
+  end
+
+  test "without an effort the classification still decides", %{id: id} do
+    {input, effort} = submitted(id, [])
+    assert effort == "low"
+    refute Map.has_key?(input, "effort")
+  end
+
+  test "an invalid effort is refused", %{id: id} do
+    for effort <- ["extreme", "", :high, 1] do
+      assert Agent.submit(id, "content", effort: effort) == {:error, :invalid_effort}
+    end
+  end
 end

@@ -30,6 +30,7 @@ defmodule CosmoHost.Agent.Workspace do
   alias CosmoHost.Agent.Redact
   alias CosmoHost.Agent.Shown
   alias CosmoHost.Agent.Verifier
+  alias CosmoHost.Agent.Workspaces
   alias CosmoHost.Connections
   alias CosmoHost.Continuum.Ledger
   alias CosmoHost.Native
@@ -63,10 +64,66 @@ defmodule CosmoHost.Agent.Workspace do
   @doc "The configured root, or nil when it is unset, missing, `/` or refused."
   @spec root() :: String.t() | nil
   def root do
-    with root when is_binary(root) <- configured() do
-      case secret_at(root) do
-        nil -> root
-        secret -> refuse(root, secret)
+    case configured() do
+      root when is_binary(root) ->
+        case secret_at(root) do
+          nil -> root
+          secret -> refuse(root, secret)
+        end
+
+      nil ->
+        case allowed() do
+          [%{path: path} | _] -> path
+          [] -> nil
+        end
+    end
+  end
+
+  @doc """
+  The workspace choices offered to the chat: every legitimate directory of
+  `:agent_workspaces`, else the legacy `:agent_workspace`, as
+  `%{label: basename, path: absolute path}`. Missing, `/` and secret-holding
+  directories are left out, and no path appears twice.
+  """
+  @spec allowed() :: [%{label: String.t(), path: String.t()}]
+  def allowed do
+    configured_paths()
+    |> Enum.filter(&(is_binary(&1) and &1 != ""))
+    |> Enum.map(&Path.expand/1)
+    |> Enum.filter(&(&1 != "/" and File.dir?(&1)))
+    |> Enum.reject(&refused?/1)
+    |> Enum.uniq()
+    |> Enum.map(&%{label: Path.basename(&1), path: &1})
+  end
+
+  @doc "The expanded workspace when it is one of `allowed/0`, else an error."
+  @spec resolve_workspace(term()) :: {:ok, String.t()} | {:error, :invalid_workspace}
+  def resolve_workspace(path) when is_binary(path) do
+    expanded = Path.expand(path)
+
+    if Enum.any?(allowed(), &(&1.path == expanded)),
+      do: {:ok, expanded},
+      else: {:error, :invalid_workspace}
+  end
+
+  def resolve_workspace(_path), do: {:error, :invalid_workspace}
+
+  @doc """
+  The workspace a session works in: its recorded one when still allowed,
+  else the default root. Guests keep their own files, so this is nil for
+  them.
+  """
+  @spec root_for(String.t() | nil) :: String.t() | nil
+  def root_for(session_id) do
+    if Guests.enabled?() do
+      nil
+    else
+      case Workspaces.get(session_id) do
+        path when is_binary(path) ->
+          if Enum.any?(allowed(), &(&1.path == path)), do: path, else: root()
+
+        _none ->
+          root()
       end
     end
   end
@@ -94,6 +151,32 @@ defmodule CosmoHost.Agent.Workspace do
 
       _ ->
         nil
+    end
+  end
+
+  # `:agent_workspaces` when it names at least one root, else the legacy root.
+  defp configured_paths do
+    case Application.get_env(:cosmo_host, :agent_workspaces) do
+      paths when is_list(paths) and paths != [] ->
+        paths
+
+      _other ->
+        case Application.get_env(:cosmo_host, :agent_workspace) do
+          path when is_binary(path) and path != "" -> [path]
+          _other -> []
+        end
+    end
+  end
+
+  # Refused directories are said once, as `root/0` does.
+  defp refused?(root) do
+    case secret_at(root) do
+      nil ->
+        false
+
+      secret ->
+        refuse(root, secret)
+        true
     end
   end
 
@@ -370,7 +453,7 @@ defmodule CosmoHost.Agent.Workspace do
   defp require_root(session_id) do
     cond do
       not Guests.enabled?() ->
-        case root() do
+        case root_for(session_id) do
           nil -> {:error, "no workspace is configured"}
           root -> {:ok, root}
         end
