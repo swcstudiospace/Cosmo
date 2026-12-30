@@ -380,6 +380,48 @@ defmodule CosmoHostWeb.ChatComponentsTest do
       assert count(frag, ".cc-term-cursor") == 0
     end
 
+    test "renders badges and summaries for imported Muse tool names" do
+      bash =
+        item(%{
+          kind: :tool,
+          call_id: "c",
+          name: "Bash",
+          args: %{"command" => "ls -la"},
+          status: "ok",
+          output: nil
+        })
+        |> frag()
+
+      assert text(bash, ".cc-tool-badge") == "$"
+      assert text(bash, ".cc-tool-args") =~ "$ ls -la"
+
+      read_file =
+        item(%{
+          kind: :tool,
+          call_id: "c",
+          name: "ReadFile",
+          args: %{"path" => "lib/a.ex"},
+          status: "ok",
+          output: nil
+        })
+        |> frag()
+
+      assert text(read_file, ".cc-tool-badge") == "▤"
+
+      read_lower =
+        item(%{
+          kind: :tool,
+          call_id: "c",
+          name: "read_file",
+          args: %{"file_path" => "lib/a.ex"},
+          status: "ok",
+          output: nil
+        })
+        |> frag()
+
+      assert text(read_lower, ".cc-tool-badge") == "▤"
+    end
+
     test "renders a workspace_read card with a path button and highlighted output" do
       html =
         item(%{
@@ -896,6 +938,10 @@ defmodule CosmoHostWeb.ChatComponentsTest do
     imports = LazyHTML.query(html, "button.cc-pill-import[phx-click=import_claude]")
     assert Enum.count(imports) == 1
     assert LazyHTML.text(imports) =~ "Import Claude Code chats"
+
+    muse_imports = LazyHTML.query(html, "button.cc-pill-import[phx-click=import_muse]")
+    assert Enum.count(muse_imports) == 1
+    assert LazyHTML.text(muse_imports) =~ "Import Muse chats"
   end
 
   test "thinking/1 shows the spinner and effort badge only while active" do

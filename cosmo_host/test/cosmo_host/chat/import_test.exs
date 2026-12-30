@@ -202,6 +202,11 @@ defmodule CosmoHost.Chat.ImportTest do
     assert for(%{kind: :user, text: text} <- items, do: text) == inputs
     assert for(%{kind: :assistant, text: text} <- items, do: text) == replies
 
+    assert Enum.any?(items, fn item ->
+             item.kind == :tool and item.call_id == "c1" and item.name == "Read" and
+               item.status == "not_executed"
+           end)
+
     assert {:ok, %{"state" => "idle", "title" => "Fix the parser", "turn" => 2}} =
              Agent.status(id)
 
@@ -216,6 +221,154 @@ defmodule CosmoHost.Chat.ImportTest do
 
     assert {:ok, entries_again} = Agent.transcript(id)
     assert length(entries_again) == length(entries)
+  end
+
+  test "imports tool calls and tool results as tool cards", %{dir: dir} do
+    unique = System.unique_integer([:positive])
+    ok_session = "tools-ok-#{unique}"
+    ok_id = session_id(ok_session)
+    failed_session = "tools-failed-#{unique}"
+    failed_id = session_id(failed_session)
+    cwd = "/home/operator/code/cosmo"
+
+    ok_conversation =
+      jsonl([
+        line(%{
+          "type" => "user",
+          "message" => %{"role" => "user", "content" => "List files"},
+          "sessionId" => ok_session,
+          "cwd" => cwd,
+          "timestamp" => "2026-01-02T13:00:00Z"
+        }),
+        line(%{
+          "type" => "assistant",
+          "message" => %{
+            "role" => "assistant",
+            "content" => [
+              %{"type" => "text", "text" => "Checking."},
+              %{
+                "type" => "tool_use",
+                "id" => "call_1",
+                "name" => "Bash",
+                "input" => %{"command" => "ls"}
+              }
+            ]
+          },
+          "sessionId" => ok_session,
+          "cwd" => cwd,
+          "timestamp" => "2026-01-02T13:00:01Z"
+        }),
+        line(%{
+          "type" => "user",
+          "message" => %{
+            "role" => "user",
+            "content" => [
+              %{
+                "type" => "tool_result",
+                "tool_use_id" => "call_1",
+                "content" => "a.txt\nb.txt",
+                "is_error" => false
+              }
+            ]
+          },
+          "sessionId" => ok_session,
+          "cwd" => cwd,
+          "timestamp" => "2026-01-02T13:00:02Z"
+        }),
+        line(%{
+          "type" => "assistant",
+          "message" => %{"role" => "assistant", "content" => "Done."},
+          "sessionId" => ok_session,
+          "cwd" => cwd,
+          "timestamp" => "2026-01-02T13:00:03Z"
+        })
+      ])
+
+    failed_conversation =
+      jsonl([
+        line(%{
+          "type" => "user",
+          "message" => %{"role" => "user", "content" => "Fail"},
+          "sessionId" => failed_session,
+          "cwd" => cwd,
+          "timestamp" => "2026-01-02T13:01:00Z"
+        }),
+        line(%{
+          "type" => "assistant",
+          "message" => %{
+            "role" => "assistant",
+            "content" => [
+              %{
+                "type" => "tool_use",
+                "id" => "call_2",
+                "name" => "Bash",
+                "input" => %{"command" => "false"}
+              }
+            ]
+          },
+          "sessionId" => failed_session,
+          "cwd" => cwd,
+          "timestamp" => "2026-01-02T13:01:01Z"
+        }),
+        line(%{
+          "type" => "user",
+          "message" => %{
+            "role" => "user",
+            "content" => [
+              %{
+                "type" => "tool_result",
+                "tool_use_id" => "call_2",
+                "content" => "boom",
+                "is_error" => true
+              }
+            ]
+          },
+          "sessionId" => failed_session,
+          "cwd" => cwd,
+          "timestamp" => "2026-01-02T13:01:02Z"
+        }),
+        line(%{
+          "type" => "assistant",
+          "message" => %{"role" => "assistant", "content" => "Done."},
+          "sessionId" => failed_session,
+          "cwd" => cwd,
+          "timestamp" => "2026-01-02T13:01:03Z"
+        })
+      ])
+
+    write!(dir, "tools/#{ok_session}.jsonl", ok_conversation)
+    write!(dir, "tools/#{failed_session}.jsonl", failed_conversation)
+
+    assert {:ok, %{imported: 2, skipped: 0, failed: 0}} = Import.claude()
+
+    assert {:ok, entries} = Agent.transcript(ok_id)
+
+    assert Enum.any?(entries, fn entry ->
+             entry["kind"] == "assistant" and
+               entry["calls"] == [
+                 %{"id" => "call_1", "name" => "Bash", "args" => %{"command" => "ls"}}
+               ]
+           end)
+
+    assert Enum.any?(entries, fn entry ->
+             entry["kind"] == "tool_result" and entry["id"] == "call_1" and
+               entry["name"] == "Bash" and entry["status"] == "ok" and
+               entry["content"] == "a.txt\nb.txt"
+           end)
+
+    items = Transcript.items(entries)
+
+    assert Enum.any?(items, fn item ->
+             item.kind == :tool and item.name == "Bash" and item.status == "ok" and
+               item.output == "a.txt\nb.txt"
+           end)
+
+    assert {:ok, failed_entries} = Agent.transcript(failed_id)
+
+    assert Enum.any?(failed_entries, fn entry ->
+             entry["kind"] == "tool_result" and entry["id"] == "call_2" and
+               entry["name"] == "Bash" and entry["status"] == "failed"
+           end)
   end
 
   test "caps a long message at 20_000 bytes on a UTF-8 boundary", %{dir: dir} do

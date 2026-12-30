@@ -1183,6 +1183,13 @@ defmodule CosmoHostWeb.ChatComponents do
       <button type="button" class="cc-pill cc-pill-import" phx-click="import_claude">
         Import Claude Code chats
       </button>
+      <button
+        type="button"
+        class="cc-pill cc-pill-import cc-pill-import-muse"
+        phx-click="import_muse"
+      >
+        Import Muse chats
+      </button>
     </div>
     """
   end
@@ -1242,15 +1249,19 @@ defmodule CosmoHostWeb.ChatComponents do
     end
   end
 
-  defp tool_badge(name) when name in ["shell", "job_start"], do: "$"
-  defp tool_badge("workspace_read"), do: "▤"
-  defp tool_badge("workspace_edit"), do: "✎"
-  defp tool_badge("workspace_write"), do: "✚"
-  defp tool_badge("workspace_list"), do: "☰"
-  defp tool_badge("workspace_search"), do: "⌕"
+  defp tool_badge(name) when name in ["shell", "job_start", "bash", "Bash"], do: "$"
+  defp tool_badge(name) when name in ["workspace_read", "ReadFile", "Read", "read_file"], do: "▤"
+  defp tool_badge(name) when name in ["workspace_edit", "Edit", "edit_file"], do: "✎"
+  defp tool_badge(name) when name in ["workspace_write", "Write", "write_file"], do: "✚"
+
+  defp tool_badge(name)
+       when name in ["workspace_list", "Glob", "ls", "list_dir", "read_skill"],
+       do: "☰"
+
+  defp tool_badge(name) when name in ["workspace_search", "Grep", "tool_search"], do: "⌕"
   defp tool_badge(_name), do: "⚙"
 
-  defp tool_summary(name, args) when name in ["shell", "job_start"] do
+  defp tool_summary(name, args) when name in ["shell", "job_start", "bash", "Bash"] do
     case arg(args, "command") do
       command when is_binary(command) and command != "" -> summary_line("$ " <> command)
       _ -> args_summary(args)
@@ -1272,7 +1283,7 @@ defmodule CosmoHostWeb.ChatComponents do
 
   # The first meaningful string argument on one line.
   defp args_summary(args) when is_map(args) do
-    preferred = ["command", "path", "pattern", "query"]
+    preferred = ["command", "path", "pattern", "query", "relativePath", "file_path"]
 
     value =
       Enum.find_value(preferred, fn key ->
