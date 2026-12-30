@@ -16,6 +16,8 @@ defmodule CosmoHost.Agent.Supervisor do
   def init(_arg) do
     children = [
       {Registry, keys: :unique, name: CosmoHost.Agent.Registry},
+      # Before the tasks that wait in it.
+      CosmoHost.Agent.Provider.Slots,
       {Task.Supervisor, name: CosmoHost.Agent.TaskSupervisor},
       CosmoHost.Agent.Verifier,
       CosmoHost.Agent.DistroVerifier,

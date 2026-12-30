@@ -126,6 +126,33 @@ defmodule CosmoHost.Agent do
   def retry(session_id), do: call(session_id, {:retry_turn})
 
   @doc """
+  Move a session to the provider named `"muse"` or `"grokbot"`, across
+  restarts. A parked turn asks it at once; a request in flight finishes on the
+  old one. Operator only.
+  """
+  @spec set_provider(String.t(), String.t(), keyword()) :: :ok | {:error, term()}
+  def set_provider(session_id, name, opts \\ []) do
+    cond do
+      opts[:principal] != "operator" -> {:error, :operator_only}
+      not is_binary(name) -> {:error, :invalid_provider}
+      true -> switch_provider(session_id, Provider.resolve(name))
+    end
+  end
+
+  # A name resolves only to a built-in module, which has a canonical name.
+  defp switch_provider(session_id, {:ok, module}),
+    do: call(session_id, {:set_provider, Provider.name(module), module})
+
+  defp switch_provider(_session_id, error), do: error
+
+  @doc """
+  Take back a queued input, the one being planned included. When the running
+  turn already holds it, the turn is cancelled with it.
+  """
+  @spec withdraw(String.t(), String.t()) :: :ok | {:error, term()}
+  def withdraw(session_id, input_id), do: call(session_id, {:withdraw, input_id})
+
+  @doc """
   End the running turn and start nothing until `resume/1`, across restarts.
   Option `:drop_queued` withdraws the queued inputs.
   """
@@ -245,13 +272,19 @@ defmodule CosmoHost.Agent do
       status["state"] == "held" ->
         {:held, status["held_reason"]}
 
-      status["state"] == "idle" and status["last_reason"] == "provider_failed" ->
-        {:provider_failed, status["last_error"]}
+      status["state"] == "idle" ->
+        failed_turn(status["last_reason"], status["last_error"])
 
       true ->
         nil
     end
   end
+
+  # `last_error` is set by a turn that did not complete; a cancel was asked for.
+  defp failed_turn(reason, error) when error == nil or reason == "cancelled", do: nil
+  defp failed_turn("provider_failed", error), do: {:provider_failed, error}
+  defp failed_turn(reason, reason), do: {:turn_failed, reason}
+  defp failed_turn(reason, error), do: {:turn_failed, "#{reason}: #{error}"}
 
   @doc """
   A link names the work a session serves: `"system"` (`"github"`, `"plane"` or
@@ -604,13 +637,15 @@ defmodule CosmoHost.Agent do
     end
   end
 
-  # The provider the caller still knows, else the journalled one. A name this
-  # host does not know starts nothing: the transcript goes to no other model.
+  # The provider the caller still knows, else the journalled one: the last
+  # switched to, or the session's. A name this host does not know starts
+  # nothing: the transcript goes to no other model.
   defp journalled_provider(opts, records) do
     if Keyword.has_key?(opts, :provider) do
       {:ok, opts}
     else
-      session = Enum.find(records, %{}, &(&1["kind"] == "session"))
+      session =
+        records |> Enum.reverse() |> Enum.find(%{}, &(&1["kind"] in ["session", "provider"]))
 
       with {:ok, provider} <- Provider.resolve(session["provider"]),
            do: {:ok, Keyword.put(opts, :provider, provider)}

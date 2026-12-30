@@ -85,7 +85,9 @@ defmodule CosmoHostWeb.AgentApiTest do
         {:get, "/agent/sessions/#{@unknown}/transcript"},
         {:post, "/agent/sessions/#{@unknown}/input"},
         {:post, "/agent/sessions/#{@unknown}/approvals/call-1"},
-        {:post, "/agent/sessions/#{@unknown}/cancel"}
+        {:post, "/agent/sessions/#{@unknown}/cancel"},
+        {:post, "/agent/sessions/#{@unknown}/provider"},
+        {:delete, "/agent/sessions/#{@unknown}/inputs/in-1"}
       ]
 
       wrong = put_req_header(conn, "authorization", "Bearer wrong")
@@ -109,6 +111,24 @@ defmodule CosmoHostWeb.AgentApiTest do
   end
 
   describe "JSON API" do
+    test "an unknown provider or queued input is refused, and only the operator moves a session",
+         %{api: api} do
+      id = create(api, %{})
+
+      moved = post(api, "/agent/sessions/#{id}/provider", %{"provider" => "Elixir.File"})
+      assert json_response(moved, 400)["error"] == "provider must be one of: muse, grokbot"
+
+      assert {:error, :operator_only} = Agent.set_provider(id, "grokbot", principal: "model")
+      assert {:error, :operator_only} = Agent.set_provider(id, "grokbot")
+
+      withdrawn = delete(api, "/agent/sessions/#{id}/inputs/in-unknown")
+      assert json_response(withdrawn, 404)["error"] == "no such queued input"
+
+      moved = post(api, "/agent/sessions/#{id}/provider", %{"provider" => "grokbot"})
+      assert json_response(moved, 200) == %{"ok" => true}
+      assert {:ok, %{"provider" => "grokbot"}} = Agent.status(id)
+    end
+
     test "create, input, then the transcript shows the scripted reply", %{api: api} do
       id = create(api, %{"title" => "happy path"})
 

@@ -11,6 +11,28 @@ defmodule CosmoHostWeb.HookControllerTest do
 
   @secret "test-webhook-secret-not-a-real-secret"
 
+  # Plane names an issue by UUID only: its key is asked of the API.
+  defmodule PlaneApi do
+    @moduledoc false
+    @behaviour Plug
+
+    @impl true
+    def init(number), do: number
+
+    @impl true
+    def call(conn, number) do
+      reply =
+        case conn.path_info do
+          ["api", "v1", "workspaces", "ws", "projects", "p-1"] -> %{identifier: "CORE"}
+          [_, _, _, "ws", _, "p-1", "work-items", "i-1"] -> %{sequence_id: number}
+        end
+
+      conn
+      |> Plug.Conn.put_resp_content_type("application/json")
+      |> Plug.Conn.send_resp(200, Jason.encode!(reply))
+    end
+  end
+
   setup do
     path = Path.join(System.tmp_dir!(), "cosmo-hook-#{System.unique_integer([:positive])}")
     File.write!(path, @secret <> "\n")
@@ -128,6 +150,49 @@ defmodule CosmoHostWeb.HookControllerTest do
     assert result(deliver("issue_comment", stranger)) == "actor not allowed"
     assert result(say(number, "<!-- cosmo:#{id} -->\n\nSession report")) == "comment"
     assert records(id, "queued") == []
+  end
+
+  test "a Plane comment from a listed account reaches the session of its issue", %{number: number} do
+    server =
+      start_supervised!(
+        {Bandit, plug: {PlaneApi, number}, port: 0, ip: {127, 0, 0, 1}, startup_log: false}
+      )
+
+    {:ok, {_address, port}} = ThousandIsland.listener_info(server)
+    secrets = Application.get_env(:cosmo_host, CosmoHostWeb.Plugs.WebhookAuth)
+
+    put_env(CosmoHostWeb.Plugs.WebhookAuth, plane_secret_path: secrets[:github_secret_path])
+    put_env(:tracker, plane: [token: "p", workspace: "ws", api_url: "http://127.0.0.1:#{port}"])
+    put_env(:hooks, plane_actors: ["u-1"])
+    start_supervised!({Scripted, [done()]})
+
+    {:ok, id} = Agent.open_session(tools: [], links: [%{system: "plane", key: "CORE-#{number}"}])
+    :ok = Agent.subscribe(id)
+    on_exit(fn -> Agent.cancel(id) end)
+
+    body =
+      Jason.encode!(%{
+        action: "create",
+        activity: %{actor: %{id: "u-1"}},
+        data: %{
+          id: "c-#{number}",
+          issue: "i-1",
+          project: "p-1",
+          comment_stripped: "please continue"
+        }
+      })
+
+    hex = :crypto.mac(:hmac, :sha256, @secret, body) |> Base.encode16(case: :lower)
+
+    conn =
+      build_conn()
+      |> put_req_header("content-type", "application/json")
+      |> put_req_header("x-plane-event", "issue_comment")
+      |> put_req_header("x-plane-signature", hex)
+      |> post("/hooks/plane", body)
+
+    assert result(conn) == "queued for #{id}"
+    assert [%{"content" => "please continue", "source" => "operator"}] = records(id, "queued")
   end
 
   test "a redelivered comment is queued once", %{number: number} do

@@ -161,7 +161,7 @@ defmodule CosmoHost.DeployTest do
 
     File.write!(health, ~s({"status":"ok","native":"loaded"}))
 
-    for down <- ["agent_supervisor", "journal", "turn_core"] do
+    for down <- ["agent_supervisor", "agent_between_turns", "journal", "turn_core"] do
       checks = %{"agent_supervisor" => "ok"} |> Map.put(down, "down")
       ready!(state, Jason.encode!(%{ready: false, checks: checks}))
       refute healthy.()

@@ -7,6 +7,20 @@ defmodule CosmoHost.Agent.AlertsTest do
 
   @event [:cosmo_host, :agent, :session]
 
+  # Kills the session as it opens a turn.
+  defmodule DyingGraph do
+    @moduledoc false
+    @behaviour CosmoHost.Agent.Graph
+
+    def open_turn(_session_id, _n, _title, _owner), do: Process.exit(self(), :kill)
+
+    defdelegate gate(node_id, question), to: Graph.Memory
+    defdelegate answer_gate(node_id, decision), to: Graph.Memory
+    defdelegate land(node_id, entries), to: Graph.Memory
+    defdelegate hold(node_id, reason), to: Graph.Memory
+    defdelegate resume(node_id), to: Graph.Memory
+  end
+
   setup do
     previous = Application.fetch_env(:cosmo_host, :agent_alerts)
 
@@ -93,6 +107,50 @@ defmodule CosmoHost.Agent.AlertsTest do
     assert_receive {:posted, "http://alerts.invalid/hook", body}, 5_000
     assert body == %{session_id: id, kind: "given_up", reason: "crashed"}
     waiting()
+    refute_receive {:posted, _, _}, 100
+  end
+
+  @tag :tmp_dir
+  @tag :capture_log
+  test "a crash loop the reviver gives up is posted once and leaves a receipt", %{
+    tmp_dir: tmp_dir
+  } do
+    test = self()
+
+    CosmoHost.TestDatabend.start!(tmp_dir, fn sql ->
+      if sql =~ "'agent.alert'", do: send(test, {:receipt, sql})
+      []
+    end)
+
+    # Given up at the fifth failure, however quick they were.
+    window = Application.fetch_env(:cosmo_host, :agent_give_up_after_ms)
+    Application.put_env(:cosmo_host, :agent_give_up_after_ms, 0)
+
+    on_exit(fn ->
+      case window do
+        {:ok, old} -> Application.put_env(:cosmo_host, :agent_give_up_after_ms, old)
+        :error -> Application.delete_env(:cosmo_host, :agent_give_up_after_ms)
+      end
+    end)
+
+    start_supervised!({Scripted, []})
+
+    {:ok, id} =
+      Agent.open_session(
+        provider: Scripted,
+        journal: Journal.Memory,
+        graph: DyingGraph,
+        tools: []
+      )
+
+    {:ok, _} = Agent.submit(id, "go")
+
+    assert_receive {:posted, "http://alerts.invalid/hook", %{session_id: ^id, kind: "given_up"}},
+                   20_000
+
+    assert_receive {:receipt, sql}, 5_000
+    assert sql =~ "session=#{id} kind=given_up"
+    assert sql =~ "'sent'"
     refute_receive {:posted, _, _}, 100
   end
 

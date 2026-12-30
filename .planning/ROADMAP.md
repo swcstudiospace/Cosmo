@@ -50,7 +50,11 @@ with phase directories under `milestones/v1-phases/` through
 
 ## Phases
 
-### v27 Agent basics (Phases 231–245) — in progress 2026-12-30
+### v27 Agent basics (Phases 231–245) — implemented 2026-12-30, not merged
+
+All 50 are on PRs #441–#444, stacked on #440. GitHub Actions is billing-locked
+(HTIL htil-bd3262a06fb5), so nothing is merged or deployed. Boxes are ticked on merge.
+Audit: `milestones/v27-MILESTONE-AUDIT.md`.
 
 - [ ] Phase 231: Model dispatch reliability — wave A — AGB-01, AGB-02, AGB-03, AGB-15, AGB-16, AGB-35, AGB-36
 - [ ] Phase 232: Recovery and supervision — wave A — AGB-05, AGB-08, AGB-28

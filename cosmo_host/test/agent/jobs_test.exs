@@ -17,6 +17,29 @@ defmodule CosmoHost.Agent.JobsTest do
                     )
                   )
 
+  # The memory journal, taking no job's end while `:refused_job_end` is set.
+  defmodule RefusingEnd do
+    @moduledoc false
+    @behaviour CosmoHost.Agent.Journal
+
+    alias CosmoHost.Agent.Journal.Memory
+
+    @impl true
+    def append(id, entries) do
+      if Application.get_env(:cosmo_host, :refused_job_end) &&
+           Enum.any?(entries, &(&1["kind"] == "job_end")),
+         do: {:error, :unavailable},
+         else: Memory.append(id, entries)
+    end
+
+    @impl true
+    defdelegate load(id), to: Memory
+    @impl true
+    defdelegate sessions(), to: Memory
+    @impl true
+    defdelegate search(query, limit), to: Memory
+  end
+
   setup do
     root = Path.join(System.tmp_dir!(), "cosmo-jobs-test-#{System.unique_integer([:positive])}")
     File.mkdir_p!(root)
@@ -307,6 +330,44 @@ defmodule CosmoHost.Agent.JobsTest do
     assert records_of(session, "queued") == []
   end
 
+  # Its five tries take some six seconds of backoff.
+  @tag :capture_log
+  test "an end that could not be delivered is told once when the session is next recovered", %{
+    root: root
+  } do
+    put_env(:agent_graph, Graph.Memory)
+    put_env(:refused_job_end, true)
+    reply = {:ok, %{stop: "end", text: "noted", calls: [], usage: nil}}
+    start_supervised!({Scripted, [reply]})
+    opts = [provider: Scripted, journal: RefusingEnd, tools: []]
+    {:ok, session} = Agent.open_session(opts)
+
+    assert {:ok, id} = Jobs.start(session, root, "true", 20_000)
+    :ok = Agent.job_started(session, id, "true")
+    await_undelivered(id, 300)
+    assert records_of(session, "queued") == []
+
+    Application.delete_env(:cosmo_host, :refused_job_end)
+    :ok = GenServer.stop(Agent.whereis(session))
+    :ok = Agent.subscribe_turns()
+    assert {:ok, _} = Agent.revive(session, opts)
+    assert_receive {:agent_turn, ^session, %{"completed" => true}}, 20_000
+    :ok = Agent.reconcile_jobs(session)
+
+    assert [%{"content" => content}] = records_of(session, "queued")
+    assert content =~ id
+    assert content =~ "was lost"
+  end
+
+  defp await_undelivered(id, tries) when tries > 0 do
+    unless match?(%{undelivered: true}, :sys.get_state(Jobs).jobs[id]) do
+      Process.sleep(50)
+      await_undelivered(id, tries - 1)
+    end
+  end
+
+  defp await_undelivered(id, 0), do: flunk("#{id} was never given up as undelivered")
+
   defp records_of(session, kind) do
     {:ok, records} = Journal.Memory.load(session)
     Enum.filter(records, &(&1["kind"] == kind))
@@ -380,6 +441,18 @@ defmodule CosmoHost.Agent.JobsTest do
 
     assert result.status != {:exit, 0}
     refute result.stdout.data =~ "400000000"
+    assert {:ok, %{status: {:exit, 0}}} = Jobs.run(session, root, "true", 20_000)
+  end
+
+  @tag skip: if(@user_systemd, do: false, else: "needs a user systemd")
+  test "a command past its process limit cannot fork, alone", %{root: root, session: session} do
+    put_env(:agent_job_limits, tasks_max: 64)
+
+    command = "i=0; while [ $i -lt 500 ]; do sleep 10 & i=$((i+1)); done"
+
+    assert {:ok, result} = Jobs.run(session, root, command, 60_000)
+    assert result.status != {:exit, 0}
+    assert result.stderr.data =~ "fork"
     assert {:ok, %{status: {:exit, 0}}} = Jobs.run(session, root, "true", 20_000)
   end
 

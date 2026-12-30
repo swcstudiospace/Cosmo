@@ -48,6 +48,47 @@ defmodule CosmoHost.Agent.RecoveryTest do
     end
   end
 
+  # A Grok Bot bridge that answers a key it has seen with that dispatch,
+  # cancelled or not.
+  defmodule DedupingGrokBot do
+    @moduledoc false
+
+    def submit(_prompt, opts) do
+      id = "gb-" <> opts[:idempotency_key]
+      send(Application.fetch_env!(:cosmo_host, :bridge_test), {:submitted, id})
+      {:ok, id}
+    end
+
+    def fetch(id, _opts) do
+      cond do
+        id in Application.get_env(:cosmo_host, :gb_cancelled, []) ->
+          {:ok, %{"status" => "cancelled"}}
+
+        Application.get_env(:cosmo_host, :bridge_done) ->
+          {:ok, %{"status" => "completed", "result" => %{"text" => "done"}}}
+
+        true ->
+          {:ok, %{"status" => "queued"}}
+      end
+    end
+
+    def fetch_events(_id, _opts), do: []
+
+    def cancel(id, _opts) do
+      cancelled = Application.get_env(:cosmo_host, :gb_cancelled, [])
+      Application.put_env(:cosmo_host, :gb_cancelled, [id | cancelled])
+      send(Application.fetch_env!(:cosmo_host, :bridge_test), {:cancelled, id})
+      :ok
+    end
+  end
+
+  # One session whose journal cannot be read.
+  defmodule UnreadableJournal do
+    @moduledoc false
+    def sessions, do: {:ok, ["agt-unreadable"]}
+    def load(_id), do: {:error, :corrupt_journal}
+  end
+
   # The disk journal; kills the writing process once, right after append `kill_at`.
   defmodule KillingJournal do
     @moduledoc false
@@ -343,6 +384,55 @@ defmodule CosmoHost.Agent.RecoveryTest do
     Application.put_env(:cosmo_host, :bridge_done, true)
     eventually(fn -> Enum.any?(of_kind(id, "turn_end"), & &1["completed"]) end)
     assert_received :submitted
+  end
+
+  test "a revived Grok Bot child does not get its cancelled dispatch back" do
+    keys = [
+      :agent_grokbot_session,
+      :agent_grokbot_poll_ms,
+      :bridge_test,
+      :bridge_done,
+      :gb_cancelled
+    ]
+
+    on_exit(fn -> Enum.each(keys, &Application.delete_env(:cosmo_host, &1)) end)
+    Application.put_env(:cosmo_host, :agent_grokbot_session, DedupingGrokBot)
+    Application.put_env(:cosmo_host, :agent_grokbot_poll_ms, 10)
+    Application.put_env(:cosmo_host, :bridge_test, self())
+
+    {:ok, id} =
+      Agent.open_session(
+        kind: "child",
+        provider: CosmoHost.Agent.Provider.GrokBot,
+        tools: [],
+        journal: Journal.File,
+        graph: Graph.Memory
+      )
+
+    {:ok, _input} = Agent.submit(id, "go")
+    assert_receive {:submitted, first}, 2_000
+    Process.exit(Agent.whereis(id), :kill)
+    assert_receive {:cancelled, ^first}, 2_000
+
+    Application.put_env(:cosmo_host, :bridge_done, true)
+    eventually(fn -> Enum.any?(of_kind(id, "turn_end"), & &1["completed"]) end)
+    assert_received {:submitted, second}
+    assert second != first
+  end
+
+  @tag :tmp_dir
+  test "a journal found unreadable at boot leaves a receipt", %{tmp_dir: tmp_dir} do
+    test = self()
+
+    CosmoHost.TestDatabend.start!(tmp_dir, fn sql ->
+      if sql =~ "'agent.unreadable'", do: send(test, {:receipt, sql})
+      []
+    end)
+
+    assert :ok = Recovery.run(journal: UnreadableJournal)
+
+    assert_receive {:receipt, sql}, 2_000
+    assert sql =~ "agent/agt-unreadable"
   end
 
   test "halting or cancelling a stopped session cancels its journalled dispatch" do

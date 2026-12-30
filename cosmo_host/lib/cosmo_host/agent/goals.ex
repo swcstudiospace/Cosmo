@@ -97,6 +97,7 @@ defmodule CosmoHost.Agent.Goals do
       goals: %{},
       loaded: false,
       judges: %{},
+      incarnation: Provider.incarnation(),
       # What runs apart from this process: task ref => {:prompt, judge ref},
       # {:remind, session id}, {:wait, session id, epoch} or :sweep.
       tasks: %{},
@@ -229,8 +230,11 @@ defmodule CosmoHost.Agent.Goals do
 
   def handle_info({:agent_model, ref, result}, state), do: {:noreply, judged(state, ref, result)}
 
-  def handle_info({:judge_timeout, ref}, state),
-    do: {:noreply, judged(state, ref, {:error, :timeout})}
+  def handle_info({:judge_timeout, ref}, state) do
+    # It may still be waiting for a model slot, or poll a dispatch no one reads.
+    with %{^ref => %{pid: pid}} when pid != nil <- state.judges, do: send(pid, :agent_cancel)
+    {:noreply, judged(state, ref, {:error, :timeout})}
+  end
 
   def handle_info({:judge_retry, session_id, epoch, attempt}, state) do
     case state.goals do
@@ -279,6 +283,8 @@ defmodule CosmoHost.Agent.Goals do
       session_id: session_id,
       epoch: goal["epoch"],
       attempt: attempt,
+      # The provider's task, once asked.
+      pid: nil,
       timer: Process.send_after(self(), {:judge_timeout, ref}, @judge_window_ms)
     }
 
@@ -297,8 +303,8 @@ defmodule CosmoHost.Agent.Goals do
         tools: [],
         nudge: false,
         attempt: attempt,
-        # A restart asks again, and finds the dispatch by its key.
-        resumable: true
+        # Cancelled with this process: a restart asks for a new one.
+        incarnation: state.incarnation
       }
 
       # The session's own model judges it, never another's.
@@ -309,7 +315,7 @@ defmodule CosmoHost.Agent.Goals do
       case accepted do
         {:error, reason} -> judged(state, ref, {:error, reason})
         :ok -> state
-        {:started, _pid} -> state
+        {:started, pid} -> put_in(state.judges[ref].pid, pid)
       end
     else
       _ -> judged(state, ref, {:error, :stale})

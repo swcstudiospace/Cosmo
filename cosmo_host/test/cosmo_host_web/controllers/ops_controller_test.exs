@@ -35,6 +35,27 @@ defmodule CosmoHostWeb.OpsControllerTest do
     def load(_id), do: {:ok, []}
   end
 
+  # Kills the session once, as it opens a turn.
+  defmodule CrashOnce do
+    @moduledoc false
+    @behaviour CosmoHost.Agent.Graph
+
+    def open_turn(session_id, n, title, owner) do
+      if Application.get_env(:cosmo_host, :ops_crash_once) do
+        Application.delete_env(:cosmo_host, :ops_crash_once)
+        Process.exit(self(), :kill)
+      end
+
+      Graph.Memory.open_turn(session_id, n, title, owner)
+    end
+
+    defdelegate gate(node_id, question), to: Graph.Memory
+    defdelegate answer_gate(node_id, decision), to: Graph.Memory
+    defdelegate land(node_id, entries), to: Graph.Memory
+    defdelegate hold(node_id, reason), to: Graph.Memory
+    defdelegate resume(node_id), to: Graph.Memory
+  end
+
   defp watch_session_events do
     handler = "ops-test-#{System.unique_integer([:positive])}"
     test = self()
@@ -173,7 +194,19 @@ defmodule CosmoHostWeb.OpsControllerTest do
     send(task, :release)
   end
 
-  test "metrics count session events", %{conn: conn} do
+  test "metrics see a stopped session given up since the last scrape", %{conn: conn} do
+    {:ok, id} = Agent.open_session(tools: [], journal: Journal.Memory, graph: Graph.Memory)
+    put_env_for_test(:agent_journal, Journal.Memory)
+    :ok = GenServer.stop(Agent.whereis(id))
+    before = attention_counts(conn)
+
+    :ok = Warden.record(Journal.Memory, id, "gave_up")
+    CosmoHost.Agent.Session.emit(id, :gave_up, "crash loop")
+
+    assert attention_counts(conn)["given_up"] == before["given_up"] + 1
+  end
+
+  test "metrics count a session crash", %{conn: conn} do
     count = fn ->
       case Regex.run(
              ~r/^cosmo_agent_session_events_total\{event="revive_failed"\} (\d+)$/m,
@@ -186,12 +219,17 @@ defmodule CosmoHostWeb.OpsControllerTest do
 
     before = count.()
 
-    :telemetry.execute([:cosmo_host, :agent, :session], %{count: 1}, %{
-      event: :revive_failed,
-      session: "crashed",
-      reason: :boom
-    })
+    start_supervised!({Scripted, [{:ok, %{stop: "end", text: "ok", calls: [], usage: nil}}]})
+    watch_session_events()
+    put_env_for_test(:ops_crash_once, true)
 
+    opts = [provider: Scripted, tools: [], journal: Journal.Memory, graph: CrashOnce]
+    {:ok, id} = Agent.open_session(opts)
+    :ok = Agent.subscribe(id)
+    {:ok, _} = Agent.submit(id, "go")
+
+    assert_receive {:session_event, %{session: ^id, event: :revive_failed}}, 5_000
+    assert_receive {:agent_event, ^id, %{"kind" => "turn_end"}}, 5_000
     assert count.() == before + 1
   end
 

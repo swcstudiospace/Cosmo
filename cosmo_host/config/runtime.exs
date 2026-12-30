@@ -103,6 +103,12 @@ if config_env() != :test do
       raise "COSMO_BOARD_CANONICAL must be \"space\" or \"host\", got: #{inspect(other)}"
   end
 
+  # How long a stopping host waits for running tool calls (45 s unset). Keep it
+  # under TimeoutStopSec (deploy/cosmo-host.service).
+  if ms = System.get_env("COSMO_DRAIN_MS") do
+    config :cosmo_host, :agent_drain_ms, String.to_integer(ms)
+  end
+
   # Per-jail limits of the shell and job tools (config/config.exs).
   if memory = System.get_env("COSMO_JOB_MEMORY_MAX") do
     config :cosmo_host, :agent_job_limits, memory_max: memory

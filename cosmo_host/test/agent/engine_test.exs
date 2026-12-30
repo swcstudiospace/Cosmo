@@ -4,7 +4,7 @@ defmodule CosmoHost.Agent.EngineTest do
   alias CosmoHost.Agent
   alias CosmoHost.Agent.Graph
   alias CosmoHost.Agent.Journal
-  alias CosmoHost.Agent.Provider.Scripted
+  alias CosmoHost.Agent.Provider.{Scripted, Slots}
   alias CosmoHost.Agent.Tools
 
   defmodule Rewrite do
@@ -88,6 +88,57 @@ defmodule CosmoHost.Agent.EngineTest do
     defdelegate land(node_id, entries), to: Graph.Memory
     defdelegate hold(node_id, reason), to: Graph.Memory
     defdelegate resume(node_id), to: Graph.Memory
+  end
+
+  # A Muse bridge that has no room.
+  defmodule FullBridge do
+    def submit(_prompt, _opts), do: {:error, {:create_failed, 429, %{}}}
+    def cancel(_id, _opts), do: :ok
+    def fetch(_id), do: {:ok, %{"status" => "queued"}}
+    def fetch_events(_id), do: []
+  end
+
+  # A Grok Bot bridge that answers at once, telling the test what it was asked.
+  defmodule OpenBridge do
+    def submit(prompt, _opts) do
+      send(Application.fetch_env!(:cosmo_host, :engine_test_pid), {:grok_asked, prompt})
+      {:ok, "dsp-grok"}
+    end
+
+    def cancel(_id, _opts), do: :ok
+
+    def fetch(_id),
+      do: {:ok, %{"status" => "completed", "result" => %{"text" => "from grok"}}}
+
+    def fetch_events(_id), do: []
+  end
+
+  # Hands each request to the test, which answers it when it likes.
+  defmodule Manual do
+    @behaviour CosmoHost.Agent.Provider
+
+    @impl true
+    def request(_request, reply_to, ref) do
+      send(Application.fetch_env!(:cosmo_host, :engine_test_pid), {:asked, reply_to, ref})
+      :ok
+    end
+  end
+
+  # A bridge whose dispatches stay pending, telling the test what it was asked
+  # and what was cancelled.
+  defmodule SlowBridge do
+    def submit(_prompt, _opts) do
+      send(Application.fetch_env!(:cosmo_host, :engine_test_pid), {:grok_asked, :slow})
+      {:ok, "dsp-slow"}
+    end
+
+    def cancel(id, _opts) do
+      send(Application.fetch_env!(:cosmo_host, :engine_test_pid), {:cancelled, id})
+      :ok
+    end
+
+    def fetch(_id), do: {:ok, %{"status" => "queued"}}
+    def fetch_events(_id), do: []
   end
 
   # Holds inputs with a "#" until the test lets them go.
@@ -183,6 +234,114 @@ defmodule CosmoHost.Agent.EngineTest do
   end
 
   defp last_message(request), do: List.last(request.messages).content
+
+  # For what no message tells of.
+  defp eventually(check, tries \\ 200) do
+    cond do
+      found = check.() ->
+        found
+
+      tries == 0 ->
+        flunk("condition never held")
+
+      true ->
+        receive do
+        after
+          10 -> eventually(check, tries - 1)
+        end
+    end
+  end
+
+  defp bridges do
+    put_env(:engine_test_pid, self())
+    put_env(:agent_muse_session, FullBridge)
+    put_env(:agent_grokbot_session, OpenBridge)
+    put_env(:agent_grokbot_poll_ms, 10)
+  end
+
+  test "switching provider on a parked turn asks the new provider and survives revival" do
+    bridges()
+
+    id =
+      open([],
+        provider: CosmoHost.Agent.Provider.Muse,
+        tools: [],
+        backoff_ms: {60_000, 60_000}
+      )
+
+    {:ok, _} = Agent.submit(id, "carry this over")
+    assert_receive {:agent_event, ^id, %{"event" => "held"}}, 2_000
+
+    assert :ok = Agent.set_provider(id, "grokbot", principal: "operator")
+    assert_receive {:grok_asked, prompt}, 2_000
+    assert prompt =~ "carry this over"
+    assert %{"completed" => true} = turn_end(id)
+
+    {:ok, records} = Journal.Memory.load(id)
+    assert [%{"provider" => "grokbot"}] = Enum.filter(records, &(&1["kind"] == "provider"))
+
+    :ok =
+      DynamicSupervisor.terminate_child(
+        CosmoHost.Agent.SessionSupervisor,
+        Agent.whereis(id)
+      )
+
+    assert status(id)["provider"] == "grokbot"
+
+    {:ok, _pid} = Agent.revive(id, journal: Journal.Memory, graph: Graph.Memory)
+    {:ok, _} = Agent.submit(id, "and again")
+    assert_receive {:grok_asked, again}, 2_000
+    assert again =~ "and again"
+  end
+
+  test "a request waiting for a model slot says its place and leaves with its turn" do
+    bridges()
+    put_env(:agent_model_slots, 0)
+    id = open([], provider: CosmoHost.Agent.Provider.Muse, tools: [])
+    {:ok, _} = Agent.submit(id, "go")
+
+    eventually(fn ->
+      status(id)["held_reason"] == "waiting for a model slot: position 1 in line"
+    end)
+
+    pid = :sys.get_state(Agent.whereis(id)).turn.model_pid
+    monitor = Process.monitor(pid)
+    assert :ok = Agent.cancel(id)
+    assert_receive {:DOWN, ^monitor, :process, ^pid, _}, 2_000
+    eventually(fn -> CosmoHost.Agent.Provider.Slots.queued(pid) == nil end)
+  end
+
+  test "cancel while planning stops the plan and starts no turn, also after a restart" do
+    put_env(:engine_test_pid, self())
+    id = open([reply("never")], preparation: Held)
+
+    {:ok, _} = Agent.submit(id, "#plan this")
+    assert_receive {:preparing, worker}, 2_000
+    monitor = Process.monitor(worker)
+
+    assert :ok = Agent.cancel(id)
+    assert_receive {:DOWN, ^monitor, :process, ^worker, _}, 2_000
+    assert %{"state" => "idle", "queued" => 0, "planning" => false} = status(id)
+
+    :ok =
+      DynamicSupervisor.terminate_child(
+        CosmoHost.Agent.SessionSupervisor,
+        Agent.whereis(id)
+      )
+
+    {:ok, _pid} =
+      Agent.revive(id,
+        provider: Scripted,
+        journal: Journal.Memory,
+        graph: Graph.Memory,
+        preparation: Held
+      )
+
+    assert %{"state" => "idle", "queued" => 0} = status(id)
+    {:ok, records} = Journal.Memory.load(id)
+    refute Enum.any?(records, &(&1["kind"] == "turn_start"))
+    refute_received {:preparing, _}
+  end
 
   defp put_env(key, value) do
     previous = Application.fetch_env(:cosmo_host, key)
@@ -606,6 +765,172 @@ defmodule CosmoHost.Agent.EngineTest do
   defp capacity_wait(id) do
     assert_receive {:agent_event, ^id, %{"event" => "held"}}, 2_000
     Process.read_timer(:sys.get_state(Agent.whereis(id)).turn.capacity_timer)
+  end
+
+  defp manual do
+    put_env(:engine_test_pid, self())
+    id = start([], provider: Manual)
+    assert_receive {:asked, session, ref}, 2_000
+    {id, session, ref}
+  end
+
+  # A journal left by a host that stopped with a dispatch of `provider` in flight.
+  defp in_flight_records(provider) do
+    input = %{"id" => "in-1", "lane" => "follow_up", "source" => "operator", "content" => "go"}
+
+    [
+      Map.put(session_record(), "provider", provider),
+      Map.merge(input, %{"kind" => "queued", "turn" => 0}),
+      %{"kind" => "turn_start", "turn" => 1, "node_id" => "n"},
+      Map.merge(input, %{"kind" => "input", "turn" => 1}),
+      %{"kind" => "dispatch", "turn" => 1, "id" => "dsp-old", "provider" => provider}
+    ]
+  end
+
+  defp revive_seeded(records) do
+    id = "agt-" <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
+
+    stamped =
+      for {record, seq} <- Enum.with_index(records, 1),
+          do: Map.merge(record, %{"seq" => seq, "at" => "2026-01-01T00:00:00Z"})
+
+    :ok = Journal.Memory.append(id, stamped)
+    :ok = Agent.subscribe(id)
+    {:ok, _pid} = Agent.revive(id, journal: Journal.Memory, graph: Graph.Memory)
+    id
+  end
+
+  test "a follow-up the turn has not admitted is withdrawn without ending the turn" do
+    {id, session, ref} = manual()
+    {:ok, steer} = Agent.submit(id, "steer", lane: "steering")
+    {:ok, later} = Agent.submit(id, "later")
+
+    send(session, {:agent_model, ref, reply("one")})
+    assert_receive {:asked, ^session, again}, 2_000
+    # What the turn has admitted can no longer be withdrawn.
+    assert {:error, :not_queued} = Agent.withdraw(id, steer)
+    assert :ok = Agent.withdraw(id, later)
+    send(session, {:agent_model, again, reply("two")})
+
+    assert %{"completed" => true, "reason" => "text_response"} = turn_end(id)
+    assert ["go", "steer"] = Enum.map(entries(id, "input"), & &1["content"])
+  end
+
+  test "a follow-up queued behind a dispatch in flight at a restart can still be withdrawn" do
+    bridges()
+    put_env(:agent_grokbot_session, SlowBridge)
+
+    later = %{
+      "kind" => "queued",
+      "turn" => 1,
+      "id" => "in-2",
+      "lane" => "follow_up",
+      "source" => "operator",
+      "content" => "later"
+    }
+
+    id = revive_seeded(in_flight_records("grokbot") ++ [later])
+
+    assert :ok = Agent.withdraw(id, "in-2")
+    assert %{"state" => "running", "queued" => 0} = status(id)
+    assert :ok = Agent.cancel(id)
+  end
+
+  test "withdrawing does not start what a failed provider left queued" do
+    {id, session, ref} = manual()
+    {:ok, first} = Agent.submit(id, "first")
+    {:ok, _} = Agent.submit(id, "second")
+
+    send(session, {:agent_model, ref, {:error, {:submit_failed, :refused}}})
+    assert %{"reason" => "provider_failed"} = turn_end(id)
+    assert :ok = Agent.withdraw(id, first)
+
+    assert %{"state" => "held", "queued" => 1} = status(id)
+    refute_received {:asked, _, _}
+  end
+
+  test "switching provider moves a request still waiting for a model slot" do
+    bridges()
+    put_env(:agent_model_slots, 1)
+    :ok = Slots.acquire(CosmoHost.Agent.Provider.Muse, self(), make_ref())
+
+    id = start([], provider: CosmoHost.Agent.Provider.Muse, tools: [])
+    eventually(fn -> to_string(status(id)["held_reason"]) =~ "waiting for a model slot" end)
+
+    assert :ok = Agent.set_provider(id, "grokbot", principal: "operator")
+    assert_receive {:grok_asked, _}, 2_000
+    assert %{"completed" => true} = turn_end(id)
+    Slots.release()
+  end
+
+  test "a failure of the provider left behind asks the new one" do
+    bridges()
+    {id, session, ref} = manual()
+
+    assert :ok = Agent.set_provider(id, "grokbot", principal: "operator")
+    send(session, {:agent_model, ref, {:error, {:submit_failed, :refused}}})
+
+    assert_receive {:grok_asked, _}, 2_000
+    assert %{"completed" => true} = turn_end(id)
+  end
+
+  test "the dispatch of the provider left behind is cancelled" do
+    bridges()
+    put_env(:agent_muse_session, SlowBridge)
+    moved = %{"kind" => "provider", "turn" => 1, "provider" => "grokbot"}
+
+    id = revive_seeded(in_flight_records("muse") ++ [moved])
+
+    assert_receive {:cancelled, "dsp-old"}, 2_000
+    assert_receive {:grok_asked, _}, 2_000
+    assert %{"completed" => true} = turn_end(id)
+    {:ok, records} = Journal.Memory.load(id)
+    assert Enum.any?(records, &(&1["kind"] == "dispatch_failed"))
+  end
+
+  test "the model deadline does not count the wait for a slot" do
+    bridges()
+    put_env(:agent_grokbot_session, SlowBridge)
+    put_env(:agent_model_slots, 1)
+    put_env(:agent_model_deadline_ms, 1_000)
+    :ok = Slots.acquire(CosmoHost.Agent.Provider.GrokBot, self(), make_ref())
+
+    id = start([], provider: CosmoHost.Agent.Provider.GrokBot, tools: [])
+    eventually(fn -> to_string(status(id)["held_reason"]) =~ "waiting for a model slot" end)
+    pid = :sys.get_state(Agent.whereis(id)).turn.model_pid
+
+    receive do
+    after
+      1_300 -> :ok
+    end
+
+    assert :sys.get_state(Agent.whereis(id)).turn.model_pid == pid
+
+    Slots.release()
+    assert_receive {:grok_asked, _}, 2_000
+
+    # The grant started the deadline afresh.
+    assert Process.read_timer(:sys.get_state(Agent.whereis(id)).turn.model_timer) > 900
+
+    assert :ok = Agent.cancel(id)
+  end
+
+  test "status masks secrets in the plan and in questions, running or stopped" do
+    token = "ghp_" <> String.duplicate("a1B2", 9)
+    id = open([])
+    :ok = Agent.write_plan(id, [%{"step" => "push " <> token, "status" => "pending"}])
+    {:ok, _} = Agent.ask_question(id, "use " <> token <> "?", ["yes"])
+
+    live = status(id)
+
+    :ok =
+      DynamicSupervisor.terminate_child(CosmoHost.Agent.SessionSupervisor, Agent.whereis(id))
+
+    for shown <- [live, status(id)] do
+      assert [%{"step" => "push ghp_" <> _}] = shown["plan"]
+      assert [%{"question" => "use ghp_" <> _, "choices" => ["yes"]}] = shown["questions"]
+      refute inspect(shown) =~ token
+    end
   end
 
   test "capacity is not retried before the time the bridge gave" do

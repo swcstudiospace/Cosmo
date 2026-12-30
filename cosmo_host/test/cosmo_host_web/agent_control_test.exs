@@ -53,6 +53,31 @@ defmodule CosmoHostWeb.AgentControlTest do
     defdelegate search(query, limit), to: Journal.File
   end
 
+  # The disk journal whose next write, when the test says so, takes the session down.
+  defmodule Dying do
+    @moduledoc false
+    @behaviour CosmoHost.Agent.Journal
+
+    alias CosmoHost.Agent.Journal
+
+    @impl true
+    def append(id, entries) do
+      if Application.get_env(:cosmo_host, :control_die_on_write) do
+        Application.delete_env(:cosmo_host, :control_die_on_write)
+        Process.exit(self(), :kill)
+      end
+
+      Journal.File.append(id, entries)
+    end
+
+    @impl true
+    defdelegate load(id), to: Journal.File
+    @impl true
+    defdelegate sessions(), to: Journal.File
+    @impl true
+    defdelegate search(query, limit), to: Journal.File
+  end
+
   setup %{conn: conn} do
     name = "cosmo-control-#{System.pid()}-#{System.unique_integer([:positive])}"
     tmp = Path.join(System.tmp_dir!(), name)
@@ -182,6 +207,18 @@ defmodule CosmoHostWeb.AgentControlTest do
     question = stopped([%{"kind" => "question", "id" => "q1", "question" => "which one?"}])
     held = stopped([queued()])
 
+    lost =
+      stopped([
+        %{"kind" => "turn_start", "turn" => 1, "node_id" => "n1"},
+        %{"kind" => "turn_end", "turn" => 1, "completed" => false, "reason" => "kernel_lost"}
+      ])
+
+    cancelled =
+      stopped([
+        %{"kind" => "turn_start", "turn" => 1, "node_id" => "n1"},
+        %{"kind" => "turn_end", "turn" => 1, "completed" => false, "reason" => "cancelled"}
+      ])
+
     failed =
       stopped([
         %{"kind" => "turn_start", "turn" => 1, "node_id" => "n1"},
@@ -201,6 +238,8 @@ defmodule CosmoHostWeb.AgentControlTest do
     assert %{"kind" => "waiting_question", "reason" => "which one?"} = by_id[question]
     assert %{"kind" => "held"} = by_id[held]
     assert %{"kind" => "provider_failed", "reason" => "bridge down"} = by_id[failed]
+    assert %{"kind" => "turn_failed", "reason" => "kernel_lost"} = by_id[lost]
+    refute Map.has_key?(by_id, cancelled)
 
     {:ok, view, _html} = live(browser, ~p"/console/approvals")
     assert has_element?(view, "#attention-provider_failed-#{failed}", "bridge down")
@@ -362,6 +401,41 @@ defmodule CosmoHostWeb.AgentControlTest do
 
     too_long = put_req_header(api, "idempotency-key", String.duplicate("k", 201))
     assert too_long |> post(path, %{content: "go"}) |> json_response(400)
+  end
+
+  test "opening for one link again resumes its session, seeded once", %{api: api} do
+    body = %{links: [%{system: "github", key: "o/r#7"}], seed: "start on it"}
+
+    assert %{"session_id" => id} =
+             api |> post(~p"/agent/sessions", body) |> json_response(201)
+
+    assert %{"session_id" => ^id} =
+             api |> post(~p"/agent/sessions", body) |> json_response(201)
+
+    {:ok, records} = Journal.File.load(id)
+
+    assert [_] =
+             Enum.filter(records, &(&1["content"] == "start on it" and &1["kind"] == "queued"))
+
+    assert api |> post(~p"/agent/sessions", %{seed: "no link"}) |> json_response(400)
+  end
+
+  test "a link is added to a session", %{api: api} do
+    {:ok, id} = Agent.open_session()
+    path = ~p"/agent/sessions/#{id}/links"
+
+    assert api |> post(path, %{system: "plane", key: "CORE-99"}) |> json_response(200)
+    assert api |> post(path, %{system: "x"}) |> json_response(400)
+
+    assert %{"sessions" => [%{"id" => ^id}]} =
+             api |> get(~p"/agent/sessions?link=plane:CORE-99") |> json_response(200)
+  end
+
+  test "input for an unavailable session is a 503", %{api: api} do
+    {:ok, id} = Agent.open_session(journal: Dying)
+    put_env(:control_die_on_write, true)
+
+    assert api |> post(~p"/agent/sessions/#{id}/input", %{content: "go"}) |> json_response(503)
   end
 
   test "a session is opened with links and found by one", %{api: api} do

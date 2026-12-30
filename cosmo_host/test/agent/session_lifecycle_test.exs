@@ -61,10 +61,41 @@ defmodule CosmoHost.Agent.SessionLifecycleTest do
     def sessions, do: {:ok, ["agt-00000000000bad00"]}
   end
 
+  # Holds inputs with a "#" until the test lets them go.
+  defmodule HeldPreparation do
+    def needed?(content), do: String.contains?(content, "#")
+
+    def run(content, _provider, _opts) do
+      send(Application.fetch_env!(:cosmo_host, :lifecycle_test_pid), {:preparing, self()})
+
+      receive do
+        {:go, added} -> {content <> "\n\n" <> added, nil}
+      end
+    end
+  end
+
+  defmodule RefusingInputs do
+    alias CosmoHost.Agent.Journal
+
+    def load(id), do: Journal.Memory.load(id)
+
+    def append(id, entries) do
+      if Enum.any?(entries, &(&1["kind"] == "queued")),
+        do: {:error, :enospc},
+        else: Journal.Memory.append(id, entries)
+    end
+  end
+
+  defmodule RefusingAppend do
+    def load(_id), do: {:ok, []}
+    def append(_id, _entries), do: {:error, :disk_full}
+  end
+
   setup do
     on_exit(fn ->
       Application.delete_env(:cosmo_host, :blocking_journal)
       Application.delete_env(:cosmo_host, :graph_down)
+      Application.delete_env(:cosmo_host, :lifecycle_test_pid)
     end)
   end
 
@@ -157,6 +188,75 @@ defmodule CosmoHost.Agent.SessionLifecycleTest do
 
     send(loading, :release)
     assert {:ok, ^loading} = Task.await(revival)
+  end
+
+  test "a journal that refuses the first write fails the open" do
+    assert {:error, :disk_full} = Agent.open_session(opts(journal: RefusingAppend))
+  end
+
+  test "an input the journal cannot take is refused as unavailable" do
+    id = open(journal: RefusingInputs)
+    assert {:error, :journal_unavailable} = Agent.submit(id, "go")
+  end
+
+  test "a retry admits the input held after the kernel was lost" do
+    previous = Application.fetch_env(:cosmo_host, :agent_core_binary)
+
+    restore = fn ->
+      case previous do
+        {:ok, binary} -> Application.put_env(:cosmo_host, :agent_core_binary, binary)
+        :error -> Application.delete_env(:cosmo_host, :agent_core_binary)
+      end
+    end
+
+    on_exit(restore)
+    Application.put_env(:cosmo_host, :agent_core_binary, System.find_executable("false"))
+    script([reply("back")])
+    id = open()
+    {:ok, input} = Agent.submit(id, "go")
+
+    assert %{"reason" => "kernel_lost"} = turn_end(id)
+    assert {:ok, %{"state" => "held", "queued" => 1}} = Agent.status(id)
+
+    restore.()
+    assert {:ok, %{"input_id" => nil}} = Agent.retry(id)
+    assert %{"completed" => true} = turn_end(id)
+
+    {:ok, transcript} = Agent.transcript(id)
+    assert [%{"id" => ^input}] = Enum.filter(transcript, &(&1["kind"] == "input"))
+  end
+
+  test "a pause stops a plan in the making, a resume plans again" do
+    Application.put_env(:cosmo_host, :lifecycle_test_pid, self())
+    script([reply("planned")])
+    id = open(preparation: HeldPreparation)
+
+    {:ok, _} = Agent.submit(id, "#plan this")
+    assert_receive {:preparing, worker}, 2_000
+    monitor = Process.monitor(worker)
+
+    assert :ok = Agent.halt(id)
+    assert_receive {:DOWN, ^monitor, :process, ^worker, _}, 2_000
+    assert {:ok, %{"state" => "halted", "queued" => 1}} = Agent.status(id)
+
+    assert :ok = Agent.resume(id)
+    assert_receive {:preparing, again}, 2_000
+    send(again, {:go, "the plan"})
+    assert %{"completed" => true} = turn_end(id)
+
+    assert [%{content: content}] = hd(Scripted.requests()).messages
+    assert content =~ "the plan"
+  end
+
+  test "a wait the bridge asked for is still spread by the backoff" do
+    script([{:error, {:capacity, %{message: "busy", retry_after_ms: 600_000}}}])
+    id = open(backoff_ms: {100_000, 100_000})
+    {:ok, _} = Agent.submit(id, "go")
+
+    assert_receive {:agent_event, ^id, %{"event" => "held"}}, 2_000
+    timer = :sys.get_state(Agent.whereis(id)).turn.capacity_timer
+    assert Process.read_timer(timer) > 640_000
+    assert :ok = Agent.cancel(id)
   end
 
   test "a given-up session still refuses to start with :gave_up" do
