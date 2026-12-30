@@ -1,0 +1,38 @@
+//! Evidence mass, largest share and current as exact pairs — the
+//! graph-level measure readings (W3 lane A model).
+//!
+//! Authored at landing (Cosmo 50 logic upgrades, W2 landing): the
+//! module was staged with `#[cfg(test)] mod tests;` declared and no
+//! test file.
+
+use crate::{current, largest_share, total_mass};
+
+#[test]
+fn mass_sums_the_counts()
+    panics_only_if { ⊤ }
+{
+    assert!(total_mass(&[]) == 0);
+    assert!(total_mass(&[1, 2, 3]) == 6);
+    assert!(total_mass(&[0, 0]) == 0);
+}
+
+#[test]
+fn largest_share_pairs_largest_with_total()
+    panics_only_if { ⊤ }
+{
+    let (largest, total) = largest_share(&[1, 5, 2]);
+    assert!(largest == 5);
+    assert!(total == 8);
+    let (largest0, total0) = largest_share(&[]);
+    assert!(largest0 == 0);
+    assert!(total0 == 0);
+}
+
+#[test]
+fn current_keeps_the_window_whole()
+    panics_only_if { ⊤ }
+{
+    let (transitions, window) = current(7, 2);
+    assert!(transitions == 7);
+    assert!(window == 2);
+}

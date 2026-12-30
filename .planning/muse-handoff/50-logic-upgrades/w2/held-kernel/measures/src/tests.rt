@@ -1,0 +1,62 @@
+//! The §6.1 measures on closed vectors: the SPEC §10.5 pin, exact
+//! fixed-point cases, and the half-even rounding rule.
+//!
+//! Authored at landing (Cosmo 50 logic upgrades, W2 landing): the
+//! module was staged with `#[cfg(test)] mod tests;` declared and no
+//! test file. The value cases complement the sweep's 43/43 cases
+//! against the Elixir port (programme record); the uniform-two
+//! entropy case is exact by construction (ln(1/2) at this scale is
+//! precisely -LN_TWO_PIN, so the normalisation divides out).
+
+use crate::{
+    LN_TWO_PIN, SCALE, concentration, div_round_half_even, h_micro, ln_ratio, ln_two,
+    neff_micro,
+};
+
+#[test]
+fn ln_two_hits_the_spec_pin()
+    panics_only_if { ⊤ }
+{
+    assert!(ln_two() == LN_TWO_PIN);
+    assert!(ln_ratio(1, 1) == 0);
+    assert!(ln_ratio(2, 1) == LN_TWO_PIN);
+    assert!(ln_ratio(1, 2) == 0 - LN_TWO_PIN);
+}
+
+#[test]
+fn rounding_is_half_even()
+    panics_only_if { ⊤ }
+{
+    assert!(div_round_half_even(5, 2) == 2);
+    assert!(div_round_half_even(7, 2) == 4);
+    assert!(div_round_half_even(3, 2) == 2);
+    assert!(div_round_half_even(9, 4) == 2);
+    assert!(div_round_half_even(10, 4) == 2);
+}
+
+#[test]
+fn concentration_takes_the_largest()
+    panics_only_if { ⊤ }
+{
+    assert!(concentration(&[]) == 0);
+    assert!(concentration(&[5, 9, 3]) == 9);
+    assert!(concentration(&[0, 0]) == 0);
+}
+
+#[test]
+fn neff_counts_effective_weights()
+    panics_only_if { ⊤ }
+{
+    assert!(neff_micro(&[]) == 0);
+    assert!(neff_micro(&[SCALE]) == 1_000_000);
+    assert!(neff_micro(&[SCALE / 2, SCALE / 2]) == 2_000_000);
+}
+
+#[test]
+fn entropy_is_zero_below_two_weights_and_one_for_uniform_two()
+    panics_only_if { ⊤ }
+{
+    assert!(h_micro(&[]) == 0);
+    assert!(h_micro(&[SCALE]) == 0);
+    assert!(h_micro(&[SCALE / 2, SCALE / 2]) == 1_000_000);
+}
