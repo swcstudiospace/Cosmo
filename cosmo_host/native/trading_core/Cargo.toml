@@ -44,6 +44,10 @@ name = "dia_series_ingest"
 path = "src/bin/dia_series_ingest.rs"
 
 [[bin]]
+name = "shadow_session"
+path = "src/bin/shadow_session.rs"
+
+[[bin]]
 name = "paper_session"
 path = "src/bin/paper_session.rs"
 
