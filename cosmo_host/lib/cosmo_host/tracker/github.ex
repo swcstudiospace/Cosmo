@@ -24,7 +24,9 @@ defmodule CosmoHost.Tracker.GitHub do
 
   defp comment(repo, number, view, config) do
     marker = "<!-- cosmo:#{view["id"]} -->"
-    body = Enum.join([marker | Tracker.lines(view)], "\n\n")
+
+    body =
+      Enum.join([marker | Tracker.lines(view, Tracker.heard(:github_actors, "here"))], "\n\n")
 
     base =
       Keyword.get(config, :api_url, "https://api.github.com") <> "/repos/" <> repo <> "/issues"

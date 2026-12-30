@@ -10,7 +10,8 @@ defmodule CosmoHost.Agent.Provider.GrokBot do
   as a clear, non-transient failure rather than retrying indefinitely.
 
   An abandoned dispatch is cancelled on the bridge, except when the caller of a
-  `:resumable` request dies: the request made again finds it by its key.
+  `:resumable` request dies: the request made again waits for it by its id
+  (`:resume_dispatch_id`), or finds it by its key.
 
   Application env (`:cosmo_host`): `:agent_grokbot_session` (module with
   `submit/2`, `fetch/1|2`, `fetch_events/1|2`, `cancel/2`), `:agent_grokbot_window_ms`
@@ -32,6 +33,15 @@ defmodule CosmoHost.Agent.Provider.GrokBot do
   @poll_ms 5_000
 
   @impl true
+  defdelegate transcript_budget(request), to: Prompt
+
+  @impl true
+  def cancel_dispatch(id, reason) do
+    session = Application.get_env(:cosmo_host, :agent_grokbot_session, SessionProvider)
+    session.cancel(id, provider: :grokbot, reason: reason)
+  end
+
+  @impl true
   def request(request, reply_to, ref) do
     job = %{
       prompt: Prompt.render(request),
@@ -49,7 +59,8 @@ defmodule CosmoHost.Agent.Provider.GrokBot do
       empty_reads: 3,
       bad_reads: 0,
       read_logged: false,
-      resumable: request[:resumable] == true
+      resumable: request[:resumable] == true,
+      resume_id: request[:resume_dispatch_id]
     }
 
     caller = self()
@@ -134,7 +145,7 @@ defmodule CosmoHost.Agent.Provider.GrokBot do
     ArgumentError -> false
   end
 
-  defp attempt(job, owner) do
+  defp attempt(%{resume_id: nil} = job, owner) do
     case job.session.submit(job.prompt,
            provider: :grokbot,
            reason: "Cosmo agent turn",
@@ -142,11 +153,24 @@ defmodule CosmoHost.Agent.Provider.GrokBot do
            idempotency_key: job.idempotency_key,
            correlation_id: job.correlation_id
          ) do
-      {:ok, id} -> wait(job, id, now() + job.window_ms, owner)
-      {:error, reason} -> {:error, submit_error(reason)}
+      {:ok, id} ->
+        if job.resumable, do: send(job.reply_to, {:agent_dispatch, job.ref, id})
+        wait(job, id, now() + job.window_ms, owner)
+
+      {:error, reason} ->
+        {:error, submit_error(reason)}
     end
   catch
     kind, _reason -> {:error, {:provider_crash, kind}}
+  end
+
+  # A dispatch taken up again: one that is over without a reply is asked anew.
+  defp attempt(%{resume_id: id} = job, owner) do
+    case wait(job, id, now() + job.window_ms, owner) do
+      {:error, {:dispatch_failed, _id, _status}} -> {:error, :unavailable}
+      {:error, {:http_error, 404}} -> {:error, :unavailable}
+      result -> result
+    end
   end
 
   defp wait(job, id, deadline, owner) do
@@ -268,36 +292,8 @@ defmodule CosmoHost.Agent.Provider.GrokBot do
 
   defp now, do: System.monotonic_time(:millisecond)
 
-  # Stable across retries of the same session turn, request and attempt, so a
-  # lost submit response cannot mint a second work order. `:attempt` counts the
-  # dispatches that are over, whose key the bridge would answer with them.
-  defp idempotency_key(request) do
-    "idem-grokbot-" <> request_digest(request)
-  end
+  # See `Provider.request_digest/1`.
+  defp idempotency_key(request), do: "idem-grokbot-" <> Provider.request_digest(request)
 
-  defp correlation_id(request) do
-    "corr-grokbot-" <> request_digest(request)
-  end
-
-  # Tools count by name: their `run` closures differ between host starts.
-  defp request_digest(request) do
-    material =
-      Map.take(request, [
-        :session_id,
-        :turn,
-        :messages,
-        :tools,
-        :nudge,
-        :mode,
-        :purpose,
-        :system,
-        :user,
-        :attempt
-      ])
-
-    material = Map.replace(material, :tools, Enum.map(request[:tools] || [], & &1.name))
-
-    :crypto.hash(:sha256, :erlang.term_to_binary(material, [:deterministic]))
-    |> Base.encode16(case: :lower)
-  end
+  defp correlation_id(request), do: "corr-grokbot-" <> Provider.request_digest(request)
 end

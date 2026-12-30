@@ -75,3 +75,33 @@ defmodule CosmoHostWeb.HarnessControllerTest do
     assert Enum.sort(Map.keys(body)) == ["ok", "result", "tool", "xml"]
   end
 end
+
+defmodule CosmoHostWeb.HarnessDispatchRoutesTest do
+  use CosmoHostWeb.ConnCase, async: false
+
+  @moduletag :tmp_dir
+
+  setup %{tmp_dir: tmp} do
+    path = Path.join(tmp, "operator-token")
+    File.write!(path, "test-operator-token")
+    File.chmod!(path, 0o600)
+    previous = Application.fetch_env(:cosmo_host, CosmoHost.OperatorSurface)
+    Application.put_env(:cosmo_host, CosmoHost.OperatorSurface, token_path: path)
+
+    on_exit(fn ->
+      case previous do
+        {:ok, old} -> Application.put_env(:cosmo_host, CosmoHost.OperatorSurface, old)
+        :error -> Application.delete_env(:cosmo_host, CosmoHost.OperatorSurface)
+      end
+    end)
+  end
+
+  test "the dispatch routes are operator only and say when there is no ledger", %{conn: conn} do
+    assert conn |> get("/dispatches") |> response(401)
+    assert conn |> post("/dispatches/dsp-x/cancel") |> response(401)
+
+    operator = put_req_header(conn, "authorization", "Bearer test-operator-token")
+    assert operator |> get("/dispatches") |> json_response(503)
+    assert operator |> post("/dispatches/dsp-x/cancel") |> json_response(503)
+  end
+end

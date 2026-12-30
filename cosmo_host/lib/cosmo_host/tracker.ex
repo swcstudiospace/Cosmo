@@ -2,7 +2,8 @@ defmodule CosmoHost.Tracker do
   @moduledoc """
   A tracker the host reports session progress to, and the report itself. A
   report names the session, its state, what it waits on (tool names and
-  questions, scrubbed) and how to resume it: never arguments or transcript.
+  questions, scrubbed) and how to answer or resume it: never arguments or
+  transcript.
   """
 
   alias CosmoHost.Agent.Redact
@@ -44,20 +45,40 @@ defmodule CosmoHost.Tracker do
   def completed?(view),
     do: view["state"] == "idle" and view["last_reason"] == "text_response" and not blocked?(view)
 
-  @doc "The report's lines, in Markdown code spans where the text is not the host's own."
-  @spec lines(map()) :: [String.t()]
-  def lines(view) do
+  @doc "`place` when the host hears comments from the accounts listed as `actors`, else nil."
+  @spec heard(:github_actors | :plane_actors, String.t()) :: String.t() | nil
+  def heard(actors, place) do
+    if Application.get_env(:cosmo_host, :hooks, [])[actors] in [nil, []], do: nil, else: place
+  end
+
+  @doc """
+  The report's lines, in Markdown code spans where the text is not the host's own.
+  `place` is where a `/cosmo` comment reaches the session (`heard/2`); nil names
+  the operator API only.
+  """
+  @spec lines(map(), String.t() | nil) :: [String.t()]
+  def lines(view, place) do
     id = view["id"]
+    route = "POST /agent/sessions/#{id}/"
 
     approvals =
       for call <- view["pending_approvals"] || [] do
         "Waiting for approval of #{quoted(call["name"])} (call #{quoted(call["id"])}): " <>
-          "POST /agent/sessions/#{id}/approvals/#{call["id"] |> to_string() |> URI.encode()}"
+          act(
+            place,
+            ["/cosmo approve #{id} #{call["id"]}", "/cosmo deny #{id} #{call["id"]}"],
+            route <> "approvals/" <> URI.encode(to_string(call["id"]))
+          )
       end
 
     questions =
       for question <- view["questions"] || [] do
-        "Question #{quoted(question["id"])}: #{quoted(question["question"])}"
+        answer =
+          if place,
+            do: " (comment #{quoted("/cosmo answer #{question["id"]} <text>")} #{place})",
+            else: ""
+
+        "Question #{quoted(question["id"])}: #{quoted(question["question"])}" <> answer
       end
 
     reason =
@@ -66,8 +87,14 @@ defmodule CosmoHost.Tracker do
         else: []
 
     ["Session #{id}: #{state_text(view)}"] ++
-      approvals ++ questions ++ reason ++ ["Resume: POST /agent/sessions/#{id}/revive"]
+      approvals ++
+      questions ++ reason ++ ["Resume: " <> act(place, ["/cosmo resume"], route <> "revive")]
   end
+
+  defp act(nil, _commands, route), do: route
+
+  defp act(place, commands, route),
+    do: "comment #{Enum.map_join(commands, " or ", &quoted/1)} #{place}, or #{route}"
 
   defp failed?(view),
     do: view["state"] == "idle" and view["last_reason"] not in [nil, "text_response"]

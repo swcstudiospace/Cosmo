@@ -134,6 +134,16 @@ defmodule CosmoHost.Tracker.ProjectorTest do
 
   test "an awaiting approval is reported once, to GitHub and Plane", context do
     %{store: store, trackers: trackers, number: number} = context
+    previous = Application.fetch_env(:cosmo_host, :hooks)
+    Application.put_env(:cosmo_host, :hooks, github_actors: ["op"])
+
+    on_exit(fn ->
+      case previous do
+        {:ok, hooks} -> Application.put_env(:cosmo_host, :hooks, hooks)
+        :error -> Application.delete_env(:cosmo_host, :hooks)
+      end
+    end)
+
     id = waiting_session([github_link(number), %{"system" => "plane", "key" => "CORE-12"}])
 
     start_supervised!({Projector, trackers: trackers, interval_ms: 600_000})
@@ -143,6 +153,8 @@ defmodule CosmoHost.Tracker.ProjectorTest do
     assert body =~ "<!-- cosmo:#{id} -->"
     assert body =~ "Session #{id}: awaiting_approval (blocked)"
     assert body =~ "`deploy` (call `c1`)"
+    assert body =~ "comment `/cosmo approve #{id} c1` or `/cosmo deny #{id} c1` here"
+    assert body =~ "comment `/cosmo resume` here"
     refute body =~ "do-not-report"
 
     assert_receive {:request, "POST", "/api/v1/workspaces/ws/projects/p1/work-items/",
@@ -151,6 +163,8 @@ defmodule CosmoHost.Tracker.ProjectorTest do
 
     assert %{"state" => "st-doing", "parent" => "parent-1"} = row
     assert row["name"] =~ "awaiting_approval (blocked)"
+    # No Plane account is heard, so only the operator API is named there.
+    refute row["description_html"] =~ "/cosmo "
 
     assert thread_requests(number) == ["GET", "POST"]
     :ok = Projector.reconcile()

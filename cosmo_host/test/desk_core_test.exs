@@ -701,4 +701,57 @@ defmodule CosmoHost.DeskCoreTest do
     File.write!(path, Enum.join([hd(lines), "{corrupt", List.last(lines)], "\n") <> "\n")
     assert run_error("sys_events_query", %{}) =~ "corrupt"
   end
+
+  defmodule IssueThread do
+    @moduledoc false
+    @behaviour Plug
+
+    @impl true
+    def init(test), do: test
+
+    @impl true
+    def call(conn, test) do
+      {:ok, raw, conn} = Plug.Conn.read_body(conn)
+      send(test, {:comment, conn.request_path, Jason.decode!(raw)["body"]})
+      Plug.Conn.send_resp(conn, 201, ~s({"id":1}))
+    end
+  end
+
+  test "intake is deduped by link and its ack comments on the GitHub issue" do
+    server =
+      start_supervised!(
+        {Bandit, plug: {IssueThread, self()}, port: 0, ip: {127, 0, 0, 1}, startup_log: false}
+      )
+
+    {:ok, {_address, port}} = ThousandIsland.listener_info(server)
+    previous = Application.fetch_env(:cosmo_host, :tracker)
+
+    Application.put_env(:cosmo_host, :tracker,
+      github: [token: "g-token", api_url: "http://127.0.0.1:#{port}"]
+    )
+
+    on_exit(fn ->
+      case previous do
+        {:ok, value} -> Application.put_env(:cosmo_host, :tracker, value)
+        :error -> Application.delete_env(:cosmo_host, :tracker)
+      end
+    end)
+
+    url = "https://github.com/acme/app/issues/5"
+    {:ok, order} = DeskCore.submit_intake("fix it", "github", [url])
+    assert {:ok, ^order} = DeskCore.submit_intake("fix it again", "github", [url])
+    assert DeskCore.intake_counts() == %{"open" => 1}
+
+    acked =
+      run_ok("lead_intake_ack", %{
+        "intake_id" => order["intake_id"],
+        "status" => "done",
+        "approved" => true
+      })
+
+    assert acked["notify"] == %{"delivered" => true, "target" => url}
+    assert_receive {:comment, "/repos/acme/app/issues/5/comments", body}, 5_000
+    assert body =~ "<!-- cosmo:intake:#{order["intake_id"]} -->"
+    assert body =~ ": done"
+  end
 end

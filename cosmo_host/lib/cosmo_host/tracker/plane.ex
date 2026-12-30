@@ -35,7 +35,8 @@ defmodule CosmoHost.Tracker.Plane do
          {:ok, existing} <- find(items, view["id"], config) do
       row = %{
         name: "#{view["id"]}: #{Tracker.state_text(view)}",
-        description_html: html(view),
+        # A comment reaches the session on the linked issue, not on this sub-issue.
+        description_html: html(view, Tracker.heard(:plane_actors, "on #{key}")),
         state: state,
         parent: parent,
         external_source: @source,
@@ -54,8 +55,8 @@ defmodule CosmoHost.Tracker.Plane do
 
   defp column(view), do: if(Tracker.completed?(view), do: "completed", else: "started")
 
-  defp html(view) do
-    Enum.map_join(Tracker.lines(view), &("<p>" <> Plug.HTML.html_escape(&1) <> "</p>"))
+  defp html(view, place) do
+    Enum.map_join(Tracker.lines(view, place), &("<p>" <> Plug.HTML.html_escape(&1) <> "</p>"))
   end
 
   defp id_of(%{"id" => id}), do: id

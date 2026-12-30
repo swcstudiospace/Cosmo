@@ -17,6 +17,19 @@ defmodule CosmoHost.Agent.CompactionTest do
     end
   end
 
+  # A provider whose prompt has 25_000 bytes for the transcript.
+  defmodule Budgeted do
+    @moduledoc false
+    @behaviour CosmoHost.Agent.Provider
+
+    @impl true
+    def request(request, reply_to, ref),
+      do: CosmoHost.Agent.Provider.Scripted.request(request, reply_to, ref)
+
+    @impl true
+    def transcript_budget(_request), do: 25_000
+  end
+
   defp reply(text), do: {:ok, %{stop: "end", text: text, calls: [], usage: nil}}
 
   defp turn_end(id),
@@ -261,5 +274,128 @@ defmodule CosmoHost.Agent.CompactionTest do
              Compaction.messages(records ++ [summary])
 
     assert head =~ "S"
+  end
+
+  test "compacts before the prompt would drop messages" do
+    long = String.duplicate("x", 30_000)
+    start_supervised!({Scripted, [reply(long), reply("SUMMARY")]})
+
+    {:ok, id} =
+      Agent.open_session(
+        provider: Budgeted,
+        tools: [],
+        journal: Journal.Memory,
+        graph: Graph.Memory
+      )
+
+    :ok = Agent.subscribe(id)
+    {:ok, _} = Agent.submit(id, "go")
+    turn_end(id)
+    {:ok, _} = Agent.status(id)
+
+    {:ok, records} = Journal.Memory.load(id)
+    assert [%{"text" => "SUMMARY"}] = Enum.filter(records, &(&1["kind"] == "summary"))
+
+    alias CosmoHost.Agent.Provider.Prompt
+    budget = Prompt.transcript_budget(%{tools: [], mode: "execute"})
+    piece = %{role: "assistant", content: String.duplicate("y", div(budget, 8)), calls: []}
+    messages = List.duplicate(piece, 6)
+    refute Prompt.render(%{messages: messages, tools: [], mode: "execute"}) =~ "omitted ..."
+  end
+
+  defp marked(seq, id), do: Map.put(answers(seq, 1, id), "content", "mark-#{id} " <> filler())
+  defp filler, do: String.duplicate("r", 2_000)
+
+  defp input(seq, turn, content, source) do
+    %{"kind" => "input", "seq" => seq, "turn" => turn, "content" => content, "source" => source}
+  end
+
+  defp held(plan, records) do
+    for %{"kind" => "tool_result", "seq" => seq, "id" => id} <- records, seq <= plan.through do
+      assert plan.prompt =~ "mark-#{id} "
+      id
+    end
+  end
+
+  test "a summary never covers more than its prompt held" do
+    rounds = Enum.flat_map(1..45, &[asks(&1 * 2, 1, ["c#{&1}"]), marked(&1 * 2 + 1, "c#{&1}")])
+    records = [input(1, 1, "go", "operator") | rounds]
+
+    plan = Compaction.plan(records, 10_000)
+
+    assert plan.through < List.last(records)["seq"]
+    assert [_ | _] = held(plan, records)
+    assert byte_size(plan.prompt) < 31_000
+    assert plan.input == "go"
+  end
+
+  test "one reply too large for a summary is cut to shares and still advances" do
+    ids = Enum.map(1..40, &"c#{&1}")
+    results = for {id, n} <- Enum.with_index(ids, 3), do: marked(n, id)
+    records = [asks(2, 1, ids) | results]
+
+    plan = Compaction.plan(records, 10_000)
+
+    assert plan.through == 42
+    assert length(held(plan, records)) == 40
+    assert byte_size(plan.prompt) < 31_000
+  end
+
+  test "a history too long for one request is summarised in turn" do
+    on_exit(fn -> Application.delete_env(:cosmo_host, :agent_compact_bytes) end)
+    script = List.duplicate(reply("ok"), 17) ++ [reply("FIRST"), reply("SECOND")]
+    start_supervised!({Scripted, script})
+
+    {:ok, id} =
+      Agent.open_session(
+        provider: Scripted,
+        tools: [],
+        journal: Journal.Memory,
+        graph: Graph.Memory
+      )
+
+    :ok = Agent.subscribe(id)
+
+    for _ <- 1..16 do
+      {:ok, _} = Agent.submit(id, filler())
+      turn_end(id)
+    end
+
+    # The last turn's end handling is over before the threshold drops.
+    {:ok, _} = Agent.status(id)
+    Application.put_env(:cosmo_host, :agent_compact_bytes, 1_000)
+    {:ok, _} = Agent.submit(id, "go")
+    turn_end(id)
+    {:ok, _} = Agent.status(id)
+    {:ok, _} = Agent.status(id)
+
+    {:ok, records} = Journal.Memory.load(id)
+
+    assert [%{"text" => "FIRST", "through" => first}, %{"text" => "SECOND", "through" => second}] =
+             Enum.filter(records, &(&1["kind"] == "summary"))
+
+    assert second > first
+  end
+
+  test "a runtime nudge does not unpin what the operator asked" do
+    rounds =
+      Enum.flat_map(1..12, fn n ->
+        [
+          asks(n * 2, 1, ["c#{n}"]),
+          Map.put(answers(n * 2 + 1, 1, "c#{n}"), "content", String.duplicate("r", 8_000))
+        ]
+      end)
+
+    records =
+      [input(1, 1, "DEPLOY-TO-STAGING", "operator") | rounds] ++
+        [input(30, 2, "keep working on the goal", "runtime")]
+
+    prompt =
+      CosmoHost.Agent.Provider.Prompt.render(%{messages: Compaction.messages(records), tools: []})
+
+    assert prompt =~ "omitted"
+    assert prompt =~ "DEPLOY-TO-STAGING"
+
+    assert %{input: "DEPLOY-TO-STAGING"} = Compaction.plan(records, 10_000)
   end
 end

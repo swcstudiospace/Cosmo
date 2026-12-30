@@ -29,6 +29,7 @@ defmodule CosmoHost.SessionProvider do
   @default_muse_url "http://127.0.0.1:18743"
   @default_grokbot_url "http://127.0.0.1:18744"
   @poll_interval_ms 5_000
+  @http_timeout_ms 30_000
 
   @doc """
   Resolve a caller-supplied provider identifier into `:muse` or `:grokbot`.
@@ -115,7 +116,8 @@ defmodule CosmoHost.SessionProvider do
   end
 
   @doc """
-  Ask the bridge to cancel a dispatch. Options: `provider`, `reason`. A bridge
+  Ask the bridge to cancel a dispatch. Options: `provider`, `reason`,
+  `timeout_ms` (default 30 s). A bridge
   that refuses (the dispatch is over or unknown) has nothing left to cancel.
   """
   def cancel(dispatch_id, opts \\ []) do
@@ -124,7 +126,9 @@ defmodule CosmoHost.SessionProvider do
       url = base_url(provider) <> "/dispatch/" <> dispatch_id <> "/cancel"
       reason = Keyword.get(opts, :reason, "cancelled by the host")
 
-      case http(:post, url, token, Jason.encode!(%{"reason" => reason})) do
+      timeout = Keyword.get(opts, :timeout_ms, @http_timeout_ms)
+
+      case http(:post, url, token, Jason.encode!(%{"reason" => reason}), timeout) do
         {:ok, _status, _resp} -> :ok
         {:error, reason} -> {:error, reason}
       end
@@ -275,12 +279,12 @@ defmodule CosmoHost.SessionProvider do
     result_text || event_text
   end
 
-  defp http(method, url, token, body) do
+  defp http(method, url, token, body, timeout \\ @http_timeout_ms) do
     :inets.start()
     headers = [{~c"authorization", "Bearer " <> token}]
     request = build_request(method, url, headers, body)
 
-    case :httpc.request(method, request, [timeout: 30_000], body_format: :binary) do
+    case :httpc.request(method, request, [timeout: timeout], body_format: :binary) do
       {:ok, {{_v, status, _phrase}, resp_headers, resp_body}} ->
         decoded =
           case Jason.decode(resp_body) do

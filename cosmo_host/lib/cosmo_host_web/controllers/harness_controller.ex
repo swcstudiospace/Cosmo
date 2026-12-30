@@ -14,7 +14,7 @@ defmodule CosmoHostWeb.HarnessController do
 
   require Logger
 
-  alias CosmoHost.{DispatchWait, Harness, KeptTools, SafeText, Skills, Workpool}
+  alias CosmoHost.{Dispatch, DispatchWait, Harness, KeptTools, SafeText, Skills, Workpool}
 
   # ------------------------------------------------------------------
   # Continuum operations
@@ -129,6 +129,41 @@ defmodule CosmoHostWeb.HarnessController do
 
   def health(conn, _params) do
     json(conn, Harness.health())
+  end
+
+  # ------------------------------------------------------------------
+  # Work orders
+
+  def dispatches(conn, _params), do: dispatch_result(conn, Dispatch.list())
+
+  def cancel_dispatch(conn, %{"id" => id} = params) do
+    case principal_opts(conn) do
+      {:ok, _opts} ->
+        reason =
+          case params["reason"] do
+            text when is_binary(text) and text != "" -> SafeText.reason(text)
+            _ -> "cancelled by the operator"
+          end
+
+        dispatch_result(conn, Dispatch.cancel(id, reason))
+
+      :error ->
+        conn |> put_status(401) |> json(%{ok: false, error: "unauthorized"})
+    end
+  end
+
+  defp dispatch_result(conn, {:ok, result}), do: json(conn, %{ok: true, result: result})
+
+  defp dispatch_result(conn, {:error, reason}) do
+    {status, message} =
+      case reason do
+        :not_found -> {404, "no such work order"}
+        :terminal -> {409, "the work order is already over"}
+        :ledger_disabled -> {503, "the continuum ledger is disabled"}
+        other -> {422, SafeText.reason(other)}
+      end
+
+    conn |> put_status(status) |> json(%{ok: false, error: message})
   end
 
   # ------------------------------------------------------------------

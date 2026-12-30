@@ -25,6 +25,61 @@ defmodule CosmoHost.Agent.SchedulerTest do
     def all(collection), do: Memory.all(collection)
   end
 
+  # The memory journal; while `:failing_journal` is set no input is recorded.
+  defmodule FailingJournal do
+    @moduledoc false
+    @behaviour CosmoHost.Agent.Journal
+
+    alias CosmoHost.Agent.Journal
+
+    @impl true
+    def append(id, entries) do
+      test = Application.get_env(:cosmo_host, :failing_journal)
+
+      if test && Enum.any?(entries, &(&1["kind"] == "queued")) do
+        send(test, {:refused, id})
+        {:error, :journal_unavailable}
+      else
+        Journal.Memory.append(id, entries)
+      end
+    end
+
+    @impl true
+    defdelegate load(id), to: Journal.Memory
+    @impl true
+    defdelegate sessions(), to: Journal.Memory
+    @impl true
+    defdelegate search(query, limit), to: Journal.Memory
+  end
+
+  # The memory journal; recording an input waits to be released.
+  defmodule StuckJournal do
+    @moduledoc false
+    @behaviour CosmoHost.Agent.Journal
+
+    alias CosmoHost.Agent.Journal
+
+    @impl true
+    def append(id, entries) do
+      if Enum.any?(entries, &(&1["kind"] == "queued")) do
+        send(Application.fetch_env!(:cosmo_host, :stuck_journal), {:stuck, self()})
+
+        receive do
+          :release -> :ok
+        end
+      end
+
+      Journal.Memory.append(id, entries)
+    end
+
+    @impl true
+    defdelegate load(id), to: Journal.Memory
+    @impl true
+    defdelegate sessions(), to: Journal.Memory
+    @impl true
+    defdelegate search(query, limit), to: Journal.Memory
+  end
+
   setup do
     Application.put_env(:cosmo_host, :agent_schedule_min_ms, 10)
     on_exit(fn -> Application.delete_env(:cosmo_host, :agent_schedule_min_ms) end)
@@ -56,6 +111,55 @@ defmodule CosmoHost.Agent.SchedulerTest do
   defp fired(id) do
     {:ok, records} = Journal.Memory.load(id)
     Enum.filter(records, &(&1["kind"] == "queued"))
+  end
+
+  # The schedules of a session once `ready?` holds of them.
+  defp await(id, ready?, attempts \\ 500) do
+    {:ok, schedules} = Scheduler.list(id)
+
+    cond do
+      ready?.(schedules) ->
+        schedules
+
+      attempts == 0 ->
+        flunk("schedules did not settle: #{inspect(schedules)}")
+
+      true ->
+        Process.sleep(10)
+        await(id, ready?, attempts - 1)
+    end
+  end
+
+  # Every claimed occurrence has its answer.
+  defp settled?(schedules),
+    do: Enum.all?(schedules, fn s -> Enum.all?(s["occurrences"], & &1["result"]) end)
+
+  defp in_state?(schedules, state), do: match?([%{"state" => ^state}], schedules)
+
+  defp open(journal, provider) do
+    {:ok, id} =
+      Agent.open_session(provider: provider, tools: [], journal: journal, graph: Graph.Memory)
+
+    :ok = Agent.subscribe(id)
+
+    on_exit(fn ->
+      Agent.cancel(id)
+      {:ok, schedules} = Scheduler.list(id)
+      Enum.each(schedules, &Scheduler.remove(&1["id"]))
+    end)
+
+    id
+  end
+
+  defp failing_journal do
+    Application.put_env(:cosmo_host, :failing_journal, self())
+    on_exit(fn -> Application.delete_env(:cosmo_host, :failing_journal) end)
+  end
+
+  defp retry_ms(delays) do
+    previous = Application.get_env(:cosmo_host, :agent_schedule_retry_ms)
+    Application.put_env(:cosmo_host, :agent_schedule_retry_ms, delays)
+    on_exit(fn -> Application.put_env(:cosmo_host, :agent_schedule_retry_ms, previous) end)
   end
 
   defp stop_scheduler,
@@ -104,11 +208,9 @@ defmodule CosmoHost.Agent.SchedulerTest do
     stop_scheduler()
     cut_off("sch-stopped", id, 3_600_000, System.os_time(:millisecond) + 3_600_000)
     start_scheduler()
-    # The first answer may precede the resubmission, the second cannot.
-    {:ok, _} = Scheduler.list(id)
 
-    assert {:ok, [%{"occurrences" => [%{"result" => "skipped: input already queued"}]}]} =
-             Scheduler.list(id)
+    assert [%{"occurrences" => [%{"result" => "skipped: input already queued"}]}] =
+             await(id, &settled?/1)
 
     assert Agent.whereis(id) == nil
     :ok = Scheduler.remove("sch-stopped")
@@ -119,6 +221,7 @@ defmodule CosmoHost.Agent.SchedulerTest do
     {:ok, _} = Scheduler.add(id, {:at, at}, "wake up")
     turn_end(id)
 
+    await(id, &in_state?(&1, "done"))
     stop_scheduler()
     start_scheduler()
     Process.sleep(150)
@@ -137,7 +240,7 @@ defmodule CosmoHost.Agent.SchedulerTest do
     turn_end(id)
     {:ok, _} = Scheduler.pause(schedule)
 
-    {:ok, [%{"occurrences" => occurrences}]} = Scheduler.list(id)
+    [%{"occurrences" => occurrences}] = await(id, &settled?/1)
     assert List.last(occurrences)["missed"] >= 2
     assert length(fired(id)) == length(occurrences)
     instants = Enum.map(occurrences, & &1["instant"])
@@ -187,9 +290,155 @@ defmodule CosmoHost.Agent.SchedulerTest do
     Process.sleep(200)
     {:ok, _} = Scheduler.pause(schedule)
 
-    assert {:ok, [%{"occurrences" => [_ | _] = occurrences}]} = Scheduler.list(id)
+    assert [%{"occurrences" => [_ | _] = occurrences}] = await(id, &settled?/1)
     assert Enum.all?(occurrences, &(&1["result"] == "skipped: input already queued"))
     assert length(fired(id)) == 2
     Scheduler.remove(schedule)
+  end
+
+  test "a one-shot whose submit fails is retried and delivered once" do
+    retry_ms({500, 500})
+    failing_journal()
+    id = open(FailingJournal, Scripted)
+
+    {:ok, %{"id" => schedule}} = Scheduler.add(id, {:at, DateTime.utc_now()}, "wake")
+    assert_receive {:refused, ^id}, 3_000
+    Application.delete_env(:cosmo_host, :failing_journal)
+
+    turn_end(id)
+
+    assert [%{"occurrences" => [%{"result" => "submitted"}]}] =
+             await(id, &in_state?(&1, "done"))
+
+    assert [%{"content" => "wake", "key" => key}] = fired(id)
+    assert String.starts_with?(key, schedule <> "@")
+  end
+
+  test "a one-shot that keeps failing is failed, and resuming it delivers it" do
+    failing_journal()
+    id = open(FailingJournal, Scripted)
+
+    {:ok, %{"id" => schedule}} = Scheduler.add(id, {:at, DateTime.utc_now()}, "wake")
+    await(id, &in_state?(&1, "failed"))
+    for _ <- 1..5, do: assert_received({:refused, ^id})
+
+    Application.delete_env(:cosmo_host, :failing_journal)
+    {:ok, _} = Scheduler.resume(schedule)
+    turn_end(id)
+    await(id, &in_state?(&1, "done"))
+    assert [%{"content" => "wake"}] = fired(id)
+  end
+
+  test "an old one-shot that just failed outlives newer done ones" do
+    failing_journal()
+    id = open(FailingJournal, Scripted)
+    stop_scheduler()
+
+    put = fn schedule, fields ->
+      :ok =
+        Scheduler.Store.default().put(
+          "schedules",
+          schedule,
+          Map.merge(
+            %{
+              "id" => schedule,
+              "session_id" => id,
+              "every_ms" => nil,
+              "next_at" => nil,
+              "prompt" => "wake",
+              "tag" => nil,
+              "occurrences" => []
+            },
+            fields
+          )
+        )
+    end
+
+    for n <- 1..10 do
+      occurrence = %{"instant" => n, "fired_at" => n, "missed" => 0, "result" => "submitted"}
+
+      put.("#{id}-done-#{n}", %{
+        "state" => "done",
+        "created_at" => 1 + n,
+        "occurrences" => [occurrence]
+      })
+    end
+
+    # Its last retry is due.
+    old = "#{id}-old"
+    put.(old, %{"state" => "active", "next_at" => 1, "failures" => 4, "created_at" => 1})
+    start_scheduler()
+
+    schedules =
+      await(id, fn all ->
+        Enum.any?(all, &(&1["id"] == old and &1["state"] == "failed")) and length(all) == 10
+      end)
+
+    refute Enum.any?(schedules, &(&1["id"] == "#{id}-done-1"))
+  end
+
+  test "a heartbeat that fails five times in a row is paused" do
+    failing_journal()
+    id = open(FailingJournal, Scripted)
+
+    {:ok, _} = Scheduler.add(id, {:every, 10}, "beat")
+
+    assert [%{"occurrences" => occurrences}] =
+             await(id, &(in_state?(&1, "paused") and settled?(&1)))
+
+    assert length(occurrences) == 5
+    assert Enum.all?(occurrences, &String.starts_with?(&1["result"], "failed: "))
+  end
+
+  test "a session that does not answer holds back neither list nor the others", %{id: id} do
+    Application.put_env(:cosmo_host, :stuck_journal, self())
+    on_exit(fn -> Application.delete_env(:cosmo_host, :stuck_journal) end)
+    stuck = open(StuckJournal, Silent)
+
+    {:ok, %{"id" => schedule}} = Scheduler.add(stuck, {:at, DateTime.utc_now()}, "never")
+    assert_receive {:stuck, session}, 3_000
+
+    {:ok, _} = Scheduler.add(id, {:at, DateTime.utc_now()}, "wake")
+    turn_end(id)
+    assert {:ok, [%{"state" => "firing"}]} = Scheduler.list(stuck)
+
+    # Removed while its submit is out, it stays removed.
+    :ok = Scheduler.remove(schedule)
+    monitor = Process.monitor(out_task(schedule))
+    send(session, :release)
+    assert_receive {:DOWN, ^monitor, :process, _, _}, 3_000
+    assert {:ok, []} = Scheduler.list(stuck)
+  end
+
+  defp out_task(schedule) do
+    Enum.find_value(:sys.get_state(Scheduler).in_flight, fn
+      {_ref, {^schedule, _instant, _session, pid}} -> pid
+      _ -> nil
+    end)
+  end
+
+  @tag :tmp_dir
+  test "without a ledger a schedule survives a restart", %{id: id, tmp_dir: tmp_dir} do
+    previous = Application.get_env(:cosmo_host, :agent_store)
+    Application.delete_env(:cosmo_host, :agent_store)
+    Application.put_env(:cosmo_host, :agent_store_dir, tmp_dir)
+
+    on_exit(fn ->
+      Application.put_env(:cosmo_host, :agent_store, previous)
+      Application.delete_env(:cosmo_host, :agent_store_dir)
+      stop_scheduler()
+      start_scheduler()
+    end)
+
+    stop_scheduler()
+    start_scheduler()
+    {:ok, %{"id" => schedule, "next_at" => next_at}} = Scheduler.add(id, {:every, 3_600_000}, "b")
+
+    stop_scheduler()
+    start_scheduler()
+
+    assert {:ok, [%{"id" => ^schedule, "next_at" => ^next_at}]} = Scheduler.list(id)
+    assert :ok = Scheduler.remove(schedule)
+    assert {:ok, []} = Scheduler.Store.File.all("schedules")
   end
 end

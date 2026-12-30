@@ -10,8 +10,9 @@ defmodule CosmoHost.Agent.Session do
   The journal holds the transcript entries and, beside them, the records a
   restart needs: `session`, `queued`, `prepared`, `turn_start`, `started`,
   `approval`, `approval_answer`, `outcome`, `mode`, `plan`, `question`,
-  `answer`, `usage` and `dispatch_failed`, `link`, `job_start` and `job_end`,
-  `halted`, `resumed` and `withdrawn`, and the `summary` records of compaction.
+  `answer`, `usage`, `dispatch` (the model request in flight) and
+  `dispatch_failed`, `link`, `job_start` and `job_end`, `halted`, `resumed` and
+  `withdrawn`, and the `summary` records of compaction.
 
   Every call is checked by `CosmoHost.Agent.Verifier` before it runs and before
   its result is journalled; the verdict is kept as the outcome's `verify`.
@@ -52,6 +53,8 @@ defmodule CosmoHost.Agent.Session do
   @prepare_margin_ms 5_000
   # How often one turn takes up a new core for one that ended under it.
   @max_core_losses 3
+  # Unreadable model replies asked again in a row before the turn fails.
+  @max_reasks 2
   # The tools that are held to the lines the model was shown.
   @edit_tools ["workspace_edit", "workspace_write"]
   @budget_keys [:max_turn_tokens, :max_session_tokens, :max_turn_ms]
@@ -401,6 +404,13 @@ defmodule CosmoHost.Agent.Session do
   def handle_info({:agent_model, ref, result}, %{compaction: %{ref: ref} = compaction} = state) do
     Process.cancel_timer(compaction.timer)
     {:noreply, compacted(%{state | compaction: nil}, compaction.plan, result)}
+  end
+
+  # Journalled, so that a restart waits for this dispatch instead of making another.
+  def handle_info({:agent_dispatch, ref, id}, %{turn: %{model_ref: ref}} = state)
+      when is_reference(ref) do
+    entry = %{"kind" => "dispatch", "id" => id, "provider" => Provider.name(state.provider)}
+    {:noreply, state |> push({:persist, [entry]}) |> drain()}
   end
 
   # The provider task died without replying.
@@ -1047,13 +1057,19 @@ defmodule CosmoHost.Agent.Session do
   end
 
   defp act({:open_kernel, unfinished, resume}, %{turn: %{}} = state) do
+    # A dispatch made before the restart never saw what has queued since: that
+    # is sent after the open frame, and the kernel admits it after the reply.
+    awaiting? =
+      state.turn.replay == nil and not state.halted and not state.turn.cancelled and
+        in_flight(state) != nil
+
     # Inputs wait for the replayed reply, so that it follows its results.
     {queued, hooks, limit} =
       case state.turn.replay do
         nil ->
           # A turn being cancelled, or of a halted session, admits nothing.
           admits =
-            if state.halted or state.turn.cancelled,
+            if state.halted or state.turn.cancelled or awaiting?,
               do: [],
               else: Enum.take(ready(state.queue), @max_queued)
 
@@ -1090,7 +1106,11 @@ defmodule CosmoHost.Agent.Session do
             seq: 0
         }
 
-        feed(recovered(%{state | turn: turn}), "open", body)
+        state = feed(recovered(%{state | turn: turn}), "open", body)
+
+        if awaiting?,
+          do: Enum.reduce(ready(state.queue), state, &push(&2, {:input, &1["id"]})),
+          else: state
 
       {:error, reason} ->
         stall(
@@ -1128,6 +1148,9 @@ defmodule CosmoHost.Agent.Session do
     emit(state.id, :approval, call["name"])
     state
   end
+
+  defp act(:reask, %{turn: %{cancelled: false, model_ref: nil, nudge: nudge}} = state),
+    do: ask_model(state, nudge)
 
   # The journal is what a new core is told, as after a restart.
   defp act(:resume_core, %{turn: %{node_id: node_id} = lost} = state) do
@@ -1865,8 +1888,18 @@ defmodule CosmoHost.Agent.Session do
       mode: state.mode,
       attempt: requests_spent(state),
       # A turn's request is made again by the process that takes the turn up.
-      resumable: true
+      # No one takes a child up after a restart: its dispatch is cancelled.
+      resumable: state.kind != "child"
     }
+
+    request =
+      if state.turn.reasks > 0, do: Map.put(request, :correction, true), else: request
+
+    request =
+      case in_flight(state) do
+        nil -> request
+        id -> Map.put(request, :resume_dispatch_id, id)
+      end
 
     turn = %{
       state.turn
@@ -1892,6 +1925,32 @@ defmodule CosmoHost.Agent.Session do
       {:started, pid} -> await_model(state, pid)
       {:error, reason} -> model_failed(%{state | turn: %{state.turn | model_ref: nil}}, reason)
       _other -> model_failed(%{state | turn: %{state.turn | model_ref: nil}}, :provider_crash)
+    end
+  end
+
+  # The id of the dispatch this turn still waits for, if its provider is ours.
+  defp in_flight(state) do
+    provider = Provider.name(state.provider)
+
+    case unsettled_dispatch(state.records) do
+      %{"id" => id, "provider" => ^provider} -> id
+      _ -> nil
+    end
+  end
+
+  @doc false
+  # The newest journalled dispatch of the last turn that no reply or failure
+  # has settled. `records` is newest first.
+  @spec unsettled_dispatch([map()]) :: map() | nil
+  def unsettled_dispatch(records) do
+    records
+    |> Enum.find(fn
+      %{"kind" => "usage"} = used -> not Map.get(used, "off_turn", false)
+      %{"kind" => kind} -> kind in ["dispatch", "assistant", "dispatch_failed", "turn_start"]
+    end)
+    |> case do
+      %{"kind" => "dispatch"} = dispatch -> dispatch
+      _ -> nil
     end
   end
 
@@ -1923,7 +1982,7 @@ defmodule CosmoHost.Agent.Session do
   defp compact(%{compaction: nil, halted: false} = state) do
     records = Enum.reverse(state.records)
 
-    case Compaction.plan(records, Compaction.threshold(), state.compact_floor) do
+    case Compaction.plan(records, compact_limit(state), state.compact_floor) do
       nil ->
         state
 
@@ -1936,7 +1995,9 @@ defmodule CosmoHost.Agent.Session do
           messages: [%{role: "user", content: plan.prompt}],
           tools: [],
           nudge: false,
-          purpose: :summary
+          purpose: :summary,
+          # A summary that failed is asked anew, not looked up by its key.
+          attempt: state.seq
         }
 
         case state.provider.request(request, self(), ref) do
@@ -1955,6 +2016,19 @@ defmodule CosmoHost.Agent.Session do
 
   defp compact(state), do: state
 
+  # Below what the provider's prompt holds of a transcript, so that the oldest
+  # messages are summarised before a request would leave them out.
+  defp compact_limit(%{provider: provider} = state) do
+    threshold = Compaction.threshold()
+
+    if Code.ensure_loaded?(provider) and function_exported?(provider, :transcript_budget, 1) do
+      budget = provider.transcript_budget(%{tools: state.tools, mode: state.mode})
+      min(threshold, max(div(budget * 3, 4), 1))
+    else
+      threshold
+    end
+  end
+
   # A lost summary costs nothing but the next attempt; it never holds the session.
   defp compacted(state, plan, {:ok, %{text: text} = response})
        when is_binary(text) and text != "" do
@@ -1962,7 +2036,10 @@ defmodule CosmoHost.Agent.Session do
 
     case record(state, [Compaction.record(plan, text), Map.put(usage, "off_turn", true)]) do
       {:ok, state} ->
-        %{state | compact_floor: 0}
+        # One request holds only part of a long history: the rest follows now,
+        # or at the end of the turn that is running.
+        state = %{state | compact_floor: 0}
+        if state.turn, do: state, else: compact(state)
 
       {{:error, reason}, state} ->
         Logger.warning("agent #{state.id}: summary not stored: #{describe(reason)}")
@@ -1974,7 +2051,7 @@ defmodule CosmoHost.Agent.Session do
   defp compacted(state, _plan, {:error, {:capacity, _}}), do: state
   defp compacted(state, plan, _result), do: %{state | compact_floor: grown(plan)}
 
-  defp grown(plan), do: plan.bytes + div(Compaction.threshold(), 4)
+  defp grown(plan), do: plan.bytes + div(plan.limit, 4)
 
   defp model_replied(state, response) do
     text = if is_binary(response.text), do: Frame.cap_input(response.text), else: ""
@@ -2025,7 +2102,8 @@ defmodule CosmoHost.Agent.Session do
         outage_since: nil,
         capacity_since: nil,
         held_since: nil,
-        redispatched: 0
+        redispatched: 0,
+        reasks: 0
     }
 
     state = %{state | turn: turn}
@@ -2082,6 +2160,19 @@ defmodule CosmoHost.Agent.Session do
     if now - since + wait <= longest,
       do: park(put_in(state.turn.capacity_since, since), reason, wait),
       else: provider_failed(state, reason)
+  end
+
+  # The provider answered, but not as asked: it is told so and asked again. The
+  # recorded usage counts the spend and settles the dispatch that was answered.
+  defp model_failed(%{turn: %{reasks: reasks}} = state, :unparseable_reply)
+       when reasks < @max_reasks do
+    state = end_model_span(state, "error")
+    usage = Provider.usage_record(%{}, state.turn.request_bytes, 0)
+    turn = %{state.turn | reasks: reasks + 1, outage_since: nil, capacity_since: nil}
+
+    %{state | turn: turn}
+    |> push({:persist, [usage]})
+    |> push(:reask)
   end
 
   # An outage is waited out like capacity, but not for ever. A dispatch that
@@ -2540,6 +2631,8 @@ defmodule CosmoHost.Agent.Session do
       capacity_since: nil,
       # Failed dispatches asked again since the last reply.
       redispatched: 0,
+      # Unreadable replies asked again since the last reply that was read.
+      reasks: 0,
       held_reason: nil,
       held_since: nil,
       # The arguments each call was decided on, by id.

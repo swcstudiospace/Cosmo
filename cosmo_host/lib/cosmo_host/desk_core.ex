@@ -33,10 +33,12 @@ defmodule CosmoHost.DeskCore do
   structured errors, never silent drops, bounded outputs.
   """
 
+  alias CosmoHost.Agent.Redact
   alias CosmoHost.Connections.Exec
   alias CosmoHost.Continuum
   alias CosmoHost.Continuum.Ledger
   alias CosmoHost.KeptTools
+  alias CosmoHost.VendorApi
 
   @bot_id "omega-host"
   @ack_statuses ["accepted", "rejected", "in_progress", "done"]
@@ -601,7 +603,8 @@ defmodule CosmoHost.DeskCore do
   @doc """
   Append one open work order and return it. Host-internal (the
   desk's own submission seam — no roster tool submits, exactly as
-  in the Python build, where submission was the gateway's).
+  in the Python build, where submission was the gateway's). An order
+  that already carries one of the links is returned instead.
   """
   def submit_intake(ask, origin \\ "local", links \\ []) do
     record = %{
@@ -617,7 +620,12 @@ defmodule CosmoHost.DeskCore do
     }
 
     transact("intake.json", @intake_default, fn data ->
-      {{:ok, record}, %{"orders" => (data["orders"] || []) ++ [record]}}
+      orders = data["orders"] || []
+
+      case Enum.find(orders, fn order -> Enum.any?(links, &(&1 in (order["links"] || []))) end) do
+        nil -> {{:ok, record}, %{"orders" => orders ++ [record]}}
+        existing -> {{:ok, existing}, :unchanged}
+      end
     end)
   end
 
@@ -692,11 +700,11 @@ defmodule CosmoHost.DeskCore do
   @doc """
   Ack one order: merge the ack (status one of accepted / rejected
   / in_progress / done, plus graph_id / message / links when
-  given). Notification: this host has no GitHub notifier seam, so
-  a GitHub-linked GitHub-origin order reports
-  `delivered: false, reason: notifier is not configured` — the
-  Python tool's own answer when its notifier was unset; any other
-  order reports `origin has no callback`. Never a silent drop.
+  given). A GitHub-linked GitHub-origin order is told on its issue
+  by a comment, through the GitHub tracker's token; without one it
+  reports `delivered: false, reason: notifier is not configured`.
+  Any other order reports `origin has no callback`. Never a silent
+  drop.
   """
   def intake_ack(args) do
     with {:ok, intake_id} <- req_string(args, "intake_id"),
@@ -721,34 +729,58 @@ defmodule CosmoHost.DeskCore do
               orders =
                 Enum.map(orders, fn o -> if o["intake_id"] == intake_id, do: updated, else: o end)
 
-              result = %{
-                "tool" => "lead_intake_ack",
-                "ok" => true,
-                "intake" => updated,
-                "notify" => notify_view(updated)
-              }
-
-              {{:ok, result}, %{"orders" => orders}}
+              {{:ok, updated}, %{"orders" => orders}}
           end
         end)
+        |> notified()
       end
     end
   end
 
-  defp notify_view(order) do
-    github_link =
-      Enum.find(order["links"] || [], fn link ->
-        is_binary(link) and
-          Regex.match?(
-            ~r{\Ahttps://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/issues/\d+\z},
+  # The comment is posted after the store's lock is given up.
+  defp notified({:ok, order}) do
+    {:ok,
+     %{"tool" => "lead_intake_ack", "ok" => true, "intake" => order, "notify" => notify(order)}}
+  end
+
+  defp notified({:error, _} = error), do: error
+
+  defp notify(order) do
+    issue =
+      Enum.find_value(order["links"] || [], fn link ->
+        is_binary(link) &&
+          Regex.run(
+            ~r{\Ahttps://github\.com/([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)/issues/(\d+)\z},
             link
           )
       end)
 
-    if github_link && order["origin"] == "github" do
-      %{"delivered" => false, "reason" => "notifier is not configured", "target" => github_link}
-    else
-      %{"delivered" => false, "reason" => "origin has no callback"}
+    case {order["origin"], issue} do
+      {"github", [url, repo, number]} -> comment_on(order, url, repo, number)
+      _ -> %{"delivered" => false, "reason" => "origin has no callback"}
+    end
+  end
+
+  defp comment_on(order, url, repo, number) do
+    case Application.get_env(:cosmo_host, :tracker, [])[:github] do
+      nil ->
+        %{"delivered" => false, "reason" => "notifier is not configured", "target" => url}
+
+      config ->
+        # The marker keeps the webhook from reading it back.
+        message = if order["message"], do: "\n\n" <> Redact.scrub(order["message"]), else: ""
+
+        body =
+          "<!-- cosmo:intake:#{order["intake_id"]} -->\n\n" <>
+            "Work order #{order["intake_id"]}: #{order["status"]}" <> message
+
+        api = Keyword.get(config, :api_url, "https://api.github.com")
+        thread = "#{api}/repos/#{repo}/issues/#{number}/comments"
+
+        case VendorApi.request("GitHub", :post, thread, config[:token], %{body: body}) do
+          {:ok, _} -> %{"delivered" => true, "target" => url}
+          {:error, reason} -> %{"delivered" => false, "reason" => reason, "target" => url}
+        end
     end
   end
 
