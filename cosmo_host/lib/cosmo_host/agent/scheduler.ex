@@ -89,9 +89,10 @@ defmodule CosmoHost.Agent.Scheduler do
 
   An occurrence is identified by its scheduled instant. The schedule is
   persisted as past that instant before the prompt is submitted, so an instant
-  fires at most once across restarts (a crash in between loses that one).
-  Instants missed while the scheduler was down or busy collapse into one
-  catch-up for the latest of them.
+  fires at most once across restarts. One persisted without a result was cut off
+  in between: it is submitted again at load, under the same input key, so the
+  session records it once. Instants missed while the scheduler was down or busy
+  collapse into one catch-up for the latest of them.
 
   A fired prompt is submitted in lane `continuation`, source `runtime`.
   """
@@ -232,6 +233,15 @@ defmodule CosmoHost.Agent.Scheduler do
   @impl true
   def handle_info(:load, state), do: {:noreply, load(state)}
 
+  def handle_info(:resubmit, state) do
+    cut_off =
+      for {_id, %{"occurrences" => [latest | _]} = schedule} <- state.schedules,
+          not is_map_key(latest, "result"),
+          do: schedule
+
+    {:noreply, Enum.reduce(cut_off, state, &record_result(&2, &1, submit(&1)))}
+  end
+
   def handle_info({:timeout, timer, :due}, %{timer: timer} = state) do
     now = now()
 
@@ -260,6 +270,7 @@ defmodule CosmoHost.Agent.Scheduler do
   defp load(state) do
     case state.store.all(@collection) do
       {:ok, records} ->
+        send(self(), :resubmit)
         arm(%{state | loaded: true, schedules: Map.new(records, &{&1["id"], &1})})
 
       {:error, reason} ->
@@ -293,7 +304,7 @@ defmodule CosmoHost.Agent.Scheduler do
 
     case save(state, claimed) do
       {:ok, state} ->
-        {:ok, state |> record_result(claimed, submit(schedule)) |> prune(schedule["session_id"])}
+        {:ok, state |> record_result(claimed, submit(claimed)) |> prune(schedule["session_id"])}
 
       {:error, reason} ->
         Logger.warning("agent scheduler: cannot claim #{schedule["id"]}: #{inspect(reason)}")
@@ -314,8 +325,11 @@ defmodule CosmoHost.Agent.Scheduler do
 
   defp submit(schedule), do: send_prompt(schedule)
 
-  defp send_prompt(%{"session_id" => session_id, "prompt" => prompt}) do
-    case Agent.submit(session_id, prompt, lane: "continuation", source: "runtime") do
+  defp send_prompt(%{"session_id" => session_id, "prompt" => prompt} = schedule) do
+    %{"id" => id, "occurrences" => [%{"instant" => instant} | _]} = schedule
+    opts = [lane: "continuation", source: "runtime", key: "#{id}@#{instant}"]
+
+    case Agent.submit(session_id, prompt, opts) do
       {:ok, _input} -> :ok
       {:error, reason} -> {:error, reason}
     end
@@ -466,8 +480,8 @@ defmodule CosmoHost.Agent.Scheduler do
 
   defp session(session_id) do
     case Agent.status(session_id) do
-      {:ok, status} -> {:ok, status}
-      {:error, _} -> {:error, :unknown_session}
+      {:ok, %{"state" => state} = status} when state != "unreadable" -> {:ok, status}
+      _ -> {:error, :unknown_session}
     end
   end
 

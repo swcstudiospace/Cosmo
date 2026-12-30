@@ -500,10 +500,7 @@ defmodule CosmoHost.StateWrites do
   defp maybe_put(map, _key, nil), do: map
   defp maybe_put(map, key, value), do: Map.put(map, key, value)
 
-  defp bound(text) when is_binary(text),
-    do: text |> String.trim() |> String.slice(0, @output_limit)
-
-  defp bound(_other), do: ""
+  defp bound(text), do: text |> String.trim() |> String.slice(0, @output_limit)
 
   defp describe(reason) when is_binary(reason), do: reason
   defp describe(reason) when is_atom(reason), do: Atom.to_string(reason)

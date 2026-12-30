@@ -2,11 +2,13 @@
 defmodule CosmoHost.Agent.Recovery do
   @moduledoc """
   At boot, takes up the sessions that were interrupted: a journal with work
-  pending whose last record is within `:agent_recover_within_ms` (24 h). Child
+  pending, or a background job without an end, whose last record is within
+  `:agent_recover_within_ms` (24 h); an older one is logged and left. Child
   sessions and sessions given up are left alone, as is a journal that cannot be
-  read. Sessions are started one at a time with `:agent_recover_every_ms`
-  between them. A journal that does not answer (the ledger may come up after
-  the host) is asked again, as is a session whose start failed.
+  read, which leaves an `agent.unreadable` receipt. Sessions are started one at
+  a time with `:agent_recover_every_ms` between them. A journal that does not
+  answer (the ledger may come up after the host) is asked again, as is a session
+  whose start failed.
   """
 
   use Task, restart: :transient
@@ -14,6 +16,7 @@ defmodule CosmoHost.Agent.Recovery do
   alias CosmoHost.Agent
   alias CosmoHost.Agent.{Journal, Reviver, Warden}
   alias CosmoHost.Continuum.Ledger
+  alias CosmoHost.Telemetry
 
   require Logger
 
@@ -77,10 +80,12 @@ defmodule CosmoHost.Agent.Recovery do
     Enum.filter(ids, fn id ->
       case attempt(fn -> journal.load(id) end) do
         {:ok, records} ->
-          interrupted?(records) and not start(id, opts)
+          interrupted?(id, records) and not start(id, opts)
 
         {:error, :corrupt_journal} ->
           Logger.warning("agent #{id}: not taken up: its journal cannot be read")
+          detail = "journal cannot be read"
+          Telemetry.record_later("agent.unreadable", "corrupt", detail, "agent/" <> id)
           false
 
         {:error, reason} ->
@@ -98,10 +103,23 @@ defmodule CosmoHost.Agent.Recovery do
     _, _ -> {:error, :corrupt_journal}
   end
 
-  defp interrupted?(records) do
+  defp interrupted?(id, records) do
     # A child is left stopped: after a restart no parent waits for it.
-    Reviver.unfinished?(records) and not child?(records) and not Warden.gave_up?(records) and
-      recent?(records)
+    pending? =
+      (Reviver.unfinished?(records) or Reviver.open_jobs(records) != []) and
+        not child?(records) and not Warden.gave_up?(records)
+
+    cond do
+      not pending? ->
+        false
+
+      recent?(records) ->
+        true
+
+      true ->
+        Logger.warning("agent #{id}: left interrupted: older than the recovery window")
+        false
+    end
   end
 
   defp child?(records),
@@ -126,6 +144,8 @@ defmodule CosmoHost.Agent.Recovery do
     settled? =
       case Agent.revive(id, Keyword.take(opts, [:journal, :provider, :graph, :tools, :hooks])) do
         {:ok, _pid} ->
+          # A session that was running already hears of the jobs a restart lost.
+          _ = Agent.reconcile_jobs(id)
           true
 
         {:error, reason} ->

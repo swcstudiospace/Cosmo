@@ -29,8 +29,9 @@ defmodule CosmoHost.BootCheck do
     ledger ++ [{"session-provider bridge token", SessionProvider.token_path()}]
   end
 
-  # Readers trim the file, so a blank one is as good as missing.
-  defp readable?(path) do
+  @doc "Whether the credential file holds something; readers trim, so blank is missing."
+  @spec readable?(Path.t()) :: boolean()
+  def readable?(path) do
     case File.read(path) do
       {:ok, content} -> String.trim(content) != ""
       {:error, _reason} -> false

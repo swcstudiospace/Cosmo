@@ -108,6 +108,12 @@ defmodule CosmoHostWeb.Router do
     get "/agent/sessions/:id", AgentController, :show
     get "/agent/sessions/:id/transcript", AgentController, :transcript
     get "/agent/approvals", AgentController, :approvals
+    get "/agent/attention", AgentController, :attention
+    post "/agent/sessions/revive", AgentController, :revive_all
+    post "/agent/sessions/:id/repair", AgentController, :repair
+    post "/agent/sessions/:id/retry", AgentController, :retry
+    post "/agent/sessions/:id/halt", AgentController, :halt_session
+    post "/agent/sessions/:id/resume", AgentController, :resume
     post "/agent/sessions/:id/input", AgentController, :input
     post "/agent/sessions/:id/approvals/:call_id", AgentController, :approval
     post "/agent/sessions/:id/cancel", AgentController, :cancel

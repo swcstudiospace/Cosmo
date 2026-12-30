@@ -227,6 +227,21 @@ defmodule CosmoHost.Agent.RecoveryTest do
   defp session(extra \\ %{}),
     do: Map.merge(%{"kind" => "session", "title" => "t", "tools" => []}, extra)
 
+  # Given up in the middle of the call of its first turn.
+  defp given_up_mid_turn do
+    call = %{"id" => "c1", "name" => "count", "args" => %{}}
+
+    [
+      session(%{"tools" => ["count"]}),
+      queued(),
+      %{"kind" => "turn_start", "turn" => 1, "node_id" => "n"},
+      Map.merge(queued(), %{"kind" => "input", "turn" => 1}),
+      %{"kind" => "assistant", "turn" => 1, "text" => "", "calls" => [call]},
+      %{"kind" => "started", "turn" => 1, "id" => "c1"},
+      %{"kind" => "gave_up", "turn" => 1}
+    ]
+  end
+
   defp queued,
     do: %{
       "kind" => "queued",
@@ -435,11 +450,65 @@ defmodule CosmoHost.Agent.RecoveryTest do
       []
     end)
 
-    send(CosmoHost.Agent.Reviver, {:give_up, "agt-corrupt", CorruptJournal, 1})
+    send(CosmoHost.Agent.Reviver, {:give_up, "agt-corrupt", CorruptJournal, 1, "boom"})
 
     assert_receive {:receipt, sql}, 2_000
     assert sql =~ "agent/agt-corrupt"
     assert sql =~ "corrupt_journal"
+  end
+
+  test "a given-up session reads status and transcript without a process" do
+    gave_up = %{"kind" => "gave_up", "reason" => "boom"}
+    seed("agt-read", [session(), queued(), gave_up], DateTime.utc_now())
+
+    assert {:ok, %{"state" => "gave_up", "give_up_reason" => "boom"}} = Agent.status("agt-read")
+    assert {:ok, []} = Agent.transcript("agt-read")
+    assert Agent.whereis("agt-read") == nil
+  end
+
+  test "cancel on a given-up session journals a cancel and leaves it down" do
+    seed("agt-gave-cancel", given_up_mid_turn(), DateTime.utc_now())
+
+    assert :ok = Agent.cancel("agt-gave-cancel")
+    assert [%{"turn" => 1}] = of_kind("agt-gave-cancel", "cancel")
+    assert {:error, :gave_up} = Agent.submit("agt-gave-cancel", "again")
+    assert Agent.whereis("agt-gave-cancel") == nil
+  end
+
+  test "revive with abandon_turn ends the turn without a model or tool call" do
+    executions = :atomics.new(1, [])
+    seed("agt-abandon", given_up_mid_turn(), DateTime.utc_now())
+
+    opts = [
+      abandon_turn: true,
+      provider: Model,
+      journal: Journal.File,
+      graph: Graph.Memory,
+      tools: [counting_tool(executions)]
+    ]
+
+    assert {:ok, _pid} = Warden.revive("agt-abandon", opts)
+    eventually(fn -> of_kind("agt-abandon", "turn_end") != [] end)
+
+    assert [%{"completed" => false}] = of_kind("agt-abandon", "turn_end")
+    assert [_] = of_kind("agt-abandon", "assistant")
+    assert of_kind("agt-abandon", "usage") == []
+    assert :atomics.get(executions, 1) == 0
+    assert {:ok, %{"state" => "idle"}} = Agent.status("agt-abandon")
+  end
+
+  test "an idle session with a job lost to a restart is taken up and told once" do
+    started = %{"kind" => "job_start", "id" => "job-gone", "command" => "sleep 1"}
+    seed("agt-lost-job", [session(), started], DateTime.utc_now())
+    opts = [journal: Journal.File, provider: Model, graph: Graph.Memory, tools: []]
+
+    assert :ok = Recovery.run(opts)
+    eventually(fn -> of_kind("agt-lost-job", "turn_end") != [] end)
+    assert :ok = Recovery.run(opts)
+
+    assert [%{"content" => content, "source" => "runtime"}] = of_kind("agt-lost-job", "queued")
+    assert content =~ "job-gone"
+    assert [_] = of_kind("agt-lost-job", "job_end")
   end
 
   test "revivals at the same time write one record" do

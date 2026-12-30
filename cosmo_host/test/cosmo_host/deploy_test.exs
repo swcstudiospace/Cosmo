@@ -17,8 +17,13 @@ defmodule CosmoHost.DeployTest do
     [[ $1 != is-failed ]] || [[ -e $STUB_DIR/failed ]]
     """)
 
-    %{state: state, health: Path.join(state, "health.json")}
+    # The ready URL is derived from a health URL that ends in /health.
+    ready!(state, ~s({"ready":true,"checks":{"agent_supervisor":"ok","turn_core":"ok"}}))
+
+    %{state: state, health: Path.join(state, "health")}
   end
+
+  defp ready!(state, body), do: File.write!(Path.join(state, "ready"), body)
 
   defp stub(state, name, script) do
     bin = Path.join(state, "bin")
@@ -70,6 +75,26 @@ defmodule CosmoHost.DeployTest do
     assert probe(state, url)
   end
 
+  test "the watchdog restarts for a dead agent engine, not for what a restart cannot mend", %{
+    state: state,
+    health: health
+  } do
+    url = "file://" <> health
+    File.write!(health, ~s({"status":"ok","native":"loaded"}))
+
+    ready!(state, ~s({"checks":{"agent_supervisor":"ok","journal":"down","ledger":"down"}}))
+    refute probe(state, url)
+    refute probe(state, url)
+
+    ready!(state, ~s({"checks":{"agent_supervisor":"ok","turn_core":"down"}}))
+    refute probe(state, url)
+    assert probe(state, url)
+
+    ready!(state, ~s({"checks":{"agent_supervisor":"down"}}))
+    refute probe(state, url)
+    assert probe(state, url)
+  end
+
   test "a unit systemd has given up on is reset and started; an operator's stop is kept", %{
     state: state,
     health: health
@@ -117,9 +142,7 @@ defmodule CosmoHost.DeployTest do
     assert posted =~ "http://alerts.invalid/hook"
   end
 
-  test "a release is healthy only with its agent tree up", %{state: state} do
-    # The ready URL is derived from a health URL that ends in /health.
-    health = Path.join(state, "health")
+  test "a release is healthy only with its agent engine up", %{state: state, health: health} do
     # The script's own gate, run without the build around it.
     script = ~S"""
     sleep() { :; }
@@ -136,13 +159,16 @@ defmodule CosmoHost.DeployTest do
       status == 0
     end
 
-    ready = Path.join(state, "ready")
     File.write!(health, ~s({"status":"ok","native":"loaded"}))
-    File.write!(ready, ~s({"ready":false,"checks":{"agent_supervisor":"down"}}))
-    refute healthy.()
+
+    for down <- ["agent_supervisor", "journal", "turn_core"] do
+      checks = %{"agent_supervisor" => "ok"} |> Map.put(down, "down")
+      ready!(state, Jason.encode!(%{ready: false, checks: checks}))
+      refute healthy.()
+    end
 
     # Another dependency being down does not roll a release back.
-    File.write!(ready, ~s({"ready":false,"checks":{"agent_supervisor":"ok","ledger":"down"}}))
+    ready!(state, ~s({"ready":false,"checks":{"agent_supervisor":"ok","ledger":"down"}}))
     assert healthy.()
   end
 

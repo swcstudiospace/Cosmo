@@ -17,7 +17,7 @@ defmodule CosmoHost.Agent.Reviver do
   require Logger
 
   alias CosmoHost.Agent
-  alias CosmoHost.Agent.{Journal, Warden}
+  alias CosmoHost.Agent.{Journal, Redact, Session, Warden}
   alias CosmoHost.Telemetry
 
   @attempts 5
@@ -87,13 +87,44 @@ defmodule CosmoHost.Agent.Reviver do
   def unfinished?(records) do
     started = for %{"kind" => "turn_start", "turn" => n} <- records, into: MapSet.new(), do: n
     ended = for %{"kind" => "turn_end", "turn" => n} <- records, into: MapSet.new(), do: n
-    admitted = for %{"kind" => "input", "id" => id} <- records, into: MapSet.new(), do: id
 
-    not MapSet.subset?(started, ended) or
-      Enum.any?(records, fn
-        %{"kind" => "queued", "id" => id} -> not MapSet.member?(admitted, id)
-        _ -> false
-      end)
+    not MapSet.subset?(started, ended) or queued(records) != []
+  end
+
+  @doc "The `queued` records neither admitted to a turn nor withdrawn."
+  @spec queued([map()]) :: [map()]
+  def queued(records) do
+    gone =
+      for %{"kind" => kind, "id" => id} <- records,
+          kind in ["input", "withdrawn"],
+          into: MapSet.new(),
+          do: id
+
+    for %{"kind" => "queued", "id" => id} = record <- records,
+        not MapSet.member?(gone, id),
+        do: record
+  end
+
+  @doc "The number of the last started turn when it has no end, of records oldest first."
+  @spec open_turn([map()]) :: non_neg_integer() | nil
+  def open_turn(records) do
+    case records |> Enum.filter(&(&1["kind"] == "turn_start")) |> List.last() do
+      %{"turn" => n} ->
+        if not Enum.any?(records, &(&1["kind"] == "turn_end" and &1["turn"] == n)), do: n
+
+      nil ->
+        nil
+    end
+  end
+
+  @doc "The background jobs a journal says were started and did not end."
+  @spec open_jobs([map()]) :: [String.t()]
+  def open_jobs(records) do
+    ended = for %{"kind" => "job_end", "id" => id} <- records, into: MapSet.new(), do: id
+
+    for %{"kind" => "job_start", "id" => id} <- records,
+        not MapSet.member?(ended, id),
+        do: id
   end
 
   @impl true
@@ -132,9 +163,13 @@ defmodule CosmoHost.Agent.Reviver do
 
     case session do
       {id, _pid, opts} ->
-        if clean?(reason),
-          do: {:noreply, clear(state, id)},
-          else: {:noreply, failed(state, id, opts)}
+        if clean?(reason) do
+          {:noreply, clear(state, id)}
+        else
+          reason = describe(reason)
+          Session.emit(id, :revive_failed, reason)
+          {:noreply, failed(state, id, opts, reason)}
+        end
 
       nil ->
         {:noreply, state}
@@ -156,29 +191,32 @@ defmodule CosmoHost.Agent.Reviver do
   end
 
   def handle_info({:revive_failed, id, opts, reason}, state) do
-    cond do
-      # Forgotten since, or the death of the process it started is counted already.
-      not is_map_key(state.retries, id) or is_map_key(state.pending, id) ->
-        {:noreply, state}
+    # Forgotten since, or the death of the process it started is counted already.
+    if not is_map_key(state.retries, id) or is_map_key(state.pending, id) do
+      {:noreply, state}
+    else
+      Session.emit(id, :revive_failed, describe(reason))
 
-      permanent?(reason) ->
-        {:noreply, clear(state, id)}
+      cond do
+        permanent?(reason) ->
+          {:noreply, clear(state, id)}
 
-      reason == :corrupt_journal ->
-        {:noreply, failed(state, id, opts)}
+        reason == :corrupt_journal ->
+          {:noreply, failed(state, id, opts, describe(reason))}
 
-      true ->
-        {tried, retries} = Map.get_and_update!(state.retries, id, &{&1, &1 + 1})
-        {:noreply, schedule(%{state | retries: retries}, id, opts, delay(state, tried))}
+        true ->
+          {tried, retries} = Map.get_and_update!(state.retries, id, &{&1, &1 + 1})
+          {:noreply, schedule(%{state | retries: retries}, id, opts, delay(state, tried))}
+      end
     end
   end
 
-  def handle_info({:give_up, id, journal, failures}, state) do
+  def handle_info({:give_up, id, journal, failures, reason}, state) do
     # A call may have started it in the meantime: then it is not given up.
     state = drop_give_up(state, id)
 
     if Agent.whereis(id) == nil,
-      do: {:noreply, give_up(state, id, journal, failures)},
+      do: {:noreply, give_up(state, id, journal, failures, reason)},
       else: {:noreply, state}
   end
 
@@ -217,7 +255,10 @@ defmodule CosmoHost.Agent.Reviver do
     end
   end
 
-  defp failed(state, id, opts) do
+  defp describe(reason),
+    do: reason |> inspect(limit: 20, printable_limit: 500) |> Redact.scrub()
+
+  defp failed(state, id, opts, reason) do
     now = System.monotonic_time(:millisecond)
     crashes = Map.get(state.crashes, id, 0) + 1
     since = Map.get(state.since, id, now)
@@ -229,8 +270,9 @@ defmodule CosmoHost.Agent.Reviver do
       schedule(state, id, opts, delay(state, crashes - 1))
     else
       Logger.error("agent #{id}: failed #{crashes} times in a row, given up")
+      Session.emit(id, :gave_up, reason)
       journal = Keyword.get_lazy(opts, :journal, &Journal.default/0)
-      give_up(state |> drop_give_up(id) |> clear(id), id, journal, 0)
+      give_up(state |> drop_give_up(id) |> clear(id), id, journal, 0, reason)
     end
   end
 
@@ -265,9 +307,10 @@ defmodule CosmoHost.Agent.Reviver do
 
   # Written here, before a start that waits in `watch` reads the journal. A write
   # that fails is tried until it holds: the session does not run meanwhile.
-  defp give_up(state, id, journal, failures) do
-    case Warden.record(journal, id, "gave_up") do
+  defp give_up(state, id, journal, failures, cause) do
+    case Warden.record(journal, id, "gave_up", %{"reason" => cause}) do
       :ok ->
+        Telemetry.record_later("agent.gave_up", "recorded", cause, "agent/" <> id)
         state
 
       # Nothing that could be written to, and nothing that could run.
@@ -279,7 +322,7 @@ defmodule CosmoHost.Agent.Reviver do
 
       {:error, reason} ->
         Logger.warning("agent #{id}: giving up is not recorded yet: #{inspect(reason)}")
-        message = {:give_up, id, journal, failures + 1}
+        message = {:give_up, id, journal, failures + 1, cause}
         timer = Process.send_after(self(), message, delay(state, failures))
         put_in(state.unrecorded[id], timer)
     end
@@ -301,8 +344,7 @@ defmodule CosmoHost.Agent.Reviver do
 
   defp clean?(:normal), do: true
   defp clean?(:shutdown), do: true
+  # Also the start of a session that was given up, which is refused.
   defp clean?({:shutdown, _}), do: true
-  # The start of a session that was given up is refused, which is no failure.
-  defp clean?(:gave_up), do: true
   defp clean?(_), do: false
 end

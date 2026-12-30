@@ -44,7 +44,7 @@ defmodule CosmoHost.Agent.Goals do
     cond do
       not text?(text) -> {:error, :invalid_goal}
       max_turns not in 1..@max_turns -> {:error, :invalid_max_turns}
-      not match?({:ok, _}, Agent.status(session_id)) -> {:error, :unknown_session}
+      not known?(Agent.status(session_id)) -> {:error, :unknown_session}
       true -> GenServer.call(__MODULE__, {:set, session_id, text, max_turns})
     end
   end
@@ -52,8 +52,22 @@ defmodule CosmoHost.Agent.Goals do
   @spec get(String.t()) :: {:ok, map()} | {:error, term()}
   def get(session_id), do: GenServer.call(__MODULE__, {:get, session_id})
 
+  @doc "The goals that stopped for the operator; none when the process cannot say."
+  @spec needs_user() :: [map()]
+  def needs_user do
+    case GenServer.call(__MODULE__, :needs_user) do
+      {:ok, goals} -> goals
+      {:error, _} -> []
+    end
+  catch
+    :exit, _ -> []
+  end
+
   @spec clear(String.t()) :: :ok | {:error, term()}
   def clear(session_id), do: GenServer.call(__MODULE__, {:clear, session_id})
+
+  defp known?({:ok, %{"state" => state}}), do: state != "unreadable"
+  defp known?({:error, _}), do: false
 
   defp text?(text) do
     is_binary(text) and String.valid?(text) and String.trim(text) != "" and
@@ -106,6 +120,11 @@ defmodule CosmoHost.Agent.Goals do
       %{^session_id => goal} -> {:reply, {:ok, view(goal)}, state}
       _ -> {:reply, {:error, :not_found}, state}
     end
+  end
+
+  def handle_call(:needs_user, _from, state) do
+    goals = for {_id, %{"status" => "needs_user"} = goal} <- state.goals, do: view(goal)
+    {:reply, {:ok, goals}, state}
   end
 
   def handle_call({:clear, session_id}, _from, state) do

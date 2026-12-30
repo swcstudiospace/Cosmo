@@ -2,16 +2,21 @@ defmodule CosmoHostWeb.AgentController do
   @moduledoc """
   The operator JSON surface of the agent engine (`CosmoHost.Agent`):
   open, list and read sessions, submit input, list and answer approvals,
-  answer questions, switch the mode, cancel and revive a given-up session. Mounted behind the operator bearer pipeline; the acting
+  answer questions, switch the mode, cancel, retry, halt and resume, revive
+  stopped sessions one or many at a time, list what is stuck and repair a
+  damaged journal. Mounted behind the operator bearer pipeline; the acting
   principal comes from `conn.assigns`, never from params.
 
   Refusals are JSON `{"ok": false, "error": ...}`: 400 for a bad
-  parameter, 404 for an unknown session, 422 for an engine refusal.
+  parameter, 404 for an unknown session, 422 for an engine refusal, 503 when
+  the session, its journal or the ledger cannot be reached.
   """
 
   use CosmoHostWeb, :controller
 
   alias CosmoHost.Agent
+  alias CosmoHost.Agent.{Journal, Warden}
+  alias CosmoHostWeb.Approvals
 
   @lanes ~w(steering aside follow_up continuation)
   @modes ~w(execute plan)
@@ -19,15 +24,34 @@ defmodule CosmoHostWeb.AgentController do
   @max_title 200
   @max_content 100_000
 
-  # `revive` is for a session that was given up, which has no status to give.
-  plug :require_session when action not in [:create, :index, :approvals, :revive]
+  # `revive` and `repair` work on the journal of a session that may not read.
+  plug :require_session
+       when action not in [
+              :create,
+              :index,
+              :approvals,
+              :attention,
+              :revive,
+              :revive_all,
+              :repair
+            ]
 
   def create(conn, _params) do
     with {:ok, title_opts} <- parse_title_opt(conn.body_params),
-         {:ok, provider_opts} <- parse_provider_opt(conn.body_params) do
-      open(conn, title_opts ++ provider_opts)
+         {:ok, provider_opts} <- parse_provider_opt(conn.body_params),
+         {:ok, link_opts} <- parse_links_opt(conn.body_params) do
+      open(conn, title_opts ++ provider_opts ++ link_opts)
     else
       {:error, message} -> bad_request(conn, message)
+    end
+  end
+
+  # The engine checks each link; only the shape is checked here.
+  defp parse_links_opt(params) do
+    case Map.fetch(params, "links") do
+      :error -> {:ok, []}
+      {:ok, links} when is_list(links) -> {:ok, [links: links]}
+      {:ok, _other} -> {:error, "links must be a list"}
     end
   end
 
@@ -64,25 +88,93 @@ defmodule CosmoHostWeb.AgentController do
     end
   end
 
-  def index(conn, _params) do
-    json(conn, %{ok: true, sessions: Agent.list()})
+  def index(conn, params) do
+    {sessions, _stopped, listing_error} = Agent.list_cached(%{})
+
+    sessions =
+      case params["link"] do
+        link when is_binary(link) ->
+          ids = Agent.find_by_link(link)
+          Enum.filter(sessions, &(&1["id"] in ids))
+
+        _ ->
+          sessions
+      end
+
+    listed(conn, listing_error, %{sessions: sessions})
   end
 
   def approvals(conn, _params) do
-    {approvals, _gave_up, _stopped} = CosmoHostWeb.Approvals.list()
-    json(conn, %{ok: true, approvals: approvals})
+    %{approvals: approvals, listing_error: listing_error} = Approvals.list()
+    listed(conn, listing_error, %{approvals: approvals})
+  end
+
+  def attention(conn, _params) do
+    %{attention: items, listing_error: listing_error} = Approvals.list()
+    listed(conn, listing_error, %{items: items})
   end
 
   def revive(conn, %{"id" => id}) do
-    with true <- Regex.match?(@session_id, id),
-         {:ok, _pid} <- CosmoHost.Agent.Warden.revive(id) do
+    with {:ok, abandon?} <- parse_flag(conn.body_params, "abandon_turn"),
+         true <- Regex.match?(@session_id, id),
+         {:ok, _pid} <- Warden.revive(id, if(abandon?, do: [abandon_turn: true], else: [])) do
       json(conn, %{ok: true})
     else
+      {:bad_flag, message} -> bad_request(conn, message)
       false -> error(conn, 404, "no such session")
       {:error, :not_found} -> error(conn, 404, "no such session")
       {:error, reason} -> refuse(conn, reason)
     end
   end
+
+  def revive_all(conn, _params) do
+    case conn.body_params do
+      %{"ids" => ids} when is_list(ids) -> accept_revival(conn, ids)
+      %{"state" => "held"} -> accept_revival(conn, :held)
+      %{"state" => "gave_up"} -> accept_revival(conn, :gave_up)
+      _ -> bad_request(conn, ~s(give "ids" as a list or "state" as "held" or "gave_up"))
+    end
+  end
+
+  defp accept_revival(conn, selection) do
+    {:ok, ids} = Approvals.revive_all(selection)
+    conn |> put_status(202) |> json(%{ok: true, ids: ids})
+  end
+
+  def repair(conn, %{"id" => id}) do
+    journal = Journal.default()
+
+    cond do
+      not Regex.match?(@session_id, id) ->
+        error(conn, 404, "no such session")
+
+      journal not in [Journal.File, Journal.Tee] ->
+        error(conn, 422, "this journal cannot be repaired")
+
+      true ->
+        case Warden.repair(journal, id) do
+          {:ok, report} -> json(conn, Map.put(report, "ok", true))
+          {:error, reason} -> refuse(conn, reason)
+        end
+    end
+  end
+
+  def retry(conn, %{"id" => id}) do
+    case Agent.retry(id) do
+      {:ok, result} -> conn |> put_status(202) |> json(Map.put(result, "ok", true))
+      {:error, reason} -> refuse(conn, reason)
+    end
+  end
+
+  # Not `halt`: that name is `Plug.Conn.halt/1`, imported here.
+  def halt_session(conn, %{"id" => id}) do
+    case parse_flag(conn.body_params, "drop_queued") do
+      {:ok, drop?} -> done(conn, Agent.halt(id, drop_queued: drop?))
+      {:bad_flag, message} -> bad_request(conn, message)
+    end
+  end
+
+  def resume(conn, %{"id" => id}), do: done(conn, Agent.resume(id))
 
   def show(conn, _params) do
     json(conn, %{ok: true, session: conn.assigns.session})
@@ -110,13 +202,25 @@ defmodule CosmoHostWeb.AgentController do
         bad_request(conn, "lane must be one of: #{Enum.join(@lanes, ", ")}")
 
       true ->
-        case Agent.submit(id, content, lane: lane, source: "operator") do
+        opts = [lane: lane, source: "operator"] ++ idempotency_key(conn)
+
+        case Agent.submit(id, content, opts) do
           {:ok, input_id} ->
             conn |> put_status(202) |> json(%{ok: true, input_id: input_id})
+
+          {:error, :invalid_key} ->
+            bad_request(conn, "Idempotency-Key must be 1 to 200 bytes")
 
           {:error, reason} ->
             refuse(conn, reason)
         end
+    end
+  end
+
+  defp idempotency_key(conn) do
+    case get_req_header(conn, "idempotency-key") do
+      [key | _] -> [key: key]
+      [] -> []
     end
   end
 
@@ -167,20 +271,35 @@ defmodule CosmoHostWeb.AgentController do
     end
   end
 
-  def cancel(conn, %{"id" => id}) do
-    case Agent.cancel(id) do
-      :ok -> json(conn, %{ok: true})
-      {:error, reason} -> refuse(conn, reason)
-    end
-  end
+  def cancel(conn, %{"id" => id}), do: done(conn, Agent.cancel(id))
 
   # ------------------------------------------------------------------
+
+  defp done(conn, :ok), do: json(conn, %{ok: true})
+  defp done(conn, {:error, reason}), do: refuse(conn, reason)
+
+  defp listed(conn, nil, body), do: json(conn, Map.put(body, :ok, true))
+
+  # What could still be listed comes with the refusal.
+  defp listed(conn, listing_error, body) do
+    conn
+    |> put_status(503)
+    |> json(Map.merge(body, %{ok: false, error: "journal unavailable: #{listing_error}"}))
+  end
+
+  defp parse_flag(params, name) do
+    case Map.get(params, name, false) do
+      flag when is_boolean(flag) -> {:ok, flag}
+      _ -> {:bad_flag, "#{name} must be a boolean"}
+    end
+  end
 
   defp open(conn, opts) do
     case conn.assigns[:principal] do
       principal when is_binary(principal) and principal != "" ->
         case Agent.open_session([owner: principal] ++ opts) do
           {:ok, id} -> conn |> put_status(201) |> json(%{ok: true, session_id: id})
+          {:error, :invalid_link} -> bad_request(conn, "a link is invalid")
           {:error, reason} -> refuse(conn, reason)
         end
 
@@ -211,6 +330,12 @@ defmodule CosmoHostWeb.AgentController do
   defp bad_request(conn, message), do: error(conn, 400, message)
 
   defp refuse(conn, :not_found), do: error(conn, 404, "not found")
+
+  # Nothing was decided: the caller may try again.
+  defp refuse(conn, reason) when reason in [:unavailable, :journal_unavailable],
+    do: error(conn, 503, Atom.to_string(reason))
+
+  defp refuse(conn, {:ledger_unavailable, _} = reason), do: error(conn, 503, inspect(reason))
 
   defp refuse(conn, reason) do
     message = if is_binary(reason), do: reason, else: inspect(reason)

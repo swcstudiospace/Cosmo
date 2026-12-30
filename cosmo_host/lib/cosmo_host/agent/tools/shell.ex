@@ -6,6 +6,7 @@ defmodule CosmoHost.Agent.Tools.Shell do
   waits for the operator.
   """
 
+  alias CosmoHost.Agent
   alias CosmoHost.Agent.Guests
   alias CosmoHost.Agent.Jobs
   alias CosmoHost.Agent.Tools
@@ -112,6 +113,8 @@ defmodule CosmoHost.Agent.Tools.Shell do
     with {:ok, root, command} <- prepare(args),
          {:ok, timeout} <- duration(args, "timeout_ms", @job_timeout_ms, @max_job_timeout_ms),
          {:ok, id} <- Jobs.start(context.session_id, root, command, max(timeout, 1)) do
+      # So that a restart that loses the job can say so.
+      _ = Agent.job_started(context.session_id, id, command)
       {:ok, "started #{id}"}
     end
   end
@@ -128,7 +131,10 @@ defmodule CosmoHost.Agent.Tools.Shell do
   defp job_wait(_args, _context), do: {:error, "id is required"}
 
   defp job_kill(%{"id" => id}, context) when is_binary(id) do
-    with :ok <- Jobs.kill(context.session_id, id), do: {:ok, "killed #{id}"}
+    with :ok <- Jobs.kill(context.session_id, id) do
+      _ = Agent.job_ended(context.session_id, id, nil)
+      {:ok, "killed #{id}"}
+    end
   end
 
   defp job_kill(_args, _context), do: {:error, "id is required"}

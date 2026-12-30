@@ -18,7 +18,8 @@ defmodule CosmoHost.Agent.Journal.File do
   `journal.log.torn`, which is started over rather than grow past 32 MiB. A frame
   damaged in any other way raises, and nothing is changed. A session directory or
   log that is a symlink, or no directory or regular file, is
-  `{:error, :unsafe_path}`.
+  `{:error, :unsafe_path}`. Only `repair/2`, on the operator's word, drops a
+  damaged frame.
 
   Reading needs no lease and changes nothing. While a live process holds the
   lease, a last frame that does not read is taken for one not yet written. Without
@@ -30,6 +31,7 @@ defmodule CosmoHost.Agent.Journal.File do
 
   alias CosmoHost.Agent.Journal
   alias CosmoHost.Agent.Journal.Lease
+  alias CosmoHost.Agent.Reviver
   alias CosmoHost.Native
 
   require Logger
@@ -157,6 +159,116 @@ defmodule CosmoHost.Agent.Journal.File do
       if result != :ok, do: File.rm(draft)
       result
     end
+  end
+
+  @doc """
+  The operator's repair of a damaged journal: keeps the entries before the first
+  frame that does not read and drops the rest, after a durable copy of the whole
+  log in `journal.log.corrupt.<unix ms>`. `restore` is given the last seq kept
+  and returns the later entries known elsewhere; its error leaves the journal as
+  it was. The session is left given up, its unfinished turn cancelled, so that
+  nothing runs until it is revived and the revival runs no tool of that turn.
+
+  Refused with `{:error, :locked}` under a live writer, `{:error, :not_corrupt}`
+  for a journal that reads (a torn tail included) and `{:error,
+  :nothing_to_keep}` when no entry would be left.
+  """
+  @spec repair(String.t(), (non_neg_integer() -> {:ok, [map()]} | {:error, term()})) ::
+          {:ok, %{String.t() => term()}} | {:error, term()}
+  def repair(session_id, restore \\ fn _seq -> {:ok, []} end) do
+    with {:ok, dir} <- dir(session_id),
+         true <- journal?(session_id) || {:error, :not_found},
+         {:ok, lease} <- Lease.acquire(dir) do
+      result = rewrite(dir, restore)
+      _ = Lease.release(lease)
+
+      # The log is another one now: the ledger is given it from the start.
+      with {:ok, _report} <- result, do: _ = put_ack(session_id, 0)
+      result
+    end
+  end
+
+  defp rewrite(dir, restore) do
+    file = Path.join(dir, @file_name)
+
+    with :ok <- confined(dir, file),
+         {:ok, bytes} <- File.read(file),
+         {frames, _size, status} <- native(:journal_scan, [bytes]),
+         {:ok, at, kept} <- damage(frames, status),
+         last = last_seq(kept),
+         {:ok, found} <- restore.(last),
+         restored = Enum.filter(found, &(&1["seq"] > last)),
+         [_ | _] = entries <- Enum.sort_by(kept ++ restored, & &1["seq"]),
+         {:ok, added} <- history_frames(restored ++ stopped(entries)),
+         backup = "#{file}.corrupt.#{System.os_time(:millisecond)}",
+         :ok <- durably_new(backup, bytes),
+         :ok <- Lease.sync_dir(dir),
+         draft = file <> ".repair",
+         :ok <- plain(draft, :regular),
+         _ = File.rm(draft),
+         :ok <- durably_new(draft, [binary_part(bytes, 0, at), added]),
+         :ok <- File.rename(draft, file),
+         :ok <- Lease.sync_dir(dir) do
+      Logger.warning("journal #{file}: repaired at byte #{at}, the original kept in #{backup}")
+
+      {:ok,
+       %{
+         "kept_entries" => length(kept),
+         "dropped_bytes" => byte_size(bytes) - at,
+         "backup" => backup,
+         "restored" => length(restored)
+       }}
+    else
+      [] -> {:error, :nothing_to_keep}
+      {:error, _} = error -> error
+    end
+  end
+
+  # Where the first frame that does not read starts, and the entries before it.
+  defp damage(frames, status) do
+    case {replay(frames), status} do
+      {{:error, {:corrupt, at}}, _} ->
+        {:ok, kept} = replay(frames_before(frames, at))
+        {:ok, at, kept}
+
+      {{:ok, kept}, {:corrupt, at}} ->
+        {:ok, at, kept}
+
+      {{:ok, _kept}, :ok} ->
+        {:error, :not_corrupt}
+    end
+  end
+
+  defp frames_before(frames, at) do
+    frames
+    |> Enum.reduce_while({[], 0}, fn payload, {ahead, offset} ->
+      if offset < at,
+        do: {:cont, {[payload | ahead], offset + 12 + byte_size(payload)}},
+        else: {:halt, {ahead, offset}}
+    end)
+    |> elem(0)
+    |> Enum.reverse()
+  end
+
+  defp last_seq([]), do: 0
+  defp last_seq(entries), do: List.last(entries)["seq"]
+
+  # The records that keep a repaired session down: a `cancel` for the turn left
+  # open, so that its revival only closes it, and `gave_up`.
+  defp stopped(entries) do
+    open = if turn = Reviver.open_turn(entries), do: [{"cancel", turn}], else: []
+    last = List.last(entries)
+    at = DateTime.utc_now() |> DateTime.to_iso8601()
+
+    (open ++ [{"gave_up", last["turn"] || 0}])
+    |> Enum.with_index(last["seq"] + 1)
+    |> Enum.map(fn {{kind, turn}, seq} ->
+      %{"kind" => kind, "turn" => turn, "seq" => seq, "at" => at}
+    end)
+  end
+
+  defp durably_new(file, bytes) do
+    with :ok <- File.write(file, bytes, [:exclusive, :sync]), do: File.chmod(file, 0o600)
   end
 
   @doc """
