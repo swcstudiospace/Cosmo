@@ -113,7 +113,6 @@ defmodule CosmoHost.DataMesh.Activation do
     else
       {:held, _} = held -> held
       {:error, _} = error -> error
-      other -> {:error, other}
     end
   rescue
     e -> {:error, {:raised, e.__struct__}}
