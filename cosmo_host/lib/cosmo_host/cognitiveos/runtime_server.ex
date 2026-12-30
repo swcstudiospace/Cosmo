@@ -73,7 +73,7 @@ defmodule CosmoHost.Cognitiveos.RuntimeServer do
   end
 
   @doc "The held runtime itself (readouts, tests)."
-  @spec runtime(GenServer.server()) :: %Runtime{}
+  @spec runtime(GenServer.server()) :: Runtime.t()
   def runtime(server \\ __MODULE__), do: GenServer.call(server, :runtime)
 
   # ------------------------------------------------------------------
