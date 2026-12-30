@@ -1,42 +1,42 @@
-<!-- openwiki:v1 {"module":"cosmo_host/priv/static/assets/js (1/3)","sourcesHash":"0df1d7b32f2c6e3adbe7b983e1ebef5c4c5ca3f35f34eece4626627f6c696f58","sourceSha":"7f7c3f795917e844dbc76f3e1d84ba8786350cab","sources":["cosmo_host/priv/static/assets/js/app.js","cosmo_host/priv/static/assets/js/phoenix.js"]} -->
+<!-- openwiki:v1 {"module":"cosmo_host/priv/static/assets/js (1/3)","sourcesHash":"e3615559ae5562238191ee5aba58946e348f2c83cc61e94c241e4d2f36b2957e","sourceSha":"1b0e5c468fef95d0c5cc7edf0c0c96dc30ed26b3","sources":["cosmo_host/priv/static/assets/js/app.js","cosmo_host/priv/static/assets/js/chat.js","cosmo_host/priv/static/assets/js/phoenix.js"]} -->
 # cosmo_host/priv/static/assets/js (1/3)
 
 > Written by a model from the files listed below. Whoever can change those files can influence this text: check a claim in the code before relying on it.
 
-This module provides the browser-side socket, channel, and presence protocol used to connect console pages to the server, plus the small page wiring that starts that connection.
+This directory holds the browser client JavaScript that wires the host's server-rendered pages to its LiveView socket and implements the chat page's client-side behaviour.
 
 ## Interface
 
-- `cosmo_host/priv/static/assets/js/app.js` exports nothing as a module; it attaches click handlers to every `[role=alert][data-flash]` element, reads the `meta[name='csrf-token']` content value, constructs `new LiveView.LiveSocket("/live", Phoenix.Socket, {longPollFallbackMs: 2500, params: {_csrf_token: [redacted], calls `liveSocket.connect()`, and assigns the instance to `window.liveSocket`.
-- `cosmo_host/priv/static/assets/js/phoenix.js` defines the global `Phoenix` from an IIFE and exports `Channel`, `LongPoll`, `Presence`, `Serializer`, and `Socket`. `Push`, `Timer`, `Ajax`, and `Connection` are internal to that file and are not in the export map.
-- `Socket` is called with an endpoint and options including `timeout`, `transport`, `params`, `encode`/`decode`, `vsn`, `heartbeatIntervalMs`, `rejoinAfterMs`, `reconnectAfterMs`, `longPollFallbackMs`, `longpollerTimeout`, `sessionStorage`, `authToken`, `logger`, and `debug`; it exposes `connect`, `disconnect`, `channel`, `push`, `ping`, `onOpen`/`onClose`/`onError`/`onMessage`, `off`, `connectionState`, and `isConnected`.
-- `Channel` exposes `join`, `push`, `leave`, `on`, `off`, `onClose`, `onError`, and `onMessage`. `Presence` binds to a channel and exposes `onJoin`, `onLeave`, `onSync`, and `list`, plus static `syncState`, `syncDiff`, and `list`.
+- `cosmo_host/priv/static/assets/js/app.js` exports nothing; on load it adds click-to-hide handlers to `[role=alert][data-flash]` elements, reads the CSRF token from `meta[name='csrf-token']`, constructs `new LiveView.LiveSocket("/live", Phoenix.Socket, {longPollFallbackMs: 2500, params: {_csrf_token: [redacted], hooks: window.CosmoHooks || {}})`, calls `liveSocket.connect()`, and exposes it as `window.liveSocket`.
+- `cosmo_host/priv/static/assets/js/chat.js` is an immediately-invoked function that sets `window.CosmoHooks = {CcShell, CcScroll, CcComposer}` for `app.js` to pass to the `LiveSocket`. Each hook implements `mounted()`, `updated()`, and `destroyed()`; `CcScroll` adds `follow()`, and `CcComposer` adds `input()`, `menuItems()`, `menuKey()`, `matchesDraft()`, `paintMenu()`, `accept()`, `replace()`, and `resize()`. It also registers one top-level capture-phase `document` click listener for `[data-confirm]`.
+- `cosmo_host/priv/static/assets/js/phoenix.js` assigns the `Phoenix` global from an IIFE whose exports are `Channel`, `LongPoll`, `Presence`, `Serializer`, and `Socket`. Within the shown sources only `Phoenix.Socket` is called directly, by `app.js`; `Push`, `Timer`, `Ajax`, and `Connection` are internal to the bundle.
 
 ## Contracts
 
-- `Channel.join()` throws if called more than once on the same instance, and `Channel.push()` throws if called before `join()`. `Channel.trigger()` throws when an `onMessage` override returns a falsy value for a truthy payload.
-- A `Push` records at most one received response; `receive(status, callback)` invokes the callback immediately if that status was already received, otherwise it queues the hook. Sending starts a timeout timer that triggers a `timeout` response through the channel reply event.
-- Channel state is one of `closed`, `errored`, `joined`, `joining`, or `leaving`. On join `ok`, buffered pushes are sent and cleared; on join `error`, join `timeout`, or channel `phx_error`, state becomes `errored` and a rejoin is scheduled only while the socket is connected. Rejoin does nothing while `leaving`, and `Socket.leaveOpenTopic()` leaves an existing joined or joining channel with the same topic before a rejoin.
-- `Serializer.encode` emits JSON `[join_ref, ref, topic, event, payload]` unless `payload` is an `ArrayBuffer`, in which case it emits the binary form and throws if any of `join_ref`, `ref`, `topic`, or `event` exceeds 255 bytes. `decode` reverses both forms, mapping binary replies to event `phx_reply` with payload `{status, response}`.
-- `Ajax.request` throws `No suitable XMLHttpRequest implementation found` when none of `XDomainRequest`, `XMLHttpRequest`, or `fetch` with `AbortController` is available; JSON parsing returns `null` for empty input and for parse failures. `LongPoll.poll()` throws on any response status other than `200`, `204`, `410`, `403`, `0`, or `500`, closes with code `1008` on `403`, and retries through `closeAndRetry` on `410` with an existing token, timeout, `0`, or `500`.
-- `Socket` buffers pushes while disconnected and flushes them on open, dropping a buffered or encoded push when its `join_ref` no longer matches the channel's current join ref or the channel is closed. `Connection` forwards transport events to the socket only while it is still the socket's current connection, and forwards `onclose` at most once.
+- In `chat.js`, `CcShell.mounted()` restores `data-cc-sidebar` and `data-theme` on `document.documentElement` from `localStorage`; only `"collapsed"` sidebar and `"light"`/`"dark"` theme values are applied, anything else removes the attribute. Wide-screen sidebar toggles persist, narrow-screen (`(max-width: 800px)`) `"open"` state does not.
+- `CcComposer.menuKey()` accepts a slash-menu item on `Enter`/`Tab` only when `matchesDraft()` confirms the item's `data-cc-command` token still matches the current `/`-prefixed textarea value; `Escape` sets `dismissed` until the next `input` event. Key handling returns early during IME composition and for modifier shortcuts other than Ctrl/Cmd+Enter.
+- `CcScroll` keeps `this.pinned` true while the element is within `PIN_DISTANCE` (80) pixels of the bottom and resets `pinned` to true when `location.pathname` changes.
+- `copyCode` in `chat.js` writes code text to the clipboard after removing characters matched by `UNSAFE_TO_PASTE` (control characters other than tab/newline, plus Unicode bidi controls); a rejected clipboard write changes the button label to `"Copy failed"` instead of propagating.
+- In `phoenix.js`, `Channel.join()` throws if called twice on one instance and `Channel.push()` throws before `join()`; `Channel.trigger()` throws if an `onMessage` override returns a falsy payload. Pushes made while the socket cannot push are buffered and sent when the join push receives `"ok"`. The binary serializer throws when a `join_ref`, `ref`, `topic`, or `event` field exceeds 255 bytes. `LongPoll.poll()` throws on any poll status other than 200, 204, 410, 403, 0, or 500.
 
 ## Connections
 
-- `cosmo_host/priv/static/assets/js/app.js` depends on the DOM for flash elements and the CSRF meta tag, and on the globals `LiveView.LiveSocket` and `Phoenix.Socket` being present before it runs.
-- `cosmo_host/priv/static/assets/js/phoenix.js` depends on browser globals including `window`, `document`, `location`, `WebSocket`, `XMLHttpRequest` or `fetch`/`AbortController`, `sessionStorage`, `TextEncoder`/`TextDecoder`, `btoa`/`atob`, and optionally `XDomainRequest` and `CloseEvent`.
-- `Socket` derives its URL by appending `/websocket` to the endpoint, then socket params and `vsn` (default `2.0.0`), choosing `wss` when `location.protocol` starts with `https` and `ws` otherwise. `LongPoll` rewrites `ws:​//`/`wss:​//` to `http:​//`/`https:​//` and `/websocket` to `/longpoll`, and sends batched pushes as `application/x-ndjson` in batches of at most 100.
+- `app.js` depends on the globals `LiveView` and `Phoenix`, on `window.CosmoHooks` being set before it runs, and on a `meta[name='csrf-token']` element existing; it dereferences the query result without a null check, so a missing element throws before the socket is created.
+- `chat.js` depends on `localStorage`, `window.matchMedia`, `window.confirm`, `navigator.clipboard`, `MutationObserver`, and `ResizeObserver`, and on server-rendered markup using the selectors `.cc-code`, `.cc-sidebar`, `.cc-main`, `.cc-composer-wrap`, `#cc-input`, `#cc-slash`, and the `data-cc-*` attributes. It pushes `lv:clear-flash` events to the server for `info`/`error` flash keys and handles `composer:reset` and `composer:set` server events via `handleEvent`.
+- All `localStorage` access in `chat.js` is wrapped in `try`/`catch`: reads return `null` and writes are silently dropped on failure, so preferences revert on the next page load.
+- `phoenix.js` depends on `WebSocket` or its `LongPoll` fallback (XHR/fetch via its internal `Ajax`), `sessionStorage` for fallback memorisation, and `location` for endpoint construction.
 
 ## Review notes
 
-- Check any change to the export map in `cosmo_host/priv/static/assets/js/phoenix.js` against the `Phoenix.Socket` use in `cosmo_host/priv/static/assets/js/app.js`, and check changes to event names (`phx_join`, `phx_reply`, `phx_leave`, `phx_close`, `phx_error`), the default version, timeouts, or serializer layout against the server side that consumes them.
-- Check changes to `longPollFallbackMs`, the `phx:fallback:<​transport>` session-storage key, heartbeat timing (default 30000 ms), rejoin delays (default 1000/2000/5000 ms, then 10000 ms), and reconnect delays (default 10–2000 ms steps, then 5000 ms), since these alter when the client gives up on WebSocket, retries channels, or declares the connection dead.
-- Check changes to `Presence` key handling: state objects are built with `Object.create(null)` and cloned through `JSON.parse(JSON.stringify(...))`, so non-JSON values in presence metadata and keys colliding with `Object.prototype` names are the sensitive cases.
-- In `cosmo_host/priv/static/assets/js/app.js`, check the flash handler and CSRF lookup together with the pages that render them: the handler only sets the `hidden` attribute, and the socket is constructed from the meta tag value at script evaluation time.
+- Check any change to hook names in `window.CosmoHooks`, to the DOM selectors and `data-cc-*` attributes in `chat.js`, or to the `composer:reset`/`composer:set` event names against the server-rendered markup and event senders, which are not in the shown sources.
+- Verify `destroyed()` removes every listener and observer added in `mounted()` for each hook; `CcShell`, `CcScroll`, and `CcComposer` each register several, including document-level and observer-based ones.
+- Treat `phoenix.js` as a single bundled unit: internal classes reach the exports through the IIFE's export table, so renaming or removing an internal binding can break `Socket`, `Channel`, or `Serializer` without any other shown file changing.
+- Re-check `app.js` load order and the `longPollFallbackMs` and CSRF params whenever script tags or the socket endpoint change, since `app.js` reads both the token and `window.CosmoHooks` exactly once at load.
 
 <!-- openwiki:generated -->
 
 ## Files
 
 - `cosmo_host/priv/static/assets/js/app.js`
+- `cosmo_host/priv/static/assets/js/chat.js`
 - `cosmo_host/priv/static/assets/js/phoenix.js`
