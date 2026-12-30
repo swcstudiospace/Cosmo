@@ -198,7 +198,7 @@ defmodule CosmoHost.Agent.Tools.Superpose.Cycle do
     end
   end
 
-  defp collapse(cycle, stages, {:winner, cand, :sole_above_floor}, index, by_index, base) do
+  defp collapse(cycle, stages, {:winner, cand, :sole_above_floor}, _index, by_index, base) do
     {cycle, stages, step} = run_step(cycle, stages, :collapse_surge)
 
     cond do
