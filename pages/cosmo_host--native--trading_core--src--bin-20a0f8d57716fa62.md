@@ -1,41 +1,40 @@
-<!-- openwiki:v1 {"module":"cosmo_host/native/trading_core/src/bin","sourcesHash":"b533cb1b7bbd4a4625b2c044b76cea2bb12a50316dd1dfb5dbbf9f854c7f1a09","sourceSha":"31d85db51d05e57e782d31f8ca83a397b37d41c3","sources":["cosmo_host/native/trading_core/src/bin/backtest_demo.rs","cosmo_host/native/trading_core/src/bin/build_sample.rs","cosmo_host/native/trading_core/src/bin/dia_series_ingest.rs","cosmo_host/native/trading_core/src/bin/iceberg_replay.rs","cosmo_host/native/trading_core/src/bin/paper_session.rs","cosmo_host/native/trading_core/src/bin/sqd_series.rs","cosmo_host/native/trading_core/src/bin/witness_anchor.rs"]} -->
+<!-- openwiki:v1 {"module":"cosmo_host/native/trading_core/src/bin","sourcesHash":"546e7415717738669e11485a8cf71a009cc08aff93c6c8c73dcfeb6429a63f2c","sourceSha":"4c31085bdc0a2df1c4aaf1134505fca5159ba40c","sources":["cosmo_host/native/trading_core/src/bin/backtest_demo.rs","cosmo_host/native/trading_core/src/bin/build_sample.rs","cosmo_host/native/trading_core/src/bin/dia_series_ingest.rs","cosmo_host/native/trading_core/src/bin/iceberg_replay.rs","cosmo_host/native/trading_core/src/bin/paper_session.rs","cosmo_host/native/trading_core/src/bin/shadow_session.rs","cosmo_host/native/trading_core/src/bin/sqd_series.rs","cosmo_host/native/trading_core/src/bin/witness_anchor.rs"]} -->
 # cosmo_host/native/trading_core/src/bin
 
 > Written by a model from the files listed below. Whoever can change those files can influence this text: check a claim in the code before relying on it.
 
-This directory holds the `trading_core` crate's executable entry points for building market-data archives, replaying and backtesting them, running governed paper sessions, and anchoring witness batches.
+This directory contains the `trading_core` executable entry points for building market-data archives, replaying them, ingesting DIA and SQD series, and running paper, shadow, Iceberg, and witness workflows.
 
-## Interface
+## Interface (exported names and what calls them)
 
-- `cosmo_host/native/trading_core/src/bin/backtest_demo.rs`: `backtest_demo <​archive.jsonl> [instrument] [quantity]` (defaults `PLUME`, `100`); prints a pretty-JSON summary to stdout.
-- `cosmo_host/native/trading_core/src/bin/build_sample.rs`: `build_sample fetch <​dir>` | `build <​dir> <​out>` | `verify <​out>`; prints per-source counts, completeness, and data-quality tallies.
-- `cosmo_host/native/trading_core/src/bin/dia_series_ingest.rs`: `dia_series_ingest poll <​archive_dir> <​polls> <​interval_secs>` | `rebuild <​archive_dir>` | `verify <​archive_dir>`; prints one JSON object per poll or per rebuild/verify.
-- `cosmo_host/native/trading_core/src/bin/iceberg_replay.rs`: `iceberg_replay --snapshot-id <​ID> [--expect-sha256 <​HEX>]`; prints snapshot id, event count, and digest lines.
-- `cosmo_host/native/trading_core/src/bin/paper_session.rs`: `paper_session fetch <​payload-dir>` | `run <​payload-dir> [run-id] [out-file]`; `run` prints the session report JSON and optionally writes it to the out-file.
-- `cosmo_host/native/trading_core/src/bin/sqd_series.rs`: `sqd_series fetch-materialise <​series-dir> [blocks-back]` | `materialise <​stream.jsonl> <​series-dir> <​from> <​to> <​ingest-ts>` | `health-check <​payload-file> <​head|stream> [http-status]`.
-- `cosmo_host/native/trading_core/src/bin/witness_anchor.rs`: `witness_anchor --rpc-url <​url> --keypair <​file> [--program-id <​id>] [--airdrop-lamports <​n>] [--expected-genesis <​hash>]`; prints exactly one JSON receipt object to stdout.
+Each file defines a binary `main` invoked from the shell; no library code in the supplied sources calls them.
 
-## Contracts
+- `cosmo_host/native/trading_core/src/bin/backtest_demo.rs`: `backtest_demo <​archive.jsonl> [instrument] [quantity]`, defaulting to `PLUME` and `100`; prints a JSON summary containing both run hashes and `reproducible`.
+- `cosmo_host/native/trading_core/src/bin/build_sample.rs`: `fetch <​dir>`, `build <​dir> <​out>`, and `verify <​out>` for SQD, DIA, Pyth, and CoinMarketCap payloads.
+- `cosmo_host/native/trading_core/src/bin/dia_series_ingest.rs`: `poll <​archive_dir> <​polls> <​interval_secs>`, `rebuild <​archive_dir>`, and `verify <​archive_dir>`.
+- `cosmo_host/native/trading_core/src/bin/iceberg_replay.rs`: `iceberg_replay --snapshot-id <​ID> [--expect-sha256 <​HEX>]`; prints snapshot, event count, digest, and manifest-match lines.
+- `cosmo_host/native/trading_core/src/bin/paper_session.rs`: `fetch <​payload-dir>` and `run <​payload-dir> [run-id] [out-file]`; also exports the internal `lesson_key_secret_path_from` logic to its unit tests.
+- `cosmo_host/native/trading_core/src/bin/shadow_session.rs`: `run <​series-dir> <​dia|sqd> <​out-dir> [run-id]`, writing `shadow-report.json` and `evaluation-ledger.jsonl`.
+- `cosmo_host/native/trading_core/src/bin/sqd_series.rs`: `fetch-materialise`, `materialise`, and `health-check` subcommands.
+- `cosmo_host/native/trading_core/src/bin/witness_anchor.rs`: `--rpc-url`, `--keypair`, optional `--program-id`, `--airdrop-lamports`, and `--expected-genesis`; emits one JSON receipt.
 
-- `backtest_demo.rs` refuses archives over 64 MiB (metadata pre-check plus a reader capped at bound+1), over 1,000,000 events (enforced during parse via `read_archive_bounded`), or decoding to over a 256 MiB working set; it runs the backtest twice, drops the first result, and compares run hash, input hash, tick count, per-collection content hashes, and the whole final report. Exit `2` covers usage, read, parse, bound, and quantity errors; exit `1` covers backtest failure or a non-reproducible pair.
-- `build_sample.rs` always emits one completeness entry per source, with missing or unparseable payloads marked incomplete. SQD completeness requires the recorded stream SHA-256 to match the on-disk stream, a recorded requested range, and deduplicated parsed blocks exactly covering that range; DIA and CMC require exactly one parsed event; Pyth requires every `PYTH_FEEDS` instrument present at least once. All other completeness counts come from parsed payloads, not `meta.json` claims.
-- `dia_series_ingest.rs` rejects archive directories resolving (symlinks included, bounded at 40 hops) into the hard-coded P3 artefact tree, rejects symlinked series files, and serialises poll/rebuild through a `create_new` `.poll.lock` carrying a pid:nanosecond token that `Drop` removes only if the token still matches. Writes use `O_NOFOLLOW` on Unix; `verify` refuses to run while a lock exists and compares full manifest equality plus archive bytes against a fresh rebuild.
-- `iceberg_replay.rs` requires a non-negative integer snapshot id, normalises `--expect-sha256` to lowercase and requires 64 hex characters before use; with an expected hash it calls the library's verified replay, otherwise it labels the printed digest unverified. Usage/config errors exit `2`, replay failures exit `1`.
-- `paper_session.rs` provisions the lesson keyring from the secret file only when that path is a regular non-symlink file (and, for the prepared owner path on Unix, has no group/world permission bits); a genuine `NotFound` yields the dev-default keyring, any other stat error propagates. The environment override governs only when opted in with value `1`, canonicalises successfully, and contains a whole `test`/`tests`/`shadow`/`throwaway` path token; an armed override that does not govern, or that vanishes before provisioning, is a hard error rather than a fallback.
-- `sqd_series.rs` accepts a stream chunk only on HTTP 200 with every non-empty line a JSON object carrying a `header` object and no `error` key, retrying up to 12 times; `fetch-materialise` runs the health check before building the series and writes `portal-halt.json` on halt. `health-check` exits `2` on halt, unreadable payload, or unknown shape; usage errors exit `64`.
-- `witness_anchor.rs` resolves the genesis pin before any RPC: a recorded pin for a known endpoint wins and a conflicting explicit pin errors; an unknown endpoint without `--expected-genesis` errors. It dials only `http(s)` URLs, polls for finalized status (90 polls) and transaction read-back (10 attempts), and sets receipt `ok` only when memo, root, inclusion proof, payer (equal to the signer), and genesis all match.
+## Contracts (invariants and failure behaviour the code enforces)
 
-## Connections
+`backtest_demo.rs` refuses archives over 64 MiB before replay, limits reading to 64 MiB plus one byte, parses with a 1,000,000-event bound, then applies a 256 MiB decoded working-set bound; argument, read, parse, and quantity errors exit `2`, backtest failure or hash mismatch exits `1`. It runs `run_backtest` twice, drops the first result after fingerprinting its hash, archive hash, tick count, collection contents, and final report, and compares that fingerprint with the second run.
 
-These binaries depend on the `trading_core` library modules `archive`, `backtest`, `money`, `event`, `source` (SQD/DIA/Pyth/CMC adapters), `dia_series`, `iceberg_archive`, `host`, `learning`, `session`, `sqd_series`, `ledger`, and `witness`, plus `serde_json`. External interaction is via `curl` subprocesses (`build_sample.rs`, `dia_series_ingest.rs`, `paper_session.rs`, `sqd_series.rs`, `witness_anchor.rs`), the filesystem, environment variables (`ICEBERG_*` through `IcebergReplayConfig::from_env`, the `COSMO_TRADING_*` lesson-key variables), and the system clock.
+`build_sample.rs` always emits a completeness entry for SQD, DIA, Pyth, and CoinMarketCap, including missing or unparseable payloads; SQD requires the recorded requested range, a matching `sqd_stream_sha256`, and exact deduplicated block coverage, DIA and CoinMarketCap require exactly one event, and Pyth requires each `PYTH_FEEDS` instrument at least once.
 
-## Review notes
+`dia_series_ingest.rs` validates `polls` as `1..=600` and `interval_secs` as `5..=300`, refuses resolved paths inside `/data/administrator/paper-run-2026-12-29`, takes an exclusive token-owned `.poll.lock`, refuses symlinked series files, and writes with `O_NOFOLLOW` on Unix. `shadow_session.rs` applies P3 refusals to both input and output, refuses output inside the resolved series directory before and after creation, refuses symlinked output leaves, and serialises both artefacts before writing either.
 
-- Check exit-code and stdout/stderr separation per binary: several paths print receipts to stdout even on failure (`witness_anchor.rs`, `sqd_series.rs` health-check), while `backtest_demo.rs` and `paper_session.rs` keep errors on stderr; changing a print target breaks scripted callers.
-- Check argument parsing edge cases: only `iceberg_replay.rs` explicitly distinguishes a missing flag value from a following flag; the others index or default differently (e.g. `sqd_series.rs` silently defaults an unparseable `blocks-back` to 1000, `witness_anchor.rs` consumes the next argument unconditionally).
-- Check bound arithmetic for overflow and early-exit behaviour: the working-set cap in `backtest_demo.rs` uses saturating multiplication/subtraction, and the symlink resolver in `dia_series_ingest.rs` degrades to the lexical path past depth 40 — verify neither weakens the stated refusals.
-- Check `expect(...)` serialisation sites and `unwrap_or(0)` clock reads: a panic or a zero timestamp changes output shape rather than producing the documented error exit.
-- Check that any new source or feed is added to every completeness path, the fetch-report allowlists in `paper_session.rs` (unknown source/file strings are dropped), and the manifest comparisons in `dia_series_ingest.rs`, so a partial update cannot pass verification by matching only counts or hashes.
+`paper_session.rs` provisions a lesson key from a regular, non-symlink secret file; the prepared Unix path must have no group or other permission bits, metadata errors other than `NotFound` are errors, and an armed key-file override must canonicalise to a path containing a whole `test`, `tests`, `shadow`, or `throwaway` token. `iceberg_replay.rs` requires a non-negative snapshot ID and a normalised 64-character hexadecimal expected digest. `sqd_series.rs` accepts a stream chunk only on HTTP 200 when every non-empty line is a JSON object with a `header` object and no `error` key. `witness_anchor.rs` refuses non-HTTP(S) RPC URLs, resolves a genesis pin before RPC traffic, and reports failure through a single JSON object with exit `1`.
+
+## Connections (what it depends on)
+
+The binaries depend on `trading_core::archive`, `backtest`, `money`, `event`, `source`, `dia_series`, `iceberg_archive`, `session`, `host`, `learning`, `shadow_session`, `sqd_series`, `ledger`, and `witness`, plus `serde_json` and the Rust standard library. Several invoke `curl` as a subprocess and use the filesystem, environment arguments, system time, threads, and process exit codes. `iceberg_replay.rs` obtains connection settings through `IcebergReplayConfig::from_env`; `paper_session.rs` reads `COSMO_TRADING_LESSON_KEY_FILE` and `COSMO_TRADING_ALLOW_KEY_FILE_OVERRIDE`.
+
+## Review notes (what to check when it changes)
+
+Check that bounds are enforced before or during loading rather than after materialisation, exit codes and stderr/stdout placement remain stable, and fingerprint comparisons cover content rather than lengths alone. For path changes, test lexical, canonicalised, dangling-symlink, symlink-cycle, and swapped-after-check cases, plus lock ownership on drop. For completeness changes, verify missing, duplicate, truncated, and unparseable payloads for every source. For network changes, preserve URL-behind-`--` argument placement, retry and HTTP-status handling, genesis-pin precedence, and the checks that re-read written archives and manifests before success is reported.
 
 <!-- openwiki:generated -->
 
@@ -46,5 +45,6 @@ These binaries depend on the `trading_core` library modules `archive`, `backtest
 - `cosmo_host/native/trading_core/src/bin/dia_series_ingest.rs`
 - `cosmo_host/native/trading_core/src/bin/iceberg_replay.rs`
 - `cosmo_host/native/trading_core/src/bin/paper_session.rs`
+- `cosmo_host/native/trading_core/src/bin/shadow_session.rs`
 - `cosmo_host/native/trading_core/src/bin/sqd_series.rs`
 - `cosmo_host/native/trading_core/src/bin/witness_anchor.rs`
