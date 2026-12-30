@@ -2,50 +2,77 @@ defmodule CosmoHost.SessionProvider do
   @moduledoc """
   Host side of the Session Provider seam (ADR-001 §3).
 
-  Muse is the session underneath. This module holds **no** model provider:
-  no provider API credentials, no host CLI, no local model server. It asks
-  for an agent turn through the estate's existing session surface — the
-  KanbanOS bridge (`POST /dispatch`, provider `muse-session-provider`,
-  async store-and-forward) — and polls the same surface until the dispatch
-  completes. The bridge token is read from a file at call time; its value
-  is never logged or returned.
+  Muse is the default session underneath; a work order may also name
+  `:grokbot` (or `"grokbot"`) to route through the Grok Bot Session
+  Provider alongside Muse. This module holds **no** model provider: no
+  provider API credentials, no host CLI, no local model server. It asks
+  for an agent turn through the estate's session surface (`POST /dispatch`,
+  async store-and-forward) and polls the same surface until the dispatch
+  completes. Bridge tokens are read from mode-0600 files at call time;
+  their values are never logged or returned.
 
   Configuration (read at call time, env-overridable):
 
-    * `OMEGA_BRIDGE_URL` — default `http://127.0.0.1:18743`
-    * `OMEGA_BRIDGE_TOKEN_PATH` — default `~/.omega-bridge/bridge-token`
+    * Muse (default, unchanged):
+      * `OMEGA_BRIDGE_URL` — default `http://127.0.0.1:18743`
+      * `OMEGA_BRIDGE_TOKEN_PATH` — default `~/.omega-bridge/bridge-token`
+    * Grok Bot (`provider: :grokbot`):
+      * `GROKBOT_BRIDGE_URL` — default `http://127.0.0.1:18744`
+      * `GROKBOT_BRIDGE_TOKEN_PATH` — default `~/.omega-host/grokbot-provider/bridge-token`
   """
 
-  @default_url "http://127.0.0.1:18743"
+  alias CosmoHostWeb.Plugs.OperatorAuth
+
+  @type provider_name :: :muse | :grokbot
+
+  @default_muse_url "http://127.0.0.1:18743"
+  @default_grokbot_url "http://127.0.0.1:18744"
   @poll_interval_ms 5_000
 
   @doc """
+  Resolve a caller-supplied provider identifier into `:muse` or `:grokbot`.
+  `nil` defaults to `:muse`.
+  """
+  @spec resolve_provider(term()) :: {:ok, provider_name()} | {:error, {:unknown_provider, term()}}
+  def resolve_provider(nil), do: {:ok, :muse}
+  def resolve_provider(:muse), do: {:ok, :muse}
+  def resolve_provider("muse"), do: {:ok, :muse}
+  def resolve_provider("muse-session-provider"), do: {:ok, :muse}
+  def resolve_provider(:grokbot), do: {:ok, :grokbot}
+  def resolve_provider("grokbot"), do: {:ok, :grokbot}
+  def resolve_provider("grok-bot"), do: {:ok, :grokbot}
+  def resolve_provider("grokbot-session-provider"), do: {:ok, :grokbot}
+  def resolve_provider(other), do: {:error, {:unknown_provider, other}}
+
+  @doc """
   Request one hello-world agent turn and wait for the completed dispatch.
+
+  Options: `:timeout_ms`, `:provider` (`:muse` default, or `:grokbot`),
+  `:correlation_id`, `:idempotency_key`.
 
   Returns `{:ok, %{dispatch_id: ..., status: ..., reply: ..., events: ...}}`
   or `{:error, reason}`.
   """
   def hello(prompt, opts \\ []) do
     timeout = Keyword.get(opts, :timeout_ms, 600_000)
-    url = base_url()
-    token = read_token()
 
-    body = %{
-      "contract_version" => "1.0.0",
-      "plugin_id" => "muse-session-provider",
-      "correlation_id" => "corr-omega-host-" <> unique(),
-      "idempotency_key" => "idem-omega-host-" <> unique(),
-      "caller" => %{"harness" => "omega-host-phoenix"},
-      "tool" => "session.dispatch",
-      "arguments" => %{
-        "prompt" => prompt,
-        "tier" => "ember",
-        "reason" => "Omega Prime rewrite W2 — Session Provider hello proof",
-        "title" => "omega-host W2 hello proof"
-      }
-    }
-
-    with {:ok, dispatch_id} <- create_dispatch(url, token, body) do
+    with {:ok, provider} <- resolve_provider(Keyword.get(opts, :provider)),
+         url = base_url(provider),
+         {:ok, token} <- fetch_token(provider),
+         body =
+           dispatch_body(provider, prompt,
+             tier: Keyword.get(opts, :tier, "ember"),
+             reason:
+               Keyword.get(
+                 opts,
+                 :reason,
+                 "Omega Prime rewrite W2 — Session Provider hello proof"
+               ),
+             title: Keyword.get(opts, :title, "omega-host W2 hello proof"),
+             correlation_id: Keyword.get(opts, :correlation_id),
+             idempotency_key: Keyword.get(opts, :idempotency_key)
+           ),
+         {:ok, dispatch_id} <- create_dispatch(url, token, body) do
       await_completion(url, token, dispatch_id, timeout)
     end
   end
@@ -53,38 +80,72 @@ defmodule CosmoHost.SessionProvider do
   @doc """
   Submit one dispatch through the bridge surface and return its id
   (Wave 5: the dispatch-wait surface submits through this same seam
-  — no second bridge client, no new route). Options: `tier`,
-  `reason`, `title`.
+  — no second bridge client, no new route). Options: `provider`
+  (`:muse` default, or `:grokbot`), `tier`, `reason`, `title`,
+  `correlation_id`, `idempotency_key`.
   """
   def submit(prompt, opts \\ []) do
-    url = base_url()
-    token = read_token()
+    with {:ok, provider} <- resolve_provider(Keyword.get(opts, :provider)),
+         url = base_url(provider),
+         {:ok, token} <- fetch_token(provider) do
+      body =
+        dispatch_body(provider, prompt,
+          tier: Keyword.get(opts, :tier, "ember"),
+          reason: Keyword.get(opts, :reason, "Omega Prime rewrite — dispatch-wait"),
+          title: Keyword.get(opts, :title, "omega-host dispatch-wait"),
+          correlation_id: Keyword.get(opts, :correlation_id),
+          idempotency_key: Keyword.get(opts, :idempotency_key)
+        )
 
-    body = %{
+      create_dispatch(url, token, body)
+    end
+  end
+
+  @doc "Fetch one dispatch's current meta from the bridge surface."
+  def fetch(dispatch_id, opts \\ []) do
+    with {:ok, provider} <- resolve_provider(Keyword.get(opts, :provider)),
+         {:ok, token} <- fetch_token(provider) do
+      case http(:get, base_url(provider) <> "/dispatch/" <> dispatch_id, token, nil) do
+        {:ok, 200, meta} -> {:ok, meta}
+        {:ok, status, resp} -> {:error, {:status_http, status, resp}}
+        {:error, reason} -> {:error, {:status_transport, reason}}
+      end
+    end
+  end
+
+  defp dispatch_body(:muse, prompt, opts) do
+    %{
       "contract_version" => "1.0.0",
       "plugin_id" => "muse-session-provider",
-      "correlation_id" => "corr-omega-host-" <> unique(),
-      "idempotency_key" => "idem-omega-host-" <> unique(),
+      "correlation_id" => opts[:correlation_id] || "corr-omega-host-" <> unique(),
+      "idempotency_key" => opts[:idempotency_key] || "idem-omega-host-" <> unique(),
       "caller" => %{"harness" => "omega-host-phoenix"},
       "tool" => "session.dispatch",
       "arguments" => %{
         "prompt" => prompt,
-        "tier" => Keyword.get(opts, :tier, "ember"),
-        "reason" => Keyword.get(opts, :reason, "Omega Prime rewrite — dispatch-wait"),
-        "title" => Keyword.get(opts, :title, "omega-host dispatch-wait")
+        "tier" => opts[:tier],
+        "reason" => opts[:reason],
+        "title" => opts[:title]
       }
     }
-
-    create_dispatch(url, token, body)
   end
 
-  @doc "Fetch one dispatch's current meta from the bridge surface."
-  def fetch(dispatch_id) do
-    case http(:get, base_url() <> "/dispatch/" <> dispatch_id, read_token(), nil) do
-      {:ok, 200, meta} -> {:ok, meta}
-      {:ok, status, resp} -> {:error, {:status_http, status, resp}}
-      {:error, reason} -> {:error, {:status_transport, reason}}
-    end
+  defp dispatch_body(:grokbot, prompt, opts) do
+    %{
+      "contract_version" => "1.0.0",
+      "provider" => "grokbot",
+      "plugin_id" => "grokbot-session-provider",
+      "correlation_id" => opts[:correlation_id] || "corr-omega-host-" <> unique(),
+      "idempotency_key" => opts[:idempotency_key] || "idem-omega-host-" <> unique(),
+      "caller" => %{"harness" => "omega-host-phoenix"},
+      "tool" => "session.dispatch",
+      "arguments" => %{
+        "prompt" => prompt,
+        "tier" => opts[:tier],
+        "reason" => opts[:reason],
+        "title" => opts[:title]
+      }
+    }
   end
 
   defp create_dispatch(url, token, body) do
@@ -149,8 +210,13 @@ defmodule CosmoHost.SessionProvider do
   end
 
   @doc "The dispatch's events from the bridge surface (after=0, limit 500)."
-  def fetch_events(dispatch_id) do
-    fetch_events(base_url(), read_token(), dispatch_id)
+  def fetch_events(dispatch_id, opts \\ []) do
+    with {:ok, provider} <- resolve_provider(Keyword.get(opts, :provider)),
+         {:ok, token} <- fetch_token(provider) do
+      fetch_events(base_url(provider), token, dispatch_id)
+    else
+      _ -> []
+    end
   end
 
   defp fetch_events(url, token, dispatch_id) do
@@ -215,14 +281,36 @@ defmodule CosmoHost.SessionProvider do
     {String.to_charlist(url), headers, ~c"application/json", body}
   end
 
-  defp base_url, do: System.get_env("OMEGA_BRIDGE_URL") || @default_url
+  @doc "Base URL for the named provider (`:muse` or `:grokbot`)."
+  @spec base_url(provider_name()) :: String.t()
+  def base_url(:muse), do: System.get_env("OMEGA_BRIDGE_URL") || @default_muse_url
+  def base_url(:grokbot), do: System.get_env("GROKBOT_BRIDGE_URL") || @default_grokbot_url
 
-  @doc "Where the bridge token is read from."
+  @doc "Where the bridge token is read from (defaults to Muse)."
   @spec token_path() :: Path.t()
-  def token_path,
+  def token_path, do: token_path(:muse)
+
+  @doc "Where the bridge token is read from for the named provider."
+  @spec token_path(provider_name()) :: Path.t()
+  def token_path(:muse),
     do: Path.expand(System.get_env("OMEGA_BRIDGE_TOKEN_PATH") || "~/.omega-bridge/bridge-token")
 
-  defp read_token, do: token_path() |> File.read!() |> String.trim()
+  def token_path(:grokbot) do
+    Path.expand(
+      System.get_env("GROKBOT_BRIDGE_TOKEN_PATH") ||
+        "~/.omega-host/grokbot-provider/bridge-token"
+    )
+  end
+
+  defp fetch_token(provider) do
+    path = token_path(provider)
+    label = if provider == :muse, do: "Muse bridge token", else: "Grok Bot bridge token"
+
+    case OperatorAuth.read_token(path, label) do
+      token when is_binary(token) -> {:ok, token}
+      nil -> {:error, {:token_unreadable, path}}
+    end
+  end
 
   defp unique, do: :crypto.strong_rand_bytes(6) |> Base.encode16(case: :lower)
 end

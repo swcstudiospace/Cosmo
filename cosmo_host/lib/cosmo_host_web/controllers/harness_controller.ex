@@ -323,12 +323,27 @@ defmodule CosmoHostWeb.HarnessController do
   # Dispatch-wait
 
   def dispatch_wait(conn, %{"prompt" => prompt} = params) do
-    opts = [
-      window_ms: parse_window(params["window_ms"]),
-      title: params["title"] || "omega-host W5 dispatch-wait hello"
-    ]
+    case CosmoHost.SessionProvider.resolve_provider(params["provider"]) do
+      {:ok, :muse} ->
+        opts = [
+          window_ms: parse_window(params["window_ms"]),
+          title: params["title"] || "omega-host W5 dispatch-wait hello"
+        ]
 
-    respond(conn, DispatchWait.start_wait(prompt, opts))
+        respond(conn, DispatchWait.start_wait(prompt, opts))
+
+      {:ok, provider} ->
+        opts = [
+          window_ms: parse_window(params["window_ms"]),
+          title: params["title"] || "omega-host W5 dispatch-wait hello",
+          provider: provider
+        ]
+
+        respond(conn, DispatchWait.start_wait(prompt, opts))
+
+      {:error, {:unknown_provider, bad}} ->
+        conn |> put_status(400) |> json(%{error: "unknown provider: #{inspect(bad)}"})
+    end
   end
 
   def dispatch_wait_status(conn, %{"node_id" => node_id}) do
