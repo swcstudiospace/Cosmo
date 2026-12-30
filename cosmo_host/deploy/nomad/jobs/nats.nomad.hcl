@@ -128,9 +128,10 @@ EOF
     }
 
     # One-shot poststart task: waits for nats to listen, then creates the
-    # streams Cosmo needs. It runs in the same group network namespace (so
-    # 127.0.0.1:4222 and the extra_hosts alias nats:127.0.0.1 reach nats) and
-    # ignores an already-existing stream so every restart is idempotent.
+    # streams Cosmo needs. It runs in the same group network namespace, so
+    # 127.0.0.1:4222 reaches nats (extra_hosts is ignored under Nomad's CNI
+    # bridging), and ignores an already-existing stream so every restart is
+    # idempotent.
     task "streams" {
       driver = "docker"
 
@@ -141,16 +142,15 @@ EOF
       config {
         image      = "natsio/nats-box:latest"
         entrypoint = ["/bin/sh", "-c"]
-        extra_hosts = ["nats:127.0.0.1"]
         args = [<<-EOF
 set -eu
 token=$(tr -d '\r\n' < /run/secrets/nats-token)
-url="nats://nats:$token@nats:4222"
+url="nats://$token@127.0.0.1:4222"
 i=0
-until nats -s "$url" server ping >/dev/null 2>&1; do
+until nats -s "$url" stream ls >/dev/null 2>&1; do
   i=$((i + 1))
   if [ "$i" -gt 60 ]; then
-    echo "cosmo-nats: nats at nats:4222 not reachable after 120s" >&2
+    echo "cosmo-nats: nats at 127.0.0.1:4222 not reachable after 120s" >&2
     exit 1
   fi
   sleep 2

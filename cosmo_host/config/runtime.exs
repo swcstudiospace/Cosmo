@@ -153,24 +153,6 @@ if config_env() != :test do
     config :cosmo_host, :agent_guests, env_file: env_file
   end
 
-  # The AgentOS side machine (rivet agentOS), opt-in: the shared folder and the
-  # pinned sidecar binary must both be named, else it stays unconfigured.
-  # COSMO_AGENTOS_SOFTWARE is a colon-separated list of agentOS packages.
-  if shared = System.get_env("COSMO_AGENTOS_SHARED") do
-    config :cosmo_host, :agentos,
-      shared: shared,
-      sidecar: System.get_env("COSMO_AGENTOS_SIDECAR"),
-      software: "COSMO_AGENTOS_SOFTWARE" |> System.get_env("") |> String.split(":", trim: true)
-  end
-
-  # Rivet Actors, opt-in: the endpoint of this host's rivet engine and its
-  # token must both be named (deploy/rivet.sh), else they stay unconfigured.
-  if endpoint = System.get_env("COSMO_RIVET_ENDPOINT") do
-    config :cosmo_host, :actors,
-      endpoint: endpoint,
-      token: System.get_env("COSMO_RIVET_TOKEN")
-  end
-
   # The web_search provider, opt-in: a SearXNG instance or a Brave Search key.
   web_search =
     [

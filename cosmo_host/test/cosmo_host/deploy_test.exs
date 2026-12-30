@@ -173,7 +173,7 @@ defmodule CosmoHost.DeployTest do
   end
 
   test "the units alert only on giving up, and the host runs and is built as prod" do
-    for unit <- ["cosmo-host", "cosmo-actors", "cosmo-rivet-engine"] do
+    for unit <- ["cosmo-host"] do
       lines = @deploy |> Path.join(unit <> ".service") |> File.read!() |> String.split("\n")
       assert "RestartMode=direct" in lines
       assert "OnFailure=cosmo-host-alert@%n.service" in lines
