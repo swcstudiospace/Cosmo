@@ -137,6 +137,11 @@ defmodule CosmoHostWeb.AgentLive do
   def handle_event("retry", _params, socket),
     do: done(socket, "retry", Agent.retry(socket.assigns.selected))
 
+  def handle_event("provider", %{"provider" => name}, socket) do
+    result = Agent.set_provider(socket.assigns.selected, name, principal: @principal)
+    done(socket, "switch provider", result)
+  end
+
   def handle_event("halt", _params, socket),
     do: done(socket, "pause", Agent.halt(socket.assigns.selected))
 
@@ -293,6 +298,17 @@ defmodule CosmoHostWeb.AgentLive do
         <p :if={@status["last_error"]} class="cx-node-detail">{@status["last_error"]}</p>
         <button type="button" phx-click="cancel" class="cx-btn cx-btn-danger">Cancel</button>
         <button type="button" id="agent-retry" phx-click="retry" class="cx-btn">Retry</button>
+        <button
+          :for={{name, label} <- [{"muse", "Muse"}, {"grokbot", "GrokBot"}]}
+          :if={@status["provider"] != name}
+          type="button"
+          id={"agent-provider-" <> name}
+          phx-click="provider"
+          phx-value-provider={name}
+          class="cx-btn"
+        >
+          Use {label}
+        </button>
         <button
           :if={!@status["halted"]}
           type="button"

@@ -622,6 +622,23 @@ defmodule CosmoHost.Agent.Jobs do
 
   def handle_info(_other, state), do: {:noreply, state}
 
+  # What a crash report shows: no commands or output, and no secrets.
+  @impl true
+  def format_status(status) do
+    Map.new(status, fn
+      {:state, state} ->
+        jobs =
+          Map.new(state.jobs, fn {id, job} ->
+            {id, Map.take(job, [:session_id, :kind, :status])}
+          end)
+
+        {:state, %{jobs: jobs, sessions: map_size(state.sessions)}}
+
+      {key, value} ->
+        {key, Redact.deep(value)}
+    end)
+  end
+
   @impl true
   def terminate(_reason, state) do
     running = for {_id, %{status: :running} = job} <- state.jobs, do: job

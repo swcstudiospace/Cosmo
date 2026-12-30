@@ -33,11 +33,22 @@ reach the live host. Bring the folder's `main` up to date first. It:
    none, points the `current` symlink at the new release and restarts
    `cosmo-host.service`;
 4. health-gates the result: `/health` must answer `"status":"ok"` with
-   `"native":"loaded"`, and `/ready` must report `"agent_supervisor":"ok"`.
-   If either does not, the release is rolled back to the previous `current`.
+   `"native":"loaded"`, and `/ready` must report `"agent_supervisor":"ok"` with
+   neither `journal` nor `turn_core` down. Otherwise the release is rolled back
+   to the previous `current`.
 
 A merge is not a deployment: code reaches the live host only through this
 script, at the ref it is given.
+
+### First deploy of v27
+
+1. Install the changed units and scripts and enable linger (below). `release.sh`
+   installs none of them.
+2. In `~/.omega-host/env` (mode 600), add what you want to use: alerts, tracker
+   tokens, webhook actors (tables below). All are optional.
+3. For webhooks, write the secret files (mode 600) and forward `/hooks/*`
+   through the ingress (see "Unblocking a session").
+4. Bring the project folder's `main` up to date and run `release.sh`.
 
 ## The service
 
@@ -70,7 +81,9 @@ builds for prod and restarts.
 | `SECRET_KEY_BASE` | signs the console's cookies; written by `release.sh` |
 | `PHX_HOST` | the public host name, if the console has one |
 | `PHX_CHECK_ORIGIN` | comma-separated LiveView origins, replacing localhost, 127.0.0.1 and `PHX_HOST` |
-| `COSMO_ALERT_WEBHOOK_URL` | where to post when systemd gives up on a unit |
+| `COSMO_ALERT_WEBHOOK_URL` | where to post when systemd gives up on a unit, or a session is given up, held or left waiting |
+| `COSMO_DRAIN_MS` | how long a stopping host waits for running tool calls (default 45000); keep it under the unit's `TimeoutStopSec` (60 s) |
+| `COSMO_BOARD_CANONICAL` | `space` or `host`: which board is writable (see [Operations](operations.md)) |
 | `COSMO_JOB_MEMORY_MAX`, `COSMO_JOB_TASKS_MAX` | per-command limits of the shell and job tools (default `8G`, 4096) |
 | `COSMO_LSP_ROOTS` | colon-separated directories language servers may work in (default: the agent workspace) |
 
@@ -151,11 +164,13 @@ on an issue or pull request a session is linked to reaches it: `/cosmo approve
 <call_id>`, `/cosmo deny <call_id>`, `/cosmo answer <question_id> <text>`,
 `/cosmo resume`, or any other text as an input. A GitHub issue labelled `cosmo`
 becomes an intake work order, and acknowledging it comments on the issue (with
-`COSMO_GITHUB_TOKEN`).
+`COSMO_GITHUB_TOKEN`). A plain comment to a given-up session is refused until
+`/cosmo resume`. With accounts listed below, the report a linked session posts
+names the comment that answers or resumes it.
 
 | Setting | Value |
 | --- | --- |
-| `~/.omega-host/github-webhook-secret` | the webhook's secret, mode 600; without it the route answers 404 |
+| `~/.omega-host/github-webhook-secret` | the webhook's secret (the same string set on GitHub), mode 600; without it the route answers 404 |
 | `~/.omega-host/plane-webhook-secret` | the same for Plane |
 | `COSMO_HOOK_GITHUB_ACTORS` | GitHub logins that are heard, comma separated; unset, nobody |
 | `COSMO_HOOK_PLANE_ACTORS` | Plane user ids that are heard, comma separated |
@@ -172,8 +187,8 @@ ingress (a tunnel or reverse proxy). Forward `/hooks/*` and nothing else.
 
 A BEAM that answers with errors is still "up" to systemd, so the host has a
 watchdog of its own: `cosmo-host-health.timer` runs
-`cosmo-host-health.sh`, which probes `/health` and counts consecutive
-failures; after `HEALTH_FAILS` (default 3) failed probes in a row it
+`cosmo-host-health.sh`, which probes `/health` and `/ready` (a dead agent engine
+or turn core counts as a failure) and counts consecutive failures; after `HEALTH_FAILS` (default 3) failed probes in a row it
 restarts the service with `try-restart` — a host an operator stopped on
 purpose stays stopped. A unit systemd has given up on (20 starts in 10 minutes)
 is reset and started again. Giving up, and only that, runs

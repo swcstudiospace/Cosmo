@@ -223,7 +223,7 @@ defmodule CosmoHostWeb.ApprovalsLive do
             Resume
           </button>
           <button
-            :if={item.kind == :provider_failed}
+            :if={item.kind in [:provider_failed, :turn_failed]}
             type="button"
             phx-click="retry"
             phx-value-session_id={item.id}

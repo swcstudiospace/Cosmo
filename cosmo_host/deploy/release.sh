@@ -48,12 +48,13 @@ healthy() {
 	local body ready
 	for _ in $(seq 1 90); do
 		# /health stays ok with a dead agent engine. /ready answers 503 for any dependency, so no -f: only the
-		# agent tree, the journal and the turn core decide here. An older release reports neither of the last two.
+		# agent tree, its between-turns part, the journal and the turn core decide here. An older release reports
+		# none of the last three.
 		if body=$(curl -fsS -m 5 "$health" 2>/dev/null) &&
 			grep -q '"status":"ok"' <<<"$body" && grep -q '"native":"loaded"' <<<"$body" &&
 			ready=$(curl -sS -m 5 "${health%/health}/ready" 2>/dev/null) &&
 			grep -q '"agent_supervisor":"ok"' <<<"$ready" &&
-			! grep -qE '"(journal|turn_core)":"down"' <<<"$ready"; then
+			! grep -qE '"(agent_between_turns|journal|turn_core)":"down"' <<<"$ready"; then
 			return 0
 		fi
 		sleep 2

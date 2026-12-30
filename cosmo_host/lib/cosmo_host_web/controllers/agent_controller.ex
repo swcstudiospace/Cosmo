@@ -1,7 +1,8 @@
 defmodule CosmoHostWeb.AgentController do
   @moduledoc """
   The operator JSON surface of the agent engine (`CosmoHost.Agent`):
-  open, list and read sessions, submit input, list and answer approvals,
+  open (or resume, for one work link), list, read and link sessions, submit
+  input, list and answer approvals,
   answer questions, switch the mode, cancel, retry, halt and resume, revive
   stopped sessions one or many at a time, list what is stuck and repair a
   damaged journal. Mounted behind the operator bearer pipeline; the acting
@@ -23,6 +24,7 @@ defmodule CosmoHostWeb.AgentController do
   @session_id ~r/\Aagt-[0-9a-f]{16}\z/
   @max_title 200
   @max_content 100_000
+  @providers "provider must be one of: muse, grokbot"
 
   # `revive` and `repair` work on the journal of a session that may not read.
   plug :require_session
@@ -39,8 +41,9 @@ defmodule CosmoHostWeb.AgentController do
   def create(conn, _params) do
     with {:ok, title_opts} <- parse_title_opt(conn.body_params),
          {:ok, provider_opts} <- parse_provider_opt(conn.body_params),
-         {:ok, link_opts} <- parse_links_opt(conn.body_params) do
-      open(conn, title_opts ++ provider_opts ++ link_opts)
+         {:ok, link_opts} <- parse_links_opt(conn.body_params),
+         {:ok, seed_opts} <- parse_seed_opt(conn.body_params, link_opts) do
+      open(conn, title_opts ++ provider_opts ++ link_opts ++ seed_opts)
     else
       {:error, message} -> bad_request(conn, message)
     end
@@ -52,6 +55,22 @@ defmodule CosmoHostWeb.AgentController do
       :error -> {:ok, []}
       {:ok, links} when is_list(links) -> {:ok, [links: links]}
       {:ok, _other} -> {:error, "links must be a list"}
+    end
+  end
+
+  # The first input of the session opened for one link.
+  defp parse_seed_opt(params, link_opts) do
+    case {Map.fetch(params, "seed"), link_opts} do
+      {:error, _} ->
+        {:ok, []}
+
+      {{:ok, seed}, [links: [_link]]} ->
+        if text?(seed, @max_content),
+          do: {:ok, [seed: seed]},
+          else: {:error, "seed must be a non-blank string of at most #{@max_content} characters"}
+
+      _ ->
+        {:error, "seed needs exactly one link"}
     end
   end
 
@@ -80,11 +99,11 @@ defmodule CosmoHostWeb.AgentController do
       {:ok, name} when is_binary(name) ->
         case CosmoHost.Agent.Provider.resolve(name) do
           {:ok, mod} -> {:ok, [provider: mod]}
-          {:error, :invalid_provider} -> {:error, "provider must be one of: muse, grokbot"}
+          {:error, :invalid_provider} -> {:error, @providers}
         end
 
       {:ok, _other} ->
-        {:error, "provider must be one of: muse, grokbot"}
+        {:error, @providers}
     end
   end
 
@@ -156,6 +175,14 @@ defmodule CosmoHostWeb.AgentController do
           {:ok, report} -> json(conn, Map.put(report, "ok", true))
           {:error, reason} -> refuse(conn, reason)
         end
+    end
+  end
+
+  # The body is the link (`Agent.normalize_link/1`).
+  def add_link(conn, %{"id" => id}) do
+    case Agent.add_link(id, conn.body_params) do
+      {:error, :invalid_link} -> bad_request(conn, "a link is invalid")
+      result -> done(conn, result)
     end
   end
 
@@ -273,6 +300,22 @@ defmodule CosmoHostWeb.AgentController do
 
   def cancel(conn, %{"id" => id}), do: done(conn, Agent.cancel(id))
 
+  def withdraw(conn, %{"id" => id, "input_id" => input_id}) do
+    case Agent.withdraw(id, input_id) do
+      {:error, :not_queued} -> error(conn, 404, "no such queued input")
+      result -> done(conn, result)
+    end
+  end
+
+  def provider(conn, %{"id" => id}) do
+    opts = [principal: conn.assigns.principal]
+
+    case Agent.set_provider(id, conn.body_params["provider"], opts) do
+      {:error, :invalid_provider} -> bad_request(conn, @providers)
+      result -> done(conn, result)
+    end
+  end
+
   # ------------------------------------------------------------------
 
   defp done(conn, :ok), do: json(conn, %{ok: true})
@@ -297,7 +340,7 @@ defmodule CosmoHostWeb.AgentController do
   defp open(conn, opts) do
     case conn.assigns[:principal] do
       principal when is_binary(principal) and principal != "" ->
-        case Agent.open_session([owner: principal] ++ opts) do
+        case open_or_resume([owner: principal] ++ opts) do
           {:ok, id} -> conn |> put_status(201) |> json(%{ok: true, session_id: id})
           {:error, :invalid_link} -> bad_request(conn, "a link is invalid")
           {:error, reason} -> refuse(conn, reason)
@@ -305,6 +348,14 @@ defmodule CosmoHostWeb.AgentController do
 
       _ ->
         refuse(conn, :operator_only)
+    end
+  end
+
+  # One link names the work: the session that already serves it is resumed.
+  defp open_or_resume(opts) do
+    case Keyword.pop(opts, :links) do
+      {[link], opts} -> Agent.open_or_resume(link, opts)
+      _ -> Agent.open_session(opts)
     end
   end
 

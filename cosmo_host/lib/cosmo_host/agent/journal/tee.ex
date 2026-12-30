@@ -15,7 +15,7 @@ defmodule CosmoHost.Agent.Journal.Tee do
 
   @behaviour CosmoHost.Agent.Journal
 
-  alias CosmoHost.Agent.Journal
+  alias CosmoHost.Agent.{Journal, Redact}
   alias CosmoHost.Agent.Journal.Audit
   alias CosmoHost.Continuum.Ledger
 
@@ -85,7 +85,7 @@ defmodule CosmoHost.Agent.Journal.Tee do
         |> Enum.sort_by(&{&1["at"], &1["seq"]}, :desc)
         |> Enum.take(limit)
 
-      {:ok, hits}
+      {:ok, Redact.deep(hits)}
     end
   end
 

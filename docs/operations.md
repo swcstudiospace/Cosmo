@@ -50,6 +50,91 @@ reading.
   held graph with the discrepancy named, and is worked as a finding until
   the views agree again.
 
+## Operator routes
+
+Every route below needs the operator bearer token (`mix cosmo.operator_token`),
+except `GET /health`, `GET /ready` and the signed `/hooks/*`. Session ids look
+like `agt-<16 hex>`. A refusal is `{"ok": false, "error": …}`; 503 means nothing
+was decided, so try again. While some journals cannot be read, the listings
+answer 503 and still carry what they could list.
+
+| Route | What it does |
+| --- | --- |
+| `GET /health` | host status and whether the native layer loaded (public) |
+| `GET /ready` | one word per dependency, the agent engine, journal and turn core included; 503 if any is `down` (public) |
+| `GET /metrics` | Prometheus metrics, including `cosmo_agent_sessions_attention` by kind |
+
+### Sessions
+
+| Route | What it does |
+| --- | --- |
+| `GET /agent/sessions` | list sessions; `?link=github:owner/repo#12` (or `plane:KEY-1`, `board:42`) filters by work link |
+| `POST /agent/sessions` | open a session (`title`, `provider`, `links`, all optional). With exactly one link, returns the session already serving that work, revived, else opens a new one; `seed` is the first input of a new one |
+| `POST /agent/sessions/:id/links` | link a session to more work |
+| `GET /agent/sessions/:id` | state, why it is stalled or held, pending approvals and questions, links |
+| `GET /agent/sessions/:id/transcript` | the transcript, with secrets masked. Reading does not resume a stopped session |
+| `GET /agent/sessions/:id/trace` | recent spans |
+| `POST /agent/sessions/:id/input` | queue `content` (`lane`: `steering`, `aside`, `follow_up` (default), `continuation`). A repeat with the same `Idempotency-Key` header is recorded once |
+| `DELETE /agent/sessions/:id/inputs/:input_id` | withdraw a queued input; if the running turn holds it, the turn is cancelled |
+| `POST /agent/sessions/:id/approvals/:call_id` | answer an approval (`approved`: true or false) |
+| `POST /agent/sessions/:id/questions/:qid` | answer a question (`answer`) |
+| `POST /agent/sessions/:id/mode` | `execute` or the read-only `plan` (`mode`) |
+| `POST /agent/sessions/:id/provider` | move to `muse` or `grokbot` (`provider`); a parked turn asks it at once |
+| `POST /agent/sessions/:id/cancel` | end the running turn; queued inputs stay |
+| `POST /agent/sessions/:id/retry` | take up a failed or refused turn, or queued inputs that did not start |
+| `POST /agent/sessions/:id/halt` | end the turn and start nothing until resumed, across restarts (`drop_queued`: true withdraws the queue) |
+| `POST /agent/sessions/:id/resume` | lift a halt |
+
+A link names a `system` (`github`, `plane`, `board`) and either a `key` or the
+`repo` with a `pr`, `issue` or `branch` (GitHub), or the `issue` (Plane).
+
+### When sessions are stuck
+
+| Route | What it does |
+| --- | --- |
+| `GET /agent/attention` | everything waiting on a person: approvals, questions, failed providers, `needs_user`, held, given-up and unreadable sessions |
+| `GET /agent/approvals` | the pending approvals; only a session's first is answerable |
+| `POST /agent/sessions/:id/revive` | restart a given-up, held or interrupted session (`abandon_turn`: true ends the unfinished turn instead of replaying it) |
+| `POST /agent/sessions/revive` | revive in the background: `{"ids": […]}` or `{"state": "held"}` / `{"state": "gave_up"}` |
+| `POST /agent/sessions/:id/repair` | repair a corrupt journal. A copy is kept, the entries after the damage are dropped (or restored from the ledger copy) and the session is left given up, so nothing runs until you revive it |
+
+Set `COSMO_ALERT_WEBHOOK_URL` to be told: the host posts
+`{session_id, kind, reason}` when a session is given up, or is still held or
+waiting for an approval or an answer after five minutes.
+
+### Schedules and goals
+
+| Route | What it does |
+| --- | --- |
+| `GET /agent/schedules` (`?session_id=`) | list schedules |
+| `POST /agent/schedules` | `session_id`, `prompt` and `every_seconds` (60 or more) or `at` (ISO 8601 UTC) |
+| `POST /agent/schedules/:id/pause`, `…/resume`, `DELETE /agent/schedules/:id` | pause, resume, remove |
+| `PUT`, `GET`, `DELETE /agent/sessions/:id/goal` | set (`goal`, `max_turns` 1–100), read or clear a standing goal |
+
+Schedules and goals survive restarts and failed turns.
+
+### Work orders, board and the rest
+
+| Route | What it does |
+| --- | --- |
+| `GET /dispatches`, `POST /dispatches/:id/cancel` | the work orders in flight; cancel one (`reason`). One that is silent too long (queued or waiting on a person 24 h, claimed 2 h, running 6 h) is closed as failed when it would block a new one |
+| `POST /dispatch-wait`, `GET /dispatch-wait` | send a prompt and wait on it; read the wait |
+| `POST /board/tasks/:id/replies` | reply on a board task; `delivered_to` names the linked session that receives it |
+| `GET /tools`, `POST /tools/run`, `GET /skills`, `GET /skills/*name` | the kept tools and skills |
+| `POST /workpool/{open,claim,block,release,complete}` | Swarm workpools |
+| `POST /harness/op`, `POST /harness/gate-answer`, `GET /harness/{graphs,node,receipts,health}` | continuum operations and gate answers |
+| `POST /continuum/{seed-receipt,drive,reconcile}`, `GET /continuum/{node,board}` | evidence receipts, scenarios, reconciliation, the held board |
+| `GET /connections`, `POST /connections/{probe,kill}` | connection status, live probes, supervision kill test |
+| `/console`, `/console/agents`, `/console/approvals`, … | the same in the browser (HTTP Basic) |
+
+## Restarts
+
+A stop drains first: nothing new starts and running tool calls are waited for, up
+to `COSMO_DRAIN_MS`. What is still running is recovered as interrupted, not
+failed. Background jobs lost to a restart are reported to their session. Model
+requests beyond three per provider wait in line. Sessions that were not resumed
+automatically show up in `/agent/attention`.
+
 ## Board writes
 
 `COSMO_BOARD_CANONICAL=host` makes the host's board writable; mirror imports

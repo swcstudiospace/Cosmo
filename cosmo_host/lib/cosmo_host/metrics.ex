@@ -19,7 +19,8 @@ defmodule CosmoHost.Metrics do
   @events [@session_event] ++
             for(kind <- @counted, phase <- [:stop, :exception], do: [:cosmo, :agent, kind, phase])
   # The kinds `Agent.attention/0` gives a session that needs someone.
-  @attention ~w(given_up held waiting_approval waiting_question provider_failed needs_user unreadable)
+  @attention ~w(given_up held waiting_approval waiting_question provider_failed turn_failed needs_user
+                unreadable)
   @attention_wait_ms 2_000
   @counters [
     {:turn, "cosmo_agent_turns_total", "reason", "Agent turns ended, by reason."},
@@ -106,8 +107,11 @@ defmodule CosmoHost.Metrics do
   end
 
   @doc false
-  def handle_event(@session_event, _measurements, %{event: event}, _config),
-    do: count({:session, label(event)})
+  def handle_event(@session_event, _measurements, %{event: event, session: id}, _config) do
+    # A crash or a give-up changes a stopped session without ending a turn.
+    GenServer.cast(__MODULE__, {:turn_ended, id})
+    count({:session, label(event)})
+  end
 
   def handle_event([:cosmo, :agent, kind, phase], _measurements, metadata, _config) do
     with :turn <- kind, %{session_id: id} <- metadata do

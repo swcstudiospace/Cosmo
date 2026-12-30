@@ -5,14 +5,22 @@ defmodule CosmoHost.Agent.CompactionTest do
   alias CosmoHost.Agent.{Compaction, Graph, Journal}
   alias CosmoHost.Agent.Provider.Scripted
 
-  # As the Muse provider does: the request runs in a task of its own.
+  # As the Muse provider does: the request runs in a task of its own. It answers
+  # by purpose, so another test's session cannot take its replies.
   defmodule Started do
     @moduledoc false
     @behaviour CosmoHost.Agent.Provider
 
     @impl true
     def request(request, reply_to, ref) do
-      :ok = CosmoHost.Agent.Provider.Scripted.request(request, reply_to, ref)
+      text =
+        if request[:purpose] == :summary, do: "SUMMARY", else: String.duplicate("x", 300)
+
+      send(
+        reply_to,
+        {:agent_model, ref, {:ok, %{stop: "end", text: text, calls: [], usage: nil}}}
+      )
+
       {:started, spawn(fn -> :ok end)}
     end
   end
@@ -36,7 +44,7 @@ defmodule CosmoHost.Agent.CompactionTest do
     do: assert_receive({:agent_event, ^id, %{"kind" => "turn_end"}}, 2_000)
 
   test "a long transcript is summarised and later requests carry the summary" do
-    Application.put_env(:cosmo_host, :agent_compact_bytes, 200)
+    Application.put_env(:cosmo_host, :agent_compact_bytes, 340)
     on_exit(fn -> Application.delete_env(:cosmo_host, :agent_compact_bytes) end)
 
     long = String.duplicate("x", 300)
@@ -74,8 +82,6 @@ defmodule CosmoHost.Agent.CompactionTest do
   test "a provider that runs requests in its own task is summarised" do
     Application.put_env(:cosmo_host, :agent_compact_bytes, 200)
     on_exit(fn -> Application.delete_env(:cosmo_host, :agent_compact_bytes) end)
-
-    start_supervised!({Scripted, [reply(String.duplicate("x", 300)), reply("SUMMARY")]})
 
     {:ok, id} =
       Agent.open_session(
@@ -274,6 +280,18 @@ defmodule CosmoHost.Agent.CompactionTest do
              Compaction.messages(records ++ [summary])
 
     assert head =~ "S"
+  end
+
+  test "many small messages count with their framing, so they are summarised" do
+    rounds =
+      Enum.flat_map(1..60, &[asks(&1 * 2, 1, ["c#{&1}"]), answers(&1 * 2 + 1, 1, "c#{&1}")])
+
+    records = [input(1, 1, "go", "operator") | rounds]
+    limit = 14_000
+
+    assert Compaction.size(Compaction.messages(records)) < limit
+    assert %{through: through} = Compaction.plan(records, limit)
+    assert through > 1
   end
 
   test "compacts before the prompt would drop messages" do

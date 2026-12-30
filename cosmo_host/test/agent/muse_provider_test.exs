@@ -138,17 +138,22 @@ defmodule CosmoHost.Agent.MuseProviderTest do
     assert_receive {:agent_model, ^ref, {:error, {:dispatch_failed, "dsp-fake", "failed"}}}, 1_000
   end
 
-  test "a fourth request in flight is refused as capacity" do
+  test "a request past the node's slots waits and runs when one frees" do
     mode(:hang)
-    accepted = for _ <- 1..3, do: submit()
-    assert Enum.all?(accepted, &match?({{:started, _}, _}, &1))
-    assert {{:error, {:capacity, _}}, _} = submit()
+    Application.put_env(:cosmo_host, :fake_muse_observer, self())
 
-    mode(:complete)
+    [first | _] =
+      for _ <- 1..3 do
+        assert {{:started, pid}, _ref} = submit()
+        assert_receive {:submitted, _}, 2_000
+        pid
+      end
 
-    for {{:started, _pid}, ref} <- accepted do
-      assert_receive {:agent_model, ^ref, {:ok, _}}, 1_000
-    end
+    assert {{:started, _fourth}, _ref} = submit()
+    refute_receive {:submitted, _}, 100
+
+    send(first, :agent_cancel)
+    assert_receive {:submitted, _}, 2_000
   end
 
   defp observe, do: Application.put_env(:cosmo_host, :fake_muse_observer, self())
@@ -180,7 +185,7 @@ defmodule CosmoHost.Agent.MuseProviderTest do
     assert_receive {:submitted, _}, 1_000
     assert_receive {:key, _}, 1_000
 
-    assert_receive first, 1_000
+    assert_receive first when elem(first, 0) in [:cancelled, :agent_model], 1_000
     assert first == {:cancelled, "dsp-fake"}
     assert_receive {:agent_model, ^ref, {:error, :timeout}}, 1_000
   end
@@ -190,6 +195,7 @@ defmodule CosmoHost.Agent.MuseProviderTest do
     observe()
     assert {{:started, pid}, ref} = submit()
     monitor = Process.monitor(pid)
+    assert_receive {:submitted, _}, 1_000
 
     send(pid, :agent_cancel)
 
@@ -282,6 +288,24 @@ defmodule CosmoHost.Agent.MuseProviderTest do
     ask(%{attempt: 1})
     assert_receive {:key, other}, 1_000
     assert other != key
+  end
+
+  test "a request cancelled with its owner is keyed by its incarnation" do
+    mode(:complete)
+    observe()
+    child = %{resumable: false, incarnation: "a"}
+
+    ask(child)
+    assert_receive {:key, "idem-muse-" <> _ = key}, 1_000
+    ask(child)
+    assert_receive {:key, ^key}, 1_000
+
+    ask(%{child | incarnation: "b"})
+    assert_receive {:key, other}, 1_000
+    assert other != key
+
+    ask(%{resumable: false, purpose: :planning, system: "s", user: "u"})
+    assert_receive {:key, nil}, 1_000
   end
 
   test "a resumed dispatch is waited for, not submitted" do

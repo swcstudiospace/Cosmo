@@ -11,7 +11,7 @@ defmodule CosmoHost.Agent.Journal.Audit do
 
   require Logger
 
-  alias CosmoHost.Agent.Journal
+  alias CosmoHost.Agent.{Journal, Redact}
   alias CosmoHost.Continuum.Ledger
 
   @retry {250, 30_000}
@@ -144,7 +144,7 @@ defmodule CosmoHost.Agent.Journal.Audit do
     case Journal.File.frames_after(id, offset) do
       {:ok, frames} ->
         Enum.reduce_while(frames, :ok, fn {entries, next}, :ok ->
-          with :ok <- Journal.Ledger.append(id, entries),
+          with :ok <- Journal.Ledger.append(id, Enum.map(entries, &redacted/1)),
                :ok <- Journal.File.put_ack(id, next) do
             {:cont, :ok}
           else
@@ -163,6 +163,15 @@ defmodule CosmoHost.Agent.Journal.Audit do
       {:error, _} = error ->
         error
     end
+  end
+
+  # The ledger's copy holds no secrets and says which entries were changed; the
+  # disk journal stays exact. The same entry always gives the same copy.
+  defp redacted(entry) do
+    # "decisions" is the host's, keyed by tool name: a tool named for secrets
+    # would have its decision masked, and the session could not be revived.
+    masked = entry |> Redact.deep() |> Map.merge(Map.take(entry, ["decisions"]))
+    if masked == entry, do: entry, else: Map.put(masked, "redacted", true)
   end
 
   defp enqueue(state, id) do

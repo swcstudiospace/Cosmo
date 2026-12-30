@@ -136,4 +136,23 @@ defmodule CosmoHost.Agent.RedactTest do
 
     assert Redact.scrub(text) == head <> String.duplicate("*", 36) <> <<0x80>>
   end
+
+  test "deep/1 scrubs nested text and masks whole what a key names secret" do
+    token = "ghp_" <> @body
+
+    term = %{
+      "args" => [%{"command" => "push " <> token, "Authorization" => "opaque value"}],
+      api_key: ["k1"],
+      budgets: %{"max_turn_tokens" => 10}
+    }
+
+    assert %{
+             "args" => [%{"command" => command, "Authorization" => "************"}],
+             api_key: ["**"],
+             budgets: %{"max_turn_tokens" => 10}
+           } = Redact.deep(term)
+
+    refute command =~ @body
+    assert Redact.deep({:boom, token}) == {:boom, Redact.scrub(token)}
+  end
 end

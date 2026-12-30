@@ -8,6 +8,7 @@ defmodule CosmoHost.Application do
   @impl true
   def start(_type, _args) do
     if Application.get_env(:cosmo_host, :boot_check, true), do: CosmoHost.BootCheck.run()
+    CosmoHost.Agent.Drain.reset()
 
     children = [
       CosmoHostWeb.Telemetry,
@@ -120,6 +121,14 @@ defmodule CosmoHost.Application do
       # like the currents worker above.
       CosmoHost.DataMesh.Activation
     ]
+  end
+
+  # Stopping: running tool calls get to journal their results before the tree
+  # goes down (deploy/cosmo-host.service sends SIGTERM to this process alone).
+  @impl true
+  def prep_stop(state) do
+    CosmoHost.Agent.Drain.run()
+    state
   end
 
   # Tell Phoenix to update the endpoint configuration

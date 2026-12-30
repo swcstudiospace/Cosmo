@@ -5,8 +5,8 @@ defmodule CosmoHost.Agent.Provider.Muse do
   supervised task that wakes on a timer until the dispatch ends or the
   window closes.
 
-  At most three requests are in flight. Each waiter holds one of three
-  registered names, so a waiter that dies frees its slot by itself.
+  A request's task first waits its turn for one of the node's slots
+  (`Provider.Slots`), so that no more than those are in flight.
   The bridge token stays inside `SessionProvider`; error reasons carry
   no response body and no exception message.
 
@@ -27,10 +27,9 @@ defmodule CosmoHost.Agent.Provider.Muse do
   @behaviour CosmoHost.Agent.Provider
 
   alias CosmoHost.Agent.Provider
-  alias CosmoHost.Agent.Provider.Prompt
+  alias CosmoHost.Agent.Provider.{Prompt, Slots}
   alias CosmoHost.{DispatchWait, SessionProvider}
 
-  @slots [:cosmo_agent_muse_slot_1, :cosmo_agent_muse_slot_2, :cosmo_agent_muse_slot_3]
   @window_ms 30 * 60 * 1_000
   @poll_ms 5_000
 
@@ -47,9 +46,10 @@ defmodule CosmoHost.Agent.Provider.Muse do
   def request(request, reply_to, ref) do
     resumable = request[:resumable] == true
 
-    # Only a request made again as it was may find an earlier dispatch: any
-    # other asked twice, a refused plan answer say, wants a new reply.
-    digest = if resumable, do: Provider.request_digest(request)
+    # A turn's or a judge's request made again as it was (a lost submit) finds
+    # its dispatch; a planning or summary request asked twice, a refused plan
+    # answer say, wants a new reply.
+    digest = if request[:purpose] == nil, do: Provider.request_digest(request)
 
     job = %{
       prompt: Prompt.render(request),
@@ -71,46 +71,18 @@ defmodule CosmoHost.Agent.Provider.Muse do
       correlation_id: digest && "corr-muse-" <> digest
     }
 
-    caller = self()
-    handshake = make_ref()
-
-    case Task.Supervisor.start_child(CosmoHost.Agent.TaskSupervisor, fn ->
-           run(job, caller, handshake)
-         end) do
-      {:ok, pid} -> await_slot(pid, handshake)
+    case Task.Supervisor.start_child(CosmoHost.Agent.TaskSupervisor, fn -> run(job) end) do
+      {:ok, pid} -> {:started, pid}
       {:error, reason} -> {:error, {:provider_start_failed, reason}}
     end
   end
 
-  defp await_slot(pid, handshake) do
-    monitor = Process.monitor(pid)
+  defp run(job) do
+    owner = Process.monitor(job.reply_to)
 
-    receive do
-      {^handshake, :reserved} ->
-        Process.demonitor(monitor, [:flush])
-        {:started, pid}
-
-      {^handshake, :full} ->
-        Process.demonitor(monitor, [:flush])
-        {:error, {:capacity, "#{length(@slots)} Muse requests are already in flight"}}
-
-      {:DOWN, ^monitor, :process, ^pid, _reason} ->
-        {:error, :provider_start_failed}
-    after
-      5_000 ->
-        _ = Task.Supervisor.terminate_child(CosmoHost.Agent.TaskSupervisor, pid)
-        {:error, :provider_start_failed}
-    end
-  end
-
-  defp run(job, caller, handshake) do
-    case Enum.find(@slots, &register/1) do
-      nil ->
-        send(caller, {handshake, :full})
-
-      slot ->
-        send(caller, {handshake, :reserved})
-        owner = Process.monitor(job.reply_to)
+    case Slots.acquire(__MODULE__, job.reply_to, owner) do
+      :ok ->
+        send(job.reply_to, {:agent_slot, job.ref})
 
         result =
           try do
@@ -121,13 +93,19 @@ defmodule CosmoHost.Agent.Provider.Muse do
             kind, _ -> {:error, {:provider_crash, kind}}
           end
 
-        try do
-          Process.unregister(slot)
-        rescue
-          ArgumentError -> :ok
-        end
-
+        Slots.release()
         finish(job, result)
+
+      # Still in line: an earlier dispatch it was to wait for is abandoned too.
+      :cancelled ->
+        if job.resume_id, do: cancel(job, job.resume_id, "cancelled by the host")
+
+      :owner_down ->
+        if job.resume_id && not job.resumable,
+          do: cancel(job, job.resume_id, "the caller stopped")
+
+      :unavailable ->
+        finish(job, {:error, :unavailable})
     end
   end
 
@@ -146,12 +124,6 @@ defmodule CosmoHost.Agent.Provider.Muse do
   defp finish(job, result), do: send(job.reply_to, {:agent_model, job.ref, result})
 
   defp cancel(job, id, reason), do: job.session.cancel(id, reason: reason)
-
-  defp register(name) do
-    Process.register(self(), name)
-  rescue
-    ArgumentError -> false
-  end
 
   defp attempt(%{resume_id: nil} = job, owner) do
     case job.session.submit(job.prompt,

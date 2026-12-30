@@ -36,6 +36,26 @@ defmodule CosmoHost.Agent.GoalsTest do
     defp done(text), do: {:ok, %{"status" => "completed", "result" => %{"text" => text}}}
   end
 
+  # The same bridge with a judge that never ends.
+  defmodule HangingJudge do
+    @moduledoc false
+
+    def submit(prompt, opts) do
+      {:ok, id} = FakeGrokBot.submit(prompt, opts)
+      if id == "judge", do: send(Application.fetch_env!(:cosmo_host, :goals_test), :judging)
+      {:ok, id}
+    end
+
+    def fetch("judge", _opts), do: {:ok, %{"status" => "queued"}}
+    def fetch(id, opts), do: FakeGrokBot.fetch(id, opts)
+    def fetch_events(_id, _opts), do: []
+
+    def cancel(id, _opts) do
+      send(Application.fetch_env!(:cosmo_host, :goals_test), {:cancelled, id})
+      :ok
+    end
+  end
+
   # Takes a new goal, and refuses its progress.
   defmodule NoProgress do
     @moduledoc false
@@ -213,6 +233,36 @@ defmodule CosmoHost.Agent.GoalsTest do
     {:ok, _} = Agent.submit(id, "go")
 
     assert %{"turns" => 1, "reason" => "met"} = await_goal(id, "done")
+  end
+
+  test "a judge whose owner dies has its dispatch cancelled" do
+    Application.put_env(:cosmo_host, :agent_grokbot_session, HangingJudge)
+    Application.put_env(:cosmo_host, :agent_grokbot_poll_ms, 10)
+    Application.put_env(:cosmo_host, :goals_test, self())
+
+    on_exit(fn ->
+      Application.delete_env(:cosmo_host, :agent_grokbot_session)
+      Application.delete_env(:cosmo_host, :agent_grokbot_poll_ms)
+      Application.delete_env(:cosmo_host, :goals_test)
+    end)
+
+    {:ok, id} =
+      Agent.open_session(
+        provider: CosmoHost.Agent.Provider.GrokBot,
+        tools: [],
+        journal: Journal.Memory,
+        graph: Graph.Memory
+      )
+
+    {:ok, _} = Goals.set(id, "ship it")
+    {:ok, _} = Agent.submit(id, "go")
+    assert_receive :judging, 2_000
+
+    :ok = Supervisor.terminate_child(CosmoHost.Agent.BetweenTurns, Goals)
+    assert_receive {:cancelled, "judge"}, 2_000
+
+    {:ok, _} = Supervisor.restart_child(CosmoHost.Agent.BetweenTurns, Goals)
+    assert :ok = Goals.clear(id)
   end
 
   defp eventually(fun, attempts \\ 500) do

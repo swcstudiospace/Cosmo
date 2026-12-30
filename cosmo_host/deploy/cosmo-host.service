@@ -39,6 +39,9 @@ RestartMode=direct
 # ever pick one of this unit's processes, the rest keep serving.
 OOMPolicy=continue
 KillSignal=SIGTERM
+# SIGTERM to the BEAM alone: it drains (COSMO_DRAIN_MS, 45 s) while the running
+# commands and cosmo_turn_port go on. What is left after it gets SIGKILL.
+KillMode=mixed
 TimeoutStopSec=60
 # Logs go to the journal (journalctl -u cosmo-host): appending to a file in /tmp fails under
 # fs.protected_regular when systemd opens it as root.

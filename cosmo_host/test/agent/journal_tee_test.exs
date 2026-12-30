@@ -93,6 +93,123 @@ defmodule CosmoHost.Agent.Journal.TeeTest do
     ]
   end
 
+  test "the ledger copy is starred and the disk journal stays exact", %{tmp_dir: tmp} do
+    token = "ghp_" <> String.duplicate("a1B2", 9)
+    test = self()
+
+    TestDatabend.start!(tmp, fn sql ->
+      if sql =~ "REPLACE INTO", do: send(test, {:receipt, sql})
+      []
+    end)
+
+    call = %{"id" => "c1", "name" => "deploy", "args" => %{"command" => "push " <> token}}
+    entry = %{"seq" => 1, "kind" => "assistant", "turn" => 1, "text" => "", "calls" => [call]}
+
+    assert :ok = Tee.append("agt-redacted", [entry])
+    :ok = Journal.File.close("agt-redacted")
+    assert :ok = Audit.flush()
+
+    assert_received {:receipt, sql}
+    refute sql =~ token
+    assert sql =~ "push ghp_****"
+    assert sql =~ "redacted"
+    assert {:ok, [^entry]} = Journal.File.load("agt-redacted")
+  end
+
+  test "a session with the default tools is revived from the ledger copy", %{tmp_dir: tmp} do
+    {:ok, store} = Elixir.Agent.start_link(fn -> %{} end)
+
+    TestDatabend.start!(tmp, fn sql ->
+      cond do
+        sql =~ "REPLACE INTO" ->
+          [_, receipt, detail] =
+            Regex.run(~r/VALUES \('([^']*)'.*'agent\.journal', 'OK', '(.*)'\)\z/s, sql)
+
+          detail = Regex.replace(~r/\\(.)/s, detail, "\\1")
+          Elixir.Agent.update(store, &Map.put(&1, receipt, detail))
+          []
+
+        sql =~ "receipt_id > ''" ->
+          for {receipt, detail} <- Enum.sort(Elixir.Agent.get(store, & &1)) do
+            [receipt, "ts", "agent/x", "omega-host", "agent.journal", "OK", detail]
+          end
+
+        true ->
+          []
+      end
+    end)
+
+    {:ok, id} = Agent.open_session(provider: Model, journal: Tee, graph: Graph.Memory)
+    assert :ok = Audit.flush()
+
+    :ok = DynamicSupervisor.terminate_child(CosmoHost.Agent.SessionSupervisor, Agent.whereis(id))
+    :ok = Journal.File.close(id)
+    File.rm_rf!(Path.join(tmp, "journal"))
+
+    assert {:ok, _pid} = Agent.revive(id, provider: Model, journal: Tee, graph: Graph.Memory)
+  end
+
+  test "a call restored from a redacted ledger copy is not executed", %{tmp_dir: tmp} do
+    id = "agt-fromredacted"
+    test = self()
+    call = %{"id" => "c1", "name" => "deploy", "args" => %{"command" => "push ****"}}
+    input = %{"id" => "in-1", "lane" => "follow_up", "source" => "operator", "content" => "go"}
+
+    records =
+      [
+        %{"kind" => "session", "turn" => 0, "title" => "t", "tools" => ["deploy"]},
+        Map.merge(input, %{"kind" => "queued", "turn" => 0}),
+        %{"kind" => "turn_start", "turn" => 1, "node_id" => "n"},
+        Map.merge(input, %{"kind" => "input", "turn" => 1}),
+        %{"kind" => "assistant", "turn" => 1, "text" => "", "calls" => [call]},
+        Map.merge(call, %{"kind" => "approval", "turn" => 1})
+      ]
+      |> Enum.with_index(1)
+      |> Enum.map(fn {record, seq} ->
+        record = Map.merge(record, %{"seq" => seq, "at" => "2026-01-01T00:00:00Z"})
+
+        if record["kind"] in ["assistant", "approval"],
+          do: Map.put(record, "redacted", true),
+          else: record
+      end)
+
+    TestDatabend.start!(tmp, fn sql ->
+      cond do
+        sql =~ "REPLACE INTO" -> []
+        sql =~ "receipt_id > ''" -> Enum.map(records, &row(id, &1))
+        true -> []
+      end
+    end)
+
+    deploy = %{
+      name: "deploy",
+      class: "execute",
+      decision: "ask",
+      interruptible: false,
+      ends_turn: false,
+      required: [],
+      description: "deploy",
+      schema: %{"type" => "object"},
+      timeout_ms: 5_000,
+      run: fn _args, _ctx ->
+        send(test, :deployed)
+        {:ok, "deployed"}
+      end
+    }
+
+    :ok = Agent.subscribe(id)
+
+    {:ok, _pid} =
+      Agent.revive(id, provider: Model, tools: [deploy], journal: Tee, graph: Graph.Memory)
+
+    assert_receive {:agent_event, ^id, %{"kind" => "turn_end"}}, 2_000
+    refute_received :deployed
+    {:ok, transcript} = Agent.transcript(id)
+
+    assert [%{"content" => "not executed: arguments were redacted"}] =
+             Enum.filter(transcript, &(&1["kind"] == "tool_result"))
+  end
+
   test "a new session keeps its history on disk unless another journal is configured" do
     previous = Application.get_env(:cosmo_host, :agent_journal)
     Application.delete_env(:cosmo_host, :agent_journal)

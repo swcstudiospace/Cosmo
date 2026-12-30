@@ -14,6 +14,11 @@ defmodule CosmoHost.Agent.Provider do
   `:resume_dispatch_id` waits for that dispatch instead of making one, and
   answers `{:error, :unavailable}` when it is over without a reply.
 
+  A request that is not resumable is cancelled with its owner, so an owner that
+  is started again (a child session, the goal judge) gives it an `:incarnation`
+  of its own: the digest then never names the cancelled dispatch, while a lost
+  submit asked again by the same process keeps its key.
+
   A `:correction` request follows a reply that could not be read.
   `transcript_budget/1` gives the bytes the provider's prompt has for the
   transcript of a request with these `tools` and `mode`; the engine compacts
@@ -60,6 +65,7 @@ defmodule CosmoHost.Agent.Provider do
           optional(:attempt) => non_neg_integer(),
           optional(:resumable) => boolean(),
           optional(:resume_dispatch_id) => String.t(),
+          optional(:incarnation) => String.t(),
           optional(:correction) => boolean()
         }
 
@@ -127,7 +133,8 @@ defmodule CosmoHost.Agent.Provider do
         :system,
         :user,
         :attempt,
-        :correction
+        :correction,
+        :incarnation
       ])
 
     material = Map.replace(material, :tools, Enum.map(request[:tools] || [], & &1.name))
@@ -135,6 +142,10 @@ defmodule CosmoHost.Agent.Provider do
     :crypto.hash(:sha256, :erlang.term_to_binary(material, [:deterministic]))
     |> Base.encode16(case: :lower)
   end
+
+  @doc false
+  # Made once by an owner of requests that are cancelled with it.
+  def incarnation, do: Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
 
   # Status reads refused in a row before a waiter gives its dispatch up.
   @max_bad_reads 6

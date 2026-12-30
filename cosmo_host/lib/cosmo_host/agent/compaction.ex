@@ -21,6 +21,9 @@ defmodule CosmoHost.Agent.Compaction do
   @max_source 30_000
   @max_piece 2_000
   @max_summary 8_000
+  # What the prompt adds around each message and each call of it.
+  @message_overhead 48
+  @call_overhead 64
 
   @type plan :: %{
           prompt: String.t(),
@@ -63,11 +66,12 @@ defmodule CosmoHost.Agent.Compaction do
   @doc """
   What to summarise, or `nil`: the transcript is within `limit` bytes, has not
   grown past `floor` (set after a failed attempt), or the older part is too
-  small to be worth a model call.
+  small to be worth a model call. Bytes are counted as the prompt renders them,
+  the framing of every message and call included.
   """
   @spec plan([map()], pos_integer(), non_neg_integer()) :: plan() | nil
   def plan(records, limit, floor \\ 0) do
-    bytes = records |> messages() |> size()
+    bytes = records |> messages() |> framed()
 
     if bytes > max(limit, floor), do: cut(records, limit, bytes)
   end
@@ -101,14 +105,14 @@ defmodule CosmoHost.Agent.Compaction do
           first = Enum.find(live, &(&1["kind"] == "input" and &1["turn"] == turn))
           {older, tail} = Enum.split_while(live, &(&1["seq"] < first["seq"]))
 
-          if tail |> Enum.flat_map(&message/1) |> size() <= div(limit, 2),
+          if tail |> Enum.flat_map(&message/1) |> framed() <= div(limit, 2),
             do: older,
             else: live
       end
 
     older = paired(older, Enum.drop(live, length(older)))
 
-    if older != [] and older |> Enum.flat_map(&message/1) |> size() >= div(limit, 4) do
+    if older != [] and older |> Enum.flat_map(&message/1) |> framed() >= div(limit, 4) do
       earlier = earlier(previous)
       {chunk, lines} = chunk(older, @max_source - joined(earlier))
       through = List.last(chunk)["seq"]
@@ -246,6 +250,12 @@ defmodule CosmoHost.Agent.Compaction do
     do: records |> Enum.reverse() |> Enum.find(&(&1["kind"] == "summary"))
 
   defp after_seq(records, seq), do: Enum.filter(records, &(&1["seq"] > seq))
+
+  defp framed(messages) do
+    Enum.reduce(messages, size(messages), fn message, total ->
+      total + @message_overhead + @call_overhead * length(Map.get(message, :calls, []))
+    end)
+  end
 
   @doc "The bytes of the messages' text and call arguments."
   @spec size([CosmoHost.Agent.Provider.message()]) :: non_neg_integer()

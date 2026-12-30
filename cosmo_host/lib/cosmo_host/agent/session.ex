@@ -11,8 +11,9 @@ defmodule CosmoHost.Agent.Session do
   restart needs: `session`, `queued`, `prepared`, `turn_start`, `started`,
   `approval`, `approval_answer`, `outcome`, `mode`, `plan`, `question`,
   `answer`, `usage`, `dispatch` (the model request in flight) and
-  `dispatch_failed`, `link`, `job_start` and `job_end`, `halted`, `resumed` and
-  `withdrawn`, and the `summary` records of compaction.
+  `dispatch_failed`, `link`, `job_start` and `job_end`, `halted`, `resumed`,
+  `withdrawn` and `provider` (the one switched to), and the `summary` records of
+  compaction.
 
   Every call is checked by `CosmoHost.Agent.Verifier` before it runs and before
   its result is journalled; the verdict is kept as the outcome's `verify`.
@@ -30,7 +31,8 @@ defmodule CosmoHost.Agent.Session do
   use GenServer, restart: :temporary
 
   alias CosmoHost.Agent.{Compaction, Effort, Frame, Hooks, Preparation, Provider, Tools, Words}
-  alias CosmoHost.Agent.{Core, Policy, Redact, Shown, Verifier, Warden}
+  alias CosmoHost.Agent.{Core, Drain, Policy, Redact, Shown, Verifier, Warden}
+  alias CosmoHost.Agent.Provider.Slots
 
   require Logger
 
@@ -39,6 +41,9 @@ defmodule CosmoHost.Agent.Session do
   @max_queued 256
   @max_questions 50
   @public ["input", "assistant", "tool_result", "note", "turn_end", "event"]
+  # The kernel admits these only where a turn would otherwise end: until then
+  # they stay with the host, which can still withdraw them.
+  @waiting_lanes ["follow_up", "continuation"]
   @history ["input", "assistant", "tool_result", "note"]
   @stops ["end", "tool_use", "length", "other"]
   @compaction_window_ms 35 * 60 * 1_000
@@ -55,13 +60,15 @@ defmodule CosmoHost.Agent.Session do
   @max_core_losses 3
   # Unreadable model replies asked again in a row before the turn fails.
   @max_reasks 2
+  # A turn that ended with one of these starts nothing that waited through it.
+  @holding_reasons ["kernel_refused", "kernel_lost", "provider_failed"]
   # The tools that are held to the lines the model was shown.
   @edit_tools ["workspace_edit", "workspace_write"]
   @budget_keys [:max_turn_tokens, :max_session_tokens, :max_turn_ms]
   @efforts %{"low" => :low, "medium" => :medium, "high" => :high}
   @no_tokens %{"input" => 0, "output" => 0}
   # Records that change what status shows without being part of the transcript.
-  @announced ["mode", "plan", "question", "answer", "link", "halted", "resumed"]
+  @announced ["mode", "plan", "question", "answer", "link", "halted", "resumed", "provider"]
   @max_links 10
   @writes_refused_while_stalled [
     :set_mode,
@@ -70,6 +77,8 @@ defmodule CosmoHost.Agent.Session do
     :answer_question,
     :add_link,
     :retry_turn,
+    :set_provider,
+    :withdraw,
     :halt,
     :resume,
     :job_started,
@@ -118,6 +127,10 @@ defmodule CosmoHost.Agent.Session do
   @impl true
   def handle_call(:ready, _from, state), do: {:reply, :ok, state}
 
+  # For `Drain`.
+  def handle_call(:busy_tools, _from, state),
+    do: {:reply, state.turn != nil and state.turn.tasks != %{}, state}
+
   # While a stamped persist is stalled, allocating seqs for new entries
   # would let them collide with the held ones when the stall retries.
   def handle_call(message, _from, %{stall: %{}} = state)
@@ -154,8 +167,9 @@ defmodule CosmoHost.Agent.Session do
           {:ok, state} ->
             {:reply, {:ok, input_id}, submitted(state, input_id), {:continue, :drain}}
 
-          {error, state} ->
-            {:reply, error, state}
+          # The caller may send it again: an outage, not a fault of the input.
+          {_error, state} ->
+            {:reply, {:error, :journal_unavailable}, state}
         end
     end
   end
@@ -219,6 +233,22 @@ defmodule CosmoHost.Agent.Session do
     end
   end
 
+  def handle_call({:set_provider, name, module}, _from, state) do
+    case reply_recorded(state, %{"kind" => "provider", "provider" => name}) do
+      {:reply, :ok, state} ->
+        {:reply, :ok, moved(%{state | provider: module}), {:continue, :drain}}
+
+      refused ->
+        refused
+    end
+  end
+
+  def handle_call({:withdraw, id}, _from, state) do
+    if Enum.any?(state.queue, &(&1["id"] == id)),
+      do: withdraw(state, id),
+      else: {:reply, {:error, :not_queued}, state}
+  end
+
   def handle_call({:halt, drop?}, _from, state) do
     running? = state.turn != nil and not state.turn.cancelled
     dropped = if drop?, do: Enum.map(state.queue, & &1["id"]), else: []
@@ -233,7 +263,8 @@ defmodule CosmoHost.Agent.Session do
     case recorded do
       {:ok, state} ->
         notify(state, "halted", %{})
-        state = drop_prep(state, dropped)
+        # A plan in the making asks the model too: it is made again on resume.
+        state = drop_prep(state, List.wrap(state.prep && state.prep.id))
         state = if running?, do: cancel_turn(state), else: state
         {:reply, :ok, state, {:continue, :drain}}
 
@@ -328,8 +359,13 @@ defmodule CosmoHost.Agent.Session do
 
     # The graph has a single gate, for the head pending call: answering any
     # other call would consume the head's gate and diverge from the kernel.
-    case pending do
-      [%{"id" => ^call_id} = call | rest] ->
+    # While draining the approved call would not start: it stays pending and is
+    # asked again after the restart.
+    case {draining?(state), pending} do
+      {true, [%{"id" => ^call_id} | _]} ->
+        {:reply, {:error, :unavailable}, state}
+
+      {false, [%{"id" => ^call_id} = call | rest]} ->
         decision = if approved, do: "approve", else: "reject"
         on_node(state, :answer_gate, [decision])
         answered = %{"kind" => "approval_answer", "id" => call_id, "approved" => approved}
@@ -345,6 +381,13 @@ defmodule CosmoHost.Agent.Session do
       _other ->
         {:reply, {:error, :unknown_call}, state}
     end
+  end
+
+  # No turn yet: the input being planned is what is cancelled.
+  def handle_call(:cancel, _from, %{turn: nil, prep: %{id: id}} = state) do
+    if state.stall,
+      do: {:reply, {:error, :journal_unavailable}, state},
+      else: withdraw(state, id)
   end
 
   def handle_call(:cancel, _from, %{turn: nil} = state),
@@ -390,15 +433,19 @@ defmodule CosmoHost.Agent.Session do
 
   def handle_info({:agent_model, ref, result}, %{turn: %{model_ref: ref}} = state)
       when is_reference(ref) do
-    state = clear_model_wait(state)
+    if Drain.phase() == :stopped do
+      {:noreply, state}
+    else
+      state = clear_model_wait(state)
 
-    state =
-      case result do
-        {:ok, response} -> model_replied(state, response)
-        {:error, reason} -> model_failed(state, reason)
-      end
+      state =
+        case result do
+          {:ok, response} -> model_replied(state, response)
+          {:error, reason} -> model_failed(state, reason)
+        end
 
-    {:noreply, drain(state)}
+      {:noreply, drain(state)}
+    end
   end
 
   def handle_info({:agent_model, ref, result}, %{compaction: %{ref: ref} = compaction} = state) do
@@ -409,42 +456,80 @@ defmodule CosmoHost.Agent.Session do
   # Journalled, so that a restart waits for this dispatch instead of making another.
   def handle_info({:agent_dispatch, ref, id}, %{turn: %{model_ref: ref}} = state)
       when is_reference(ref) do
-    entry = %{"kind" => "dispatch", "id" => id, "provider" => Provider.name(state.provider)}
+    # The provider asked, which may not be the session's any more.
+    provider = Provider.name(state.turn.model_provider)
+    entry = %{"kind" => "dispatch", "id" => id, "provider" => provider}
     {:noreply, state |> push({:persist, [entry]}) |> drain()}
   end
 
   # The provider task died without replying.
   def handle_info({:DOWN, mon, :process, _pid, reason}, %{turn: %{model_mon: mon}} = state) do
-    state = clear_model_wait(state)
-    {:noreply, state |> model_failed({:unavailable, describe(reason)}) |> drain()}
+    if Drain.phase() == :stopped do
+      {:noreply, state}
+    else
+      state = clear_model_wait(state)
+      {:noreply, state |> model_failed({:unavailable, describe(reason)}) |> drain()}
+    end
+  end
+
+  # The request has its model slot: the time it waited for one does not count.
+  def handle_info({:agent_slot, ref}, %{turn: %{model_ref: ref, model_timer: timer}} = state)
+      when is_reference(ref) do
+    # A deadline that fired while it waited is dropped with its timer.
+    if timer && !Process.cancel_timer(timer) do
+      receive do
+        {:model_deadline, ^ref} -> :ok
+      after
+        0 -> :ok
+      end
+    end
+
+    {:noreply, put_in(state.turn.model_timer, model_timer(ref))}
   end
 
   def handle_info({:model_deadline, ref}, %{turn: %{model_ref: ref, model_pid: pid}} = state)
       when is_reference(ref) do
-    if pid, do: Task.Supervisor.terminate_child(CosmoHost.Agent.TaskSupervisor, pid)
-    state = clear_model_wait(state)
-    {:noreply, state |> model_failed({:timeout, :deadline}) |> drain()}
+    if pid && Slots.queued(pid) do
+      {:noreply, put_in(state.turn.model_timer, model_timer(ref))}
+    else
+      if pid, do: Task.Supervisor.terminate_child(CosmoHost.Agent.TaskSupervisor, pid)
+      state = clear_model_wait(state)
+      {:noreply, state |> model_failed({:timeout, :deadline}) |> drain()}
+    end
   end
 
-  def handle_info({:compaction_timeout, ref}, %{compaction: %{ref: ref} = compaction} = state),
-    do: {:noreply, %{state | compaction: nil, compact_floor: grown(compaction.plan)}}
+  def handle_info({:compaction_timeout, ref}, %{compaction: %{ref: ref} = compaction} = state) do
+    # It may still be waiting for a model slot.
+    if compaction.pid, do: send(compaction.pid, :agent_cancel)
+    {:noreply, %{state | compaction: nil, compact_floor: grown(compaction.plan)}}
+  end
 
+  # Once the drain is over, what the shutdown kills is not this session's to
+  # tell: a call left without a result recovers as unknown, not as failed.
   def handle_info({ref, {ok, content}}, %{turn: %{tasks: tasks}} = state)
       when is_map_key(tasks, ref) do
-    Process.demonitor(ref, [:flush])
-    {task, tasks} = Map.pop(tasks, ref)
-    span_stop(task.span, %{ok: ok, outcome: if(ok, do: "ok", else: "failed")})
-    state = %{state | turn: %{state.turn | tasks: tasks}}
-    {:noreply, state |> finish_call(task, ok, content) |> drain()}
+    if Drain.phase() == :stopped do
+      {:noreply, state}
+    else
+      Process.demonitor(ref, [:flush])
+      {task, tasks} = Map.pop(tasks, ref)
+      span_stop(task.span, %{ok: ok, outcome: if(ok, do: "ok", else: "failed")})
+      state = %{state | turn: %{state.turn | tasks: tasks}}
+      {:noreply, state |> finish_call(task, ok, content) |> drain()}
+    end
   end
 
   def handle_info({:DOWN, ref, :process, _pid, reason}, %{turn: %{tasks: tasks}} = state)
       when is_map_key(tasks, ref) do
-    {task, tasks} = Map.pop(tasks, ref)
-    span_stop(task.span, %{ok: false, outcome: "crashed"})
-    state = %{state | turn: %{state.turn | tasks: tasks}}
-    content = "tool crashed: " <> describe(reason)
-    {:noreply, state |> finish_call(task, false, content) |> drain()}
+    if Drain.phase() == :stopped do
+      {:noreply, state}
+    else
+      {task, tasks} = Map.pop(tasks, ref)
+      span_stop(task.span, %{ok: false, outcome: "crashed"})
+      state = %{state | turn: %{state.turn | tasks: tasks}}
+      content = "tool crashed: " <> describe(reason)
+      {:noreply, state |> finish_call(task, false, content) |> drain()}
+    end
   end
 
   def handle_info(:retry, %{stall: %{} = stall} = state) do
@@ -478,6 +563,32 @@ defmodule CosmoHost.Agent.Session do
 
   def handle_info(_stale, state), do: {:noreply, state}
 
+  # What a crash report shows: no transcript, queue or output, and no secrets.
+  @impl true
+  def format_status(status) do
+    Map.new(status, fn
+      {:state, state} -> {:state, format_state(state)}
+      {key, value} -> {key, Redact.deep(value)}
+    end)
+  end
+
+  defp format_state({:loading, id, _opts}), do: {:loading, id}
+
+  defp format_state(state) do
+    %{
+      id: state.id,
+      kind: state.kind,
+      turn: state.turn_no,
+      running: state.turn != nil,
+      records: length(state.records),
+      queue: Enum.map(state.queue, & &1["id"]),
+      stalled: state.stall != nil
+    }
+  end
+
+  # A child's turns go on: the parent's call that waits for it can then finish.
+  defp draining?(state), do: state.kind != "child" and Drain.phase() != :running
+
   defp idle?(state) do
     state.turn == nil and (state.queue == [] or state.halted) and state.stall == nil and
       state.compaction == nil and state.prep == nil and :queue.is_empty(state.actions)
@@ -490,9 +601,10 @@ defmodule CosmoHost.Agent.Session do
   # ------------------------------------------------------------------
   # Stopped sessions
 
-  @doc "The transcript among a session's records (oldest first)."
+  @doc "The transcript among a session's records (oldest first), secrets masked."
   @spec public([map()]) :: [map()]
-  def public(records), do: Enum.filter(records, &(&1["kind"] in @public))
+  def public(records),
+    do: records |> Enum.filter(&(&1["kind"] in @public)) |> Redact.deep()
 
   @doc false
   # What operators are alerted on.
@@ -520,7 +632,8 @@ defmodule CosmoHost.Agent.Session do
       usage: @no_tokens,
       effort: nil,
       links: [],
-      halted: false
+      halted: false,
+      moved_to: nil
     }
 
     facts = Enum.reduce(records, facts, &apply_meta(&2, &1))
@@ -552,15 +665,15 @@ defmodule CosmoHost.Agent.Session do
       "kind" => session["kind_of"] || "primary",
       "depth" => session["depth"] || 0,
       "parent" => session["parent"],
-      "provider" => session["provider"],
+      "provider" => facts.moved_to || session["provider"],
       "state" => name,
       "turn" => turn,
-      "pending_approvals" => Enum.map(pending, &Map.take(&1, ["id", "name", "args", "reason"])),
+      "pending_approvals" => shown_approvals(pending),
       "last_reason" => ended && ended["reason"],
       "node_id" => started && started["node_id"],
       "mode" => facts.mode,
-      "plan" => facts.plan,
-      "questions" => facts.questions,
+      "plan" => Redact.deep(facts.plan),
+      "questions" => shown_questions(facts.questions),
       "effort" => facts.effort,
       "usage" => %{"turn" => turn_usage(records, turn), "session" => facts.usage},
       "queued" => length(CosmoHost.Agent.Reviver.queued(records)),
@@ -575,6 +688,13 @@ defmodule CosmoHost.Agent.Session do
       "planning" => false
     }
   end
+
+  defp shown_approvals(pending),
+    do: pending |> Enum.map(&Map.take(&1, ["id", "name", "args", "reason"])) |> Redact.deep()
+
+  # The choices stay exact: the operator sends one back as the answer.
+  defp shown_questions(questions),
+    do: Enum.map(questions, &%{&1 | "question" => Redact.deep(&1["question"])})
 
   defp last_error(%{"completed" => false} = ended), do: ended["detail"] || ended["reason"]
   defp last_error(_ended), do: nil
@@ -634,6 +754,7 @@ defmodule CosmoHost.Agent.Session do
       effort: nil,
       links: opts[:links] || [],
       halted: false,
+      moved_to: nil,
       provider: Keyword.fetch!(opts, :provider),
       tools: grant_filter(stored, Keyword.fetch!(opts, :tools)),
       journal: Keyword.fetch!(opts, :journal),
@@ -648,6 +769,8 @@ defmodule CosmoHost.Agent.Session do
       turn: nil,
       turn_no: 0,
       node_id: nil,
+      # Keys the requests of a child, which are cancelled with its process.
+      incarnation: Provider.incarnation(),
       last_reason: nil,
       actions: :queue.new(),
       stall: nil,
@@ -656,7 +779,15 @@ defmodule CosmoHost.Agent.Session do
       active_at: monotonic()
     }
 
-    Enum.reduce(records, state, &apply_meta(&2, &1))
+    records |> Enum.reduce(state, &apply_meta(&2, &1)) |> moved_provider()
+  end
+
+  # A journalled switch outlasts the provider the session was started with.
+  defp moved_provider(%{moved_to: nil} = state), do: state
+
+  defp moved_provider(%{moved_to: name} = state) do
+    {:ok, module} = Provider.resolve(name)
+    %{state | provider: module}
   end
 
   # A record from before `fixed_calls` was stored: any limit but the default
@@ -788,10 +919,13 @@ defmodule CosmoHost.Agent.Session do
     end
   end
 
-  # A refused turn admits nothing and would be refused again at once: it
-  # waits for the next submit.
+  # A refused turn admits nothing and would be refused again at once, and a
+  # provider that failed would spend another outage window: both wait for the
+  # next submit or retry.
   defp starts_next?(state, reason),
-    do: ready(state.queue) != [] and reason not in ["kernel_refused", "kernel_lost"]
+    do:
+      ready(state.queue) != [] and
+        reason not in @holding_reasons
 
   # The last turn has no end: a new kernel is told what was left without a result.
   defp resume_turn(state, records) do
@@ -879,12 +1013,25 @@ defmodule CosmoHost.Agent.Session do
           into: MapSet.new(),
           do: id
 
+    # A call restored from a redacted ledger copy is not what was asked.
+    redacted =
+      for %{"kind" => "approval", "redacted" => true, "id" => id} <- since,
+          into: MapSet.new(),
+          do: id
+
+    redacted =
+      case rest do
+        [%{"redacted" => true} | _] -> Enum.reduce(recorded, redacted, &MapSet.put(&2, &1["id"]))
+        _ -> redacted
+      end
+
     turn = %{
       state.turn
       | replay: Enum.map(calls, &Map.take(&1, ["id", "name", "args"])),
         recorded: recorded != [],
         asked: ids(records, ["approval"]),
-        refused: refused
+        refused: refused,
+        redacted: redacted
     }
 
     push(%{state | turn: turn}, {:open_kernel, started, true})
@@ -967,7 +1114,7 @@ defmodule CosmoHost.Agent.Session do
   end
 
   defp act(:maybe_start, %{turn: nil, halted: false} = state) do
-    case ready(state.queue) do
+    case if(draining?(state), do: [], else: ready(state.queue)) do
       [] ->
         state
 
@@ -987,7 +1134,10 @@ defmodule CosmoHost.Agent.Session do
   defp act(:maybe_start, state), do: state
 
   defp act(:prepare, %{prep: nil, halted: false} = state) do
-    case Enum.find(state.queue, & &1["prepare"]) do
+    case not draining?(state) && Enum.find(state.queue, & &1["prepare"]) do
+      false ->
+        state
+
       nil ->
         state
 
@@ -1071,7 +1221,7 @@ defmodule CosmoHost.Agent.Session do
           admits =
             if state.halted or state.turn.cancelled or awaiting?,
               do: [],
-              else: Enum.take(ready(state.queue), @max_queued)
+              else: state.queue |> ready() |> opening(resume) |> Enum.take(@max_queued)
 
           {admits, Hooks.points(state.hooks), max(max_model_calls(state), 1)}
 
@@ -1108,8 +1258,13 @@ defmodule CosmoHost.Agent.Session do
 
         state = feed(recovered(%{state | turn: turn}), "open", body)
 
+        # Only what the kernel admits now: a held follow-up can still be withdrawn.
         if awaiting?,
-          do: Enum.reduce(ready(state.queue), state, &push(&2, {:input, &1["id"]})),
+          do:
+            state.queue
+            |> ready()
+            |> opening(true)
+            |> Enum.reduce(state, &push(&2, {:input, &1["id"]})),
           else: state
 
       {:error, reason} ->
@@ -1121,7 +1276,17 @@ defmodule CosmoHost.Agent.Session do
     end
   end
 
-  defp act({:input, input_id}, %{halted: false, turn: %{kernel: kernel, sent: sent}} = state)
+  # A kernel that has asked the model takes a waiting input with the reply that
+  # would end the turn (`model_replied/2`); one that has not may be idle.
+  defp act({:input, input_id}, %{turn: %{calls: calls}} = state) when calls > 0 do
+    if Enum.any?(state.queue, &(&1["id"] == input_id and &1["lane"] in @waiting_lanes)),
+      do: state,
+      else: act({:feed, input_id}, state)
+  end
+
+  defp act({:input, input_id}, state), do: act({:feed, input_id}, state)
+
+  defp act({:feed, input_id}, %{halted: false, turn: %{kernel: kernel, sent: sent}} = state)
        when kernel != nil do
     item = Enum.find(ready(state.queue), &(&1["id"] == input_id))
 
@@ -1174,11 +1339,7 @@ defmodule CosmoHost.Agent.Session do
     n = state.turn.n
 
     if completed do
-      entries =
-        state.records
-        |> Enum.filter(&(&1["turn"] == n and &1["kind"] in @public))
-        |> Enum.reverse()
-
+      entries = state.records |> Enum.filter(&(&1["turn"] == n)) |> Enum.reverse() |> public()
       on_node(state, :land, [entries])
     else
       on_node(state, :hold, [reason])
@@ -1192,6 +1353,18 @@ defmodule CosmoHost.Agent.Session do
 
   # Left over from a turn that has ended or been cancelled.
   defp act(_stale, state), do: state
+
+  # What a kernel admits as it opens: steering and asides, else (unless it
+  # resumes, which admits no more) the first wave that waits.
+  defp opening(items, resume) do
+    {waiting, now} = Enum.split_with(items, &(&1["lane"] in @waiting_lanes))
+
+    cond do
+      resume or now != [] -> now
+      (follow = Enum.filter(waiting, &(&1["lane"] == "follow_up"))) != [] -> follow
+      true -> waiting
+    end
+  end
 
   defp kernel_mode("plan"), do: "plan"
   defp kernel_mode(_execute), do: "work"
@@ -1349,8 +1522,9 @@ defmodule CosmoHost.Agent.Session do
     if state.turn.cancelled, do: state, else: ask_model(state, nudge)
   end
 
+  # While draining nothing starts: the calls recover as not executed.
   defp effect("tool.execute", %{"calls" => calls}, state) do
-    if state.turn.cancelled do
+    if state.turn.cancelled or draining?(state) do
       state
     else
       started = Enum.map(calls, &started_entry(&1, state.turn.rewritten))
@@ -1420,7 +1594,7 @@ defmodule CosmoHost.Agent.Session do
 
       push_front(state, [
         {:persist, [entry]},
-        {:input, id},
+        {:feed, id},
         {:event, "hook.result", %{"stop" => false}}
       ])
     else
@@ -1434,19 +1608,24 @@ defmodule CosmoHost.Agent.Session do
     call = %{id: id, name: name, args: args, class: tool && tool.class}
 
     verdict =
-      if MapSet.member?(state.turn.refused, id) do
-        {:deny, "the operator rejected it"}
-      else
-        case Hooks.before_tool(state.hooks, call, context(state)) do
-          # What the operator was asked about before a restart is asked about again.
-          {:allow, new_args} ->
-            if MapSet.member?(state.turn.asked, id),
-              do: {:ask, "asked before the host restarted", new_args},
-              else: {:allow, new_args}
+      cond do
+        MapSet.member?(state.turn.redacted, id) ->
+          {:deny, "arguments were redacted"}
 
-          other ->
-            other
-        end
+        MapSet.member?(state.turn.refused, id) ->
+          {:deny, "the operator rejected it"}
+
+        true ->
+          case Hooks.before_tool(state.hooks, call, context(state)) do
+            # What the operator was asked about before a restart is asked about again.
+            {:allow, new_args} ->
+              if MapSet.member?(state.turn.asked, id),
+                do: {:ask, "asked before the host restarted", new_args},
+                else: {:allow, new_args}
+
+            other ->
+              other
+          end
       end
 
     state =
@@ -1535,8 +1714,13 @@ defmodule CosmoHost.Agent.Session do
 
     content =
       case {row["why"], state.turn.denials} do
-        {"denied", %{^id => reason}} -> "not executed: denied — " <> reason
-        {why, _} -> result_content(status, why, outcome["content"])
+        {"denied", %{^id => reason}} ->
+          if MapSet.member?(state.turn.redacted, id),
+            do: "not executed: " <> reason,
+            else: "not executed: denied — " <> reason
+
+        {why, _} ->
+          result_content(status, why, outcome["content"])
       end
 
     entry = %{
@@ -1701,6 +1885,83 @@ defmodule CosmoHost.Agent.Session do
 
   # ------------------------------------------------------------------
   # Cancel, retry and halt
+
+  # Takes a queued input back. One the kernel already holds cannot be removed
+  # from it, so the turn is cancelled with it.
+  defp withdraw(state, id) do
+    held? =
+      state.turn != nil and not state.turn.cancelled and MapSet.member?(state.turn.sent, id)
+
+    # Only an input being planned holds others back. Those that waited through a
+    # failed turn still do: they are started by a submit or a retry.
+    release? =
+      Enum.any?(state.queue, &(&1["id"] == id and &1["prepare"])) and
+        (state.turn != nil or not failure_hold?(state, id))
+
+    entries = [%{"kind" => "withdrawn", "id" => id}]
+    entries = if held?, do: entries ++ [%{"kind" => "cancel"}], else: entries
+
+    case record(state, entries) do
+      {:ok, state} ->
+        notify(state, "withdrawn", %{"input_id" => id})
+        state = drop_prep(state, [id])
+
+        state =
+          cond do
+            held? -> cancel_turn(state)
+            release? -> push(state, :release)
+            true -> state
+          end
+
+        {:reply, :ok, push(state, :prepare), {:continue, :drain}}
+
+      {error, state} ->
+        {:reply, error, state}
+    end
+  end
+
+  # Whether an input other than `id` was queued before a turn that ended holding
+  # the queue (`starts_next?/2`). Records are newest first.
+  defp failure_hold?(%{last_reason: reason} = state, id) when reason in @holding_reasons do
+    waiting = for %{"id" => other} <- state.queue, other != id, into: MapSet.new(), do: other
+
+    state.records
+    |> Enum.drop_while(&(&1["kind"] != "turn_end"))
+    |> Enum.any?(&(&1["kind"] == "queued" and MapSet.member?(waiting, &1["id"])))
+  end
+
+  defp failure_hold?(_state, _id), do: false
+
+  # A running turn starts afresh with the new provider: a parked one asks it at
+  # once, and a request still in line for the old one is made again.
+  defp moved(%{turn: nil} = state), do: state
+
+  defp moved(state) do
+    turn = %{
+      state.turn
+      | attempt: 0,
+        outage_since: nil,
+        capacity_since: nil,
+        redispatched: 0,
+        reasks: 0
+    }
+
+    state = %{state | turn: turn}
+
+    cond do
+      turn.capacity_timer != nil ->
+        Process.cancel_timer(turn.capacity_timer)
+        timer = Process.send_after(self(), {:capacity_retry, turn.n}, 0)
+        put_in(state.turn.capacity_timer, timer)
+
+      turn.model_pid != nil and turn.model_provider != state.provider and
+          Slots.queued(turn.model_pid) != nil ->
+        state |> stop_model_task() |> ask_model(turn.nudge)
+
+      true ->
+        state
+    end
+  end
 
   defp cancel_turn(state) do
     state = state |> stop_tasks() |> stop_model_task() |> stop_capacity_hold() |> ungate()
@@ -1875,7 +2136,13 @@ defmodule CosmoHost.Agent.Session do
   # ------------------------------------------------------------------
   # The model
 
+  # While draining the model is not asked: the turn is taken up after the restart.
   defp ask_model(state, nudge) do
+    if draining?(state), do: state, else: request_model(state, nudge)
+  end
+
+  defp request_model(state, nudge) do
+    state = abandon_moved_dispatch(state)
     ref = make_ref()
     messages = state.records |> Enum.reverse() |> Compaction.messages()
 
@@ -1893,6 +2160,11 @@ defmodule CosmoHost.Agent.Session do
     }
 
     request =
+      if state.kind == "child",
+        do: Map.put(request, :incarnation, state.incarnation),
+        else: request
+
+    request =
       if state.turn.reasks > 0, do: Map.put(request, :correction, true), else: request
 
     request =
@@ -1904,6 +2176,7 @@ defmodule CosmoHost.Agent.Session do
     turn = %{
       state.turn
       | model_ref: ref,
+        model_provider: state.provider,
         nudge: nudge,
         request_bytes: Compaction.size(messages),
         model_span: span_start(:model, span_meta(state, state.turn.n))
@@ -1925,6 +2198,23 @@ defmodule CosmoHost.Agent.Session do
       {:started, pid} -> await_model(state, pid)
       {:error, reason} -> model_failed(%{state | turn: %{state.turn | model_ref: nil}}, reason)
       _other -> model_failed(%{state | turn: %{state.turn | model_ref: nil}}, :provider_crash)
+    end
+  end
+
+  # A dispatch left unsettled on a provider the session has moved from would run
+  # on there: it is cancelled, without waiting for the bridge, and settled.
+  defp abandon_moved_dispatch(state) do
+    with %{"id" => id, "provider" => name} when is_binary(name) <-
+           unsettled_dispatch(state.records),
+         false <- name == Provider.name(state.provider),
+         {:ok, old} <- Provider.resolve(name) do
+      Task.Supervisor.start_child(CosmoHost.Agent.TaskSupervisor, fn ->
+        old.cancel_dispatch(id, "the session moved to another provider")
+      end)
+
+      dispatch_spent(state, :provider_switched)
+    else
+      _ -> state
     end
   end
 
@@ -1964,9 +2254,13 @@ defmodule CosmoHost.Agent.Session do
     end)
   end
 
-  defp await_model(state, pid) do
+  defp model_timer(ref) do
     deadline = Application.get_env(:cosmo_host, :agent_model_deadline_ms, @model_deadline_ms)
-    timer = Process.send_after(self(), {:model_deadline, state.turn.model_ref}, deadline)
+    Process.send_after(self(), {:model_deadline, ref}, deadline)
+  end
+
+  defp await_model(state, pid) do
+    timer = model_timer(state.turn.model_ref)
     monitor = pid && Process.monitor(pid)
     %{state | turn: %{state.turn | model_pid: pid, model_mon: monitor, model_timer: timer}}
   end
@@ -1982,7 +2276,11 @@ defmodule CosmoHost.Agent.Session do
   defp compact(%{compaction: nil, halted: false} = state) do
     records = Enum.reverse(state.records)
 
-    case Compaction.plan(records, compact_limit(state), state.compact_floor) do
+    case not draining?(state) &&
+           Compaction.plan(records, compact_limit(state), state.compact_floor) do
+      false ->
+        state
+
       nil ->
         state
 
@@ -2009,7 +2307,8 @@ defmodule CosmoHost.Agent.Session do
             timer =
               Process.send_after(self(), {:compaction_timeout, ref}, @compaction_window_ms)
 
-            %{state | compaction: %{ref: ref, plan: plan, timer: timer}}
+            pid = if accepted != :ok, do: elem(accepted, 1)
+            %{state | compaction: %{ref: ref, pid: pid, plan: plan, timer: timer}}
         end
     end
   end
@@ -2106,11 +2405,20 @@ defmodule CosmoHost.Agent.Session do
         reasks: 0
     }
 
-    state = %{state | turn: turn}
+    state = push(%{state | turn: turn}, {:persist, [usage]})
 
-    state
-    |> push({:persist, [usage]})
-    |> push({:event, "model.done", body})
+    # A reply that would end the turn: the kernel now needs what has waited, and
+    # no more than it admits next, so that the rest can still be withdrawn.
+    state =
+      if calls == [] and text != "",
+        do:
+          state.queue
+          |> ready()
+          |> opening(false)
+          |> Enum.reduce(state, &push(&2, {:feed, &1["id"]})),
+        else: state
+
+    push(state, {:event, "model.done", body})
   end
 
   defp call_ids(%{"kind" => "assistant", "calls" => calls}), do: Enum.map(calls, & &1["id"])
@@ -2142,6 +2450,13 @@ defmodule CosmoHost.Agent.Session do
     end
   end
 
+  # A failure of the provider the session has moved from counts against nothing:
+  # the new one is asked.
+  defp model_failed(%{turn: %{model_provider: asked}, provider: provider} = state, reason)
+       when asked != nil and asked != provider do
+    state |> end_model_span("error") |> spend_dispatch(reason) |> push(:reask)
+  end
+
   defp model_failed(state, {:capacity, refusal}) do
     {message, floor} =
       case refusal do
@@ -2153,7 +2468,8 @@ defmodule CosmoHost.Agent.Session do
     state = put_in(state.turn.outage_since, nil) |> end_model_span("capacity")
     now = monotonic()
     since = state.turn.capacity_since || now
-    wait = max(delay(state, state.turn.attempt), floor)
+    # Added to the floor, not replaced by it: held sessions still spread out.
+    wait = floor + delay(state, state.turn.attempt)
     longest = Application.get_env(:cosmo_host, :agent_capacity_max_ms, @capacity_max_ms)
     reason = "provider capacity: " <> Frame.cap_input(to_string(message))
 
@@ -2534,7 +2850,7 @@ defmodule CosmoHost.Agent.Session do
   # The turn node
 
   defp gate_next(%{turn: %{gated: false, pending: [call | _]}} = state) do
-    args = call["args"] |> Jason.encode!() |> String.slice(0, 500)
+    args = call["args"] |> Redact.deep() |> Jason.encode!() |> String.slice(0, 500)
     on_node(state, :gate, ["Allow #{call["name"]} (#{call["id"]})? #{args}"])
     %{state | turn: %{state.turn | gated: true}}
   end
@@ -2613,6 +2929,7 @@ defmodule CosmoHost.Agent.Session do
       model_pid: nil,
       model_mon: nil,
       model_timer: nil,
+      model_provider: nil,
       capacity_held: false,
       reply_text: "",
       nudge: false,
@@ -2647,7 +2964,9 @@ defmodule CosmoHost.Agent.Session do
       replay: nil,
       recorded: false,
       asked: MapSet.new(),
-      refused: MapSet.new()
+      refused: MapSet.new(),
+      # Replayed calls whose arguments the journal no longer holds.
+      redacted: MapSet.new()
     }
   end
 
@@ -2657,8 +2976,7 @@ defmodule CosmoHost.Agent.Session do
     turn_state = %{state | turn: new_turn(state.id, n, node_id)}
 
     if ended["completed"] do
-      entries = Enum.filter(turn_records, &(&1["kind"] in @public))
-      on_node(turn_state, :land, [entries])
+      on_node(turn_state, :land, [public(turn_records)])
     else
       on_node(turn_state, :hold, [ended["reason"] || "interrupted"])
     end
@@ -2738,6 +3056,9 @@ defmodule CosmoHost.Agent.Session do
   defp apply_meta(facts, %{"kind" => "halted"}), do: %{facts | halted: true}
   defp apply_meta(facts, %{"kind" => "resumed"}), do: %{facts | halted: false}
 
+  defp apply_meta(facts, %{"kind" => "provider", "provider" => name}),
+    do: %{facts | moved_to: name}
+
   defp apply_meta(facts, _entry), do: facts
 
   defp add_links(links, more), do: Enum.uniq_by(links ++ more, &CosmoHost.Agent.link_key/1)
@@ -2780,17 +3101,13 @@ defmodule CosmoHost.Agent.Session do
       "provider" => Provider.name(state.provider),
       "state" => name,
       "turn" => state.turn_no,
-      "pending_approvals" =>
-        if(turn,
-          do: Enum.map(turn.pending, &Map.take(&1, ["id", "name", "args", "reason"])),
-          else: []
-        ),
+      "pending_approvals" => if(turn, do: shown_approvals(turn.pending), else: []),
       "queued" => length(state.queue),
       "last_reason" => state.last_reason,
       "node_id" => state.node_id,
       "mode" => state.mode,
-      "plan" => state.plan,
-      "questions" => state.questions,
+      "plan" => Redact.deep(state.plan),
+      "questions" => shown_questions(state.questions),
       "effort" => state.effort,
       "usage" => %{
         # Newest first: nothing older than the turn's first record counts.
@@ -2826,6 +3143,13 @@ defmodule CosmoHost.Agent.Session do
       "since" => at
     }
 
+  defp held(%{turn: %{model_pid: pid}}, _name, _ended) when pid != nil do
+    case Slots.queued(pid) do
+      nil -> nil
+      at -> %{"reason" => "waiting for a model slot: position #{at} in line", "since" => nil}
+    end
+  end
+
   defp held(_state, _name, _ended), do: nil
 
   defp new_id(prefix),
@@ -2847,7 +3171,7 @@ defmodule CosmoHost.Agent.Session do
     Phoenix.PubSub.broadcast(
       CosmoHost.PubSub,
       "agent:" <> state.id,
-      {:agent_event, state.id, entry}
+      {:agent_event, state.id, Redact.deep(entry)}
     )
   end
 
