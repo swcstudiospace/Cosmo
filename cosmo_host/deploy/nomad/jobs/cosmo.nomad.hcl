@@ -14,11 +14,11 @@
 #   and never on the public NIC.
 # - Host volumes: cosmo_src (repo checkout, rw), cosmo_dev (/data/dev, ro),
 #   cosmo_state (~/.omega-host, rw), cosmo_bridge (~/.omega-bridge, ro:
-#   ledger password + session provider token), cosmo_muse
-#   (~/.local/share/muse, ro: the chat's Muse conversation import reads
-#   sessions here) and cosmo_claude (~/.claude, ro: Claude Code projects the
-#   chat's Claude import reads). The release copy is baked into
-#   the image by vm/build.sh at /data/opt/cosmo-host/current/cosmo_host.
+#   ledger password + session provider token). The task also bind-mounts the
+#   host's ~/.local/share/muse (ro: the chat's Muse conversation import reads
+#   sessions here) and ~/.claude (ro: Claude Code projects the chat's Claude
+#   import reads) at the same paths. The release copy is baked into the image
+#   by vm/build.sh at /data/opt/cosmo-host/current/cosmo_host.
 # - Event plane is NATS JetStream (no Kafka/brod). The VM uses the Nomad job
 #   cosmo-nats, bound on the host tailnet address 100.93.222.46:14222 (its
 #   client port is static 14222) and restricted to lo/tailscale0/cosmo-br0 by
@@ -84,16 +84,6 @@ job "cosmo-host" {
       source    = "cosmo_bridge"
       read_only = true
     }
-    volume "muse" {
-      type      = "host"
-      source    = "cosmo_muse"
-      read_only = true
-    }
-    volume "claude" {
-      type      = "host"
-      source    = "cosmo_claude"
-      read_only = true
-    }
 
     network {
       mode = "cni/cosmo-vm"
@@ -131,6 +121,24 @@ job "cosmo-host" {
         # eth0 with the CNI private address (Kata tcfilter leaves the guest
         # interface down; the address lives on the pause netns eth0).
         cap_add = ["NET_ADMIN"]
+        # The chat importers resolve "~/.local/share/muse/sessions" and
+        # "~/.claude/projects" (entrypoint sets HOME=/home/administrator).
+        # Direct bind mounts (no host_volume registration needed): the VM
+        # reads the host's Muse sessions and Claude Code projects read-only.
+        mounts = [
+          {
+            type     = "bind"
+            source   = "/home/administrator/.local/share/muse"
+            target   = "/home/administrator/.local/share/muse"
+            readonly = true
+          },
+          {
+            type     = "bind"
+            source   = "/home/administrator/.claude"
+            target   = "/home/administrator/.claude"
+            readonly = true
+          },
+        ]
         # Do NOT set config.network_mode here: the group's
         # network.mode = "cni/cosmo-vm" makes Nomad create the CNI netns and
         # the docker driver joins it automatically. A Docker network_mode
@@ -157,18 +165,6 @@ job "cosmo-host" {
       volume_mount {
         volume      = "bridge"
         destination = "/home/administrator/.omega-bridge"
-        read_only   = true
-      }
-      # The importers resolve "~/.local/share/muse/sessions" and
-      # "~/.claude/projects" (entrypoint sets HOME=/home/administrator).
-      volume_mount {
-        volume      = "muse"
-        destination = "/home/administrator/.local/share/muse"
-        read_only   = true
-      }
-      volume_mount {
-        volume      = "claude"
-        destination = "/home/administrator/.claude"
         read_only   = true
       }
 
