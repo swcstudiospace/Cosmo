@@ -539,10 +539,11 @@ impl SourceAdapter for CmcAdapter {
         // quotes forms below key quotes by currency instead.
         if let Value::Object(map) = data {
             if let Some(stats) = map.get("statistics") {
-                let symbol =
-                    get_str(data, "symbol").ok_or("cmc payload: symbol missing")?;
+                let symbol = get_str(data, "symbol").ok_or("cmc payload: symbol missing")?;
                 let price = validated_price(
-                    stats.get("price").ok_or("cmc payload: statistics.price missing")?,
+                    stats
+                        .get("price")
+                        .ok_or("cmc payload: statistics.price missing")?,
                     "cmc payload",
                 )?;
                 let updated = get_str(data, "latestUpdateTime")

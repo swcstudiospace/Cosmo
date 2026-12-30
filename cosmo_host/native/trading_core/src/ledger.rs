@@ -37,12 +37,24 @@ pub struct LedgerEntry {
 }
 
 impl LedgerEntry {
-    pub fn sequence(&self) -> u64 { self.sequence }
-    pub fn transaction_id(&self) -> &str { &self.transaction_id }
-    pub fn account(&self) -> Account { self.account }
-    pub fn amount(&self) -> Decimal { self.amount }
-    pub fn instrument(&self) -> Option<&str> { self.instrument.as_deref() }
-    pub fn reference(&self) -> &str { &self.reference }
+    pub fn sequence(&self) -> u64 {
+        self.sequence
+    }
+    pub fn transaction_id(&self) -> &str {
+        &self.transaction_id
+    }
+    pub fn account(&self) -> Account {
+        self.account
+    }
+    pub fn amount(&self) -> Decimal {
+        self.amount
+    }
+    pub fn instrument(&self) -> Option<&str> {
+        self.instrument.as_deref()
+    }
+    pub fn reference(&self) -> &str {
+        &self.reference
+    }
 }
 
 /// An append-only ledger whose transactions must balance to zero.

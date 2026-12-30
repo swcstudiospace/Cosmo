@@ -600,7 +600,8 @@ mod tests {
 
     #[test]
     fn poll_log_rejects_record_after_blank_line() {
-        let records = [PollRecord::new(
+        let records = [
+            PollRecord::new(
                 0,
                 1_700_000_000,
                 200,
@@ -611,7 +612,8 @@ mod tests {
                 1_700_000_030,
                 200,
                 quotation("2026-12-30T00:02:00Z", "0.011", "101"),
-            )];
+            ),
+        ];
         let mut text = records[0].to_line().unwrap();
         text.push_str("\n\n");
         text.push_str(&records[1].to_line().unwrap());

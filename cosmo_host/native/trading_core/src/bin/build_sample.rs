@@ -62,8 +62,7 @@ const PYTH_BASE: &str = "https://hermes.pyth.network";
 // Website data-api detail route since the C1 probe (2026-12-29):
 // the keyless pro-api quotes route measured 1 success in 11 attempts
 // from the runner host; this route answered 9/9 HTTP 200.
-const CMC_URL: &str =
-    "https://api.coinmarketcap.com/data-api/v3/cryptocurrency/detail?id=35364";
+const CMC_URL: &str = "https://api.coinmarketcap.com/data-api/v3/cryptocurrency/detail?id=35364";
 
 fn now_unix() -> i64 {
     SystemTime::now()

@@ -404,7 +404,11 @@ mod tests {
             "0.000000000000000002"
         );
         assert_eq!(
-            Decimal::parse("10").unwrap().div_u64_ceil(3).unwrap().to_string(),
+            Decimal::parse("10")
+                .unwrap()
+                .div_u64_ceil(3)
+                .unwrap()
+                .to_string(),
             "3.333333333333333334"
         );
     }

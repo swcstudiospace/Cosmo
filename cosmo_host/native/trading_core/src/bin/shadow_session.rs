@@ -331,10 +331,8 @@ mod tests {
     }
 
     fn write_temp_spec(name: &str, body: &str) -> std::path::PathBuf {
-        let path = std::env::temp_dir().join(format!(
-            "shadow-session-spec-{}-{name}",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("shadow-session-spec-{}-{name}", std::process::id()));
         std::fs::write(&path, body).expect("temp spec writes");
         path
     }
@@ -419,25 +417,26 @@ mod tests {
     fn parse_refuses_unknown_options_and_the_equals_form() {
         // F-1: an unrecognised --... token must not slide into the
         // run-id slot and silently run the default vehicle.
-        let err = parse_run_args(&argv(&["run", "/series", "dia", "/out", "--bogus"]))
-            .unwrap_err();
+        let err = parse_run_args(&argv(&["run", "/series", "dia", "/out", "--bogus"])).unwrap_err();
         assert!(err.contains("unknown option --bogus"), "got: {err}");
-        let err = parse_run_args(&argv(&["run", "/series", "dia", "/out", "--spec=/spec.json"]))
-            .unwrap_err();
-        assert!(err.contains("unknown option --spec=/spec.json"), "got: {err}");
-    }
-
-    #[test]
-    fn parse_refuses_a_duplicate_or_valueless_spec() {
         let err = parse_run_args(&argv(&[
             "run",
             "/series",
             "dia",
             "/out",
-            "--spec",
-            "/a.json",
-            "--spec",
-            "/b.json",
+            "--spec=/spec.json",
+        ]))
+        .unwrap_err();
+        assert!(
+            err.contains("unknown option --spec=/spec.json"),
+            "got: {err}"
+        );
+    }
+
+    #[test]
+    fn parse_refuses_a_duplicate_or_valueless_spec() {
+        let err = parse_run_args(&argv(&[
+            "run", "/series", "dia", "/out", "--spec", "/a.json", "--spec", "/b.json",
         ]))
         .unwrap_err();
         assert!(err.contains("given twice"), "got: {err}");
@@ -449,8 +448,7 @@ mod tests {
     fn spec_loader_refuses_a_spec_inside_the_p3_tree() {
         // F-3: the spec path carries the same P3 separation as the
         // series and out dirs.
-        let path =
-            std::path::PathBuf::from("/data/administrator/paper-run-2026-12-29/spec.json");
+        let path = std::path::PathBuf::from("/data/administrator/paper-run-2026-12-29/spec.json");
         let err = load_strategy_spec(&path).unwrap_err();
         assert!(err.contains("P3 artefact tree"), "got: {err}");
     }

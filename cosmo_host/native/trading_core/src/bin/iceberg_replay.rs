@@ -8,7 +8,13 @@
 //! the W1 sample manifest's hash.
 //!
 //! Usage:
-//!   iceberg_replay --snapshot-id <ID> [--expect-sha256 <HEX>]
+//!   iceberg_replay --snapshot-id <ID> --expect-sha256 <HEX>
+//!   iceberg_replay --snapshot-id <ID> --allow-unverified
+//!
+//! The manifest check is on by default (PR #248 finding F-12): an
+//! expected SHA-256 is required, and the replay fails unless the
+//! bytes hash to it. `--allow-unverified` is the explicit opt-out
+//! for exploratory runs; its output labels the digest UNVERIFIED.
 //!
 //! Connection settings come from the environment
 //! (`ICEBERG_REST_URI`, `ICEBERG_S3_ENDPOINT`, `ICEBERG_S3_ACCESS_KEY_ID`,
@@ -22,12 +28,15 @@
 
 use trading_core::archive::sha256_hex;
 use trading_core::iceberg_archive::{
-    replay_bytes_at_snapshot, replay_bytes_at_snapshot_verified, IcebergReplayConfig,
+    replay_bytes_at_snapshot_unverified, replay_bytes_at_snapshot_verified, IcebergReplayConfig,
 };
 
 fn usage_exit(msg: &str) -> ! {
     eprintln!("{msg}");
-    eprintln!("usage: iceberg_replay --snapshot-id <ID> [--expect-sha256 <HEX>]");
+    eprintln!(
+        "usage: iceberg_replay --snapshot-id <ID> --expect-sha256 <HEX> \
+         (or --allow-unverified)"
+    );
     std::process::exit(2);
 }
 
@@ -47,6 +56,7 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let mut snapshot_id: Option<i64> = None;
     let mut expect_sha256: Option<String> = None;
+    let mut allow_unverified = false;
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
@@ -61,6 +71,9 @@ fn main() {
             "--expect-sha256" => {
                 expect_sha256 = Some(flag_value(&args, &mut i, "--expect-sha256"));
             }
+            "--allow-unverified" => {
+                allow_unverified = true;
+            }
             other => {
                 eprintln!("unknown argument {other:?}");
                 std::process::exit(2);
@@ -72,6 +85,21 @@ fn main() {
         Some(id) => id,
         None => usage_exit("missing required --snapshot-id"),
     };
+
+    // Fail closed on integrity (F-12): without an expected hash the
+    // replay would emit whatever the warehouse served, checked
+    // against nothing. The opt-out must be explicit — and the two
+    // modes are alternatives, never both: passing both is a usage
+    // error, not a silent win for either.
+    if expect_sha256.is_some() && allow_unverified {
+        usage_exit("--expect-sha256 and --allow-unverified are alternatives; pass only one");
+    }
+    if expect_sha256.is_none() && !allow_unverified {
+        usage_exit(
+            "--expect-sha256 is required (pass --allow-unverified to emit \
+             an explicitly unverified replay)",
+        );
+    }
 
     // Normalise (trim + lowercase) and validate the hex shape of the
     // expected digest before use; never echo the raw caller-supplied
@@ -97,7 +125,7 @@ fn main() {
     // `replay_bytes_at_snapshot_verified`, not a printed afterthought.
     let result = match &expected_normalized {
         Some(expected) => replay_bytes_at_snapshot_verified(&config, snapshot_id, expected),
-        None => replay_bytes_at_snapshot(&config, snapshot_id),
+        None => replay_bytes_at_snapshot_unverified(&config, snapshot_id),
     };
     match result {
         Ok(bytes) => {
