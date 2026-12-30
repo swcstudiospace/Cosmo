@@ -135,6 +135,30 @@ failed. Background jobs lost to a restart are reported to their session. Model
 requests beyond three per provider wait in line. Sessions that were not resumed
 automatically show up in `/agent/attention`.
 
+### Nomad
+
+The Nomad deployment runs beside the host unit. Its agent is
+`cosmo-nomad.service` at `http://127.0.0.1:5646` (RPC and serf on 5647/5648,
+config in `/etc/cosmo-nomad.d`, data in `/var/lib/cosmo-nomad`); Wanda's agent
+on 4646–4648 is untouched. The jobs are `cosmo-databend`, `cosmo-iceberg`,
+`cosmo-nats` (the cluster NATS JetStream job, client port `4222`, monitor
+`8222`) and `cosmo-host` (the Kata Ubuntu VM). Cosmo's event flow remains
+Gnat/JetStream (`Continuum.Flow`), and the existing
+`omega-plane-nats.service` on `127.0.0.1:4422` is untouched. Inside the VM
+the host listens on `127.0.0.1:4000` and is reached over Tailscale;
+health checks are `GET /health` (`"status":"ok"` and `"native":"loaded"`) and
+`GET /ready` (one entry per dependency, 503 if any is `down`), as for the
+host unit. See the [Nomad runbook](runbook-nomad.md) for install, cutover and
+rollback.
+
+Tool output streams live on `CosmoHost.Agent.ToolStream` over the PubSub
+topics `tool_stream:<session_id>:<call_id>` (and `tool_stream:<session_id>`
+for all of a session's calls). Chunks are redacted before they are
+broadcast or stored, bounded to 16 KiB each and 4 MiB per call, with the
+last 256 chunks kept as a bounded replay buffer; the session's tool-stream
+SSE/replay route serves live chunks and replays the buffer after a
+reconnect. Streaming is off unless `COSMO_TOOL_STREAM=on`.
+
 ## Board writes
 
 `COSMO_BOARD_CANONICAL=host` makes the host's board writable; mirror imports

@@ -1,0 +1,45 @@
+#!/usr/sbin/nft -f
+# Inbound firewall for the Cosmo Kata Ubuntu VM: Tailscale-first.
+# Apply inside the VM (as root):  nft -f /path/to/deny-inbound.nft
+# Inspect:                        nft list table inet cosmo_vm
+# Remove (rollback):              nft delete table inet cosmo_vm
+#
+# The VM's public address 69.30.247.196 is on eno1; nothing on it accepts
+# unsolicited inbound traffic. Management and the Cosmo HTTP surface are
+# reached over the tailnet (tailscale0) and loopback only. IPv4/IPv6 ICMP
+# echo and essential IPv6 NDP are rate-limited; established/related replies
+# and Tailscale's WireGuard UDP port are allowed so direct tailnet paths work.
+
+table inet cosmo_vm {
+	chain input {
+		type filter hook input priority filter; policy drop;
+
+		# Loopback (Phoenix 4000, local tools).
+		iifname "lo" accept
+
+		# Tailnet ingress: this is the only remote administrative/service path.
+		iifname "tailscale0" accept
+
+		# Replies to connections the VM initiated (DNS, HTTPS, apt, tailnet DERP).
+		ct state established,related accept
+		ct state invalid drop
+
+		# Tailscale WireGuard direct path (optional; DERP relay still works without it).
+		udp dport 41641 accept
+
+		# Rate-limited ICMPv4 echo for diagnostics.
+		icmp type echo-request limit rate 5/second burst 10 packets accept
+
+		# ICMPv6 essentials for IPv4-primary but IPv6-enabled tailnet/neighbouring:
+		# the VM does not route IPv6 on eno1 (no ::/0), keep NDP and echo limited.
+		icmpv6 type { echo-request, destination-unreachable, packet-too-big, time-exceeded, parameter-problem, nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert } limit rate 10/second burst 20 packets accept
+
+		# Anything else on eno1 (including tcp/4000 on the public IP) is dropped
+		# and counted so `nft list ruleset` shows attempts.
+		counter comment "cosmo-vm dropped inbound"
+	}
+
+	chain output {
+		type filter hook output priority filter; policy accept;
+	}
+}

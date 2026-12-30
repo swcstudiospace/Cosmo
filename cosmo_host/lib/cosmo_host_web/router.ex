@@ -79,6 +79,12 @@ defmodule CosmoHostWeb.Router do
     pipe_through :operator_scrape
 
     get "/metrics", OpsController, :metrics
+
+    # Live tool output (SSE) and its replay: any Accept header, since SSE
+    # clients ask for text/event-stream while the operator token is checked
+    # the same way as the JSON surface.
+    get "/agent/sessions/:id/tool_calls/:call_id/stream", AgentController, :tool_stream
+    get "/agent/sessions/:id/tool_calls/:call_id/chunks", AgentController, :tool_stream_replay
   end
 
   # Everything else on the JSON surface is operator-only (bearer token).

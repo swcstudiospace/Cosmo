@@ -2664,6 +2664,7 @@ defmodule CosmoHost.Agent.Session do
   defp start_call(state, id, %{name: name, args: args} = call) do
     context = %{
       session_id: state.id,
+      call_id: id,
       turn: state.turn.n,
       principal: state.owner,
       kind: state.kind,

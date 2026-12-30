@@ -83,6 +83,15 @@ config :cosmo_host, CosmoHost.ConnectorSurface, token_path: "~/.omega-host/conne
 # `mix cosmo.operator_token` writes the file. Absent file = no surface.
 config :cosmo_host, CosmoHost.OperatorSurface, token_path: "~/.omega-host/operator-token"
 
+# Live output streaming of the shell and job tools (CosmoHost.Agent.ToolStream).
+# Disabled by default so the live host is unchanged; COSMO_TOOL_STREAM=on turns
+# it on in runtime.exs.
+config :cosmo_host, :tool_stream,
+  enabled: false,
+  chunk_bytes: 16_384,
+  max_call_bytes: 4_194_304,
+  buffer_chunks: 256
+
 # What one shell or job jail may use (CosmoHost.Agent.Jobs); false turns it off.
 config :cosmo_host, :agent_job_limits,
   memory_max: "8G",
@@ -99,6 +108,17 @@ config :cosmo_host,
       ~w(bin bun cargo rustup elixir elixir-ls erlang hex mix node npm-global python rattle),
       &Path.join("/data/dev", &1)
     )
+
+# Solana devnet anchoring of the ledger window roots (CosmoHost.Anchor).
+# Off unless the host opts in; submissions accept only a devnet RPC host.
+# The keypair path is nil until a host sets it; the file is read at call
+# time and never logged.
+config :cosmo_host, CosmoHost.Anchor,
+  enabled: false,
+  rpc_url: "https://api.devnet.solana.com",
+  keypair_path: nil,
+  window_seconds: 3600,
+  max_attempts: 3
 
 # Import environment specific config. This must remain at the bottom
 # of this file so it overrides the configuration defined above.

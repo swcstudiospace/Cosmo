@@ -29,6 +29,7 @@ defmodule CosmoHost.Agent.Jobs do
   alias CosmoHost.Agent
   alias CosmoHost.Agent.Guests
   alias CosmoHost.Agent.Redact
+  alias CosmoHost.Agent.ToolStream
   alias CosmoHost.Connections.Exec
   alias CosmoHost.Telemetry
 
@@ -92,21 +93,28 @@ defmodule CosmoHost.Agent.Jobs do
     end
   end
 
-  @doc "Run a command to its end. Each stream gives its last bytes; it dies with the caller."
-  @spec run(String.t(), String.t(), String.t(), pos_integer()) ::
+  @doc """
+  Run a command to its end. Each stream gives its last bytes; it dies with the
+  caller. `opts` may carry `call_id: String.t()`, the ToolStream call id; when
+  absent the job id is used.
+  """
+  @spec run(String.t(), String.t(), String.t(), pos_integer(), keyword()) ::
           {:ok, snapshot()} | {:error, String.t()}
-  def run(session_id, root, command, timeout_ms) do
+  def run(session_id, root, command, timeout_ms, opts \\ []) do
     with {:ok, spec} <- prepare(session_id, root, command, timeout_ms) do
-      call({:run, session_id, spec}, :infinity)
+      call({:run, session_id, spec, opts}, :infinity)
     end
   end
 
-  @doc "Start a background command."
-  @spec start(String.t(), String.t(), String.t(), pos_integer()) ::
+  @doc """
+  Start a background command. `opts` may carry `call_id: String.t()` for
+  ToolStream as `run/5`.
+  """
+  @spec start(String.t(), String.t(), String.t(), pos_integer(), keyword()) ::
           {:ok, String.t()} | {:error, String.t()}
-  def start(session_id, root, command, timeout_ms) do
+  def start(session_id, root, command, timeout_ms, opts \\ []) do
     with {:ok, spec} <- prepare(session_id, root, command, timeout_ms) do
-      call({:start, session_id, spec}, 30_000)
+      call({:start, session_id, spec, opts}, 30_000)
     end
   end
 
@@ -409,8 +417,8 @@ defmodule CosmoHost.Agent.Jobs do
   end
 
   @impl true
-  def handle_call({:run, session_id, spec}, {caller, _} = from, state) do
-    case add(state, session_id, :shell, spec) do
+  def handle_call({:run, session_id, spec, opts}, {caller, _} = from, state) do
+    case add(state, session_id, :shell, spec, opts) do
       {:ok, id, state} ->
         state =
           update_job(state, id, fn job ->
@@ -425,8 +433,8 @@ defmodule CosmoHost.Agent.Jobs do
     end
   end
 
-  def handle_call({:start, session_id, spec}, from, state) do
-    case add(state, session_id, :job, spec) do
+  def handle_call({:start, session_id, spec, opts}, from, state) do
+    case add(state, session_id, :job, spec, opts) do
       # A guest's job has an id once the guest has taken it.
       {:ok, id, state} when is_map_key(spec, :guest) ->
         {:noreply, update_job(state, id, &%{&1 | starting: from})}
@@ -487,6 +495,7 @@ defmodule CosmoHost.Agent.Jobs do
   @impl true
   def handle_info({port, {:data, data}}, %{ports: ports} = state) when is_map_key(ports, port) do
     {id, stream} = ports[port]
+    stream_chunk(state.jobs[id], stream, data)
     {:noreply, update_job(state, id, &Map.update!(&1, stream, fn ring -> push(ring, data) end))}
   end
 
@@ -538,6 +547,8 @@ defmodule CosmoHost.Agent.Jobs do
         {:noreply, put_in(state.jobs[id], job)}
 
       {job, {:error, _} = error} ->
+        finish_tool_streams(job, :error)
+
         Enum.each(job.waiters, fn waiter ->
           Process.demonitor(waiter.ref, [:flush])
           GenServer.reply(waiter.from, error)
@@ -559,8 +570,13 @@ defmodule CosmoHost.Agent.Jobs do
         }
 
         Enum.reduce(chunks, job, fn
-          {"stdout", data}, job -> %{job | stdout: push(job.stdout, data)}
-          {"stderr", data}, job -> %{job | stderr: push(job.stderr, data)}
+          {"stdout", data}, job ->
+            stream_chunk(job, :stdout, data)
+            %{job | stdout: push(job.stdout, data)}
+
+          {"stderr", data}, job ->
+            stream_chunk(job, :stderr, data)
+            %{job | stderr: push(job.stderr, data)}
         end)
       end)
 
@@ -666,7 +682,7 @@ defmodule CosmoHost.Agent.Jobs do
 
   defp await_drain(id, seen), do: Process.send_after(self(), {:drained, id, seen}, @drain_ms)
 
-  defp add(state, session_id, kind, spec) do
+  defp add(state, session_id, kind, spec, opts) do
     running =
       Enum.count(state.jobs, fn {_, job} ->
         job.session_id == session_id and job.status == :running
@@ -685,6 +701,7 @@ defmodule CosmoHost.Agent.Jobs do
           session_id: session_id,
           kind: kind,
           command: spec.command,
+          tool_refs: tool_refs(session_id, id, opts),
           status: :running,
           reason: nil,
           notify: kind == :job,
@@ -787,6 +804,7 @@ defmodule CosmoHost.Agent.Jobs do
       %{status: :running, code: code, err_done: true} = job when code != nil ->
         if job.dir, do: File.rm_rf(job.dir)
         job = %{job | status: job.reason || {:exit, code}, order: state.order}
+        finish_tool_streams(job, job.status)
         if job.notify, do: notify(job)
         job = answer(job)
         state = %{state | jobs: Map.put(state.jobs, id, job), order: state.order + 1}
@@ -842,6 +860,33 @@ defmodule CosmoHost.Agent.Jobs do
       _other, acc ->
         acc
     end)
+  end
+
+  defp tool_refs(session_id, id, opts) do
+    if ToolStream.enabled?() do
+      call_id = Keyword.get(opts, :call_id) || id
+
+      %{
+        stdout: ToolStream.begin(session_id, call_id, :stdout),
+        stderr: ToolStream.begin(session_id, call_id, :stderr)
+      }
+    else
+      %{}
+    end
+  end
+
+  defp stream_chunk(%{tool_refs: refs}, stream, data) do
+    case Map.get(refs, stream) do
+      nil -> :ok
+      ref -> ToolStream.chunk(ref, data)
+    end
+  end
+
+  defp stream_chunk(_job, _stream, _data), do: :ok
+
+  defp finish_tool_streams(job, status) do
+    for {_stream, ref} <- Map.get(job, :tool_refs, %{}), do: ToolStream.finish(ref, status)
+    :ok
   end
 
   defp drop(state, id), do: %{state | jobs: Map.delete(state.jobs, id)}

@@ -1,0 +1,35 @@
+# The Cosmo Nomad agent (server + client) for the Kata Ubuntu VM stack, kept
+# separate from the Wanda agent (/etc/nomad.d/wanda.hcl, ports 4646-4648).
+# Config: /etc/cosmo-nomad.d/cosmo-nomad.hcl; install: docs/deploy-nomad.md.
+[Unit]
+Description=Cosmo Nomad agent (datacenter cosmo, 127.0.0.1:5646-5648)
+Documentation=file:///home/administrator/src/repos/Cosmo/docs/deploy-nomad.md
+After=network-online.target docker.service containerd.service
+Wants=network-online.target docker.service
+RequiresMountsFor=/data
+StartLimitIntervalSec=300
+StartLimitBurst=10
+
+[Service]
+Type=simple
+User=administrator
+Group=administrator
+WorkingDirectory=/home/administrator/src/repos/Cosmo/cosmo_host/deploy/nomad
+# All config files (cosmo-nomad.hcl and the cni/ subdirectory) live here.
+ExecStart=/usr/local/bin/nomad agent -config /etc/cosmo-nomad.d
+# CNI (macvlan on eno1) and netns setup need network-admin rights even though
+# the agent runs as administrator; the docker socket comes from the docker group.
+AmbientCapabilities=CAP_NET_ADMIN CAP_SYS_ADMIN
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_SYS_ADMIN
+Restart=always
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=30
+LimitNOFILE=65536
+# Logs go to the journal (journalctl -u cosmo-nomad).
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=cosmo-nomad
+
+[Install]
+WantedBy=multi-user.target

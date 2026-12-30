@@ -104,6 +104,26 @@ delegation client (see [The Wanda delegation client](wanda.md)), and the
 ledger's credential file path for Databend (see
 [The dataplane](dataplane.md)).
 
+## Nomad and Kata deployment
+
+Cosmo can run as a Nomad-scheduled Kata Ubuntu VM on the same host, with a
+dedicated `cosmo-nomad` agent (datacenter `cosmo`, `http://127.0.0.1:5646`)
+beside Wanda's `wanda-nomad` agent, which is left untouched. Databend,
+Iceberg and a dedicated NATS JetStream job (`cosmo-nats`) run as Nomad
+jobs; the existing `omega-plane-nats` service stays for other services,
+and there is no Kafka/brod. The VM has its own Tailscale
+interface and, when enabled, the public address `69.30.247.196`. The
+design is in [deploy-nomad.md](deploy-nomad.md); the step-by-step install,
+cutover and rollback, with an operator gate on every changing step, is the
+[Nomad runbook](runbook-nomad.md).
+
+`release.sh` is unchanged: it remains the release path into
+`/data/opt/cosmo-host/current`, which the VM mounts. The VM mirrors the
+prod host environment (`MIX_ENV=prod`, `/data/dev/env.sh`, and
+`~/.omega-host` for env, journals and operator token). Tool output streams
+and the Solana devnet Merkle anchor stay off until enabled in that env (see
+[Operations](operations.md)).
+
 ## The AgentOS side machine
 
 Two commands, on the host, as the service user:
