@@ -31,15 +31,17 @@ It prints `PASS|FAIL|WARN  <check>: detail` for the Kata binaries,
 running at `100.93.222.46`, and docker and containerd active. A healthy host
 prints `PASS` for those nine required checks, plus `PASS` or `WARN` for the
 preparation checks (`cni plugins`, `docker kata-linux`, `release copy`,
-`data dirs`, `public .196`, `cosmo-vm0`). It exits 0 with zero `FAIL` (WARN
-allowed) and 1 on any `FAIL`; stop at the first `FAIL`.
+`data dirs`, Tailscale-only: retired `.196` address, host bridge `cosmo-br0`).
+It exits 0 with zero `FAIL` (WARN allowed) and 1 on any `FAIL`; stop at the
+first `FAIL`.
 
-`WARN` lines are not fatal: missing CNI plugins (macvlan, host-local,
-portmap, bridge, loopback in `/opt/cni/bin`, `/usr/lib/cni` or
-`/usr/libexec/cni`), a missing docker `kata-linux` runtime, the release copy
-missing `mix.exs`, `/data/nomad-cosmo` absent, or `.196` or `cosmo-vm0`
-already present. Clear the CNI plugin and `kata-linux` runtime warnings
-before step 5.
+`WARN` lines are not fatal: missing CNI plugins (host-local, portmap, bridge,
+loopback in `/opt/cni/bin`, `/usr/lib/cni` or `/usr/libexec/cni`), a missing
+docker `kata-linux` runtime, the release copy missing `mix.exs`,
+`/data/nomad-cosmo` absent, the retired public address `69.30.247.196`
+assigned on the host, or the host bridge `cosmo-br0` absent (best-effort,
+bridge is created by the CNI plugin when the VM starts). Clear the CNI plugin
+and `kata-linux` runtime warnings before step 5.
 
 Revert: none (nothing is written).
 
@@ -282,16 +284,37 @@ running.
 ## 5. Run the Cosmo VM job (Tailscale-only)
 
 **Gate.** No public IP is needed for this step: the guest uses the private
-CNI network and the tailnet only.
+bridge `cosmo-br0` (`10.99.0.10/24`, NAT) and the tailnet only. There is no
+admin API/OAuth credential on this host to mint a per-VM node auth key, so the
+job runs `COSMO_TAILSCALE_REQUIRED=0` with no authkey template and no VM
+`tailscaled` up. Tailnet ingress uses the host's existing tailnet identity:
+`sudo tailscale serve --bg --https=8444 http://10.99.0.10:4000` →
+`https://baremetal-jxyc.hedgehog-mooneye.ts.net:8444` (tailnet only).
 
-Before starting the job, write the Tailscale auth key to
-`/home/administrator/.omega-host/vm/tailscale-authkey` (mode 0600). The job's
-template reads it with Nomad's `file` function (`client.template.disable_file_sandbox = true`
-in `cosmo-nomad.hcl`) into `local/tailscale-authkey` (mode 0600); the task
-mounts `local` at `/run/secrets` and `entrypoint.sh` reads
-`/run/secrets/tailscale-authkey` (and requires it because
-`COSMO_TAILSCALE_REQUIRED=1`). A missing file fails template render naming
-the path; the key never appears in the repo or job file.
+To give the VM its own node later, create
+`~/.omega-host/vm/tailscale-authkey` (mode 0600), restore the Nomad template
+reading it into `local/tailscale-authkey` mounted at `/run/secrets` (agent
+config sets `client.template.disable_file_sandbox = true`), and set
+`COSMO_TAILSCALE_REQUIRED=1` in the job. The key never appears in the repo or
+job file.
+
+The job env sets `COSMO_VM_OMEGA_DATABEND_URL=http://100.93.222.46:8000`,
+`COSMO_NATS_HOST=100.93.222.46`, `COSMO_NATS_PORT=14222`,
+`OMEGA_NATS_TOKEN_PATH=/home/administrator/.omega-host/nats/token`,
+`PHX_BIND=0.0.0.0`, `COSMO_TAILSCALE_REQUIRED=0`; host volumes include
+`cosmo_bridge` (`~/.omega-bridge`, read-only). Host endpoints tcp/8000 and
+tcp/14222 are restricted to `lo`, `tailscale0` and `cosmo-br0` by
+`net/tailnet-only.nft`:
+
+```sh
+sudo nft -c -f cosmo_host/deploy/nomad/net/tailnet-only.nft
+sudo nft -f cosmo_host/deploy/nomad/net/tailnet-only.nft
+# revert: sudo nft delete table inet cosmo_tailnet
+```
+
+`net/deny-inbound.nft` was written for a tailscale0-in-VM design; it is
+optional now and is not applied by default (if applied it must allow the host
+gateway `10.99.0.1` on `eth0`).
 
 ```sh
 nomad job plan -address=http://127.0.0.1:5646 \
@@ -313,8 +336,12 @@ bash`, with `-address=http://127.0.0.1:5646`) and verify inside the VM:
 ```sh
 curl -fsS http://127.0.0.1:4000/health    # "status":"ok" and "native":"loaded"
 curl -sS  http://127.0.0.1:4000/ready     # agent_supervisor ok, nothing "down", HTTP 200
-tailscale status                           # the VM is on the tailnet
+ip -br addr show eth0                      # 10.99.0.10/24 on the private bridge
 ```
+
+From the tailnet: `curl -fsS
+https://baremetal-jxyc.hedgehog-mooneye.ts.net:8444/health` and `/ready`.
+Do not expect `tailscale status` inside the VM (no VM `tailscaled`).
 
 Then check behaviour end to end:
 
@@ -336,61 +363,44 @@ nomad job stop -address=http://127.0.0.1:5646 cosmo-host
 
 Host volumes and session state are kept.
 
-## 6. Public IP 69.30.247.196
+## 6. Public IP 69.30.247.196 (retired)
 
-**Gate.** Network change on `eno1`. The script takes no positional
-arguments and refuses to run without `CONFIRM_PUBLIC_IP=1`:
+**No action.** The VM has no public IP. `net/apply.sh` (host macvlan
+`cosmo-vm0` on `eno1` with `69.30.247.196/25`, auto-revert timer) is retired
+and unused; it is kept only for history and must not be run. The current
+network is the private CNI bridge `cosmo-br0` (`10.99.0.10/24`) plus the host
+`tailscale serve --bg --https=8444 http://10.99.0.10:4000` route (tailnet
+only). `net/tailnet-only.nft` restricts host tcp/8000 and tcp/14222 to `lo`,
+`tailscale0` and `cosmo-br0`; apply with
+`sudo nft -f cosmo_host/deploy/nomad/net/tailnet-only.nft`, revert with
+`sudo nft delete table inet cosmo_tailnet`.
 
-```sh
-sudo CONFIRM_PUBLIC_IP=1 cosmo_host/deploy/nomad/net/apply.sh
-```
-
-It records the `eno1` address and route baseline in
-`/run/cosmo-net-baseline.txt`, creates macvlan `cosmo-vm0` on `eno1`
-(mode `bridge`) with `69.30.247.196/25`, and schedules a transient unit
-`cosmo-net-revert-<epoch>` via `sudo systemd-run --on-active=<secs>` to run
-`revert.sh`. `AUTO_REVERT_SECONDS` defaults to 600 (10 minutes); 0 means no
-auto-revert. The script prints the unit name and the next steps.
-
-Verify from off-host (another machine on the tailnet):
-
-- `/health` and `/ready` answer on the VM's tailnet address;
-- `nft list ruleset` inside the VM shows default-deny inbound with only
-  `lo`, `tailscale0` and established connections allowed (`net/deny-inbound.nft`);
-- the public address does not accept inbound connections.
-
-The change is not persistent across reboot. To keep it longer than the
-10 minutes, stop the timer unit (`sudo systemctl stop
-cosmo-net-revert-<epoch>`) before it fires, or run apply with
-`AUTO_REVERT_SECONDS=0` so no timer is scheduled (a timer already scheduled
-by an earlier run still has to be stopped). Host `cosmo-vm0` is for a
-manual/test netns or pre-CNI setup; do not keep it active while the Nomad
-CNI `cosmo-vm` assigns the same `.196` inside the VM.
-
-Revert (idempotent, no arguments; also runs automatically after the
-timer):
-
-```sh
-sudo cosmo_host/deploy/nomad/net/revert.sh
-```
-
-It deletes `cosmo-vm0` and verifies the `eno1` baseline is unchanged.
+If an old `cosmo-vm0` link is still present, the historical
+`sudo cosmo_host/deploy/nomad/net/revert.sh` removes it and verifies the `eno1`
+baseline.
 
 ## 7. Cut over Cosmo from the host unit to the VM job
 
-**Gate.** Stop the host unit and let the running VM job (`cosmo-host`)
-serve the same state.
+**Gate.** Point the public vhost and tailnet serve at the VM, stop the host
+unit, and let the running VM job (`cosmo-host`) serve the same state.
 
 ```sh
 nomad job status -address=http://127.0.0.1:5646 cosmo-host  # running and healthy
+# 1. nginx public vhost cosmo.swcstudio.space upstream -> 10.99.0.10:4000, reload nginx
+# 2. stop the host unit
 sudo systemctl stop cosmo-host.service
+# 3. tailnet ingress for the VM (host tailnet identity)
+sudo tailscale serve --bg --https=8444 http://10.99.0.10:4000
 ```
 
 A stopped host stays stopped: the health watchdog uses `try-restart`, which
-does nothing to a stopped unit. Verify the VM's `/health` and `/ready` over
-Tailscale, and that `systemctl is-active cosmo-host.service` reports
-`inactive`. Only after that, stop the old Databend container (stopped, not
-removed; recoverable with `docker start substrate-prod-databend`):
+does nothing to a stopped unit. Verify `curl -fsS
+https://baremetal-jxyc.hedgehog-mooneye.ts.net:8444/health` and `/ready` over
+the tailnet, `curl -fsS http://10.99.0.10:4000/health` on the host, host
+`127.0.0.1:4000` no longer serving, and `systemctl is-active
+cosmo-host.service` reporting `inactive`. Only after that, stop the old
+Databend container (stopped, not removed; recoverable with `docker start
+substrate-prod-databend`):
 
 ```sh
 docker stop substrate-prod-databend
@@ -399,6 +409,10 @@ docker stop substrate-prod-databend
 Revert:
 
 ```sh
+# 1. restore nginx upstream 127.0.0.1:4000 and reload nginx
+# 2. restore tailscale serve to the host
+sudo tailscale serve --bg --https=8444 http://127.0.0.1:4000
+# 3. stop the VM job and bring the host unit back
 nomad job stop -address=http://127.0.0.1:5646 cosmo-host
 docker start substrate-prod-databend   # if stopped after the cutover
 sudo systemctl start cosmo-host.service
@@ -444,6 +458,6 @@ ledger and sessions are unaffected. Keep the keypair file mode 600.
 | 3 Databend migration | yes | `nomad job stop cosmo-databend`; old container stays (or `docker start substrate-prod-databend` if cutover stopped it) | old container data kept |
 | 4 VM image | no | `docker image rm cosmo-kata-ubuntu:0.1` | running allocations |
 | 5 cosmo VM job | yes | `nomad job stop cosmo-host` | host volumes, sessions, image |
-| 6 public IP | yes | `net/revert.sh` (auto after 10 minutes unless `AUTO_REVERT_SECONDS=0`) | Tailscale-only network, baseline verified |
+| 6 public IP (retired) | n/a | n/a (history only: `net/revert.sh` removes any stale `cosmo-vm0`) | Tailscale-only private bridge, no public IP |
 | 7 Cosmo cutover | yes | `nomad job stop cosmo-host`; `docker start substrate-prod-databend`; `systemctl start cosmo-host.service` | both releases and shared state |
 | 8 Solana anchor | yes | remove or turn off `COSMO_ANCHOR=on`; restart allocation | ledger, keypair file |

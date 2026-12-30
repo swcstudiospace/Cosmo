@@ -115,6 +115,15 @@ plugin "docker" {
     # guest kernel, never the host kernel.
     allow_runtimes   = ["kata-linux"]
     allow_privileged = false
+    # Docker's default capability set plus net_admin, which the Kata VM
+    # entrypoint uses to bring up lo and configure the guest eth0 with the
+    # CNI-assigned private address (Kata tcfilter keeps the address on the
+    # host-side pause interface; the guest interface starts down).
+    allow_caps = [
+      "audit_write", "chown", "dac_override", "fowner", "fsetid", "kill",
+      "mknod", "net_admin", "net_bind_service", "net_raw", "setfcap",
+      "setgid", "setpcap", "setuid", "sys_chroot",
+    ]
     # Host bind mounts for job data directories (databend, iceberg, nats) and
     # the per-task `local` template mounts (cosmo-nats config).
     volumes {

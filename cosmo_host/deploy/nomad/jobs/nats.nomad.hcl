@@ -3,10 +3,12 @@
 # Do NOT touch the host's omega-plane-nats service or its ports
 # (127.0.0.1:4222, tailnet 100.93.222.46:4422/8422); this job runs its own
 # nats-server in a bridge network and stores JetStream under
-# /data/nomad-cosmo/nats:/data. Cosmo's existing Gnat path (Continuum.Flow
-# 127.0.0.1:4422, token ~/.omega-bridge/nats-plane.token) stays unchanged for
-# now; pointing the VM at this job later is a runtime config change outside
-# this file.
+# /data/nomad-cosmo/nats:/data.
+# The Cosmo Kata VM reaches this server at the host tailnet address
+# 100.93.222.46:14222 (client port published on host 14222, restricted to
+# lo/tailscale0/cosmo-br0 by net/tailnet-only.nft) with token
+# /home/administrator/.omega-host/nats/token (OMEGA_NATS_TOKEN_PATH in
+# cosmo.nomad.hcl). The host's omega-plane-nats keeps 4222/4422/8422.
 #
 # Secrets: the 0600 file /home/administrator/.omega-host/nats/token (owned by
 # administrator) is read at render time by the template `file` function
@@ -33,8 +35,11 @@ job "cosmo-nats" {
 
     network {
       mode = "bridge"
+      # Static host port 14222 (Tailscale-only via net/tailnet-only.nft); the
+      # host's omega-plane-nats already owns 4222/4422.
       port "client" {
-        to = 4222
+        static = 14222
+        to     = 4222
       }
       port "monitor" {
         to = 8222

@@ -41,9 +41,21 @@ mountpoint -q "$cosmo_dev" || die "$cosmo_dev is not a mountpoint; mount host vo
 	die "release copy $release_dir is incomplete (mix.exs or _build/prod missing); rebuild the image with vm/build.sh"
 [[ -d $state_dir ]] || die "$state_dir is missing; mount host volume cosmo_state at $state_dir"
 
-# A CNI conflist that omits the loopback plugin (or --network none) leaves lo
-# DOWN inside the guest; Phoenix and local probes bind 127.0.0.1.
+# The conflist includes the loopback plugin; keep this fallback for --network
+# none smoke runs (it logs WARN when the guest lacks NET_ADMIN).
 ip link set lo up 2>/dev/null || log "WARN: could not bring lo up"
+
+# Kata tcfilter networking keeps the CNI address on the host-side pause
+# netns eth0; the guest eth0 starts down with no address. Configure the
+# static private address and default route here (needs NET_ADMIN).
+vm_addr=${COSMO_VM_ADDR:-10.99.0.10/24}
+vm_gw=${COSMO_VM_GATEWAY:-10.99.0.1}
+if [[ -d /sys/class/net/eth0 ]]; then
+	ip addr replace "$vm_addr" dev eth0 2>/dev/null || log "WARN: could not assign $vm_addr to eth0"
+	ip link set eth0 up 2>/dev/null || log "WARN: could not bring eth0 up"
+	ip route replace default via "$vm_gw" dev eth0 2>/dev/null ||
+		log "WARN: could not set default route via $vm_gw"
+fi
 
 # DNS fallback: the cosmo-vm CNI network sets 1.1.1.1, but Docker/Kata may
 # leave a stale resolv.conf. The VM is rootfs-writable; never fail here.

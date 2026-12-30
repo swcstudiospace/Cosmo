@@ -3,35 +3,35 @@
   "name": "cosmo-vm",
   "plugins": [
     {
-      "_comment": "macvlan on eno1 (bridge mode) gives the Kata VM its public address 69.30.247.196/25; IPAM is host-local pinned to that single address (static allocation). The host must have /opt/cni/bin/macvlan and /opt/cni/bin/host-local (cni_path in /etc/cosmo-nomad.d/cosmo-nomad.hcl). IPv6 route ::/0 is deliberately omitted: this VM is Tailscale-first and uses IPv4 on eno1 only.",
-      "type": "macvlan",
-      "mode": "bridge",
-      "master": "eno1",
+      "_comment": "Private bridge network for the Cosmo Kata VM. Tailscale-only, no public IP: the VM gets a fixed private address on cosmo-br0 (10.99.0.10/24) with NAT out of the host. Tailnet ingress is provided by the host's tailscale serve (:8444 -> http://10.99.0.10:4000); databend and NATS are bound on the host tailnet address 100.93.222.46 and restricted to lo/tailscale0/cosmo-br0 by net/tailnet-only.nft.",
+      "type": "bridge",
+      "bridge": "cosmo-br0",
+      "isGateway": true,
+      "ipMasq": true,
+      "hairpinMode": true,
       "ipam": {
         "type": "host-local",
         "ranges": [
           [
             {
-              "subnet": "69.30.247.128/25",
-              "rangeStart": "69.30.247.196",
-              "rangeEnd": "69.30.247.196",
-              "gateway": "69.30.247.129"
+              "subnet": "10.99.0.0/24",
+              "rangeStart": "10.99.0.10",
+              "rangeEnd": "10.99.0.10",
+              "gateway": "10.99.0.1"
             }
           ]
         ],
         "routes": [
           {
             "dst": "0.0.0.0/0",
-            "gw": "69.30.247.129"
+            "gw": "10.99.0.1"
           }
         ],
-        "dataDir": "/var/lib/cni/cosmo-vm",
-        "dns": {
-          "nameservers": [
-            "1.1.1.1"
-          ]
-        }
+        "dataDir": "/var/lib/cni/cosmo-vm"
       }
+    },
+    {
+      "type": "loopback"
     },
     {
       "type": "portmap",
@@ -41,5 +41,9 @@
       "snat": true
     }
   ],
-  "_comment_fallback": "ipvlan L2 fallback when the eno1 NIC or its driver refuses macvlan bridge mode: replace the macvlan plugin object above with { \"type\": \"ipvlan\", \"mode\": \"l2\", \"master\": \"eno1\", \"ipam\": <same ipam object> }. Keep the same host-local static range, route and DNS; do not run both variants or a host cosmo-vm0 macvlan with 69.30.247.196 at the same time."
+  "dns": {
+    "nameservers": [
+      "1.1.1.1"
+    ]
+  }
 }
