@@ -41,6 +41,7 @@ defmodule CosmoHost.Agent.Tools.Superpose do
   alias CosmoHost.Agent.Tools
   alias CosmoHost.Agent.Tools.Delegate
   alias CosmoHost.Agent.Tools.Superpose.Archive
+  alias CosmoHost.Agent.Tools.Superpose.Cycle
   alias CosmoHost.Continuum
 
   @lenses [
@@ -334,95 +335,108 @@ defmodule CosmoHost.Agent.Tools.Superpose do
        "the judge returned no scores" <>
          archive(answered, withheld) <> record_lines(record)}
     else
-      case decide(choice_info, answered, scores) do
-        {:winner, winner, basis} ->
-          emit_winner(
-            winner,
-            basis,
-            recommendation,
-            task,
-            candidates,
-            answered,
-            scores,
-            withheld,
-            question,
-            choice_info,
-            context
-          )
+      decision = decide(choice_info, answered, scores)
+      cycle = Cycle.trace(decision, answered, scores)
 
-        {:no_collapse, reason, survivors} ->
-          record =
-            record_run(
-              "no_collapse",
-              nil,
-              nil,
-              nil,
+      result =
+        case decision do
+          {:winner, winner, basis} ->
+            emit_winner(
+              winner,
+              basis,
               recommendation,
-              question,
               task,
               candidates,
+              answered,
               scores,
-              context
-            )
-
-          {:ok,
-           report_no_collapse(
-             reason,
-             survivors,
-             question,
-             recommendation,
-             candidates,
-             answered,
-             scores,
-             withheld,
-             record
-           )}
-
-        {:all_vetoed, power?} ->
-          record =
-            record_run(
-              "all_vetoed",
-              nil,
-              nil,
-              nil,
-              recommendation,
+              withheld,
               question,
-              task,
-              candidates,
-              scores,
-              context
+              choice_info,
+              context,
+              cycle
             )
 
-          {:ok, report_all_vetoed(power?, candidates, answered, scores, withheld, record)}
+          {:no_collapse, reason, survivors} ->
+            record =
+              record_run(
+                "no_collapse",
+                nil,
+                nil,
+                nil,
+                recommendation,
+                question,
+                task,
+                candidates,
+                scores,
+                context,
+                nil,
+                cycle
+              )
 
-        {:choice_refused, why} ->
-          record =
-            record_run(
-              "no_collapse",
-              nil,
-              nil,
-              nil,
-              recommendation,
-              question,
-              task,
-              candidates,
-              scores,
-              context
-            )
+            {:ok,
+             report_no_collapse(
+               reason,
+               survivors,
+               question,
+               recommendation,
+               candidates,
+               answered,
+               scores,
+               withheld,
+               record
+             )}
 
-          {:ok,
-           report_no_collapse(
-             {:choice_refused, why},
-             survivors(answered, scores),
-             question,
-             recommendation,
-             candidates,
-             answered,
-             scores,
-             withheld,
-             record
-           )}
-      end
+          {:all_vetoed, power?} ->
+            record =
+              record_run(
+                "all_vetoed",
+                nil,
+                nil,
+                nil,
+                recommendation,
+                question,
+                task,
+                candidates,
+                scores,
+                context,
+                nil,
+                cycle
+              )
+
+            {:ok, report_all_vetoed(power?, candidates, answered, scores, withheld, record)}
+
+          {:choice_refused, why} ->
+            record =
+              record_run(
+                "no_collapse",
+                nil,
+                nil,
+                nil,
+                recommendation,
+                question,
+                task,
+                candidates,
+                scores,
+                context,
+                nil,
+                cycle
+              )
+
+            {:ok,
+             report_no_collapse(
+               {:choice_refused, why},
+               survivors(answered, scores),
+               question,
+               recommendation,
+               candidates,
+               answered,
+               scores,
+               withheld,
+               record
+             )}
+        end
+
+      append_cycle_line(result, cycle)
     end
   end
 
@@ -490,7 +504,8 @@ defmodule CosmoHost.Agent.Tools.Superpose do
          withheld,
          question,
          choice_info,
-         context
+         context,
+         cycle
        ) do
     {shipped, beauty_note} =
       if scores[n].beauty_veto do
@@ -521,7 +536,8 @@ defmodule CosmoHost.Agent.Tools.Superpose do
         candidates,
         scores,
         context,
-        beauty_note
+        beauty_note,
+        cycle
       )
 
     {:ok,
@@ -573,7 +589,8 @@ defmodule CosmoHost.Agent.Tools.Superpose do
          candidates,
          scores,
          context,
-         beauty_note \\ nil
+         beauty_note \\ nil,
+         cycle_trace \\ nil
        ) do
     run_id = Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
     graph_id = "superpose-" <> run_id
@@ -592,6 +609,7 @@ defmodule CosmoHost.Agent.Tools.Superpose do
       judge_recommendation: recommendation,
       question: question,
       beauty_rework: beauty_note != nil,
+      kernel_cycle: cycle_trace,
       branches: run_branches(candidates, scores)
     }
 
@@ -910,6 +928,15 @@ defmodule CosmoHost.Agent.Tools.Superpose do
   end
 
   defp resume_hint(_record), do: ""
+
+  # L-17: the kernel cycle's account of the same verdict, appended
+  # to every fresh-verdict result (the Archive discipline: stated
+  # plainly, never silent, never overriding the result itself).
+  defp append_cycle_line({tag, text}, cycle) when tag in [:ok, :error] do
+    {tag, text <> Cycle.line(cycle)}
+  end
+
+  defp append_cycle_line(other, _cycle), do: other
 
   defp record_lines(%{receipt: {:ok, receipt_id}} = record) do
     "\n\narchive: ledger://receipts/" <>
