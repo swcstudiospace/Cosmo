@@ -813,6 +813,10 @@ defmodule CosmoHostWeb.ChatComponentsTest do
 
     assert ["Explain how this repository is laid out"] in commands
     assert ["/help "] in commands
+
+    imports = LazyHTML.query(html, "button.cc-pill-import[phx-click=import_claude]")
+    assert Enum.count(imports) == 1
+    assert LazyHTML.text(imports) =~ "Import Claude Code chats"
   end
 
   test "thinking/1 shows the spinner and effort badge only while active" do

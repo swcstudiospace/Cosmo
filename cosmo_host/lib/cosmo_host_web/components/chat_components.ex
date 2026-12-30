@@ -1160,6 +1160,9 @@ defmodule CosmoHostWeb.ChatComponents do
       </button>
       <button type="button" class="cc-pill" data-cc-command="/help ">Show commands</button>
       <.link patch={@plugins_path} class="cc-pill">Add plugins</.link>
+      <button type="button" class="cc-pill cc-pill-import" phx-click="import_claude">
+        Import Claude Code chats
+      </button>
     </div>
     """
   end

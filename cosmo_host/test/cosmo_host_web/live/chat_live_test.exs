@@ -458,6 +458,48 @@ defmodule CosmoHostWeb.ChatLiveTest do
     assert has_element?(view, ~s([data-cc-mode-toggle][aria-pressed="false"]), "Execute")
   end
 
+  test "import_claude event imports conversations from the configured directory", %{
+    conn: conn,
+    root: root
+  } do
+    dir = Path.join(root, "claude-projects")
+    session = "live-import-#{System.unique_integer([:positive])}"
+
+    contents =
+      [
+        %{
+          "type" => "user",
+          "message" => %{"role" => "user", "content" => "Imported question"},
+          "sessionId" => session,
+          "cwd" => "/home/operator/code/cosmo",
+          "timestamp" => "2026-01-02T12:00:00Z"
+        },
+        %{
+          "type" => "assistant",
+          "message" => %{"role" => "assistant", "content" => "Imported answer"},
+          "sessionId" => session,
+          "cwd" => "/home/operator/code/cosmo",
+          "timestamp" => "2026-01-02T12:00:01Z"
+        }
+      ]
+      |> Enum.map(&(Jason.encode!(&1) <> "\n"))
+      |> Enum.join()
+
+    write!(dir, "proj/#{session}.jsonl", contents)
+    put_env(:claude_projects_dir, dir)
+
+    {:ok, view, _html} = live(conn, ~p"/console/chat")
+
+    html = render_click(view, "import_claude", %{})
+    assert html =~ "Imported 1 Claude Code conversation(s)"
+
+    assert [%{id: id, title: "Imported question", project: "cosmo"}] = Chat.list()
+    assert has_element?(view, "#chat-#{id} .cc-chat-title", "Imported question")
+
+    again = render_click(view, "import_claude", %{})
+    assert again =~ "No new Claude Code conversations to import"
+  end
+
   test "search filters the sidebar by title and content", %{conn: conn} do
     {:ok, view, _html} = live(conn, ~p"/console/chat")
 
