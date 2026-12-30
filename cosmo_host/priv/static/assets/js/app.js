@@ -25,6 +25,7 @@ const csrfToken = document
 const liveSocket = new LiveView.LiveSocket("/live", Phoenix.Socket, {
   longPollFallbackMs: 2500,
   params: { _csrf_token: csrfToken },
+  hooks: window.CosmoHooks || {},
 });
 
 liveSocket.connect();

@@ -44,23 +44,30 @@ defmodule CosmoHost.Agent do
 
   @doc """
   Queue an input. Options: `:lane` (`"follow_up"` by default), `:source`
-  (`"operator"` by default) and `:key` (1..200 bytes): an input already recorded
-  under the key is not recorded again, and its id is returned.
+  (`"operator"` by default), `:key` (1..200 bytes): an input already recorded
+  under the key is not recorded again, and its id is returned; and `:original`,
+  what the operator typed when `content` was made from it (a command's
+  instructions): planning, magic words and the turn's effort go by it.
   """
   @spec submit(String.t(), String.t(), keyword()) :: {:ok, String.t()} | {:error, term()}
   def submit(session_id, content, opts \\ []) do
     lane = Keyword.get(opts, :lane, "follow_up")
     source = Keyword.get(opts, :source, "operator")
     key = opts[:key]
+    original = opts[:original]
 
     cond do
       not is_binary(content) or content == "" -> {:error, :invalid_content}
       lane not in @lanes -> {:error, :invalid_lane}
       source not in @sources -> {:error, :invalid_source}
       not key?(key) -> {:error, :invalid_key}
-      true -> call(session_id, {:submit, content, lane, source, key})
+      not original?(original) -> {:error, :invalid_original}
+      true -> call(session_id, {:submit, content, lane, source, key, original})
     end
   end
+
+  defp original?(nil), do: true
+  defp original?(text), do: is_binary(text) and text != "" and String.valid?(text)
 
   defp key?(nil), do: true
   defp key?(key), do: is_binary(key) and byte_size(key) in 1..200
@@ -219,9 +226,23 @@ defmodule CosmoHost.Agent do
       (journalled ++ running)
       |> Enum.uniq()
       |> Enum.sort()
-      |> Enum.map_reduce(%{}, &current(&1, &2, journal, cache))
+      |> read_statuses(journal, cache)
 
-    {Enum.reject(statuses, &is_nil/1), stopped, listing_error}
+    {statuses, stopped, listing_error}
+  end
+
+  @doc """
+  `list_cached/1` for the named sessions only, without listing the journal: the
+  statuses of those that exist, and of the stopped ones among them to pass to
+  the next call. Like a listing it starts nothing.
+  """
+  @spec statuses_cached([String.t()], %{String.t() => status()}) ::
+          {[status()], %{String.t() => status()}}
+  def statuses_cached(ids, cache), do: read_statuses(ids, Journal.default(), cache)
+
+  defp read_statuses(ids, journal, cache) do
+    {statuses, stopped} = Enum.map_reduce(ids, %{}, &current(&1, &2, journal, cache))
+    {Enum.reject(statuses, &is_nil/1), stopped}
   end
 
   @doc """

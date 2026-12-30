@@ -90,6 +90,7 @@ defmodule CosmoHostWeb.Layouts do
           <span class="cx-brand-sub">console · rust + phoenix host</span>
         </div>
         <nav class="cx-nav">
+          <.cx_nav_link href="/console/chat" active={@active == :chat}>Chat</.cx_nav_link>
           <.cx_nav_link href="/console" active={@active == :continuum}>Continuum</.cx_nav_link>
           <.cx_nav_link href="/console/connections" active={@active == :connections}>
             Connections
