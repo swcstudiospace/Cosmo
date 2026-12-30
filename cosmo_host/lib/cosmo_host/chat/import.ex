@@ -21,6 +21,7 @@ defmodule CosmoHost.Chat.Import do
   @max_bytes 20_000
   @title_limit 120
   @default_project "Claude Code"
+  @generic_project_names ~w(tmp repos src)
   @fallback_title "Claude Code conversation"
 
   @type result :: %{
@@ -384,13 +385,38 @@ defmodule CosmoHost.Chat.Import do
 
     if cwd != "" do
       name = Path.basename(cwd)
-      if project_name?(name), do: name, else: @default_project
+
+      if meaningful_project_name?(name) do
+        name
+      else
+        case last_two_segments(cwd) do
+          nil -> @default_project
+          joined -> if project_name?(joined), do: joined, else: @default_project
+        end
+      end
     else
       @default_project
     end
   end
 
   defp project(_cwd), do: @default_project
+
+  defp meaningful_project_name?(name) do
+    project_name?(name) and not String.starts_with?(name, "-") and
+      name not in @generic_project_names
+  end
+
+  defp last_two_segments(path) do
+    segments =
+      path
+      |> Path.split()
+      |> Enum.reject(&(&1 in ["/", "", "."]))
+
+    case segments do
+      [_, _ | _] -> Enum.join(Enum.take(segments, -2), "/")
+      _ -> nil
+    end
+  end
 
   defp project_name?(name) do
     is_binary(name) and name != "" and String.valid?(name) and

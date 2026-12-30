@@ -5,8 +5,9 @@ defmodule CosmoHost.Chat do
   list needs: title, pinned, archived and per-chat plugin overrides.
 
   One JSON file per chat (`<dir>/<id>.json`) plus `<dir>/settings.json` for the
-  global plugin defaults. Writes are atomic and serialised on this node, and each
-  successful one is announced to `subscribe/0` as `{:chats_changed}`.
+  global plugin defaults and `<dir>/hidden.json` for sessions kept out of the
+  sidebar. Writes are atomic and serialised on this node, and each successful
+  one is announced to `subscribe/0` as `{:chats_changed}`.
   """
 
   require Logger
@@ -143,6 +144,25 @@ defmodule CosmoHost.Chat do
           {:error, :enoent} -> {:error, :not_found}
           {:error, reason} -> {:error, reason}
         end
+      end)
+    end
+  end
+
+  @doc """
+  The session ids kept out of the chat sidebar after a delete. A missing or
+  malformed file hides nothing.
+  """
+  @spec hidden() :: MapSet.t(String.t())
+  def hidden, do: read_hidden(hidden_path(dir()))
+
+  @doc "Marks `id` as hidden from the sidebar."
+  @spec hide(term()) :: :ok | {:error, term()}
+  def hide(id) do
+    with :ok <- check_id(id) do
+      write(fn dir ->
+        path = hidden_path(dir)
+        hidden = path |> read_hidden() |> MapSet.put(id) |> Enum.sort()
+        write_json(dir, path, %{"hidden" => hidden})
       end)
     end
   end
@@ -325,6 +345,22 @@ defmodule CosmoHost.Chat do
     end
   end
 
+  defp read_hidden(path) do
+    case File.read(path) do
+      {:ok, body} ->
+        with {:ok, %{"hidden" => hidden}} <- Jason.decode(body),
+             true <- is_list(hidden),
+             true <- Enum.all?(hidden, &valid_id?/1) do
+          MapSet.new(hidden)
+        else
+          _invalid -> MapSet.new()
+        end
+
+      {:error, _reason} ->
+        MapSet.new()
+    end
+  end
+
   defp boolean_map?(map) do
     is_map(map) and Enum.all?(map, fn {_key, value} -> is_boolean(value) end)
   end
@@ -397,4 +433,5 @@ defmodule CosmoHost.Chat do
 
   defp chat_path(dir, id), do: Path.join(dir, id <> ".json")
   defp settings_path(dir), do: Path.join(dir, "settings.json")
+  defp hidden_path(dir), do: Path.join(dir, "hidden.json")
 end

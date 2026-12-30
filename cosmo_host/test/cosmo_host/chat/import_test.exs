@@ -257,6 +257,55 @@ defmodule CosmoHost.Chat.ImportTest do
     assert String.length(title) <= 120
   end
 
+  test "labels imported chats with a readable project name", %{dir: dir} do
+    unique = System.unique_integer([:positive])
+
+    fixtures = [
+      {"/home/operator/code/cosmo", "cosmo"},
+      {"/root/src/repos/agent-substrate", "agent-substrate"},
+      {"/home/administrator/claude-mem-smoke", "claude-mem-smoke"},
+      {"/root/src/worktrees/ut-kb-main", "ut-kb-main"},
+      {"/home/administrator/.claude-mem/observer-sessions/-51", "observer-sessions/-51"},
+      {"/root/src/repos", "src/repos"},
+      {"/tmp", "Claude Code"},
+      {"", "Claude Code"}
+    ]
+
+    expected =
+      for {{cwd, label}, index} <- Enum.with_index(fixtures) do
+        session = "project-#{unique}-#{index}"
+        id = session_id(session)
+
+        contents =
+          jsonl([
+            line(%{
+              "type" => "user",
+              "message" => %{"role" => "user", "content" => "Hello #{index}"},
+              "sessionId" => session,
+              "cwd" => cwd,
+              "timestamp" => "2026-01-02T12:00:0#{index}Z"
+            }),
+            line(%{
+              "type" => "assistant",
+              "message" => %{"role" => "assistant", "content" => "Hi"},
+              "sessionId" => session,
+              "cwd" => cwd,
+              "timestamp" => "2026-01-02T12:01:00Z"
+            })
+          ])
+
+        write!(dir, "projects-label/#{session}.jsonl", contents)
+        {id, label}
+      end
+
+    assert {:ok, %{imported: count, failed: 0}} = Import.claude()
+    assert count == length(expected)
+
+    for {id, label} <- expected do
+      assert {:ok, %{project: ^label}} = Chat.get(id)
+    end
+  end
+
   test "a missing directory is an empty result", %{base: base} do
     assert {:ok, %{imported: 0, skipped: 0, failed: 0, chats: []}} =
              Import.claude(Path.join(base, "does-not-exist"))

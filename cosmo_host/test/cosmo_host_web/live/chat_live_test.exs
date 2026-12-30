@@ -250,12 +250,50 @@ defmodule CosmoHostWeb.ChatLiveTest do
     assert Warden.halted?(records(id))
   end
 
-  test "a session that is no chat is not halted by a delete", %{conn: conn} do
-    {:ok, other} = Agent.open_session(owner: "operator")
+  test "a session that is no chat shows as a task and a delete halts and hides it", %{conn: conn} do
+    {:ok, other} = Agent.open_session(owner: "operator", title: "muse task")
     {:ok, view, _html} = live(conn, ~p"/console/chat")
 
-    assert render_click(view, "delete", %{"id" => other}) =~ "delete failed"
-    refute Warden.halted?(records(other))
+    assert has_element?(view, "#chat-#{other} .cc-chat-title", "muse task")
+
+    view |> element(~s(#chat-#{other} button[phx-click="delete"])) |> render_click()
+
+    assert Warden.halted?(records(other))
+    assert MapSet.member?(Chat.hidden(), other)
+    assert Chat.get(other) == {:error, :not_found}
+    refute has_element?(view, "#chat-#{other}")
+
+    {:ok, again, _html} = live(conn, ~p"/console/chat")
+    refute has_element?(again, "#chat-#{other}")
+  end
+
+  test "a session opened outside the chat UI is listed with its dot and opens", %{conn: conn} do
+    {:ok, id} = Agent.open_session(owner: "operator", title: "muse task")
+    {:ok, view, _html} = live(conn, ~p"/console/chat")
+
+    assert has_element?(view, "#chat-#{id} .cc-chat-title", "muse task")
+    assert has_element?(view, "#chat-#{id} .cc-dot")
+
+    {:ok, open_view, _html} = live(conn, ~p"/console/chat/#{id}")
+
+    assert has_element?(open_view, "#cc-transcript")
+    assert has_element?(open_view, "#chat-#{id}.cc-chat-active", "muse task")
+    refute render(open_view) =~ "chat not found"
+    assert Chat.get(id) == {:error, :not_found}
+  end
+
+  test "rename and pin materialise a chat record for an outside session", %{conn: conn} do
+    {:ok, id} = Agent.open_session(owner: "operator", title: "muse task")
+    {:ok, view, _html} = live(conn, ~p"/console/chat")
+
+    view |> element(~s(#chat-#{id} button[phx-click="pin"])) |> render_click()
+    assert {:ok, %{pinned: true, title: "muse task"}} = Chat.get(id)
+    assert has_element?(view, ".cc-group-title", "Pinned")
+
+    view |> element(~s(#chat-#{id} button[phx-click="rename_start"])) |> render_click()
+    view |> form("#chat-#{id} form.cc-rename", %{"title" => "Renamed task"}) |> render_submit()
+    assert {:ok, %{pinned: true, title: "Renamed task"}} = Chat.get(id)
+    assert has_element?(view, "#chat-#{id} .cc-chat-title", "Renamed task")
   end
 
   test "the static render reads no status for the sidebar", %{conn: conn} do
