@@ -2,15 +2,23 @@
 //! driver for the series-consumption contract in
 //! `trading_core::shadow_session`.
 //!
-//!   shadow_session run <series-dir> <dia|sqd> <out-dir> [run-id]
+//!   shadow_session run <series-dir> <dia|sqd> <out-dir> [run-id] [--spec <strategy-spec.json>]
 //!
 //! Loads an archived series (A1 DIA archive or A2 SQD series),
-//! verifies it against its manifest, steps the charter strategy
-//! vehicle (`sma-crossover-vehicle` on PLUME) across the window
-//! through the governed session path, and writes two artefacts
-//! under <out-dir>: `shadow-report.json` (the close-out record) and
-//! `evaluation-ledger.jsonl` (one line per evaluation point, in
-//! step order).
+//! verifies it against its manifest, steps a strategy across the
+//! window through the governed session path, and writes two
+//! artefacts under <out-dir>: `shadow-report.json` (the close-out
+//! record) and `evaluation-ledger.jsonl` (one line per evaluation
+//! point, in step order).
+//!
+//! The strategy defaults to the charter vehicle
+//! (`sma-crossover-vehicle` on PLUME). `--spec` (Trading Revival
+//! B2 — the forge→trading bridge) names a strategy-spec JSON file:
+//! either a bare `BacktestSpec` or the forge strategy envelope
+//! (`{"backtest": {...}, "hypothesis": {...}}`) whose `backtest`
+//! member is the spec; the envelope's hypothesis is the forge
+//! artefact's concern and is not consumed here. The loaded spec is
+//! validated with `BacktestSpec::validate` before anything runs.
 //!
 //! Separation from the live P3 window, by construction:
 //! - this is a separate binary; the live `paper_session` binary has
@@ -78,11 +86,37 @@ fn shadow_keyring() -> Result<LessonKeyring, String> {
     }
 }
 
+/// Load a strategy spec from a JSON file (B2): the forge strategy
+/// envelope (`{"backtest": {...}, ...}`) contributes its `backtest`
+/// member; a bare `BacktestSpec` file is taken whole. The spec is
+/// validated before it is handed back — an invalid spec is a named
+/// refusal, never a run.
+fn load_strategy_spec(path: &Path) -> Result<BacktestSpec, String> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| format!("cannot read strategy spec {}: {e}", path.display()))?;
+    let value: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|e| format!("strategy spec {} is not valid JSON: {e}", path.display()))?;
+    let spec_value = match value.get("backtest") {
+        Some(backtest) => backtest.clone(),
+        None => value,
+    };
+    let spec: BacktestSpec = serde_json::from_value(spec_value).map_err(|e| {
+        format!(
+            "strategy spec {} does not carry a BacktestSpec: {e}",
+            path.display()
+        )
+    })?;
+    spec.validate()
+        .map_err(|e| format!("strategy spec {} is invalid: {e}", path.display()))?;
+    Ok(spec)
+}
+
 fn run(
     series_dir: &Path,
     kind: SeriesKind,
     out_dir: &Path,
     run_id: &str,
+    spec: &BacktestSpec,
 ) -> Result<String, String> {
     refuse_p3_path(series_dir, "series dir")?;
     refuse_p3_path(out_dir, "out dir")?;
@@ -99,10 +133,9 @@ fn run(
             series_dir.display()
         ));
     }
-    let spec = vehicle_spec();
     let (identity, events) = load_series(series_dir, kind, &spec.instrument)?;
     let keyring = shadow_keyring()?;
-    let report = run_shadow_session(run_id, &identity, &events, &spec, &keyring)?;
+    let report = run_shadow_session(run_id, &identity, &events, spec, &keyring)?;
     // Serialise BOTH artefacts before writing either (PR #426
     // F-10): a serialisation failure must not leave a fresh report
     // pointing at a missing or stale ledger.
@@ -162,7 +195,8 @@ fn run(
     std::fs::write(&ledger_path, ledger_text)
         .map_err(|e| format!("cannot write {}: {e}", ledger_path.display()))?;
     Ok(format!(
-        "shadow run {run_id}: series {} verified={} evaluations={} fills={} ledger_entries={} trial_balance={} report={} ledger={}",
+        "shadow run {run_id}: strategy={} series {} verified={} evaluations={} fills={} ledger_entries={} trial_balance={} report={} ledger={}",
+        report.strategy_id,
         report.series.archive_sha256,
         report.series.verified,
         report.evaluations.len(),
@@ -176,24 +210,52 @@ fn run(
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().collect();
-    let result = match args.get(1).map(String::as_str) {
-        Some("run") if (5..=6).contains(&args.len()) => {
-            let kind = match args[3].as_str() {
-                "dia" => Ok(SeriesKind::DiaArchive),
-                "sqd" => Ok(SeriesKind::SqdSeries),
-                other => Err(format!("unknown series kind {other}: expected dia|sqd")),
-            };
-            match kind {
-                Ok(kind) => run(
-                    Path::new(&args[2]),
-                    kind,
-                    Path::new(&args[4]),
-                    args.get(5).map(String::as_str).unwrap_or("shadow-a3"),
-                ),
-                Err(e) => Err(e),
+    // `--spec <path>` may appear anywhere after `run`; pull it out
+    // before the positional parse (B2).
+    let mut positional: Vec<String> = Vec::new();
+    let mut spec_path: Option<String> = None;
+    let mut iter = args.iter();
+    let mut parse_error: Option<String> = None;
+    while let Some(arg) = iter.next() {
+        if arg == "--spec" && !positional.is_empty() {
+            match iter.next() {
+                Some(path) => spec_path = Some(path.clone()),
+                None => parse_error = Some("--spec requires a path argument".to_string()),
             }
+        } else {
+            positional.push(arg.clone());
         }
-        _ => Err("usage: shadow_session run <series-dir> <dia|sqd> <out-dir> [run-id]".to_string()),
+    }
+    let result = match parse_error {
+        Some(e) => Err(e),
+        None => match positional.get(1).map(String::as_str) {
+            Some("run") if (5..=6).contains(&positional.len()) => {
+                let kind = match positional[3].as_str() {
+                    "dia" => Ok(SeriesKind::DiaArchive),
+                    "sqd" => Ok(SeriesKind::SqdSeries),
+                    other => Err(format!("unknown series kind {other}: expected dia|sqd")),
+                };
+                let spec = match &spec_path {
+                    Some(path) => load_strategy_spec(Path::new(path)),
+                    None => Ok(vehicle_spec()),
+                };
+                match (kind, spec) {
+                    (Ok(kind), Ok(spec)) => run(
+                        Path::new(&positional[2]),
+                        kind,
+                        Path::new(&positional[4]),
+                        positional.get(5).map(String::as_str).unwrap_or("shadow-a3"),
+                        &spec,
+                    ),
+                    (Err(e), _) => Err(e),
+                    (_, Err(e)) => Err(e),
+                }
+            }
+            _ => Err(
+                "usage: shadow_session run <series-dir> <dia|sqd> <out-dir> [run-id] [--spec <strategy-spec.json>]"
+                    .to_string(),
+            ),
+        },
     };
     match result {
         Ok(line) => {
@@ -227,8 +289,65 @@ mod tests {
             SeriesKind::DiaArchive,
             &out,
             "drill",
+            &vehicle_spec(),
         )
         .unwrap_err();
         assert!(err.contains("P3 artefact tree"), "got: {err}");
+    }
+
+    fn write_temp_spec(name: &str, body: &str) -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "shadow-session-spec-{}-{name}",
+            std::process::id()
+        ));
+        std::fs::write(&path, body).expect("temp spec writes");
+        path
+    }
+
+    #[test]
+    fn spec_loader_reads_the_forge_envelope() {
+        let path = write_temp_spec(
+            "envelope.json",
+            r#"{"backtest": {"strategy_id": "plume-forge-sma-2-5", "instrument": "PLUME", "short_window": 2, "long_window": 5, "order_quantity": "250", "initial_cash": "100000", "fee_bps": 10, "slippage_bps": 5, "slippage_tolerance_bps": 5, "latency_events": 1}, "hypothesis": {"statement": "fixed in the spec"}}"#,
+        );
+        let spec = load_strategy_spec(&path).expect("envelope spec loads");
+        assert_eq!(spec.strategy_id, "plume-forge-sma-2-5");
+        assert_eq!(spec.long_window, 5);
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn spec_loader_reads_a_bare_backtest_spec() {
+        let path = write_temp_spec(
+            "bare.json",
+            r#"{"strategy_id": "bare-spec", "instrument": "PLUME", "short_window": 2, "long_window": 3, "order_quantity": "100", "initial_cash": "100000", "fee_bps": 10, "slippage_bps": 5, "slippage_tolerance_bps": 5, "latency_events": 1}"#,
+        );
+        let spec = load_strategy_spec(&path).expect("bare spec loads");
+        assert_eq!(spec.strategy_id, "bare-spec");
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn spec_loader_refuses_unordered_windows() {
+        let path = write_temp_spec(
+            "bad-windows.json",
+            r#"{"backtest": {"strategy_id": "bad", "instrument": "PLUME", "short_window": 5, "long_window": 5, "order_quantity": "250", "initial_cash": "100000", "fee_bps": 10, "slippage_bps": 5, "slippage_tolerance_bps": 5, "latency_events": 1}}"#,
+        );
+        let err = load_strategy_spec(&path).unwrap_err();
+        assert!(err.contains("short_window"), "got: {err}");
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn spec_loader_refuses_a_missing_file_and_malformed_json() {
+        let missing = std::path::PathBuf::from("/nonexistent/shadow-spec.json");
+        assert!(load_strategy_spec(&missing)
+            .unwrap_err()
+            .contains("cannot read strategy spec"));
+        let path = write_temp_spec("malformed.json", "{not json");
+        assert!(load_strategy_spec(&path)
+            .unwrap_err()
+            .contains("not valid JSON"));
+        std::fs::remove_file(&path).ok();
     }
 }
