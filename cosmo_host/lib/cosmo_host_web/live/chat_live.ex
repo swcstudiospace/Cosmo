@@ -16,7 +16,7 @@ defmodule CosmoHostWeb.ChatLive do
   alias CosmoHost.Agent
   alias CosmoHost.Agent.{Goals, Provider, Warden, Workspace}
   alias CosmoHost.Chat
-  alias CosmoHost.Chat.{Commands, Highlight, Import, Plugins, Search, Transcript}
+  alias CosmoHost.Chat.{Commands, Highlight, Import, MuseImport, Plugins, Search, Transcript}
 
   @principal "operator"
   @tick_ms 15_000
@@ -481,6 +481,33 @@ defmodule CosmoHostWeb.ChatLive do
 
       {:ok, _result} ->
         {:noreply, put_flash(socket, :info, "No new Claude Code conversations to import")}
+
+      {:error, reason} ->
+        {:noreply, put_flash(socket, :error, "import failed: #{describe(reason)}")}
+    end
+  end
+
+  def handle_event("import_muse", _params, socket) do
+    result =
+      try do
+        MuseImport.muse()
+      rescue
+        _error -> {:error, :import_failed}
+      catch
+        _kind, _reason -> {:error, :import_failed}
+      end
+
+    case result do
+      {:ok, %{imported: n, skipped: s}} when n > 0 ->
+        message =
+          if s > 0,
+            do: "Imported #{n}, skipped #{s}",
+            else: "Imported #{n} Muse conversation(s)"
+
+        {:noreply, socket |> load_chats() |> put_flash(:info, message)}
+
+      {:ok, _result} ->
+        {:noreply, put_flash(socket, :info, "No new Muse conversations to import")}
 
       {:error, reason} ->
         {:noreply, put_flash(socket, :error, "import failed: #{describe(reason)}")}

@@ -538,6 +538,57 @@ defmodule CosmoHostWeb.ChatLiveTest do
     assert again =~ "No new Claude Code conversations to import"
   end
 
+  test "import_muse event imports Muse conversations from the configured directory", %{
+    conn: conn,
+    root: root
+  } do
+    dir = Path.join(root, "muse-sessions")
+
+    user =
+      Jason.encode!(%{
+        "sequence" => 1,
+        "recorded_at" => 1_798_588_816_680_548,
+        "payload_type" => "runtime.user_intent.accepted",
+        "payload" => %{
+          "refill_blocks" => [%{"kind" => "text", "text" => "Muse question"}]
+        }
+      })
+
+    answer =
+      Jason.encode!(%{
+        "sequence" => 2,
+        "recorded_at" => 1_798_588_830_611_103,
+        "payload_type" => "runtime.session",
+        "payload" => %{
+          "kind" => "run",
+          "event" => %{"kind" => "assistant_message_committed", "text" => "Muse answer"}
+        }
+      })
+
+    frame =
+      Jason.encode!(%{
+        "retained_frame" => "frame-1",
+        "children" => [
+          %{"child_index" => 0, "record_json" => user},
+          %{"child_index" => 1, "record_json" => answer}
+        ]
+      })
+
+    write!(dir, "2026/01/02/7f6c2f0a-0000-4000-8000-000000000001/session.jsonl", frame <> "\n")
+    put_env(:muse_sessions_dir, dir)
+
+    {:ok, view, _html} = live(conn, ~p"/console/chat")
+
+    html = render_click(view, "import_muse", %{})
+    assert html =~ "Imported 1 Muse conversation(s)"
+
+    assert [%{id: id, title: "Muse question"}] = Chat.list()
+    assert has_element?(view, "#chat-#{id} .cc-chat-title", "Muse question")
+
+    again = render_click(view, "import_muse", %{})
+    assert again =~ "No new Muse conversations to import"
+  end
+
   test "search filters the sidebar by title and content", %{conn: conn} do
     {:ok, view, _html} = live(conn, ~p"/console/chat")
 

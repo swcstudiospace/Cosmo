@@ -3,8 +3,8 @@ defmodule CosmoHost.Chat.Import do
   Imports Claude Code conversations from its JSONL transcript files into chats.
 
   Each `*.jsonl` file under the Claude projects directory (up to depth 2, at
-  most 200 files) is parsed line by line. Only the text of user and assistant
-  messages is kept; tool calls, sidechains, meta lines and malformed lines are
+  most 200 files) is parsed line by line. User and assistant text, tool calls
+  and their results are kept; sidechains, meta lines and malformed lines are
   ignored. The conversation keeps a deterministic session id derived from its
   `sessionId` (or file name), and is journalled as a completed session so the
   chat's transcript, status, revival and continuation work like a native one.
@@ -15,6 +15,7 @@ defmodule CosmoHost.Chat.Import do
 
   alias CosmoHost.Agent.Journal
   alias CosmoHost.Chat
+  alias CosmoHost.Chat.Import.Records
 
   @max_files 200
   @max_lines 20_000
@@ -120,11 +121,11 @@ defmodule CosmoHost.Chat.Import do
   defp import_lines(path, lines, journal, acc) do
     parsed = parse_lines(lines)
 
-    if parsed.messages == [] do
-      bump(acc, :skipped)
-    else
+    if importable?(parsed.events) do
       key = parsed.session || Path.rootname(Path.basename(path))
       import_conversation(path, session_id(key), parsed, journal, acc)
+    else
+      bump(acc, :skipped)
     end
   end
 
@@ -140,7 +141,7 @@ defmodule CosmoHost.Chat.Import do
 
           {:ok, []} ->
             {title, project} = metadata(parsed)
-            records = records(id, title, parsed)
+            records = Records.build(id, title, parsed.events)
 
             case journal.append(id, records) do
               :ok ->
@@ -241,7 +242,7 @@ defmodule CosmoHost.Chat.Import do
   # -- parsing ----------------------------------------------------------------
 
   defp parse_lines(lines) do
-    initial = %{messages: [], cwd: nil, session: nil}
+    initial = %{events: [], names: %{}, cwd: nil, session: nil}
 
     parsed =
       Enum.reduce(lines, initial, fn line, acc ->
@@ -251,30 +252,24 @@ defmodule CosmoHost.Chat.Import do
         end
       end)
 
-    messages =
-      parsed.messages
-      |> Enum.reverse()
-      |> with_times(DateTime.to_iso8601(DateTime.utc_now()))
-
-    %{messages: messages, cwd: parsed.cwd, session: parsed.session}
+    %{
+      events: Enum.reverse(parsed.events),
+      names: parsed.names,
+      cwd: parsed.cwd,
+      session: parsed.session
+    }
   end
 
   defp parse_record(data, acc) do
     acc = remember(acc, data, "sessionId", :session)
     acc = remember(acc, data, "cwd", :cwd)
 
-    if text_message?(data) do
-      case message_text(data["message"]) do
-        text when is_binary(text) ->
-          if String.valid?(text) and String.trim(text) != "" do
-            message = %{role: data["type"], text: cap(text), at: time(data["timestamp"])}
-            %{acc | messages: [message | acc.messages]}
-          else
-            acc
-          end
+    if conversation_record?(data) do
+      at = time(data["timestamp"])
 
-        _other ->
-          acc
+      case data["type"] do
+        "user" -> parse_user(data["message"], at, acc)
+        "assistant" -> parse_assistant(data["message"], at, acc)
       end
     else
       acc
@@ -288,25 +283,151 @@ defmodule CosmoHost.Chat.Import do
     end
   end
 
-  defp text_message?(%{"type" => type} = data) when type in ["user", "assistant"] do
+  defp conversation_record?(%{"type" => type} = data) when type in ["user", "assistant"] do
     Map.get(data, "isSidechain") != true and Map.get(data, "isMeta") != true
   end
 
-  defp text_message?(_data), do: false
+  defp conversation_record?(_data), do: false
 
-  defp message_text(%{"content" => content}) when is_binary(content), do: content
+  defp parse_user(%{"content" => content}, at, acc) when is_binary(content) do
+    if text_valid?(content) do
+      add_event(acc, %{role: :user, text: cap(content), at: at})
+    else
+      acc
+    end
+  end
 
-  defp message_text(%{"content" => blocks}) when is_list(blocks) do
+  defp parse_user(%{"content" => blocks}, at, acc) when is_list(blocks) do
+    text = blocks |> text_blocks() |> Enum.join("\n")
+
+    acc =
+      if text_valid?(text) do
+        add_event(acc, %{role: :user, text: cap(text), at: at})
+      else
+        acc
+      end
+
+    Enum.reduce(blocks, acc, fn
+      %{"type" => "tool_result", "tool_use_id" => tool_use_id} = block, acc ->
+        content = tool_content(block["content"])
+        status = tool_status(block["is_error"], content)
+
+        add_event(acc, %{
+          role: :tool_result,
+          id: tool_use_id,
+          name: Map.get(acc.names, tool_use_id),
+          status: status,
+          content: cap(content),
+          at: at
+        })
+
+      _other, acc ->
+        acc
+    end)
+  end
+
+  defp parse_user(_message, _at, acc), do: acc
+
+  defp parse_assistant(%{"content" => content}, at, acc) when is_binary(content) do
+    if text_valid?(content) do
+      add_event(acc, %{role: :assistant, text: cap(content), calls: [], at: at})
+    else
+      acc
+    end
+  end
+
+  defp parse_assistant(%{"content" => blocks}, at, acc) when is_list(blocks) do
+    text = blocks |> text_blocks() |> Enum.join("\n")
+    {calls, names} = extract_calls(blocks, acc.names)
+    acc = %{acc | names: names}
+
+    cond do
+      text_valid?(text) ->
+        add_event(acc, %{role: :assistant, text: cap(text), calls: calls, at: at})
+
+      calls != [] ->
+        add_event(acc, %{role: :assistant, text: "", calls: calls, at: at})
+
+      true ->
+        acc
+    end
+  end
+
+  defp parse_assistant(_message, _at, acc), do: acc
+
+  defp add_event(acc, event), do: %{acc | events: [event | acc.events]}
+
+  defp text_valid?(text) when is_binary(text),
+    do: String.valid?(text) and String.trim(text) != ""
+
+  defp text_valid?(_text), do: false
+
+  defp text_blocks(blocks) do
     blocks
     |> Enum.filter(fn
       %{"type" => "text", "text" => text} when is_binary(text) -> true
       _other -> false
     end)
     |> Enum.map(& &1["text"])
-    |> Enum.join("\n")
   end
 
-  defp message_text(_message), do: nil
+  defp extract_calls(blocks, names) do
+    {reversed, names} =
+      Enum.reduce(blocks, {[], names}, fn
+        %{"type" => "tool_use"} = block, {calls, names} ->
+          id = block["id"]
+          name = block["name"]
+          input = block["input"]
+          args = if is_map(input), do: input, else: %{}
+
+          names =
+            if is_binary(id) and is_binary(name), do: Map.put(names, id, name), else: names
+
+          {[%{"id" => id, "name" => name, "args" => args} | calls], names}
+
+        _other, acc ->
+          acc
+      end)
+
+    {Enum.reverse(reversed), names}
+  end
+
+  defp tool_content(content) when is_binary(content), do: content
+  defp tool_content(nil), do: ""
+  defp tool_content(content) when is_map(content), do: encode_content(content)
+
+  defp tool_content(content) when is_list(content) do
+    if text_block_list?(content) do
+      content |> Enum.map(& &1["text"]) |> Enum.join("\n")
+    else
+      encode_content(content)
+    end
+  end
+
+  defp tool_content(content), do: inspect(content)
+
+  defp text_block_list?(blocks) do
+    Enum.all?(blocks, fn
+      %{"type" => "text", "text" => text} when is_binary(text) -> true
+      _other -> false
+    end)
+  end
+
+  defp encode_content(content) do
+    Jason.encode!(content)
+  rescue
+    _error -> inspect(content)
+  end
+
+  defp tool_status(is_error, content) do
+    if is_error == true or error_content?(content), do: "failed", else: "ok"
+  end
+
+  defp error_content?(content) when is_binary(content) do
+    Regex.match?(~r/^\s*(error|exception|failed|failure|traceback)\b/i, content)
+  end
+
+  defp error_content?(_content), do: false
 
   defp time(value) when is_binary(value) do
     case DateTime.from_iso8601(value) do
@@ -317,15 +438,11 @@ defmodule CosmoHost.Chat.Import do
 
   defp time(_value), do: nil
 
-  # A message without its own timestamp takes the next message's, else now.
-  defp with_times(messages, now) do
-    {messages, _next} =
-      Enum.reduce(Enum.reverse(messages), {[], now}, fn message, {acc, next} ->
-        at = message.at || next
-        {[%{message | at: at} | acc], at}
-      end)
-
-    messages
+  defp importable?(events) do
+    Enum.any?(events, fn
+      %{role: role, text: text} when role in [:user, :assistant] -> text_valid?(text)
+      _event -> false
+    end)
   end
 
   defp cap(text) do
@@ -354,9 +471,10 @@ defmodule CosmoHost.Chat.Import do
 
   defp metadata(parsed) do
     first =
-      Enum.find(parsed.messages, &(&1.role == "user")) || List.first(parsed.messages)
+      Enum.find(parsed.events, &(&1.role == :user and text_valid?(&1[:text]))) ||
+        Enum.find(parsed.events, &text_valid?(&1[:text]))
 
-    {title(first.text), project(parsed.cwd)}
+    {title((first && first[:text]) || ""), project(parsed.cwd)}
   end
 
   defp title(text) do
@@ -421,143 +539,6 @@ defmodule CosmoHost.Chat.Import do
   defp project_name?(name) do
     is_binary(name) and name != "" and String.valid?(name) and
       String.length(name) <= 120 and not Regex.match?(~r/\p{Cc}/u, name)
-  end
-
-  defp records(id, title, parsed) do
-    messages = parsed.messages
-    turns = group_turns(messages)
-    first_at = messages |> List.first() |> Map.fetch!(:at)
-
-    session = %{
-      "kind" => "session",
-      "title" => title,
-      "owner" => "operator",
-      "kind_of" => "primary",
-      "depth" => 0,
-      "parent" => nil,
-      "provider" => nil,
-      "max_model_calls" => 32,
-      "fixed_calls" => false,
-      "budgets" => %{},
-      "tools" => [],
-      "decisions" => %{},
-      "links" => [],
-      "seq" => 1,
-      "turn" => 0,
-      "at" => first_at
-    }
-
-    {reversed, _seq} =
-      turns
-      |> Enum.with_index(1)
-      |> Enum.reduce({[], 2}, fn {turn, n}, {acc, seq} ->
-        {entries, seq} = turn_records(id, turn, n, seq)
-        {Enum.reverse(entries) ++ acc, seq}
-      end)
-
-    [session | Enum.reverse(reversed)]
-  end
-
-  # Groups messages into turns of at most one user input and one assistant reply.
-  defp group_turns(messages) do
-    {done, current} =
-      Enum.reduce(messages, {[], nil}, fn message, {done, current} ->
-        case {message.role, current} do
-          {"user", nil} ->
-            {done, %{user: message, assistant: nil}}
-
-          {"user", %{user: nil, assistant: nil}} ->
-            {done, %{user: message, assistant: nil}}
-
-          {"user", turn} ->
-            {[turn | done], %{user: message, assistant: nil}}
-
-          {"assistant", nil} ->
-            {done, %{user: nil, assistant: message}}
-
-          {"assistant", %{assistant: nil} = turn} ->
-            {done, %{turn | assistant: message}}
-
-          {"assistant", turn} ->
-            {[turn | done], %{user: nil, assistant: message}}
-        end
-      end)
-
-    done = if current, do: [current | done], else: done
-    Enum.reverse(done)
-  end
-
-  defp turn_records(id, turn, n, seq) do
-    start_at = user_at(turn) || assistant_at(turn)
-    end_at = assistant_at(turn) || user_at(turn) || start_at
-
-    start = %{
-      "kind" => "turn_start",
-      "turn" => n,
-      "node_id" => "agent-#{id}/turn-#{n}",
-      "effort" => nil,
-      "seq" => seq,
-      "at" => start_at
-    }
-
-    {entries, seq} =
-      case turn.user do
-        nil ->
-          {[start], seq + 1}
-
-        user ->
-          input = %{
-            "kind" => "input",
-            "id" => input_id(id, n),
-            "content" => user.text,
-            "source" => "operator",
-            "lane" => "follow_up",
-            "turn" => n,
-            "seq" => seq + 1,
-            "at" => user.at
-          }
-
-          {[start, input], seq + 2}
-      end
-
-    {entries, seq} =
-      case turn.assistant do
-        nil ->
-          {entries, seq}
-
-        assistant ->
-          record = %{
-            "kind" => "assistant",
-            "turn" => n,
-            "text" => assistant.text,
-            "calls" => [],
-            "seq" => seq,
-            "at" => assistant.at
-          }
-
-          {entries ++ [record], seq + 1}
-      end
-
-    ending = %{
-      "kind" => "turn_end",
-      "turn" => n,
-      "completed" => true,
-      "reason" => "text_response",
-      "seq" => seq,
-      "at" => end_at
-    }
-
-    {entries ++ [ending], seq + 1}
-  end
-
-  defp user_at(%{user: %{at: at}}), do: at
-  defp user_at(_turn), do: nil
-  defp assistant_at(%{assistant: %{at: at}}), do: at
-  defp assistant_at(_turn), do: nil
-
-  defp input_id(id, n) do
-    digest = :crypto.hash(:md5, id <> ":turn:" <> Integer.to_string(n))
-    "in-" <> Base.encode16(binary_part(digest, 0, 8), case: :lower)
   end
 
   defp bump(acc, key), do: Map.update!(acc, key, &(&1 + 1))
