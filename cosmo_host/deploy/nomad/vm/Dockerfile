@@ -17,7 +17,7 @@
 # time from the named `release` context, so the VM runs the same prod build
 # that deploy/release.sh published.
 
-FROM ubuntu:24.04
+FROM ubuntu:26.04
 
 ENV DEBIAN_FRONTEND=noninteractive \
     LANG=C.UTF-8 \
@@ -39,7 +39,8 @@ RUN apt-get update \
       util-linux \
  && rm -rf /var/lib/apt/lists/*
 
-# Tailscale from its official Ubuntu noble repository.
+# Tailscale from its official Ubuntu noble repository (noble packages run on
+# 26.04; the noble codename is what the Tailscale repo publishes).
 RUN install -d -m 0755 /usr/share/keyrings \
  && curl -fsSL https://pkgs.tailscale.com/stable/ubuntu/noble.noarmor.gpg \
       -o /usr/share/keyrings/tailscale-archive-keyring.gpg \
@@ -50,8 +51,10 @@ RUN install -d -m 0755 /usr/share/keyrings \
  && rm -rf /var/lib/apt/lists/*
 
 # User administrator uid/gid 1000, matching the host user that owns the mounts.
-# The ubuntu:24.04 base image ships user/group ubuntu at uid/gid 1000; rename
-# it so the mounted checkout and state stay writable by the agent user.
+# The base image ships user/group ubuntu at uid/gid 1000; rename it so the
+# mounted checkout and state stay writable by the agent user. The base must
+# match the host's glibc (26.04 / glibc 2.43) because /data/dev's Erlang/Elixir
+# toolchain is bind-mounted into the VM.
 RUN if id ubuntu >/dev/null 2>&1; then \
       groupmod -n administrator ubuntu \
       && usermod -l administrator -d /home/administrator -m -s /bin/bash ubuntu; \
@@ -62,14 +65,23 @@ RUN if id ubuntu >/dev/null 2>&1; then \
  && test "$(id -u administrator)" = 1000 \
  && test "$(id -g administrator)" = 1000
 
-# Copy the release copy (prod build, deps, native ports) to the same path it
-# occupies on the host. The `release` named context is supplied by build.sh.
+# Copy the release copy (prod build, deps, native ports) to the same layout it
+# occupies on the host: /data/opt/cosmo-host/releases/<name>/cosmo_host with
+# current -> releases/<name>. Mix's compile manifest records absolute source
+# paths of the release build, so the release directory name MUST match the
+# host release (build.sh passes it as RELEASE_NAME); otherwise Mix recompiles
+# the whole app at boot. Repo-root SOUL.md is read at compile time
+# (lib/cosmo_host/soul.ex) and must sit beside cosmo_host/ in the release.
+ARG RELEASE_NAME=release
 RUN --mount=type=bind,from=release,source=.,target=/mnt/release \
-    mkdir -p /data/opt/cosmo-host/current/cosmo_host \
- && cp -a /mnt/release/. /data/opt/cosmo-host/current/cosmo_host/ \
- && chown -R 1000:1000 /data/opt/cosmo-host/current/cosmo_host \
- && test -f /data/opt/cosmo-host/current/cosmo_host/mix.exs \
- && test -d /data/opt/cosmo-host/current/cosmo_host/_build/prod
+    mkdir -p /data/opt/cosmo-host/releases/${RELEASE_NAME}/cosmo_host \
+ && cp -a /mnt/release/. /data/opt/cosmo-host/releases/${RELEASE_NAME}/cosmo_host/ \
+ && chown -R 1000:1000 /data/opt/cosmo-host/releases/${RELEASE_NAME} \
+ && test -f /data/opt/cosmo-host/releases/${RELEASE_NAME}/cosmo_host/mix.exs \
+ && test -d /data/opt/cosmo-host/releases/${RELEASE_NAME}/cosmo_host/_build/prod \
+ && ln -sfn /data/opt/cosmo-host/releases/${RELEASE_NAME} /data/opt/cosmo-host/current
+COPY SOUL.md /data/opt/cosmo-host/releases/${RELEASE_NAME}/SOUL.md
+RUN chown 1000:1000 /data/opt/cosmo-host/releases/${RELEASE_NAME}/SOUL.md
 
 RUN install -d -m 0755 /var/lib/tailscale /run/tailscale /run/secrets /var/log
 COPY cosmo_host/deploy/nomad/vm/entrypoint.sh /usr/local/bin/entrypoint.sh

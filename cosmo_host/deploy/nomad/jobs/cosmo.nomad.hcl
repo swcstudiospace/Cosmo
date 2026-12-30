@@ -75,6 +75,11 @@ job "cosmo-host" {
       source    = "cosmo_state"
       read_only = false
     }
+    volume "bridge" {
+      type      = "host"
+      source    = "cosmo_bridge"
+      read_only = true
+    }
 
     network {
       mode = "cni/cosmo-vm"
@@ -112,6 +117,11 @@ job "cosmo-host" {
         image   = "cosmo-kata-ubuntu:0.1"
         runtime = "kata-linux"
         ports   = ["http"]
+        # Bring lo up in the guest entrypoint (the cosmo-vm CNI conflist omits
+        # the loopback plugin); the Kata container has no NET_ADMIN by default.
+        capabilities {
+          add = ["NET_ADMIN"]
+        }
         # Do NOT set config.network_mode here: the group's
         # network.mode = "cni/cosmo-vm" makes Nomad create the CNI netns and
         # the docker driver joins it automatically. A Docker network_mode
@@ -157,13 +167,24 @@ EOF
         destination = "/home/administrator/.omega-host"
         read_only   = false
       }
+      volume_mount {
+        volume      = "bridge"
+        destination = "/home/administrator/.omega-bridge"
+        read_only   = true
+      }
 
       env {
         MIX_ENV                    = "prod"
+        # Bind all interfaces: the service check and tailnet reach the VM's
+        # CNI/tailnet address, not its loopback (the host binds 127.0.0.1).
+        PHX_BIND                   = "0.0.0.0"
         COSMO_TAILSCALE_REQUIRED   = "1"
         COSMO_TAILSCALE_AUTHKEY_FILE = "/run/secrets/tailscale-authkey"
-        # NATS JetStream stays the event plane (no Kafka/brod); the VM
-        # boots with existing config (127.0.0.1:4422 for now). See job comment.
+        # Endpoint overrides for the VM once reachability is decided (operator
+        # HITL): entries below override the host env file in entrypoint.sh.
+        # COSMO_VM_OMEGA_DATABEND_URL = "http://<host-tailnet-ip>:8000"
+        # COSMO_NATS_HOST = "<host-tailnet-ip>"
+        # COSMO_NATS_PORT = "14222"
       }
 
       resources {

@@ -91,6 +91,12 @@ client {
     path      = "/home/administrator/.omega-host"
     read_only = false
   }
+  # Ledger password and NATS/session-provider tokens the VM reads from
+  # ~/.omega-bridge (read-only; the VM never writes host secrets).
+  host_volume "cosmo_bridge" {
+    path      = "/home/administrator/.omega-bridge"
+    read_only = true
+  }
 }
 
 # The cosmo agent listens only on 127.0.0.1, is not exposed through the public
