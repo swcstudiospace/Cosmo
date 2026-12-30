@@ -33,6 +33,22 @@ counted once, at their build home, and named at their other citations.
 
 **W1 resumption status (Plan Wave 1 reconciliation, 2026-12-30):** **L-01 PARTIAL** — the re-dispatch was not evidenced as completed at the stop; the resumption's own Core runs (Plan Wave 1 `run-20261229T202029Z-29996d24`, Plan Wave 2 `run-20261229T204434Z-563df330`) are the live vehicle. Marking: `partial — re-fire/close-out owed`.
 
+**Plan Wave 4 close-out (2026-12-30): L-01 SUPERSEDED-CLOSED.** The literal
+re-fire remains impossible: the blocking re-port ci-ship run
+`run-20261228T214536Z-9fef98e1` is still non-terminal (`running`,
+`interrupted: true`, untouched since 2026-12-28T21:45:42Z), so a fresh
+ci-ship dispatch is still refused `same-tool-non-terminal-run`; the
+fallback workbook-select run `run-20261228T230913Z-588175eb` is likewise
+still non-terminal. Both records belong to the tool re-port programme;
+this programme does not transition another programme's run. The
+re-dispatch's purpose — carrying the logic upgrades through Core — was
+discharged by this resumption programme's own Core execute-wave runs:
+Plan Waves 1–3 (`run-20261229T202029Z-29996d24`,
+`run-20261229T204434Z-563df330`, `run-20261229T234717Z-e75fefe8`) all
+closed `done` on evidenced verdicts, and Plan Wave 4 runs under
+`run-20261230T015955Z-de17ff59`. Closed as superseded on that evidence;
+the act itself never fired and is not counted as landed.
+
 ### W2 — Logic-programme landing (A1) + canonical.rt (A3)
 | ID | Unit | Source |
 |---|---|---|
@@ -53,6 +69,34 @@ checker-generated, not nameable in source contracts) and, for
 measures, an ln result-bound chain the series invariant cannot carry.
 Full open-goal catalogue in the W2 manifest addendum. BP U-05 (the
 `measures` proof) therefore remains open with the remainder.
+
+**Plan Wave 4 bounded research (2026-12-30): ROUTE IDENTIFIED BUT
+UNPROVEN — and the remainder's premise is corrected.** For the picked
+goal (graphs `total_mass`, goal `overflow_add-total`, catalogue deviation
+8) a nameable per-element bound DOES exist in source contracts at the
+pinned checker (3237c149, unchanged since PR #233): `EachItem` is indeed
+checker-generated, but the checker's own test corpus demonstrates a
+source-level pattern the W2 landing never tried — a user-defined
+`specs.Each` in the crate's own `specs/Lib.antt` over `get_elem?`
+(`proof-terms/tests/examples/elements/ranges/src/lib.rt:31`); Cosmo's
+`rattle_library` globs `specs/**/*.antt` and none of the five landed
+crates has a `specs/` folder. A fragment using that pattern (plus
+canonical's length-bound device and landed invariant shape) was authored
+in the research clone. The proof attempt did NOT fail on the fragment:
+two `bazel build //core/graphs:cosmo_graphs` runs were killed by the
+seat's own timeboxes inside the Rattle library dependency check (one
+action, `Checking the theorem of @rattle//library/core:core`, ran
+2,656 s alone at Texas load1 ≈137–277); the graphs crate's own steps
+never executed. The exact remaining step: re-run that one build (then
+the QEMU `test.sh` path) in a lower-load/longer window or a warm-cache
+workspace; the clone + warm cache (30/32 actions) are preserved at
+`/data/administrator/scratch/50-upgrades-w4-seatC/Cosmo`, verdict file
+`L02-RESEARCH-VERDICT.md` alongside. Catalogue implication: measures
+`fx_mul` and the `neff_micro`/`h_micro` chain are the same shape (the
+`specs.Each` route should transfer); the measures `ln_from_z`/`ln_two`
+pin is a different blocker (output-bound chain) and remains a separate
+research unit. **L-02 remains partial** — remainder narrowed, not
+discharged.
 
 ### W3 — Host specialisation builds
 | ID | Unit | Source |
@@ -95,6 +139,33 @@ for Ove (see Decisions below).
 | L-19 | **A6 CognitiveOS activation readiness** — flag/caller wiring prepared; activation itself stays a gated future step. Also discharges BP F-28, counted here only. | LR A6; CE #12; BP F-28 |
 | L-20 | **A7 supercompute source repairs** — flat-page filenames/titles diverge from the SOUL.md 21-module table from level 08; supercompute CLAUDE.md has no SECTION 5 banner. (In the evidenced remainder register; not named in the commission's scope line — included and flagged as such.) | LR A7; CE §§3–4 |
 
+**L-20 status (Plan Wave 4 verify-first, 2026-12-30): VERIFIED, NOT
+BUILT — patch plan recorded.** Both A7 defects are proven with precise
+boundaries. Claim 1: filename divergences from the SOUL.md table are
+exactly 9 files (08, 11, 12, 14, 15, 16, 17, 18, 20); the "from level
+08" boundary is exact for filenames, but titles diverge in only 3 cases
+(11, 19, 20) — for the other six the internal titles already carry the
+table names, so the census's "filenames/titles" overstates the title
+half. The structured `levels/NN-<slug>/` directories match the table
+exactly; the served QR pack is unaffected. Claim 2: CONFIRMED and
+deepened — CLAUDE.md has no SECTION 5 banner because the whole section
+is gone (lost in commit `d7c9778`, "Merged CognitiveOS"); the body
+(~172 lines, `SECTION 5: CODE ANALYSIS & GENERATION`) survives in
+predecessor blob `1da5a85` lines 905–1076. No build was landed, for two
+named reasons: (a) the 9 renames collide with the byte-link registry
+landed by supercompute PR #52 (this programme's own L-02 supercompute
+half), which certifies the flat pages by exact path under a Merkle
+root — renaming invalidates the registry and forces its regeneration;
+(b) SECTION 5 is a content restoration (an editorial decision), not a
+banner insertion. The full patch plan (9 `git mv` renames, 3 title
+edits, the reference sweep list, registry regeneration, SECTION 5
+restoration source) is recorded in the programme's WAVE4-EXECUTION.md.
+Duet's "folder on another feature branch" note is stale: that branch
+(`feat/logic-bytelink-registry`) is merged (PR #52); the pages are
+byte-identical on the branch, local main and origin/main, so the repair
+belongs on a fresh branch off origin/main when authorised. **L-20
+remains absent (verified, deferred with reasons).**
+
 **W5 + W6 landing status (Plan Wave 3, 2026-12-30):** **L-14…L-19 LANDED.**
 
 - **L-14 LANDED (verification unit)** — A8 row-presence answered through the host's own Databend query path: kernel shared tables real and populated (continuum_graphs 141, continuum_transitions 1,432, continuum_receipts 6,201, continuum_snapshots 440); all 9 layer tables ABSENT pre-flip. The layers had never run against production.
@@ -122,6 +193,66 @@ for Ove (see Decisions below).
 
 **W7 resumption status (Plan Wave 1 reconciliation, 2026-12-30):** **L-21 PARTIAL — verify-only remainder** (`skill_read` is in the host's served set on main and in the production 105-tool roster after the 2026-12-30 connector widening; this programme's own verification of current serving state is still owed — no build gap is currently evidenced). **L-22 SUPERSEDED-CLOSED** and **L-23 SUPERSEDED-CLOSED** — host-side serving exists on main and both `forge_run` and `dispatch` are in the production 105-tool roster; the register's premise (the 2026-12-27 ruling keeping them outside the connector allowlist) was reversed by the owner's 2026-12-30 full-roster directive. No build remains for either unit.
 
+**W7 status (Plan Wave 4, 2026-12-30):**
+- **L-21 PARTIAL — unchanged.** Its verify-only remainder is still owed:
+  the verification seat was stopped by the runtime execution-risk check
+  on its fresh scratch clone before any unit ran (banked: canonical HEAD
+  verified, fresh Realm PASS, register read). Resumption needs the
+  owner's unblock stamp for `/data/administrator/scratch/50-upgrades-w4-seatA/Cosmo`.
+- **L-24 LANDED (disposition).** The ruled outcome exists in production
+  on live evidence: `kanbanos_bridge.continuum_transitions` is flowing
+  (1,500 rows, max(at) 2026-12-30T01:31:56Z, read via the plane DSN this
+  wave) and `substrate-databend-sync.timer` runs on a ~15-min cadence.
+  Attribution gap recorded: the flow resumption coincides with the
+  substrate lane's own continuum data-plane work; Substrate Leverage
+  W4's own closure paperwork was never filed (its state file still
+  shows W4 "waiting") — a record residue for that programme, not code.
+- **L-25 ABSENT — verification blocked** (same execution-risk stop as
+  L-21; the kernel proof run and the `kernel/`-unchanged check were not
+  executed). Duet's kernel.yml citation remains unverified by this
+  programme.
+- **L-26 ABSENT — verification blocked** (same stop; conformance
+  coverage not inventoried, suite not run).
+- **L-27 LANDED (disposition).** SI Redeploy W4 §10 executed the
+  remainder (PR #655, gate exception, merged `4206ef7e`): write-period
+  committed for 2026-12-25/26, chain-parity MATCH both days,
+  `SUBSTRATE_ICEBERG` flipped shadow → enforce, SUBSTRATE-400/401 Done
+  (Plane read-back verified at the time). Live re-verification this
+  wave: `SUBSTRATE_ICEBERG=enforce` present in the production env;
+  substrate `/healthz` healthy. Neighbouring residue (not L-27):
+  archive days 2026-12-24 and 2026-12-27 still diverge
+  Greptime↔warehouse and were never written to the lakehouse.
+- **L-28 ABSENT — still externally blocked, re-verified 2026-12-30.**
+  R-1 live: `POST https://rpc1-testnet.expchain.ai` `eth_blockNumber`
+  → Cloudflare error 1033 (origin unreachable), identical to the SI
+  Redeploy audit finding. R-2 live: `SUBSTRATE_EVM_GENESIS` name absent
+  from the production env (presence check only). Posture amendment the
+  register did not yet reflect: `SUBSTRATE_EVM_ANCHOR` was set to `off`
+  by an env edit of 2026-12-29 18:33 UTC — which seat/programme flipped
+  it is not recorded in any record read this wave (flagged). SUBSTRATE-406
+  remains Backlog, gated on R-1/R-2/R-3.
+- **L-29 ABSENT — still externally blocked; mechanism description
+  corrected.** "Fails closed hourly" was true until 2026-12-29 ~06:00
+  UTC; since the 18:33 UTC env edit set `SUBSTRATE_EVM_ANCHOR=off` the
+  leg no longer runs at all (2026-12-30 hourly anchor runs show only
+  `[anchor-soon]` successes). The block is masked by the leg being
+  switched off, not resolved. Unblocking needs R-2 genesis sourcing,
+  R-1 RPC recovery, re-enabling the leg, and R-3 (owner faucet switch)
+  for full SUBSTRATE-406 activation.
+- **L-30 LANDED.** The durable fix is built and proven on the VM:
+  `~/workspace/harness/forwarder-supervision/supervise-once.sh`
+  (bridge-idiom one-shot check/restore/verify: pid + heartbeat-age
+  probes, stall kill, tunnel-live gate, bounded stop at ≥3 falls/hour,
+  `supervisor.PAUSED` kill switch, own incidents ledger) plus the
+  `forwarder-watchdog` hook (60 s, detect-only) driving it. The systemd
+  vehicle is blocked in this VM context (no user bus) — the constraint
+  is recorded in the supervisor header. Controlled test 2026-12-30:
+  live forwarder pid 48641 killed; supervisor restored it as pid 402266
+  in ~7 s; consumers recreated, heartbeat advancing, lag 0/0/0,
+  `dropped_total` unchanged at 2. Duet's "whether the bridge is still
+  used" premise is refuted on evidence: the bridge carried two
+  completed proof dispatches the same morning.
+
 Cross-referenced, counted at their build homes (not here): F-28 →
 L-19 · F-29 → L-08…L-13 + L-02 + L-14 · F-30 → L-03 · F-31 → L-21 +
 L-18.
@@ -135,6 +266,54 @@ L-18.
 | L-34 | **F-44 dataplane tables & configurations** (SUBSTRATE-396 parent; 397/398/400). SI Redeploy's W4 landed after BP was written (namespace `cosmo`, 15 `kanbanos_bridge` tables, consumers 14→17 per its close record): verify-and-close on evidence; build only the residue. | BP F-44 |
 | L-35 | **R7-1 Databend catalog namespace-load 401** — `SHOW TABLES IN substrate_iceberg.*` returns Polaris 401 "Failed to verify the token" (Databend's cached catalog token rejected); database listing, cached-metadata reads, fresh-token Polaris, enforce, writer and lakehouse paths unaffected. Fix in the substrate lane. | SI Redeploy W7 record (R7-1) |
 
+**W8 status (Plan Wave 4, 2026-12-30):** the build seat was stopped by
+the runtime execution-risk check on its fresh substrate clone
+(`/data/administrator/scratch/50-upgrades-w4-seatB2/agent-substrate`,
+at `de9a709d`, clean) before any source verification or build; resumption
+needs the owner's unblock stamp for that path. Record-level findings
+banked before the stop:
+- **L-31 ABSENT — residue confirmed open.** SI Redeploy W3 record: the
+  verify-through-Polaris leg of SUBSTRATE-352 remains open (dropping
+  `spike_cat` removed the raw-S3 third leg; `iceberg_archive.py verify`
+  failures belong to 352's remainder). Source verification + build owed
+  post-unblock.
+- **L-32 LANDED-WITH-LIMITATION** on the owning programme's evidence:
+  SI Redeploy W4 §1 records SUBSTRATE-399 DONE — plane-user DSN
+  configured (estate env-file pattern, user `omega_prime`, database
+  `kanbanos_bridge`, endpoint 127.0.0.1:18000) with bendsql receipts
+  proving the plane-user surface live. Named limitation (vendor-build
+  fact): the plane user cannot be granted SELECT on external-catalog
+  objects on Databend v1.2.881 (GRANT → error 1104 "not implemented");
+  catalog reads run as root until a Databend build implements catalog
+  grants. Clone-side confirmation that no repo-side DSN surface is
+  missing is still owed post-unblock — a confirmation, not a build.
+- **L-33 LANDED** on the owning wave's evidence, with a coordinator
+  scope ruling: the proven-verifier core landed in substrate PR #656
+  (merged, final head `cadc63f0`) — canonicalisation, descriptor and
+  skill-artefact twins, hash-chain writer/reader; Plane SUBSTRATE-403/
+  404/405 Done (read-back verified at the time); SUBSTRATE-406 untouched
+  (gated on R-1/R-2/R-3, correctly excluded). The W6 record's named
+  follow-ons — (1) wiring the verifier into the MCP audit gate,
+  (2) Postgres chain store + migration, (3) `SUBSTRATE_TOOLCALL_VERIFIER`
+  config plumbing, (4) the parked Rattle-serving step — are ruled
+  follow-ons of a closed wave, NOT L-33 residue: the unit is the
+  verifier the W6 wave scoped and landed. Source-presence confirmation
+  of #656 on current main is owed post-unblock (a confirmation, not a
+  build).
+- **L-34 LANDED (verify-and-close).** SUBSTRATE-396 → Done at SI
+  Redeploy W7 (close note, read-back verified): 397 Done (namespace
+  `cosmo`, 15 `kanbanos_bridge` tables, counts reconciled), 398 Done
+  (consumers 14 → 17), 399 Done-with-limitation (see L-32), 400/401
+  Done. Live re-verification this wave: all three SUBSTRATE-398
+  consumers still present by name in the JetStream monitoring endpoint;
+  `SUBSTRATE_ICEBERG=enforce` persists. Residues named, none of them
+  L-34 builds: R7-1 (= L-35), the 2026-12-24/27 archive-day divergence
+  (substrate lane, no Plane home named), the SUBSTRATE-399 catalog-grant
+  limitation.
+- **L-35 ABSENT — not diagnosed.** The build seat's stop preceded any
+  live reproduction or source diagnosis; the W7 symptom statement
+  stands as the starting point.
+
 ### W9 — Unverified resolutions
 | ID | Unit | Source |
 |---|---|---|
@@ -142,6 +321,21 @@ L-18.
 | L-37 | **U-02 Wanda attestation canister**: verified or honestly closed. Note: SI Redeploy D10 removed Wanda from the plan, and its SPEC-DELTA recorded this attestation as anchorless (its anchor was the dropped ICP canister). | BP U-02 |
 | L-38 | **U-03 host module areas** (17 areas present in the release tree: agent, board, connections, data_mesh, event_currents, forge, harness, learning, workpool, trading, console, metrics, tracing, readiness, gate_failures, boot_check, soul): functions inventoried from source, or honestly closed per area. | BP U-03 |
 | L-39 | **U-04 Jev** (Ultrathink's OpenRouter decision socket): live firing verified or honestly closed. Its key location is unknown to Muse; closure may be "unverifiable from estate records". No credential hunting. | BP U-04 |
+
+**W9 status (Plan Wave 4, 2026-12-30): L-36, L-37, L-38, L-39 all
+ABSENT — NOT VERIFIED.** The verification seat (shared with L-21/L-25/
+L-26) was stopped by the runtime execution-risk check on its fresh
+scratch clone before any unit ran; no per-crate inventory, no Wanda
+search, no 17-area count and no Jev records search was completed by
+this programme. Duet's dispositions for these units (native crates
+partly live/partly caller-less; Wanda not applicable post-D10; the
+17-area table; Jev unverifiable) remain Duet's claims, unverified by
+this programme, and nothing here re-counts them. Resumption needs the
+owner's unblock stamp for
+`/data/administrator/scratch/50-upgrades-w4-seatA/Cosmo`. (Plane note:
+COSMO-165 (W9) read Done before this wave ran; on this wave's evidence
+it does not meet the Done standard and was returned to In Progress by
+the coordinator, with this note as the reason.)
 
 ## Observed but NOT commissioned (named so they are not lost; not counted)
 - **F-12 desk gaps P-1 / P-2** — no allowlisted coding plan; seats
@@ -167,3 +361,18 @@ record's, not a rounding: 11 further upgrades do not exist in the
 evidenced sources.
 
 **Classification counts (Plan Wave 3 recomputation, 2026-12-30, from the per-unit markings above):** landed-with-evidence **17** (L-03…L-19) · partial **3** (L-01, L-02, L-21) · superseded **2** (L-22, L-23) · absent **17** — total 39. (Plan Wave 2 recomputation, same day: 11 landed / 3 partial / 2 superseded / 23 absent.) **Discrepancy flagged, not smoothed:** the Plan Wave 1 reconciliation's headline stated 12 landed / 22 absent, but its own §A per-unit table sums to 11 landed / 23 absent; this register carries the per-unit recomputation. The 11-unit shortfall vs the commissioned 50 stands, never padded.
+
+**Classification counts (Plan Wave 4 recomputation, 2026-12-30, from the
+per-unit markings above):** landed-with-evidence **23** (L-03…L-19,
+L-24, L-27, L-30, L-32, L-33, L-34 — L-32 landed-with-limitation and
+L-33 landed on the owning waves' filed evidence, each with a named
+clone-side confirmation owed post-unblock) · partial **2** (L-02 —
+remainder narrowed by the research verdict; L-21 — verification blocked
+on an owner stamp) · superseded **3** (L-01, L-22, L-23) · absent
+**11** (L-20 verified-deferred with patch plan; L-25, L-26, L-36…L-39
+verification stamp-blocked; L-28, L-29 externally blocked, re-verified;
+L-31 residue confirmed, build stamp-blocked; L-35 undiagnosed,
+stamp-blocked) — total 39. Shortfall vs 50 = 11, never padded. Two
+lanes of this wave are held on owner unblock stamps (named in the
+markings); their units' final verdicts land with the continuation's
+markings update.
