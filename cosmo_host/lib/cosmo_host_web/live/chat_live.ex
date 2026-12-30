@@ -14,15 +14,22 @@ defmodule CosmoHostWeb.ChatLive do
   import CosmoHostWeb.ChatComponents
 
   alias CosmoHost.Agent
-  alias CosmoHost.Agent.{Provider, Warden, Workspace}
+  alias CosmoHost.Agent.{Goals, Provider, Warden, Workspace}
   alias CosmoHost.Chat
-  alias CosmoHost.Chat.{Commands, Plugins, Transcript}
+  alias CosmoHost.Chat.{Commands, Highlight, Plugins, Search, Transcript}
 
   @principal "operator"
   @tick_ms 15_000
   # Events of one turn come in bursts: they are read once.
   @reload_ms 30
   @busy_states ~w(running planning awaiting_approval held)
+  @stream_cap 65_536
+  @max_attachments 5
+  @max_files 300
+  @mention_limit 12
+  @attachment_lines 400
+  @panel_lines 2_000
+  @skip_dirs [".git", "_build", "deps", "node_modules", ".elixir_ls", "tmp", "cover"]
 
   @impl true
   def mount(_params, _session, socket) do
@@ -39,7 +46,7 @@ defmodule CosmoHostWeb.ChatLive do
     providers = [{"Muse", "muse"}, {"GrokBot", "grokbot"}]
     providers = if default, do: providers, else: [{"Default", "default"} | providers]
     default = default || "default"
-    workspace = Workspace.root()
+    workspaces = workspace_choices()
 
     {:ok,
      socket
@@ -67,7 +74,10 @@ defmodule CosmoHostWeb.ChatLive do
        default_provider: default,
        provider: default,
        mode: "execute",
-       workspace: workspace && Path.basename(workspace),
+       effort: "auto",
+       workspaces: workspaces,
+       workspace: first_workspace(workspaces),
+       branch: nil,
        draft: "",
        # Unsent text by chat id (nil: the New chat page), and whose the composer holds.
        drafts: %{},
@@ -78,6 +88,18 @@ defmodule CosmoHostWeb.ChatLive do
        show_archived: false,
        pending: %{},
        hashes: %{},
+       # Items by DOM id, and the current item of each tool call id.
+       items: %{},
+       call_ids: %{},
+       stream_chat: nil,
+       file_workspace: nil,
+       attachments: [],
+       attach_picker: nil,
+       file_panel: nil,
+       file_index: nil,
+       goal: nil,
+       snippets: %{},
+       match_ids: nil,
        reload_scheduled: false,
        reload_open: false
      )
@@ -89,6 +111,9 @@ defmodule CosmoHostWeb.ChatLive do
     case {socket.assigns.live_action, params} do
       {:new, _params} ->
         {:noreply, socket |> assign(:mode, "execute") |> open(nil, :chat)}
+
+      {:automations, _params} ->
+        {:noreply, open(socket, nil, :automations)}
 
       {:show, %{"id" => id}} ->
         case Chat.get(id) do
@@ -146,6 +171,38 @@ defmodule CosmoHostWeb.ChatLive do
   end
 
   # Only a session at work changes without an event or a write to tell of it.
+  def handle_info(
+        {:tool_chunk, %{session_id: id, call_id: call_id, stream: stream, text: text}},
+        socket
+      )
+      when stream in [:stdout, :stderr] and is_binary(call_id) and is_binary(text) do
+    if open_chat?(socket, id) do
+      live =
+        socket.assigns.streams
+        |> Map.get(call_id, default_live())
+        |> append_chunk(stream, text)
+
+      socket = put_live(socket, call_id, live)
+
+      case running_item(socket, call_id) do
+        nil ->
+          {:noreply, socket}
+
+        {dom, item} ->
+          item = Map.put(item, :live, live)
+
+          socket =
+            socket
+            |> assign(:items, Map.put(socket.assigns.items, dom, item))
+            |> stream_insert(:items, item)
+
+          {:noreply, socket}
+      end
+    else
+      {:noreply, socket}
+    end
+  end
+
   def handle_info(:tick, socket) do
     Process.send_after(self(), :tick, @tick_ms)
     %{chats: chats, statuses: statuses} = socket.assigns
@@ -162,8 +219,10 @@ defmodule CosmoHostWeb.ChatLive do
   def handle_info(_other, socket), do: {:noreply, socket}
 
   @impl true
-  def handle_event("search", %{"q" => query}, socket) when is_binary(query),
-    do: {:noreply, assign(socket, :query, query)}
+  def handle_event("search", params, socket) when is_map(params) do
+    query = if is_binary(params["q"]), do: params["q"], else: ""
+    {:noreply, socket |> assign(:query, query) |> put_rows()}
+  end
 
   def handle_event("compose", %{"content" => content} = params, socket)
       when is_binary(content) do
@@ -174,12 +233,26 @@ defmodule CosmoHostWeb.ChatLive do
         do: elem(choose_provider(socket, params["provider"]), 1),
         else: socket
 
+    socket =
+      if Map.has_key?(params, "effort"),
+        do: assign(socket, :effort, effort_choice(params["effort"])),
+        else: socket
+
+    socket =
+      case params["workspace"] do
+        ws when is_binary(ws) ->
+          if allowed_workspace?(socket, ws), do: assign(socket, :workspace, ws), else: socket
+
+        _other ->
+          socket
+      end
+
     {:noreply, put_draft(socket, content)}
   end
 
   def handle_event("send", %{"content" => content} = params, socket) when is_binary(content) do
     case socket |> put_draft(content) |> choose_provider(params["provider"]) do
-      {:ok, socket} -> {:noreply, send_draft(socket, content)}
+      {:ok, socket} -> {:noreply, send_draft(socket, content, send_opts(socket, params))}
       # Not to the provider the operator turned away from.
       {:error, socket} -> {:noreply, socket}
     end
@@ -220,6 +293,42 @@ defmodule CosmoHostWeb.ChatLive do
     {:noreply, socket}
   end
 
+  def handle_event("set_mode", %{"mode" => mode}, socket) when mode in ["plan", "execute"] do
+    {_result, socket} = set_mode(socket, mode)
+    {:noreply, socket}
+  end
+
+  def handle_event("withdraw", %{"input_id" => input_id}, socket) when is_binary(input_id) do
+    case socket.assigns.chat do
+      %{id: id} ->
+        result = Agent.withdraw(id, input_id)
+
+        socket =
+          if result == :ok do
+            socket =
+              update(socket, :pending, fn pending ->
+                Map.update(
+                  pending,
+                  id,
+                  [],
+                  &Enum.reject(&1, fn entry -> entry.input_id == input_id end)
+                )
+              end)
+
+            {_result, socket} = done(socket, "withdraw", :ok)
+            socket
+          else
+            {_result, socket} = done(socket, "withdraw", result)
+            socket
+          end
+
+        {:noreply, socket}
+
+      _other ->
+        {:noreply, socket}
+    end
+  end
+
   def handle_event(event, %{"id" => id}, socket)
       when event in ~w(pin unpin archive unarchive) do
     {_result, socket} = change_chat(socket, id, flag(event))
@@ -251,13 +360,105 @@ defmodule CosmoHostWeb.ChatLive do
   def handle_event("toggle_archived", _params, socket),
     do: {:noreply, update(socket, :show_archived, &(not &1))}
 
+  def handle_event("attach_toggle", _params, socket) do
+    case socket.assigns.attach_picker do
+      nil ->
+        root = current_workspace(socket)
+        {socket, files} = file_index(socket, root)
+        {:noreply, assign(socket, :attach_picker, Enum.map(files, &%{path: &1}))}
+
+      _open ->
+        {:noreply, assign(socket, :attach_picker, nil)}
+    end
+  end
+
+  def handle_event("attach_add", %{"path" => path}, socket) when is_binary(path) do
+    root = current_workspace(socket)
+    {socket, files} = file_index(socket, root)
+    attachments = socket.assigns.attachments
+
+    if path in files and length(attachments) < @max_attachments and
+         not Enum.any?(attachments, &(&1.path == path)) do
+      {:noreply, assign(socket, :attachments, attachments ++ [%{path: path}])}
+    else
+      {:noreply, socket}
+    end
+  end
+
+  def handle_event("attach_remove", %{"path" => path}, socket) when is_binary(path) do
+    {:noreply, update(socket, :attachments, &Enum.reject(&1, fn entry -> entry.path == path end))}
+  end
+
+  def handle_event("mention", params, socket) when is_map(params) do
+    query = if is_binary(params["query"]), do: params["query"], else: ""
+    root = current_workspace(socket)
+    {socket, files} = file_index(socket, root)
+    items = Enum.map(matched_files(files, query), &%{path: &1})
+    {:noreply, push_event(socket, "mention:results", %{query: query, items: items})}
+  end
+
+  def handle_event("open_file", %{"path" => path}, socket) when is_binary(path) do
+    if safe_relative_path?(path) do
+      id = socket.assigns.chat && socket.assigns.chat.id
+      result = read_file(id, path, 1, @panel_lines)
+
+      case result do
+        {:ok, text} ->
+          panel = %{
+            path: path,
+            content: strip_numbered(text),
+            language: Highlight.language_for_path(path)
+          }
+
+          {:noreply, assign(socket, :file_panel, panel)}
+
+        {:error, reason} ->
+          {:noreply, put_flash(socket, :error, "open file failed: #{describe(reason)}")}
+      end
+    else
+      {:noreply, put_flash(socket, :error, "open file failed: invalid path")}
+    end
+  end
+
+  def handle_event("close_file", _params, socket),
+    do: {:noreply, assign(socket, :file_panel, nil)}
+
+  def handle_event("clear_goal", _params, socket) do
+    socket =
+      case socket.assigns.chat do
+        %{id: id} ->
+          result =
+            try do
+              Goals.clear(id)
+            rescue
+              _error -> {:error, :unavailable}
+            catch
+              :exit, _reason -> {:error, :unavailable}
+            end
+
+          case result do
+            :ok -> socket |> clear_flash() |> assign(:goal, nil)
+            {:error, :not_found} -> assign(socket, :goal, nil)
+            {:error, reason} -> failed(socket, "clear goal", reason)
+          end
+
+        _other ->
+          socket
+      end
+
+    {:noreply, socket}
+  end
+
   def handle_event(_event, _params, socket), do: {:noreply, socket}
 
   @impl true
   def render(assigns) do
+    activity = Transcript.activity(assigns.status)
+
     assigns =
       assign(assigns,
-        activity: Transcript.activity(assigns.status),
+        activity: activity,
+        running: activity in [:running, :planning, :awaiting_approval],
         shown_pending: shown_pending(assigns),
         shown_provider: shown_provider(assigns),
         shown_mode: shown_mode(assigns),
@@ -277,10 +478,18 @@ defmodule CosmoHostWeb.ChatLive do
       show_archived={@show_archived}
       now={@now}
     />
-    <main class={["cc-main", @view == :chat && @empty && "cc-main-empty"]}>
+    <main class={[
+      "cc-main",
+      @empty && @view == :chat && "cc-main-empty",
+      @file_panel && "cc-has-file",
+      @view == :automations && "cc-main-plugins"
+    ]}>
       <.topbar
         title={title(@view, @chat, @status)}
-        activity={if @view == :plugins, do: :new, else: @activity}
+        activity={if @view == :chat, do: @activity, else: :new}
+        links={(@view == :chat && @status && @status["links"]) || []}
+        usage={(@view == :chat && @status && @status["usage"]) || nil}
+        effort={(@view == :chat && @status && @status["effort"]) || nil}
       />
       <%= if @view == :plugins do %>
         <.live_component
@@ -290,33 +499,58 @@ defmodule CosmoHostWeb.ChatLive do
           plugins={@plugins}
         />
       <% else %>
-        <div id="cc-transcript" class="cc-transcript" phx-hook="CcScroll">
-          <div id="cc-items" class="cc-items" phx-update="stream">
-            <.item :for={{dom_id, item} <- @streams.items} id={dom_id} item={item} />
+        <%= if @view == :automations do %>
+          <.live_component
+            module={CosmoHostWeb.ChatAutomationsComponent}
+            id="cc-automations"
+            chats={@chats}
+          />
+        <% else %>
+          <div id="cc-transcript" class="cc-transcript" phx-hook="CcScroll">
+            <div id="cc-items" class="cc-items" phx-update="stream">
+              <.item
+                :for={{dom_id, item} <- @streams.items}
+                id={dom_id}
+                item={item}
+                live={Map.get(@streams, item.call_id)}
+              />
+            </div>
+            <.pending pending={@shown_pending} />
+            <.plan plan={@status && @status["plan"]} />
+            <.approvals approvals={@status && @status["pending_approvals"]} />
+            <.questions questions={@status && @status["questions"]} />
+            <.thinking activity={@activity} reason={@status && @status["held_reason"]} />
           </div>
-          <.pending pending={@shown_pending} />
-          <.plan plan={@status && @status["plan"]} />
-          <.approvals approvals={@status && @status["pending_approvals"]} />
-          <.questions questions={@status && @status["questions"]} />
-          <.thinking activity={@activity} reason={@status && @status["held_reason"]} />
-        </div>
-        <h2 :if={@empty} class="cc-greeting">What should we build?</h2>
-        <div :if={@status && @status["state"] == "gave_up"} class="cc-composer-wrap cc-actions">
-          <button type="button" class="cc-btn cc-btn-primary" phx-click="resume">Resume</button>
-        </div>
-        <.composer
-          draft={@draft}
-          suggestions={@suggestions}
-          running={@activity in [:running, :planning, :awaiting_approval]}
-          provider={@shown_provider}
-          providers={@providers}
-          mode={@shown_mode}
-          workspace={@workspace}
-          plugins_path={@plugins_path}
-          disabled_reason={disabled_reason(@chat, @status)}
-        />
-        <.empty_pills :if={@empty} plugins_path={@plugins_path} />
+          <h2 :if={@empty} class="cc-greeting">What should we build?</h2>
+          <div :if={@goal} class="cc-goal">
+            <span class="cc-goal-label">Goal</span>
+            <p class="cc-goal-text">{goal_text(@goal)}</p>
+            <button type="button" class="cc-btn" phx-click="clear_goal">Clear</button>
+          </div>
+          <div :if={@status && @status["state"] == "gave_up"} class="cc-composer-wrap cc-actions">
+            <button type="button" class="cc-btn cc-btn-primary" phx-click="resume">Resume</button>
+          </div>
+          <.composer
+            draft={@draft}
+            suggestions={@suggestions}
+            running={@running}
+            provider={@shown_provider}
+            providers={@providers}
+            effort={@effort}
+            mode={@shown_mode}
+            workspaces={@workspaces}
+            workspace={@workspace}
+            branch={@branch}
+            new_chat={@chat == nil}
+            attachments={@attachments}
+            attach_picker={@attach_picker}
+            plugins_path={@plugins_path}
+            disabled_reason={disabled_reason(@chat, @status)}
+          />
+          <.empty_pills :if={@empty} plugins_path={@plugins_path} />
+        <% end %>
       <% end %>
+      <.file_panel panel={@file_panel} />
     </main>
     """
   end
@@ -324,12 +558,28 @@ defmodule CosmoHostWeb.ChatLive do
   # -- loading --------------------------------------------------------------
 
   defp open(socket, chat, view) do
+    id = chat && chat.id
+    workspace = (chat && Map.get(chat, :workspace)) || Workspace.root()
+
     socket =
       socket
-      |> assign(chat: chat, view: view, status: nil, renaming: nil, suggestions: [])
+      |> assign(
+        chat: chat,
+        view: view,
+        status: nil,
+        renaming: nil,
+        suggestions: [],
+        goal: load_goal(id),
+        branch: chat && git_branch(Map.get(chat, :workspace)),
+        workspace: workspace,
+        file_panel: nil,
+        attach_picker: nil,
+        attachments: []
+      )
+      |> reset_streams(id)
       |> assign(:plugins, Plugins.list())
-      |> restore_draft(chat && chat.id)
-      |> subscribe(if(chat, do: [chat.id], else: []))
+      |> restore_draft(id)
+      |> subscribe(if(chat, do: [id], else: []))
       |> put_catalog()
 
     socket |> load_open(true) |> put_rows()
@@ -401,6 +651,7 @@ defmodule CosmoHostWeb.ChatLive do
         socket =
           socket
           |> assign(:status, status)
+          |> assign(:goal, load_goal(id))
           |> update(:statuses, &Map.put(&1, id, status))
 
         case Agent.transcript(id) do
@@ -415,7 +666,7 @@ defmodule CosmoHostWeb.ChatLive do
         end
 
       {:error, :not_found} ->
-        socket |> assign(:status, nil) |> put_items([], reset?)
+        socket |> assign(:status, nil) |> assign(:goal, nil) |> put_items([], reset?)
 
       {:error, _reason} ->
         if reset?, do: put_items(socket, [], true), else: socket
@@ -431,37 +682,135 @@ defmodule CosmoHostWeb.ChatLive do
     do: socket |> assign(:status, nil) |> put_items([], reset?)
 
   # Only new and changed items are sent to the page.
-  defp put_items(socket, items, true) do
-    socket
-    |> assign(:hashes, hashes(items))
-    |> stream(:items, items, reset: true)
-  end
-
-  defp put_items(socket, items, false) do
-    old = socket.assigns.hashes
+  defp put_items(socket, items, reset?) do
     new = hashes(items)
+    dom = fn item -> dom_id(item.chat_id, item.id) end
 
-    socket =
-      Enum.reduce(old, socket, fn {id, _hash}, socket ->
-        if is_map_key(new, id),
-          do: socket,
-          else: stream_delete_by_dom_id(socket, :items, id)
+    call_ids =
+      Enum.reduce(items, %{}, fn
+        %{kind: :tool, call_id: call_id} = item, acc when is_binary(call_id) ->
+          Map.put(acc, call_id, dom.(item))
+
+        _item, acc ->
+          acc
       end)
 
-    items
-    |> Enum.with_index()
-    |> Enum.reduce(socket, fn {item, at}, socket ->
-      id = dom_id(item.chat_id, item.id)
+    running =
+      for %{kind: :tool, status: "running", call_id: call_id} <- items,
+          is_binary(call_id),
+          into: MapSet.new(),
+          do: call_id
 
-      case old do
-        %{^id => hash} ->
-          if hash == new[id], do: socket, else: stream_insert(socket, :items, item)
+    socket = sync_live(socket, running)
+    streams = socket.assigns.streams
 
-        _ ->
-          stream_insert(socket, :items, item, at: at)
-      end
+    shaped =
+      Enum.map(items, fn
+        %{kind: :tool, status: "running", call_id: call_id} = item ->
+          Map.put(item, :live, normalize_live(Map.get(streams, call_id)))
+
+        %{kind: :tool} = item ->
+          item
+
+        item ->
+          # The template reads `item.call_id` for every item's live stream.
+          Map.put_new(item, :call_id, nil)
+      end)
+
+    socket =
+      socket
+      |> assign(:items, Map.new(shaped, &{dom.(&1), &1}))
+      |> assign(:call_ids, call_ids)
+
+    if reset? do
+      socket
+      |> assign(:hashes, new)
+      |> stream(:items, shaped, reset: true)
+    else
+      old = socket.assigns.hashes
+
+      socket =
+        Enum.reduce(old, socket, fn {id, _hash}, socket ->
+          if is_map_key(new, id),
+            do: socket,
+            else: stream_delete_by_dom_id(socket, :items, id)
+        end)
+
+      socket =
+        shaped
+        |> Enum.with_index()
+        |> Enum.reduce(socket, fn {item, at}, socket ->
+          id = dom.(item)
+
+          case old do
+            %{^id => hash} ->
+              if hash == new[id], do: socket, else: stream_insert(socket, :items, item)
+
+            _ ->
+              stream_insert(socket, :items, item, at: at)
+          end
+        end)
+
+      assign(socket, :hashes, new)
+    end
+  end
+
+  # Live output of running calls is kept in the streams map under the call id,
+  # where the component finds it by `Map.get(@streams, call_id)`.
+  defp sync_live(socket, running) do
+    streams = socket.assigns.streams
+
+    before =
+      for {key, value} <- streams, is_binary(key), into: %{}, do: {key, value}
+
+    after_map =
+      Map.new(running, fn call_id ->
+        {call_id, normalize_live(Map.get(before, call_id))}
+      end)
+
+    update(socket, :streams, fn current ->
+      current
+      |> Map.filter(fn {key, _value} -> not is_binary(key) end)
+      |> Map.merge(after_map)
     end)
-    |> assign(:hashes, new)
+  end
+
+  defp put_live(socket, call_id, live),
+    do: update(socket, :streams, &Map.put(&1, call_id, live))
+
+  defp normalize_live(%{stdout: out, stderr: err, truncated: cut})
+       when is_binary(out) and is_binary(err) and is_boolean(cut),
+       do: %{stdout: out, stderr: err, truncated: cut}
+
+  defp normalize_live(_live), do: default_live()
+
+  defp default_live, do: %{stdout: "", stderr: "", truncated: false}
+
+  defp append_chunk(live, stream, text) do
+    combined = Map.get(live, stream, "") <> text
+
+    if byte_size(combined) > @stream_cap do
+      cut = binary_part(combined, byte_size(combined) - @stream_cap, @stream_cap)
+      live |> Map.put(stream, cut) |> Map.put(:truncated, true)
+    else
+      Map.put(live, stream, combined)
+    end
+  end
+
+  defp running_item(socket, call_id) do
+    with dom when is_binary(dom) <- Map.get(socket.assigns.call_ids, call_id),
+         %{kind: :tool, status: "running"} = item <- Map.get(socket.assigns.items, dom) do
+      {dom, item}
+    else
+      _other -> nil
+    end
+  end
+
+  defp open_chat?(socket, id) do
+    case socket.assigns.chat do
+      %{id: ^id} -> true
+      _other -> false
+    end
   end
 
   # By DOM id, which is what a removed item is deleted by.
@@ -514,19 +863,34 @@ defmodule CosmoHostWeb.ChatLive do
   defp open?(_socket, _id), do: false
 
   defp put_rows(socket) do
+    %{chats: chats, statuses: statuses, query: query} = socket.assigns
+
+    {ids, snippets} =
+      if is_binary(query) and String.trim(query) != "" do
+        %{ids: ids, snippets: snippets} = Search.search(chats, statuses, query)
+        {ids, snippets}
+      else
+        {nil, %{}}
+      end
+
     rows =
-      socket.assigns.chats
-      |> Enum.map(&row(&1, socket.assigns.statuses[&1.id]))
+      chats
+      |> Enum.filter(fn chat -> is_nil(ids) or MapSet.member?(ids, chat.id) end)
+      |> Enum.map(&row(&1, statuses[&1.id], snippets[&1.id]))
       |> Enum.sort_by(& &1.at, {:desc, DateTime})
 
-    assign(socket, :rows, rows)
+    assign(socket, rows: rows, snippets: snippets, match_ids: ids)
   end
 
-  defp row(chat, status) do
+  defp row(chat, status, snippet) do
+    project = Map.get(chat, :project)
+
     %{
       id: chat.id,
       title: chat.title || (status && status["title"]) || "New chat",
-      sub: status && status["provider"],
+      sub: project || (status && status["provider"]),
+      snippet: snippet,
+      project: project,
       activity: Transcript.activity(status),
       at: updated_at(status) || chat.updated_at,
       pinned: chat.pinned,
@@ -602,50 +966,72 @@ defmodule CosmoHostWeb.ChatLive do
     end
   end
 
-  defp send_draft(socket, content) do
-    case Commands.parse(content, socket.assigns.catalog) do
-      :blank ->
-        socket
+  defp send_draft(socket, content, opts) do
+    if socket.assigns.attachments != [] do
+      # An attachment envelope is not a command: what was typed goes verbatim.
+      submit(
+        socket,
+        {:with_attachments, content, socket.assigns.attachments},
+        content,
+        content,
+        opts
+      )
+    else
+      case Commands.parse(content, socket.assigns.catalog) do
+        :blank ->
+          socket
 
-      {:message, text} ->
-        submit(socket, text, content, nil)
+        {:message, text} ->
+          submit(socket, text, content, nil, opts)
 
-      {:invoke, command, args} ->
-        case Commands.expand(command, args, enabled_plugins(socket)) do
-          # The plugin's instructions are not the operator's words.
-          {:ok, expanded} -> submit(socket, expanded, content, String.trim(content))
-          {:error, reason} -> put_flash(socket, :error, reason)
-        end
+        {:invoke, command, args} ->
+          case Commands.expand(command, args, enabled_plugins(socket)) do
+            # The plugin's instructions are not the operator's words.
+            {:ok, expanded} -> submit(socket, expanded, content, String.trim(content), opts)
+            {:error, reason} -> put_flash(socket, :error, reason)
+          end
 
-      {:unknown, token} ->
-        put_flash(socket, :error, "Unknown command /#{token}")
+        {:unknown, token} ->
+          put_flash(socket, :error, "Unknown command /#{token}")
 
-      {:builtin, action, args} ->
-        case builtin(socket, action, String.trim(args)) do
-          {:ok, socket} -> reset_composer(socket)
-          {:error, socket} -> socket
-        end
+        {:builtin, action, args} ->
+          case builtin(socket, action, String.trim(args)) do
+            {:ok, socket} -> reset_composer(socket)
+            {:error, socket} -> socket
+          end
+      end
     end
   end
 
   # Sends `content` to the open chat, or to a new one. `typed` is what the
   # operator wrote, shown while the input is queued; `original` is passed to the
   # engine when `content` is not what was typed.
-  defp submit(%{assigns: %{chat: nil}} = socket, content, typed, original) do
-    title = Transcript.title(content)
+  defp submit(%{assigns: %{chat: nil}} = socket, content, typed, original, opts) do
+    title = Transcript.title(title_source(content))
 
-    with {:ok, opts} <- provider_opts(socket.assigns.provider),
-         {:ok, id} <- Agent.open_session([owner: @principal, title: title] ++ opts),
-         {:ok, _chat} <- Chat.create(id, title: title) do
+    with {:ok, provider_opt} <- provider_opts(socket.assigns.provider),
+         workspace = chosen_workspace(socket, opts.workspace),
+         {:ok, id} <-
+           Agent.open_session(
+             [owner: @principal, title: title] ++ provider_opt ++ workspace_opts(workspace)
+           ),
+         {:ok, _chat} <-
+           Chat.create(id,
+             title: title,
+             project: workspace_label(socket, workspace),
+             workspace: workspace
+           ) do
       socket = subscribe(socket, [id])
+      {content, original} = materialize(content, id, original)
 
       result =
-        with :ok <- start_mode(id, socket.assigns.mode), do: deliver(id, content, original)
+        with :ok <- start_mode(id, socket.assigns.mode),
+             do: deliver(id, content, original, opts)
 
       # The chat exists now: a refused input is sent again there, not into another.
       socket =
         case result do
-          {:ok, input_id} -> sent(socket, id, input_id, typed)
+          {:ok, input_id} -> socket |> clear_attachments() |> sent(id, input_id, typed)
           {:error, reason} -> socket |> failed("send", reason) |> carry_draft(id, typed)
         end
 
@@ -655,18 +1041,108 @@ defmodule CosmoHostWeb.ChatLive do
     end
   end
 
-  defp submit(%{assigns: %{chat: %{id: id}}} = socket, content, typed, original) do
-    case deliver(id, content, original) do
+  defp submit(%{assigns: %{chat: %{id: id}}} = socket, content, typed, original, opts) do
+    {content, original} = materialize(content, id, original)
+
+    case deliver(id, content, original, opts) do
       {:ok, input_id} ->
-        socket |> sent(id, input_id, typed) |> load_open(false) |> put_rows()
+        socket
+        |> clear_attachments()
+        |> sent(id, input_id, typed)
+        |> load_open(false)
+        |> put_rows()
 
       {:error, reason} ->
         failed(socket, "send", reason)
     end
   end
 
-  defp deliver(id, content, original),
-    do: Agent.submit(id, content, lane: "follow_up", source: @principal, original: original)
+  defp deliver(id, content, original, opts) do
+    Agent.submit(id, content,
+      lane: Map.get(opts, :lane) || "follow_up",
+      source: @principal,
+      original: original,
+      effort: Map.get(opts, :effort)
+    )
+  end
+
+  defp send_opts(socket, params) do
+    %{
+      effort: normalize_effort(params["effort"] || socket.assigns.effort),
+      lane: lane_choice(params["lane"]),
+      workspace: params["workspace"]
+    }
+  end
+
+  defp normalize_effort(effort) when effort in ["low", "medium", "high"], do: effort
+  defp normalize_effort(_effort), do: nil
+
+  defp effort_choice(effort) when effort in ["low", "medium", "high"], do: effort
+  defp effort_choice(_effort), do: "auto"
+
+  defp lane_choice(lane) when lane in ["steering", "follow_up"], do: lane
+  defp lane_choice(_lane), do: "follow_up"
+
+  defp title_source({:with_attachments, typed, _attachments}), do: typed
+  defp title_source(content), do: content
+
+  defp materialize({:with_attachments, typed, attachments}, id, _original) do
+    {attachments_envelope(id, attachments) <> typed, typed}
+  end
+
+  defp materialize(content, _id, original), do: {content, original}
+
+  defp attachments_envelope(id, attachments) do
+    blocks =
+      attachments
+      |> Enum.map(fn %{path: path} ->
+        content = attachment_content(id, path)
+        ~s(<attachment path="#{escape_attr(path)}">\n#{content}\n</attachment>)
+      end)
+      |> Enum.join("\n")
+
+    "<cosmo_attachments>\n" <> blocks <> "\n</cosmo_attachments>\n\n"
+  end
+
+  defp attachment_content(id, path) do
+    case read_file(id, path, 1, @attachment_lines) do
+      {:ok, text} -> strip_numbered(text)
+      {:error, reason} -> "(unavailable: #{describe(reason)})"
+    end
+  end
+
+  defp escape_attr(value) do
+    value
+    |> String.replace("&", "&amp;")
+    |> String.replace("\"", "&quot;")
+    |> String.replace("<", "&lt;")
+    |> String.replace(">", "&gt;")
+  end
+
+  defp clear_attachments(socket),
+    do: assign(socket, attachments: [], attach_picker: nil)
+
+  defp chosen_workspace(socket, requested) do
+    current = socket.assigns.workspace
+
+    cond do
+      allowed_workspace?(socket, requested) -> requested
+      allowed_workspace?(socket, current) -> current
+      true -> nil
+    end
+  end
+
+  defp workspace_opts(nil), do: []
+  defp workspace_opts(path), do: [workspace: path]
+
+  defp workspace_label(_socket, nil), do: nil
+
+  defp workspace_label(socket, path) do
+    case Enum.find(socket.assigns.workspaces, &(&1.path == path)) do
+      %{label: label} when is_binary(label) and label != "" -> label
+      _other -> Path.basename(path)
+    end
+  end
 
   # A refused first message goes with the composer to the chat made for it.
   defp carry_draft(socket, id, typed) do
@@ -820,6 +1296,238 @@ defmodule CosmoHostWeb.ChatLive do
 
   defp listed?(status, key, id), do: Enum.any?((status && status[key]) || [], &(&1["id"] == id))
 
+  # -- workspaces, files and goals ------------------------------------------
+
+  defp workspace_choices do
+    Workspace.allowed()
+    |> Enum.map(fn %{label: label, path: path} ->
+      %{label: label, path: path, branch: git_branch(path)}
+    end)
+  rescue
+    _error -> []
+  catch
+    :exit, _reason -> []
+  end
+
+  defp first_workspace([%{path: path} | _rest]), do: path
+  defp first_workspace(_workspaces), do: nil
+
+  defp allowed_workspace?(socket, path) when is_binary(path) do
+    Enum.any?(socket.assigns.workspaces, fn %{path: allowed} -> allowed == path end)
+  end
+
+  defp allowed_workspace?(_socket, _path), do: false
+
+  defp git_branch(nil), do: nil
+
+  defp git_branch(path) when is_binary(path) do
+    case File.read(Path.join(path, ".git/HEAD")) do
+      {:ok, raw} ->
+        head = String.trim(raw)
+
+        cond do
+          String.starts_with?(head, "ref: refs/heads/") ->
+            String.replace_prefix(head, "ref: refs/heads/", "")
+
+          Regex.match?(~r/\A[0-9a-fA-F]{7,40}\z/, head) ->
+            String.slice(head, 0, 7)
+
+          true ->
+            nil
+        end
+
+      {:error, _reason} ->
+        nil
+    end
+  rescue
+    _error -> nil
+  catch
+    :exit, _reason -> nil
+  end
+
+  defp git_branch(_path), do: nil
+
+  defp current_workspace(socket) do
+    chat = socket.assigns.chat
+    status = socket.assigns.status
+    chat_workspace = chat && Map.get(chat, :workspace)
+    status_workspace = status && status["workspace"]
+    chat_workspace || status_workspace || socket.assigns.workspace || Workspace.root()
+  end
+
+  defp file_index(socket, root) when is_binary(root) do
+    case socket.assigns.file_index do
+      %{root: ^root, files: files} ->
+        {socket, files}
+
+      _other ->
+        files = workspace_file_list(root)
+        {assign(socket, :file_index, %{root: root, files: files}), files}
+    end
+  end
+
+  defp file_index(socket, _root), do: {socket, []}
+
+  defp workspace_file_list(root) when is_binary(root) do
+    root = Path.expand(root)
+
+    if File.dir?(root) do
+      {files, _count} = walk_files(root, "", [], 0)
+      files |> Enum.reverse() |> Enum.sort()
+    else
+      []
+    end
+  rescue
+    _error -> []
+  catch
+    :exit, _reason -> []
+  end
+
+  defp walk_files(_dir, _rel, acc, count) when count >= @max_files, do: {acc, count}
+
+  defp walk_files(dir, rel, acc, count) do
+    case File.ls(dir) do
+      {:ok, names} ->
+        names
+        |> Enum.sort()
+        |> Enum.reduce_while({acc, count}, fn name, {acc, count} ->
+          if count >= @max_files do
+            {:halt, {acc, count}}
+          else
+            relative = if rel == "", do: name, else: Path.join(rel, name)
+            full = Path.join(dir, name)
+
+            case File.lstat(full) do
+              {:ok, %File.Stat{type: :directory}} ->
+                if skip_dir?(name, relative) do
+                  {:cont, {acc, count}}
+                else
+                  {:cont, walk_files(full, relative, acc, count)}
+                end
+
+              {:ok, %File.Stat{type: :regular}} ->
+                {:cont, {[relative | acc], count + 1}}
+
+              _other ->
+                {:cont, {acc, count}}
+            end
+          end
+        end)
+
+      {:error, _reason} ->
+        {acc, count}
+    end
+  rescue
+    _error -> {acc, count}
+  catch
+    :exit, _reason -> {acc, count}
+  end
+
+  defp skip_dir?(name, relative),
+    do: name in @skip_dirs or relative == "priv/static"
+
+  defp matched_files(files, query) do
+    needle = query |> to_string() |> String.trim() |> String.downcase()
+
+    if needle == "" do
+      Enum.take(files, @mention_limit)
+    else
+      files
+      |> Enum.filter(&String.contains?(String.downcase(&1), needle))
+      |> Enum.sort_by(fn path ->
+        down = String.downcase(path)
+        base = String.downcase(Path.basename(path))
+
+        cond do
+          String.starts_with?(base, needle) -> 0
+          String.starts_with?(down, needle) -> 1
+          true -> 2
+        end
+      end)
+      |> Enum.take(@mention_limit)
+    end
+  end
+
+  defp safe_relative_path?(path) when is_binary(path) do
+    path != "" and not String.starts_with?(path, "/") and
+      not String.contains?(path, "\0") and
+      not Enum.any?(Path.split(path), &(&1 == ".."))
+  end
+
+  defp read_file(id, path, offset, limit) do
+    Workspace.read(id, path, offset, limit)
+  rescue
+    error -> {:error, Exception.message(error)}
+  catch
+    :exit, _reason -> {:error, :unavailable}
+  end
+
+  # The read header and the `N|` line prefixes are for the model; the view
+  # shows the file as it is.
+  defp strip_numbered(text) when is_binary(text) do
+    lines = String.split(text, "\n")
+
+    lines =
+      case lines do
+        [path, sha, range | rest] ->
+          if String.starts_with?(path, "path: ") and String.starts_with?(sha, "sha256: ") and
+               (String.starts_with?(range, "lines ") or range == "empty file" or
+                  String.starts_with?(range, "no whole line")) do
+            rest
+          else
+            lines
+          end
+
+        _other ->
+          lines
+      end
+
+    lines
+    |> Enum.map(&Regex.replace(~r/^\s*\d+\| ?/, &1, ""))
+    |> Enum.join("\n")
+    |> String.trim_trailing("\n")
+  end
+
+  defp load_goal(nil), do: nil
+
+  defp load_goal(id) when is_binary(id) do
+    case Goals.get(id) do
+      {:ok, goal} when is_map(goal) -> goal
+      _other -> nil
+    end
+  rescue
+    _error -> nil
+  catch
+    :exit, _reason -> nil
+  end
+
+  defp load_goal(_id), do: nil
+
+  defp goal_text(goal) when is_map(goal) do
+    case Map.get(goal, "goal") || Map.get(goal, :goal) || Map.get(goal, "text") ||
+           Map.get(goal, :text) do
+      text when is_binary(text) -> text
+      _other -> ""
+    end
+  end
+
+  defp goal_text(_goal), do: ""
+
+  defp reset_streams(socket, id) do
+    previous = socket.assigns.stream_chat
+
+    if connected?(socket) and previous != id do
+      if previous, do: Phoenix.PubSub.unsubscribe(CosmoHost.PubSub, "tool_stream:" <> previous)
+      if id, do: Phoenix.PubSub.subscribe(CosmoHost.PubSub, "tool_stream:" <> id)
+    end
+
+    socket
+    |> assign(stream_chat: id, items: %{}, call_ids: %{})
+    |> update(:streams, fn streams ->
+      Map.filter(streams, fn {key, _value} -> not is_binary(key) end)
+    end)
+  end
+
   # -- view -----------------------------------------------------------------
 
   defp dom_id(chat_id, item_id), do: "item-" <> chat_id <> "-" <> item_id
@@ -839,6 +1547,7 @@ defmodule CosmoHostWeb.ChatLive do
   defp plugins_path(%{id: id}), do: ~p"/console/chat/plugins?#{[chat: id]}"
 
   defp title(:plugins, _chat, _status), do: "Customize"
+  defp title(:automations, _chat, _status), do: "Automations"
   defp title(:chat, nil, _status), do: "New chat"
   defp title(:chat, chat, status), do: chat.title || (status && status["title"]) || "New chat"
 

@@ -31,7 +31,19 @@ defmodule CosmoHost.Agent.Session do
   use GenServer, restart: :temporary
 
   alias CosmoHost.Agent.{Compaction, Effort, Frame, Hooks, Preparation, Provider, Tools, Words}
-  alias CosmoHost.Agent.{Core, Drain, Policy, Redact, Shown, Verifier, Warden}
+
+  alias CosmoHost.Agent.{
+    Core,
+    Drain,
+    Policy,
+    Redact,
+    Shown,
+    Verifier,
+    Warden,
+    Workspace,
+    Workspaces
+  }
+
   alias CosmoHost.Agent.Provider.Slots
 
   require Logger
@@ -138,7 +150,7 @@ defmodule CosmoHost.Agent.Session do
     {:reply, {:error, :journal_unavailable}, state}
   end
 
-  def handle_call({:submit, content, lane, source, key, original}, _from, state) do
+  def handle_call({:submit, content, lane, source, key, original, effort}, _from, state) do
     cond do
       # A repeat of an input already recorded is answered even when a new one
       # would be refused.
@@ -157,6 +169,7 @@ defmodule CosmoHost.Agent.Session do
         input_id = new_id("in-")
         entry = queued(input_id, lane, source, content)
         entry = if key, do: Map.put(entry, "key", key), else: entry
+        entry = if effort, do: Map.put(entry, "effort", effort), else: entry
 
         entry =
           if original,
@@ -680,6 +693,7 @@ defmodule CosmoHost.Agent.Session do
       "plan" => Redact.deep(facts.plan),
       "questions" => shown_questions(facts.questions),
       "effort" => facts.effort,
+      "workspace" => session["workspace"] || Workspace.root(),
       "usage" => %{"turn" => turn_usage(records, turn), "session" => facts.usage},
       "queued" => length(CosmoHost.Agent.Reviver.queued(records)),
       "halted" => facts.halted,
@@ -757,6 +771,7 @@ defmodule CosmoHost.Agent.Session do
       questions: [],
       usage: @no_tokens,
       effort: nil,
+      workspace: stored["workspace"] || opts[:workspace],
       links: opts[:links] || [],
       halted: false,
       moved_to: nil,
@@ -784,7 +799,15 @@ defmodule CosmoHost.Agent.Session do
       active_at: monotonic()
     }
 
-    records |> Enum.reduce(state, &apply_meta(&2, &1)) |> moved_provider()
+    records
+    |> Enum.reduce(state, &apply_meta(&2, &1))
+    |> moved_provider()
+    |> remember_workspace()
+  end
+
+  defp remember_workspace(state) do
+    if is_binary(state.workspace), do: Workspaces.put(state.id, state.workspace)
+    state
   end
 
   # A journalled switch outlasts the provider the session was started with.
@@ -847,6 +870,8 @@ defmodule CosmoHost.Agent.Session do
       "decisions" => Map.new(state.tools, &{&1.name, &1.decision}),
       "links" => state.links
     }
+
+    entry = if state.workspace, do: Map.put(entry, "workspace", state.workspace), else: entry
 
     case record(state, [entry]) do
       {:ok, state} -> {:ok, state}
@@ -1702,13 +1727,15 @@ defmodule CosmoHost.Agent.Session do
   defp row(%{"row" => "input", "id" => id, "lane" => lane, "source" => source}, state) do
     item = Enum.find(state.queue, &(&1["id"] == id))
 
-    %{
+    entry = %{
       "kind" => "input",
       "id" => id,
       "lane" => lane,
       "source" => source,
       "content" => item["content"]
     }
+
+    if item["effort"], do: Map.put(entry, "effort", item["effort"]), else: entry
   end
 
   defp row(%{"row" => "assistant", "calls" => calls}, state),
@@ -2133,10 +2160,20 @@ defmodule CosmoHost.Agent.Session do
       end
 
     asked
-    |> Enum.map(&Effort.classify(&1["original"]))
+    |> Enum.map(&item_effort/1)
     |> Enum.max_by(&Effort.budget/1)
     |> Atom.to_string()
   end
+
+  # An explicit effort on the input overrides what its words classify as.
+  defp item_effort(%{"effort" => effort} = item) when is_binary(effort) do
+    case Map.fetch(@efforts, effort) do
+      {:ok, level} -> level
+      :error -> Effort.classify(item["original"])
+    end
+  end
+
+  defp item_effort(item), do: Effort.classify(item["original"])
 
   # ------------------------------------------------------------------
   # The model
@@ -3072,7 +3109,7 @@ defmodule CosmoHost.Agent.Session do
   # `original` is what was asked, before a plan is appended to `content`.
   defp queue_item(entry) do
     entry
-    |> Map.take(["id", "lane", "source", "content"])
+    |> Map.take(["id", "lane", "source", "content", "effort"])
     |> Map.merge(%{
       "original" => entry["original"] || entry["content"],
       "prepare" => entry["prepare"] == true
@@ -3115,6 +3152,7 @@ defmodule CosmoHost.Agent.Session do
       "plan" => Redact.deep(state.plan),
       "questions" => shown_questions(state.questions),
       "effort" => state.effort,
+      "workspace" => state.workspace || Workspace.root(),
       "usage" => %{
         # Newest first: nothing older than the turn's first record counts.
         "turn" =>

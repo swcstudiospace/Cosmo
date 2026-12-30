@@ -6,7 +6,17 @@ defmodule CosmoHost.Agent do
   write to it. Reading one starts nothing.
   """
 
-  alias CosmoHost.Agent.{Goals, Graph, Journal, Provider, Redact, Session, Tools, Warden}
+  alias CosmoHost.Agent.{
+    Goals,
+    Graph,
+    Journal,
+    Provider,
+    Redact,
+    Session,
+    Tools,
+    Warden,
+    Workspace
+  }
 
   @type status :: %{String.t() => term()}
   @type link :: %{String.t() => String.t()}
@@ -16,6 +26,7 @@ defmodule CosmoHost.Agent do
 
   @lanes ["steering", "aside", "follow_up", "continuation"]
   @sources ["operator", "runtime"]
+  @efforts ["low", "medium", "high"]
   @timeout 60_000
 
   @doc """
@@ -25,7 +36,9 @@ defmodule CosmoHost.Agent do
   `:max_model_calls` (without it the turn's budget follows the request's
   effort), the `:max_turn_tokens`, `:max_session_tokens` and `:max_turn_ms`
   budgets, `:hooks` (guard modules), the `:provider`, `:journal` and `:graph`
-  modules, `:backoff_ms` (`{first, longest}`) and `:links` (`normalize_link/1`).
+  modules, `:backoff_ms` (`{first, longest}`), `:links` (`normalize_link/1`) and
+  `:workspace` (one of `Workspace.allowed/0`'s paths for this session's file
+  and shell tools; nil keeps the default root).
   """
   @spec open_session(keyword()) :: {:ok, String.t()} | {:error, term()}
   def open_session(opts \\ []) do
@@ -35,19 +48,31 @@ defmodule CosmoHost.Agent do
     with :ok <- check_limit(Keyword.get(opts, :max_model_calls, 32)),
          :ok <- check_title(opts[:title]),
          {:ok, links} <- normalize_links(Keyword.get(opts, :links, [])),
+         {:ok, workspace} <- check_workspace(opts[:workspace]),
          {:ok, tools} <- Tools.validate(tools),
-         opts = Keyword.merge(defaults(opts), tools: tools, links: links, new: true),
+         opts =
+           Keyword.merge(defaults(opts),
+             tools: tools,
+             links: links,
+             workspace: workspace,
+             new: true
+           ),
          {:ok, _pid} <- start(id, opts) do
       {:ok, id}
     end
   end
 
+  defp check_workspace(nil), do: {:ok, nil}
+  defp check_workspace(workspace), do: Workspace.resolve_workspace(workspace)
+
   @doc """
   Queue an input. Options: `:lane` (`"follow_up"` by default), `:source`
   (`"operator"` by default), `:key` (1..200 bytes): an input already recorded
-  under the key is not recorded again, and its id is returned; and `:original`,
+  under the key is not recorded again, and its id is returned; `:original`,
   what the operator typed when `content` was made from it (a command's
-  instructions): planning, magic words and the turn's effort go by it.
+  instructions): planning, magic words and the turn's effort go by it; and
+  `:effort` (`"low"`, `"medium"` or `"high"`, nil by default), which overrides
+  the effort the input's words would be classified as.
   """
   @spec submit(String.t(), String.t(), keyword()) :: {:ok, String.t()} | {:error, term()}
   def submit(session_id, content, opts \\ []) do
@@ -55,6 +80,7 @@ defmodule CosmoHost.Agent do
     source = Keyword.get(opts, :source, "operator")
     key = opts[:key]
     original = opts[:original]
+    effort = opts[:effort]
 
     cond do
       not is_binary(content) or content == "" -> {:error, :invalid_content}
@@ -62,12 +88,16 @@ defmodule CosmoHost.Agent do
       source not in @sources -> {:error, :invalid_source}
       not key?(key) -> {:error, :invalid_key}
       not original?(original) -> {:error, :invalid_original}
-      true -> call(session_id, {:submit, content, lane, source, key, original})
+      not effort?(effort) -> {:error, :invalid_effort}
+      true -> call(session_id, {:submit, content, lane, source, key, original, effort})
     end
   end
 
   defp original?(nil), do: true
   defp original?(text), do: is_binary(text) and text != "" and String.valid?(text)
+
+  defp effort?(nil), do: true
+  defp effort?(effort), do: effort in @efforts
 
   defp key?(nil), do: true
   defp key?(key), do: is_binary(key) and byte_size(key) in 1..200

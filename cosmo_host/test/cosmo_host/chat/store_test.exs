@@ -71,6 +71,86 @@ defmodule CosmoHost.Chat.StoreTest do
     assert {:error, :invalid_attrs} = Chat.update(@first, id: @second)
   end
 
+  test "project and workspace defaults and persistence", %{dir: dir} do
+    assert {:ok, created} = Chat.create(@first)
+    assert created.project == nil
+    assert created.workspace == nil
+    assert {:ok, ^created} = Chat.get(@first)
+
+    assert {:ok, updated} =
+             Chat.update(@first, project: "  Cosmo  ", workspace: "/home/user/work dir")
+
+    assert updated.project == "Cosmo"
+    assert updated.workspace == "/home/user/work dir"
+    assert {:ok, ^updated} = Chat.get(@first)
+
+    assert {:ok, %{project: nil, workspace: nil}} =
+             Chat.update(@first, project: nil, workspace: nil)
+
+    assert {:ok, %{project: "Created", workspace: "ws"}} =
+             Chat.create(@second, project: "  Created ", workspace: "ws")
+
+    assert %{project: "Created", workspace: "ws"} = Chat.get(@second) |> elem(1)
+    assert File.exists?(Path.join(dir, @second <> ".json"))
+  end
+
+  test "project and workspace validation" do
+    for bad <- ["", "   ", "a\nb", "a\0b", <<255>>, String.duplicate("é", 121), 42, true] do
+      assert {:error, :invalid_project} = Chat.create(@first, project: bad)
+    end
+
+    for bad <- [
+          "",
+          <<0>>,
+          "a\0b",
+          "a\nb",
+          "a\rb",
+          String.duplicate("x", 501),
+          <<255>>,
+          42,
+          true
+        ] do
+      assert {:error, :invalid_workspace} = Chat.create(@first, workspace: bad)
+    end
+
+    assert {:error, :not_found} = Chat.get(@first)
+
+    assert {:ok, _} =
+             Chat.create(@first,
+               project: String.duplicate("é", 120),
+               workspace: String.duplicate("x", 500)
+             )
+
+    assert {:error, :invalid_project} = Chat.update(@first, project: " ")
+    assert {:error, :invalid_workspace} = Chat.update(@first, workspace: "a\nb")
+  end
+
+  test "older chat files without project and workspace default to nil", %{dir: dir} do
+    File.mkdir_p!(dir)
+
+    now =
+      DateTime.utc_now()
+      |> DateTime.truncate(:second)
+      |> DateTime.to_iso8601()
+
+    body = %{
+      "id" => @first,
+      "title" => "Old chat",
+      "pinned" => false,
+      "archived" => false,
+      "plugins" => %{},
+      "created_at" => now,
+      "updated_at" => now
+    }
+
+    File.write!(Path.join(dir, @first <> ".json"), Jason.encode!(body))
+
+    assert {:ok, chat} = Chat.get(@first)
+    assert chat.title == "Old chat"
+    assert chat.project == nil
+    assert chat.workspace == nil
+  end
+
   test "set_plugin overrides and inherits" do
     assert {:error, :not_found} = Chat.set_plugin(@first, "dir:x", true)
     assert {:ok, _} = Chat.create(@first)

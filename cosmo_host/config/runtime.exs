@@ -82,6 +82,18 @@ if config_env() != :test do
     config :cosmo_host, :agent_workspace, workspace
   end
 
+  # Additional workspace roots the chat's project picker may choose from
+  # (colon-separated absolute paths; the legacy COSMO_AGENT_WORKSPACE stays the default).
+  if spaces = System.get_env("COSMO_AGENT_WORKSPACES") do
+    roots =
+      spaces
+      |> String.split(":", trim: true)
+      |> Enum.map(&String.trim/1)
+      |> Enum.reject(&(&1 == ""))
+
+    if roots != [], do: config(:cosmo_host, :agent_workspaces, roots)
+  end
+
   # The checkout the qua_* gate and scan tools read when the server runs from a
   # release copy (deploy/cosmo-host.service). Unset, they read the server's own directory.
   if app_root = System.get_env("COSMO_APP_ROOT") do

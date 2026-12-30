@@ -63,6 +63,8 @@ defmodule CosmoHost.Chat.Plugins do
   @skill_depth 3
   @command_depth 5
   @cache {__MODULE__, :builtin}
+  @scan_cache {__MODULE__, :scan}
+  @fingerprint_entries 20_000
   # Frontmatter sits at the top of a file; the body is only read on invocation.
   @head_bytes 8_192
 
@@ -71,12 +73,12 @@ defmodule CosmoHost.Chat.Plugins do
   sorted by name.
 
   Options: `dirs:` replaces `dirs/0`; `builtin: false` leaves the
-  carried packs out.
+  carried packs out; `no_cache: true` bypasses the directory scan cache.
   """
   @spec list(keyword()) :: [plugin()]
   def list(opts \\ []) do
     builtin = if Keyword.get(opts, :builtin, true), do: builtin_plugins(), else: []
-    builtin ++ directory_plugins(Keyword.get_lazy(opts, :dirs, &dirs/0))
+    builtin ++ directory_plugins_for(opts)
   end
 
   @doc """
@@ -240,11 +242,120 @@ defmodule CosmoHost.Chat.Plugins do
 
   # Directory plugins
 
+  defp directory_plugins_for(opts) do
+    if Keyword.has_key?(opts, :dirs) or
+         not Keyword.get(opts, :builtin, true) or
+         Keyword.get(opts, :no_cache, false) do
+      directory_plugins(Keyword.get_lazy(opts, :dirs, &dirs/0))
+    else
+      cached_directory_plugins()
+    end
+  end
+
+  defp cached_directory_plugins do
+    dirs = dirs()
+
+    case scan_fingerprint(dirs) do
+      {:error, :fingerprint} ->
+        directory_plugins(dirs)
+
+      fingerprint ->
+        case :persistent_term.get(@scan_cache, nil) do
+          {^fingerprint, plugins} ->
+            plugins
+
+          _ ->
+            plugins = directory_plugins(dirs)
+            :persistent_term.put(@scan_cache, {fingerprint, plugins})
+            plugins
+        end
+    end
+  end
+
+  defp scan_fingerprint(dirs) do
+    {
+      dirs,
+      mcp_names(),
+      Enum.map(dirs, &dir_fingerprint/1),
+      stat_fingerprint(Path.join(Skills.root(), "manifest.json"))
+    }
+  rescue
+    _ -> {:error, :fingerprint}
+  catch
+    _, _ -> {:error, :fingerprint}
+  end
+
+  defp mcp_names do
+    case Application.get_env(:cosmo_host, :mcp_servers, %{}) do
+      servers when is_map(servers) ->
+        servers
+        |> Map.keys()
+        |> Enum.map(&mcp_name/1)
+        |> Enum.uniq()
+        |> Enum.sort()
+
+      _ ->
+        []
+    end
+  end
+
+  defp mcp_name(name) when is_binary(name), do: name
+  defp mcp_name(name) when is_atom(name), do: Atom.to_string(name)
+  defp mcp_name(name), do: inspect(name)
+
+  # Every entry in the tree, files and directories alike: adding or editing a
+  # skill or command inside an existing plugin changes the fingerprint too.
+  defp dir_fingerprint(dir), do: walk_fingerprint(dir, "", [], 0)
+
+  defp walk_fingerprint(_dir, _rel, _acc, count) when count >= @fingerprint_entries,
+    do: {:error, :too_many}
+
+  defp walk_fingerprint(dir, rel, acc, count) do
+    case File.ls(dir) do
+      {:ok, names} ->
+        names
+        |> Enum.sort()
+        |> Enum.reduce_while({:ok, acc, count}, fn name, {:ok, acc, count} ->
+          path = Path.join(dir, name)
+          relpath = if rel == "", do: name, else: rel <> "/" <> name
+
+          case File.stat(path, time: :posix) do
+            {:ok, %File.Stat{type: :directory, mtime: mtime}} ->
+              case walk_fingerprint(path, relpath, [{relpath, :dir, mtime} | acc], count + 1) do
+                {:ok, acc, count} -> {:cont, {:ok, acc, count}}
+                {:error, reason} -> {:halt, {:error, reason}}
+              end
+
+            {:ok, %File.Stat{type: type, mtime: mtime, size: size}} ->
+              {:cont, {:ok, [{relpath, type, mtime, size} | acc], count + 1}}
+
+            {:error, reason} ->
+              {:cont, {:ok, [{relpath, :error, reason} | acc], count + 1}}
+          end
+        end)
+        |> case do
+          {:ok, acc, count} -> {:ok, Enum.reverse(acc), count}
+          {:error, reason} -> {:error, reason}
+        end
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  rescue
+    _ -> {:error, :stat}
+  end
+
+  defp stat_fingerprint(path) do
+    case File.stat(path, time: :posix) do
+      {:ok, %File.Stat{mtime: mtime, size: size}} -> {mtime, size}
+      {:error, reason} -> {:error, reason}
+    end
+  rescue
+    _ -> {:error, :stat}
+  end
+
   defp directory_plugins(dirs) do
-    mcp_configured =
-      Application.get_env(:cosmo_host, :mcp_servers, %{})
-      |> Map.keys()
-      |> MapSet.new(&to_string/1)
+    mcp_configured = MapSet.new(mcp_names())
 
     dirs
     |> Enum.flat_map(&candidates/1)

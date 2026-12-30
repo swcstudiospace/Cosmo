@@ -194,6 +194,40 @@ defmodule CosmoHost.Chat.PluginsTest do
     assert Plugins.enabled([plugin], %{}, %{plugin.id => false}) == []
   end
 
+  test "default scan is cached and invalidated by directory changes", %{base: base, dirs: dirs} do
+    previous = Application.fetch_env(:cosmo_host, :chat_plugin_dirs)
+    Application.put_env(:cosmo_host, :chat_plugin_dirs, dirs)
+
+    on_exit(fn ->
+      case previous do
+        {:ok, value} -> Application.put_env(:cosmo_host, :chat_plugin_dirs, value)
+        :error -> Application.delete_env(:cosmo_host, :chat_plugin_dirs)
+      end
+
+      :persistent_term.erase({Plugins, :scan})
+    end)
+
+    [plugins_dir] = dirs
+    put(base, "plugins/one/plugin.json", Jason.encode!(%{name: "one"}))
+
+    first = Plugins.list()
+    second = Plugins.list()
+    assert first == second
+    assert Enum.any?(first, &(&1.id == "dir:one"))
+
+    put(base, "plugins/two/.claude-plugin/plugin.json", Jason.encode!(%{name: "two"}))
+    third = Plugins.list()
+    assert Enum.any?(third, &(&1.id == "dir:two"))
+
+    File.rm_rf!(Path.join(plugins_dir, "one"))
+    fourth = Plugins.list()
+    refute Enum.any?(fourth, &(&1.id == "dir:one"))
+
+    put(base, "plugins/three/plugin.json", Jason.encode!(%{name: "three"}))
+    uncached = Plugins.list(no_cache: true)
+    assert Enum.any?(uncached, &(&1.id == "dir:three"))
+  end
+
   test "carried packs are plugins and their skills read" do
     plugins = Plugins.list(dirs: [])
 

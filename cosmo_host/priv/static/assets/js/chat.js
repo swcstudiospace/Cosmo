@@ -140,7 +140,28 @@
       };
 
       this.onKeyDown = (event) => {
-        // The composer marks an Escape it used to hide the slash menu.
+        const mod = event.metaKey || event.ctrlKey;
+        if (mod && !event.shiftKey && !event.altKey) {
+          const key = event.key.toLowerCase();
+          if (key === "n") {
+            const newChat = document.querySelector("[data-cc-new-chat]");
+            if (newChat) {
+              event.preventDefault();
+              newChat.click();
+              return;
+            }
+          }
+          if (key === "k") {
+            const search = document.querySelector('#cc-search input[name="q"]');
+            if (search) {
+              event.preventDefault();
+              search.focus();
+              search.select();
+              return;
+            }
+          }
+        }
+        // The composer marks an Escape it used to hide a menu.
         if (event.key !== "Escape" || event.defaultPrevented) return;
         const menu = document.querySelector("details.cc-menu[open]");
         if (menu) {
@@ -227,6 +248,11 @@
     mounted() {
       this.selected = 0;
       this.dismissed = false;
+      this.mention = null;
+      this.mentionQuery = null;
+      this.mentionSelected = 0;
+      this.mentionDismissed = false;
+      this.mentionTimer = null;
       const wrap = this.el.closest(".cc-composer-wrap") || this.el;
 
       this.onInput = (event) => {
@@ -234,6 +260,7 @@
         this.selected = 0;
         this.dismissed = false;
         this.resize();
+        this.checkMention();
         this.paintMenu();
       };
 
@@ -242,16 +269,28 @@
         // Leave browser and OS shortcuts alone; Ctrl/Cmd+Enter still sends.
         if ((event.ctrlKey || event.metaKey || event.altKey) && event.key !== "Enter") return;
 
+        const mentionItems = this.mentionOptions();
         const items = this.menuItems();
-        if (items.length > 0 && this.menuKey(event, items)) {
-          event.preventDefault();
-          return;
+        const activeItems = mentionItems.length > 0 ? mentionItems : items;
+
+        if (activeItems.length > 0) {
+          const kind = mentionItems.length > 0 ? "mention" : "slash";
+          if (this.menuKey(event, activeItems, kind)) {
+            event.preventDefault();
+            return;
+          }
+          // While either menu is open, Enter must not submit the form.
+          if (event.key === "Enter" && !event.shiftKey) {
+            event.preventDefault();
+            return;
+          }
         }
+
+        const menuOpen = mentionItems.length > 0 || items.length > 0;
 
         if (event.key === "Enter" && !event.shiftKey) {
           // Touch keyboards have no Shift+Enter: Enter is a newline and the
-          // send button sends. While running there is only Stop, so Enter
-          // still sends then.
+          // send button sends.
           if (
             !(event.ctrlKey || event.metaKey) &&
             window.matchMedia("(pointer: coarse)").matches &&
@@ -263,13 +302,13 @@
           if (!this.el.querySelector("button.cc-send[type=submit]:disabled")) {
             this.el.requestSubmit();
           }
-        } else if (event.key === "Tab" && event.shiftKey && items.length === 0) {
+        } else if (event.key === "Tab" && event.shiftKey && !menuOpen) {
           const toggle = wrap.querySelector("[data-cc-mode-toggle]");
           if (toggle) {
             event.preventDefault();
             toggle.click();
           }
-        } else if (event.key === "Escape" && items.length === 0) {
+        } else if (event.key === "Escape" && !menuOpen) {
           event.target.blur();
         }
       };
@@ -277,6 +316,16 @@
       // Slash items live in the form, suggestion pills outside the composer
       // wrap, so delegate on the main column.
       this.onClick = (event) => {
+        const mention = event.target.closest("[data-cc-path]");
+        if (mention && this.el.contains(mention)) {
+          this.acceptMention(mention.getAttribute("data-cc-path"));
+          return;
+        }
+        const focusTarget = event.target.closest("[data-cc-focus-composer]");
+        if (focusTarget) {
+          const input = this.input();
+          if (input && !input.disabled) input.focus();
+        }
         const source = event.target.closest("[data-cc-command]");
         if (source) this.accept(source.getAttribute("data-cc-command"));
       };
@@ -288,6 +337,7 @@
 
       this.handleEvent("composer:reset", () => this.replace(""));
       this.handleEvent("composer:set", ({ content }) => this.replace(content));
+      this.handleEvent("mention:results", ({ query, items }) => this.showMention(query, items));
 
       this.resize();
       this.paintMenu();
@@ -300,6 +350,7 @@
     },
 
     destroyed() {
+      window.clearTimeout(this.mentionTimer);
       this.el.removeEventListener("input", this.onInput);
       this.el.removeEventListener("keydown", this.onKeyDown);
       this.scope.removeEventListener("click", this.onClick);
@@ -315,24 +366,46 @@
       return Array.from(this.el.querySelectorAll("#cc-slash [data-cc-command]"));
     },
 
-    menuKey(event, items) {
-      const current = Math.min(this.selected, items.length - 1);
+    // The options of the open @ mention menu; empty when closed or dismissed.
+    mentionOptions() {
+      const menu = this.el.querySelector("#cc-mention");
+      if (!menu || menu.hidden || this.mentionDismissed) return [];
+      return Array.from(menu.querySelectorAll("[data-cc-path]"));
+    },
+
+    menuKey(event, items, kind) {
+      const isMention = kind === "mention";
+      const selected = isMention ? this.mentionSelected : this.selected;
+      const current = Math.min(selected, items.length - 1);
       switch (event.key) {
         case "ArrowDown":
         case "ArrowUp": {
           const step = event.key === "ArrowDown" ? 1 : items.length - 1;
-          this.selected = (current + step) % items.length;
+          const next = (current + step) % items.length;
+          if (isMention) this.mentionSelected = next;
+          else this.selected = next;
           this.paintMenu();
-          items[this.selected].scrollIntoView({ block: "nearest" });
+          items[next].scrollIntoView({ block: "nearest" });
           return true;
         }
         case "Enter":
         case "Tab":
-          if (event.shiftKey || !this.matchesDraft(items[current])) return false;
+          if (event.shiftKey) return false;
+          if (isMention) {
+            this.acceptMention(items[current].getAttribute("data-cc-path"));
+            return true;
+          }
+          if (!this.matchesDraft(items[current])) return false;
           this.accept(items[current].getAttribute("data-cc-command"));
           return true;
         case "Escape":
-          this.dismissed = true;
+          if (isMention) {
+            this.hideMention();
+            this.mention = null;
+            this.mentionQuery = null;
+          } else {
+            this.dismissed = true;
+          }
           this.paintMenu();
           return true;
         default:
@@ -350,18 +423,34 @@
     },
 
     paintMenu() {
+      const input = this.input();
+      let active = null;
+
       const menu = this.el.querySelector("#cc-slash");
-      if (!menu || this.dismissed) this.input()?.removeAttribute("aria-activedescendant");
-      if (!menu) return;
-      menu.hidden = this.dismissed;
-      const items = menu.querySelectorAll("[data-cc-command]");
-      const selected = Math.min(this.selected, items.length - 1);
-      items.forEach((item, index) => {
-        item.setAttribute("aria-selected", String(index === selected));
-      });
-      if (!this.dismissed && selected >= 0) {
-        this.input()?.setAttribute("aria-activedescendant", items[selected].id);
+      if (menu) {
+        menu.hidden = this.dismissed;
+        const items = menu.querySelectorAll("[data-cc-command]");
+        const selected = Math.min(this.selected, items.length - 1);
+        items.forEach((item, index) => {
+          item.setAttribute("aria-selected", String(index === selected));
+        });
+        if (!this.dismissed && items[selected]) active = items[selected].id;
       }
+
+      const mention = this.el.querySelector("#cc-mention");
+      if (mention) {
+        const items = mention.querySelectorAll("[data-cc-path]");
+        const visible = !mention.hidden && !this.mentionDismissed && items.length > 0;
+        if (!visible) mention.hidden = true;
+        const selected = Math.min(this.mentionSelected, items.length - 1);
+        items.forEach((item, index) => {
+          item.setAttribute("aria-selected", String(index === selected));
+        });
+        if (visible && items[selected]) active = items[selected].id;
+      }
+
+      if (active) input?.setAttribute("aria-activedescendant", active);
+      else input?.removeAttribute("aria-activedescendant");
     },
 
     accept(command) {
@@ -376,13 +465,146 @@
       input.focus();
     },
 
+    // The `@` token being completed, from the text before the caret.
+    currentMention() {
+      const input = this.input();
+      if (!input) return null;
+      const caret = input.selectionStart ?? input.value.length;
+      const before = input.value.slice(0, caret);
+      const match = before.match(/(?:^|\s)@([^\s@]*)$/);
+      if (!match) return null;
+      const query = match[1];
+      return { query, start: before.length - query.length - 1, end: caret };
+    },
+
+    checkMention() {
+      const input = this.input();
+      if (!input) return;
+      const menu = this.el.querySelector("#cc-mention");
+      const match = this.currentMention();
+
+      if (!match) {
+        this.mention = null;
+        this.mentionQuery = null;
+        window.clearTimeout(this.mentionTimer);
+        if (menu) menu.hidden = true;
+        this.paintMenu();
+        return;
+      }
+
+      const query = match.query;
+      this.mention = match;
+      this.mentionDismissed = false;
+
+      if (this.mentionQuery !== query) {
+        this.mentionQuery = query;
+        this.mentionSelected = 0;
+        if (menu) menu.hidden = true;
+        window.clearTimeout(this.mentionTimer);
+        this.mentionTimer = window.setTimeout(() => {
+          if (!this.mention || this.mention.query !== query) return;
+          this.pushEvent("mention", { query });
+        }, 120);
+      }
+      this.paintMenu();
+    },
+
+    showMention(query, items) {
+      const menu = this.el.querySelector("#cc-mention");
+      if (!menu) return;
+      const current = this.currentMention();
+      if (!current || current.query !== query) {
+        menu.hidden = true;
+        this.paintMenu();
+        return;
+      }
+
+      const list = Array.isArray(items) ? items : [];
+      if (list.length === 0) {
+        menu.replaceChildren();
+        menu.hidden = true;
+        this.paintMenu();
+        return;
+      }
+
+      this.mention = current;
+      this.mentionQuery = query;
+      this.mentionDismissed = false;
+      this.mentionSelected = 0;
+      menu.replaceChildren();
+
+      list.forEach((item, index) => {
+        const path = typeof item === "string" ? item : item?.path;
+        if (typeof path !== "string" || path === "") return;
+        const button = document.createElement("button");
+        button.type = "button";
+        button.id = `cc-mention-${index}`;
+        button.className = "cc-slash-item";
+        button.setAttribute("role", "option");
+        button.setAttribute("data-cc-path", path);
+        button.setAttribute("aria-selected", String(index === 0));
+        const name = document.createElement("span");
+        name.className = "cc-slash-name";
+        name.textContent = "@" + path;
+        const source = document.createElement("span");
+        source.className = "cc-slash-source";
+        source.textContent = "file";
+        button.append(name, source);
+        menu.append(button);
+      });
+
+      if (menu.childElementCount === 0) {
+        menu.hidden = true;
+        this.paintMenu();
+        return;
+      }
+
+      menu.hidden = false;
+      this.paintMenu();
+      menu.querySelector("[data-cc-path]")?.scrollIntoView({ block: "nearest" });
+    },
+
+    hideMention() {
+      const menu = this.el.querySelector("#cc-mention");
+      if (menu) menu.hidden = true;
+      this.mentionDismissed = true;
+    },
+
+    acceptMention(path) {
+      const input = this.input();
+      if (!input || input.disabled || typeof path !== "string" || path === "") return;
+      const current = this.currentMention();
+      window.clearTimeout(this.mentionTimer);
+      if (!current) {
+        this.hideMention();
+        this.paintMenu();
+        return;
+      }
+      const caret = current.end;
+      input.value =
+        input.value.slice(0, current.start) + "@" + path + " " + input.value.slice(caret);
+      const next = current.start + path.length + 2;
+      input.setSelectionRange(next, next);
+      this.mention = null;
+      this.mentionQuery = null;
+      this.hideMention();
+      this.paintMenu();
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.focus();
+    },
+
     replace(content) {
       const input = this.input();
       if (!input) return;
       input.value = content;
       this.selected = 0;
       this.dismissed = false;
+      this.mention = null;
+      this.mentionQuery = null;
+      const menu = this.el.querySelector("#cc-mention");
+      if (menu) menu.hidden = true;
       this.resize();
+      this.paintMenu();
     },
 
     resize() {
@@ -394,5 +616,21 @@
     },
   };
 
-  window.CosmoHooks = { CcShell, CcScroll, CcComposer };
+  // Running tool cards (and cards receiving live stream text) open themselves so
+  // the output is visible as it arrives; once opened they stay open.
+  const CcTool = {
+    mounted() {
+      this.maybeOpen();
+    },
+
+    updated() {
+      this.maybeOpen();
+    },
+
+    maybeOpen() {
+      if (this.el.dataset.ccAutoopen === "true" && !this.el.open) this.el.open = true;
+    },
+  };
+
+  window.CosmoHooks = { CcShell, CcScroll, CcComposer, CcTool };
 })();

@@ -13,11 +13,15 @@ defmodule CosmoHost.Chat do
 
   @topic "chat:index"
   @max_title 200
+  @max_project 120
+  @max_workspace 500
   @max_plugin_id 200
 
   @type chat :: %{
           id: String.t(),
           title: String.t() | nil,
+          project: String.t() | nil,
+          workspace: String.t() | nil,
           pinned: boolean(),
           archived: boolean(),
           plugins: %{String.t() => boolean()},
@@ -61,10 +65,17 @@ defmodule CosmoHost.Chat do
   end
 
   @spec create(term(), keyword() | map()) ::
-          {:ok, chat()} | {:error, :invalid_id | :invalid_title | :exists | term()}
+          {:ok, chat()}
+          | {:error,
+             :invalid_id
+             | :invalid_title
+             | :invalid_project
+             | :invalid_workspace
+             | :exists
+             | term()}
   def create(id, attrs \\ []) do
     with :ok <- check_id(id),
-         {:ok, changes} <- changes(attrs, [:title]) do
+         {:ok, changes} <- changes(attrs, [:title, :project, :workspace]) do
       now = DateTime.utc_now()
 
       chat =
@@ -72,6 +83,8 @@ defmodule CosmoHost.Chat do
           %{
             id: id,
             title: nil,
+            project: nil,
+            workspace: nil,
             pinned: false,
             archived: false,
             plugins: %{},
@@ -87,13 +100,20 @@ defmodule CosmoHost.Chat do
     end
   end
 
-  @doc "Changes `title`, `pinned` or `archived` and moves the chat to the top of `list/0`."
+  @doc "Changes `title`, `project`, `workspace`, `pinned` or `archived` and moves the chat to the top of `list/0`."
   @spec update(term(), keyword() | map()) ::
           {:ok, chat()}
-          | {:error, :not_found | :invalid_id | :invalid_title | :invalid_attrs | term()}
+          | {:error,
+             :not_found
+             | :invalid_id
+             | :invalid_title
+             | :invalid_project
+             | :invalid_workspace
+             | :invalid_attrs
+             | term()}
   def update(id, attrs) do
     with :ok <- check_id(id),
-         {:ok, changes} <- changes(attrs, [:title, :pinned, :archived]) do
+         {:ok, changes} <- changes(attrs, [:title, :project, :workspace, :pinned, :archived]) do
       modify(id, &Map.merge(&1, changes))
     end
   end
@@ -250,16 +270,23 @@ defmodule CosmoHost.Chat do
             "plugins" => plugins,
             "created_at" => created_at,
             "updated_at" => updated_at
-          }}
+          } = decoded}
          when (is_nil(title) or is_binary(title)) and is_boolean(pinned) and
                 is_boolean(archived) <- Jason.decode(body),
          true <- boolean_map?(plugins),
          {:ok, created_at} <- decode_time(created_at),
-         {:ok, updated_at} <- decode_time(updated_at) do
+         {:ok, updated_at} <- decode_time(updated_at),
+         project = Map.get(decoded, "project"),
+         workspace = Map.get(decoded, "workspace"),
+         true <-
+           (is_nil(project) or is_binary(project)) and
+             (is_nil(workspace) or is_binary(workspace)) do
       {:ok,
        %{
          id: id,
          title: title,
+         project: project,
+         workspace: workspace,
          pinned: pinned,
          archived: archived,
          plugins: plugins,
@@ -335,11 +362,38 @@ defmodule CosmoHost.Chat do
   end
 
   defp change(:title, _title, true), do: {:error, :invalid_title}
+  defp change(:project, nil, true), do: {:ok, nil}
+
+  defp change(:project, project, true) when is_binary(project) do
+    with true <- String.valid?(project),
+         project = String.trim(project),
+         true <- project != "" and printable?(project) and String.length(project) <= @max_project do
+      {:ok, project}
+    else
+      false -> {:error, :invalid_project}
+    end
+  end
+
+  defp change(:project, _project, true), do: {:error, :invalid_project}
+  defp change(:workspace, nil, true), do: {:ok, nil}
+
+  defp change(:workspace, workspace, true) when is_binary(workspace) do
+    if valid_workspace?(workspace), do: {:ok, workspace}, else: {:error, :invalid_workspace}
+  end
+
+  defp change(:workspace, _workspace, true), do: {:error, :invalid_workspace}
   defp change(_flag, value, true) when is_boolean(value), do: {:ok, value}
   defp change(_flag, _value, true), do: {:error, :invalid_attrs}
 
   # Valid UTF-8 without control characters.
   defp printable?(text), do: String.valid?(text) and not Regex.match?(~r/\p{Cc}/u, text)
+
+  # Non-empty UTF-8 without NUL or line breaks, within the byte cap.
+  defp valid_workspace?(workspace) do
+    String.valid?(workspace) and byte_size(workspace) in 1..@max_workspace and
+      not String.contains?(workspace, <<0>>) and
+      not String.contains?(workspace, ["\n", "\r"])
+  end
 
   defp chat_path(dir, id), do: Path.join(dir, id <> ".json")
   defp settings_path(dir), do: Path.join(dir, "settings.json")

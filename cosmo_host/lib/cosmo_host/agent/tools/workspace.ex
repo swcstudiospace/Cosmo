@@ -13,7 +13,7 @@ defmodule CosmoHost.Agent.Tools.Workspace do
 
   @spec tools() :: [Tools.tool()]
   def tools do
-    if Guests.enabled?() or Workspace.root() != nil, do: all(), else: []
+    if Guests.enabled?() or Workspace.allowed() != [], do: all(), else: []
   end
 
   defp all do

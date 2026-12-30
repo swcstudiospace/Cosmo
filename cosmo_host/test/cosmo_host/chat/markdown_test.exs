@@ -135,12 +135,15 @@ defmodule CosmoHost.Chat.MarkdownTest do
 
     assert out =~ ~s(<span class="cc-code-lang">elixir</span>)
     assert out =~ ~s(<button type="button" class="cc-copy" data-cc-copy>Copy</button>)
-    assert out =~ "<pre><code>  &lt;b&gt; **x**\n\ty</code></pre></div><p>after</p>"
+
+    assert out =~
+             ~s(<pre><code class="hl">) <> "  &lt;b&gt; **x**\n\ty</code></pre></div><p>after</p>"
   end
 
   test "an unclosed fence runs to the end" do
     assert html("~~~\n</code></pre><script>\n\n# x") =~
-             "<pre><code>&lt;/code&gt;&lt;/pre&gt;&lt;script&gt;\n\n# x</code></pre></div>"
+             ~s(<pre><code class="hl">) <>
+               "&lt;/code&gt;&lt;/pre&gt;&lt;script&gt;\n\n# x</code></pre></div>"
   end
 
   test "a hostile language label is dropped" do
@@ -162,7 +165,7 @@ defmodule CosmoHost.Chat.MarkdownTest do
   test "a list item holds a fenced block" do
     out = assert_safe("1. run\n\n   ```sh\n   ls\n\n   pwd\n   ```\n2. done")
 
-    assert out =~ "<pre><code>ls\n\npwd</code></pre>"
+    assert out =~ ~s(<pre><code class="hl">) <> "ls\n\npwd</code></pre>"
     assert out =~ "<li>done</li></ol>"
   end
 

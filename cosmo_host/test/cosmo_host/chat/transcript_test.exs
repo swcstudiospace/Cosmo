@@ -124,6 +124,22 @@ defmodule CosmoHost.Chat.TranscriptTest do
       assert command.instructions =~ "Do the thing."
     end
 
+    test "an attachment envelope is named beside the typed text" do
+      envelope =
+        "<cosmo_attachments>\n" <>
+          "<attachment path=\"lib/a.ex\">\n1|def a, do: 1\n</attachment>\n" <>
+          "<attachment path=\"README.md\">\n# Hi\n</attachment>\n" <>
+          "</cosmo_attachments>\n\nlook at these"
+
+      assert [%{kind: :user, text: "look at these", command: nil, attachments: attachments}] =
+               Transcript.items([input(1, 1, envelope)])
+
+      assert attachments == [%{path: "lib/a.ex"}, %{path: "README.md"}]
+
+      plain = Transcript.items([input(2, 1, "just text")])
+      assert [%{kind: :user, text: "just text", attachments: []}] = plain
+    end
+
     test "an answered question shows the operator's answer alone" do
       content =
         "Answer to a question the model asked (quoted model text): " <>

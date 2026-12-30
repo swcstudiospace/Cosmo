@@ -20,7 +20,8 @@ defmodule CosmoHost.Chat.Transcript do
   One thing in the transcript. Every item has `:id` (unique), `:kind`, `:seq`
   and `:at`; the other keys depend on the kind:
 
-    * `:user` — `:text`, `:input_id`, `:command` (the expanded command, or nil)
+    * `:user` — `:text`, `:input_id`, `:command` (the expanded command, or nil),
+      `:attachments` (`[%{path: String.t()}]`, empty when none)
     * `:system`, `:assistant`, `:note` — `:text`
     * `:tool` — `:call_id`, `:name`, `:args`, `:status`, `:output`
     * `:error` — `:reason`, `:detail`
@@ -124,7 +125,7 @@ defmodule CosmoHost.Chat.Transcript do
     do: put(acc, item(entry, "m", :system, %{text: entry["content"] || ""}))
 
   defp entry(%{"kind" => "input"} = entry, acc) do
-    text = answered(entry["content"] || "")
+    {text, attachments} = attached(answered(entry["content"] || ""))
 
     command =
       case Commands.parse_expanded(text) do
@@ -132,7 +133,7 @@ defmodule CosmoHost.Chat.Transcript do
         :error -> nil
       end
 
-    fields = %{text: text, input_id: entry["id"], command: command}
+    fields = %{text: text, input_id: entry["id"], command: command, attachments: attachments}
     put(acc, item(entry, "m", :user, fields))
   end
 
@@ -189,6 +190,22 @@ defmodule CosmoHost.Chat.Transcript do
   end
 
   defp answered(text), do: text
+
+  # The console wraps files sent with a message in an envelope; the bubble shows
+  # the typed text and names the files beside it.
+  defp attached(text) do
+    case Regex.run(~r/\A<cosmo_attachments>\n(.*?)\n<\/cosmo_attachments>\n\n(.*)\z/s, text) do
+      [_whole, block, rest] ->
+        attachments =
+          Regex.scan(~r/<attachment path="([^"]+)"/, block)
+          |> Enum.map(fn [_tag, path] -> %{path: path} end)
+
+        {rest, attachments}
+
+      _other ->
+        {text, []}
+    end
+  end
 
   defp call(acc, entry, %{"id" => call_id} = call) do
     tool = tool(entry, call_id, call["name"], call["args"] || %{})
