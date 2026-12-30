@@ -848,6 +848,12 @@ async fn load_events_at_snapshot_async(
 /// The byte-identical replay proof path: load the snapshot's events,
 /// canonicalise, and emit the archive bytes. `sha256_hex` of the result
 /// is directly comparable with the archive manifest's `sha256`.
+///
+/// **No integrity check is performed** (PR #248 finding F-12): the
+/// returned bytes are exactly what the warehouse served, verified
+/// against nothing. Callers who need the replay pinned to a manifest
+/// must use [`replay_bytes_at_snapshot_verified`] — this function is
+/// the unverified primitive that verified path builds on.
 pub fn replay_bytes_at_snapshot(
     config: &IcebergReplayConfig,
     snapshot_id: i64,
@@ -938,19 +944,49 @@ fn events_from_batch_inner(
             batch.num_rows()
         ));
     }
+    // Cooperative cancellation (PR #248 finding F-11): the flag is
+    // checked before extraction starts and between column
+    // extractions, so the span of a blocking decode that cannot
+    // observe cancellation is one column pass — never the whole
+    // batch. Extraction is a linear pass of scalar/borrowed values;
+    // the expensive per-row JSON decode below stays checked once
+    // per row. Without these checks a deadline-expired decode ran
+    // the full extraction detached, and loader retries accumulated
+    // orphaned blocking threads behind it.
+    let check_cancel = || -> Result<(), String> {
+        if decode_cancel
+            .map(|c| c.load(Ordering::SeqCst))
+            .unwrap_or(false)
+        {
+            Err("batch decode cancelled: total deadline exceeded".to_string())
+        } else {
+            Ok(())
+        }
+    };
     // Compatible Arrow types by column name (F-9): Utf8/LargeUtf8 and
     // dictionary-encoded strings, Int32/Int64 integers, and
     // second/milli/micro/nanosecond timestamps are all accepted.
+    check_cancel()?;
     let schema_version = int_values(batch, "schema_version")?;
+    check_cancel()?;
     let event_id = string_values(batch, "event_id")?;
+    check_cancel()?;
     let kind = string_values(batch, "kind")?;
+    check_cancel()?;
     let source = string_values(batch, "source")?;
+    check_cancel()?;
     let instrument = string_values(batch, "instrument")?;
+    check_cancel()?;
     let chain = string_values(batch, "chain")?;
+    check_cancel()?;
     let event_ts = timestamp_micros_values(batch, "event_ts")?;
+    check_cancel()?;
     let ingest_ts = timestamp_micros_values(batch, "ingest_ts")?;
+    check_cancel()?;
     let confidence_bps = int_values(batch, "confidence_bps")?;
+    check_cancel()?;
     let payload_json = string_values(batch, "payload_json")?;
+    check_cancel()?;
 
     // Every column is required: reject nulls instead of fabricating
     // events from the buffer default behind a null slot.
@@ -975,15 +1011,11 @@ fn events_from_batch_inner(
     }
     let mut out = Vec::with_capacity(batch.num_rows());
     for row in 0..batch.num_rows() {
-        // Cooperative cancellation (F-6): checked once per row so a
-        // deadline-expired decode stops promptly instead of running
-        // to the end of an already-materialised batch detached.
-        if decode_cancel
-            .map(|c| c.load(Ordering::SeqCst))
-            .unwrap_or(false)
-        {
-            return Err("batch decode cancelled: total deadline exceeded".to_string());
-        }
+        // Cooperative cancellation (F-6/F-11): checked once per row
+        // so a deadline-expired decode stops promptly instead of
+        // running to the end of an already-materialised batch
+        // detached.
+        check_cancel()?;
         let sv = req(schema_version[row], row, "schema_version")?;
         let event_id_s = req(event_id[row], row, "event_id")?;
         let kind_str = req(kind[row], row, "kind")?;
@@ -1887,6 +1919,36 @@ mod tests {
             events_from_batch(&one_row(|_| {})).expect("v1 ok")[0].schema_version,
             1
         );
+    }
+
+    #[test]
+    fn f11_cancel_is_observed_before_column_extraction() {
+        // A batch whose extraction would fail (no payload_json
+        // column): with the cancel flag set, the cancellation error
+        // must win — proving the flag is checked before/during
+        // extraction (F-11), not only in the per-row loop after all
+        // column Vecs are materialised.
+        let full = sample_batch();
+        let fields: Vec<Field> = full
+            .schema()
+            .fields()
+            .iter()
+            .filter(|f| f.name() != "payload_json")
+            .map(|f| (**f).clone())
+            .collect();
+        let columns: Vec<ArrayRef> = (0..full.num_columns())
+            .filter(|&i| full.schema().field(i).name() != "payload_json")
+            .map(|i| full.column(i).clone())
+            .collect();
+        let batch = RecordBatch::try_new(StdArc::new(ArrowSchema::new(fields)), columns)
+            .expect("batch without payload_json");
+        // Without cancellation, extraction itself errors.
+        let e = events_from_batch_inner(&batch, usize::MAX, None).unwrap_err();
+        assert!(e.contains("payload_json"), "{e}");
+        // With the flag set, cancellation is reported instead.
+        let flag = AtomicBool::new(true);
+        let e = events_from_batch_inner(&batch, usize::MAX, Some(&flag)).unwrap_err();
+        assert!(e.contains("cancelled"), "{e}");
     }
 
     #[test]
