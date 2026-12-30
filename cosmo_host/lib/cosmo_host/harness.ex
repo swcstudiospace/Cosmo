@@ -35,8 +35,9 @@ defmodule CosmoHost.Harness do
     * every operation writes invocation telemetry (K13).
   """
 
+  alias CosmoHost.Cognitiveos
   alias CosmoHost.Continuum
-  alias CosmoHost.Continuum.{Driver, Flow, Ledger, Machine, Node}
+  alias CosmoHost.Continuum.{Flow, Ledger, Machine, Node}
   alias CosmoHost.Harness.Relay
   alias CosmoHost.Telemetry
 
@@ -101,7 +102,7 @@ defmodule CosmoHost.Harness do
     with :ok <- require_id("node_id", node_id),
          :ok <- require_operator("gate", node_id, opts) do
       result =
-        case Driver.transition(node_id, %{"type" => "GATE", "question" => question}) do
+        case Cognitiveos.route_transition(node_id, %{"type" => "GATE", "question" => question}) do
           {:ok, record} ->
             case Relay.raise_question(node_id, question) do
               {:ok, relay_id} ->
@@ -179,7 +180,7 @@ defmodule CosmoHost.Harness do
   end
 
   defp apply_answer(node_id, decision, event, answer_id) do
-    case Driver.transition(node_id, event) do
+    case Cognitiveos.route_transition(node_id, event) do
       {:ok, record} ->
         {:ok,
          %{
@@ -240,7 +241,7 @@ defmodule CosmoHost.Harness do
 
   # Layer 3 (the graph's evidence policy) is the driver's.
   defp land_checked(node_id, evidence_ref) do
-    case Driver.transition(node_id, %{"type" => "LAND", "evidenceRef" => evidence_ref}) do
+    case Cognitiveos.route_transition(node_id, %{"type" => "LAND", "evidenceRef" => evidence_ref}) do
       {:ok, record} ->
         {:ok,
          %{
@@ -359,7 +360,7 @@ defmodule CosmoHost.Harness do
     with :ok <- require_id("node_id", node_id),
          :ok <- require_operator(op, node_id, opts) do
       result =
-        case Driver.transition(node_id, event) do
+        case Cognitiveos.route_transition(node_id, event) do
           {:ok, record} ->
             {:ok, %{"node_id" => node_id, "state" => current_state(node_id), "record" => record}}
 

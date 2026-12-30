@@ -18,7 +18,7 @@ defmodule CosmoHost.AgentOs do
   use GenServer
 
   alias CosmoHost.Continuum.Ledger
-  alias CosmoHost.{SafeText, Telemetry}
+  alias CosmoHost.{FramedPort, SafeText, Telemetry}
 
   require Logger
 
@@ -150,8 +150,8 @@ defmodule CosmoHost.AgentOs do
     state = open(state, config)
 
     with %{port: port} when port != nil <- state,
-         {:ok, raw} <- exchange(port, payload),
-         {:ok, reply} <- decode(raw) do
+         {:ok, raw} <- FramedPort.exchange(port, payload, @reply_timeout_ms),
+         {:ok, reply} <- FramedPort.decode(raw) do
       {:reply, reply, state}
     else
       _ ->
@@ -175,56 +175,11 @@ defmodule CosmoHost.AgentOs do
 
   defp open(state, config) do
     state = close(state)
-
-    unset =
-      for {name, _value} <- System.get_env(),
-          name != "HOME",
-          do: {String.to_charlist(name), false}
-
-    options = [:binary, :exit_status, :use_stdio, packet: 4, env: unset, args: config.args]
-    %{state | port: Port.open({:spawn_executable, config.binary}, options), config: config}
-  rescue
-    # A missing or unrunnable binary raises ErlangError, an empty path ArgumentError.
-    _ in [ErlangError, ArgumentError] -> %{state | port: nil, config: config}
+    %{state | port: FramedPort.open(config.binary, config.args), config: config}
   end
 
-  defp close(%{port: nil} = state), do: state
-
-  defp close(%{port: port} = state) do
-    try do
-      Port.close(port)
-    rescue
-      # It ended by itself.
-      ArgumentError -> true
-    end
-
+  defp close(state) do
+    FramedPort.close(state.port)
     %{state | port: nil}
-  end
-
-  defp exchange(port, payload) do
-    Port.command(port, payload)
-
-    receive do
-      {^port, {:data, reply}} -> {:ok, reply}
-      {^port, {:exit_status, _status}} -> :error
-      {:EXIT, ^port, _reason} -> :error
-    after
-      @reply_timeout_ms -> :error
-    end
-  rescue
-    ArgumentError -> :error
-  end
-
-  defp decode(raw) do
-    case Jason.decode(raw) do
-      {:ok, %{"ok" => true} = reply} ->
-        {:ok, {:ok, Map.delete(reply, "ok")}}
-
-      {:ok, %{"ok" => false, "error" => reason}} when is_binary(reason) ->
-        {:ok, {:error, reason}}
-
-      _ ->
-        :error
-    end
   end
 end

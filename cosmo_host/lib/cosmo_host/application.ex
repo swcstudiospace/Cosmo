@@ -59,7 +59,19 @@ defmodule CosmoHost.ContinuumSupervisor do
       # The lease/reaper sweep (edge-case fixes W1): lapsed leases
       # orphan their nodes and TTL-stale records are reaped, on a
       # supervised tick — no human census required.
-      CosmoHost.Continuum.Sweeper
+      CosmoHost.Continuum.Sweeper,
+      # The inert-layer activation (50 logic upgrades, L-15): the
+      # currents worker ensures the layer's registry tables, defines
+      # the host lifecycle stream and activates the host subscription
+      # on boot. Fail-soft by design — a plane fault holds the pass,
+      # never the tree.
+      CosmoHost.EventCurrents.Activation,
+      # The inert-layer activation (50 logic upgrades, L-16): the
+      # mesh worker ensures the layer's registry tables and, once an
+      # operator registrar token is provisioned, registers the host's
+      # own first product (the continuum ledger itself). Fail-soft,
+      # like the currents worker above.
+      CosmoHost.DataMesh.Activation
     ]
 
     opts = [strategy: :rest_for_one, name: CosmoHost.Continuum.Supervisor]
@@ -96,6 +108,11 @@ defmodule CosmoHost.Application do
       # that proves ledger == flow == machine history. Its own tree, so
       # its failures stay its own.
       CosmoHost.ContinuumSupervisor,
+      # The CognitiveOS runtime holder (L-19 readiness): keeps the
+      # one live %Runtime{} the facade's route_transition/3 serves
+      # when the seam's flag is on. The flag defaults off, so the
+      # server idles until activation is gated on.
+      CosmoHost.Cognitiveos.RuntimeServer,
       # The five connections (Wave 4): one supervised client process
       # per estate system, reaching its existing surface at its
       # admitted scope.

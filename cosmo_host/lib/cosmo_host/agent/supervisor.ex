@@ -52,7 +52,9 @@ defmodule CosmoHost.Agent.Supervisor do
       CosmoHost.Agent.Recovery,
       # The AgentOS side machine. Nothing above depends on it, so it is last:
       # its failure restarts nothing else. It opens its port on first use.
-      CosmoHost.AgentOs
+      CosmoHost.AgentOs,
+      # Rivet Actors, the same way: its port opens on first use.
+      CosmoHost.Actors
     ]
 
     Supervisor.init(children ++ learning ++ between_turns, strategy: :rest_for_one)

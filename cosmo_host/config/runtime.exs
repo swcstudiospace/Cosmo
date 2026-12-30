@@ -33,6 +33,18 @@ if config_env() in [:dev, :prod] do
   end
 end
 
+# Data-mesh activation wiring (50 logic upgrades, L-16): the registrar
+# token that authorizes live product/contract registration, presented
+# in-process by CosmoHost.DataMesh.Activation. Sourced ONLY from the
+# server-side environment — never committed, never logged. While unset
+# the mesh activation ensures the registry tables and holds
+# registration; there is no default or fallback token.
+if config_env() in [:dev, :prod] do
+  if token = System.get_env("DATA_MESH_REGISTRAR_TOKEN") do
+    config :cosmo_host, :data_mesh_registrar_token, token
+  end
+end
+
 config :cosmo_host, CosmoHostWeb.Endpoint,
   http: [port: String.to_integer(System.get_env("PORT", "4000"))]
 
@@ -92,6 +104,14 @@ if config_env() != :test do
       shared: shared,
       sidecar: System.get_env("COSMO_AGENTOS_SIDECAR"),
       software: "COSMO_AGENTOS_SOFTWARE" |> System.get_env("") |> String.split(":", trim: true)
+  end
+
+  # Rivet Actors, opt-in: the endpoint of this host's rivet engine and its
+  # token must both be named (deploy/rivet.sh), else they stay unconfigured.
+  if endpoint = System.get_env("COSMO_RIVET_ENDPOINT") do
+    config :cosmo_host, :actors,
+      endpoint: endpoint,
+      token: System.get_env("COSMO_RIVET_TOKEN")
   end
 
   # The web_search provider, opt-in: a SearXNG instance or a Brave Search key.
