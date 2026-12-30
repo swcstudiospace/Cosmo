@@ -100,11 +100,11 @@ else
 fi
 
 # --- Non-fatal preparation checks (WARN) -----------------------------------
-# 9. CNI plugins (macvlan, host-local, portmap, bridge, loopback) needed by the
-#    cosmo-vm CNI network. Install into /opt/cni/bin (cni_path in
+# 9. CNI plugins (host-local, portmap, bridge, loopback) needed by the
+#    cosmo-vm private bridge CNI network. Install into /opt/cni/bin (cni_path in
 #    /etc/cosmo-nomad.d/cosmo-nomad.hcl).
 missing_cni=()
-for plugin in macvlan host-local portmap bridge loopback; do
+for plugin in host-local portmap bridge loopback; do
 	found=0
 	for dir in /opt/cni/bin /usr/lib/cni /usr/libexec/cni; do
 		if [[ -x $dir/$plugin ]]; then
@@ -115,7 +115,7 @@ for plugin in macvlan host-local portmap bridge loopback; do
 	((found == 1)) || missing_cni+=("$plugin")
 done
 if ((${#missing_cni[@]} == 0)); then
-	pass "cni plugins" "macvlan, host-local, portmap, bridge, loopback found"
+	pass "cni plugins" "host-local, portmap, bridge, loopback found"
 else
 	warn "cni plugins" "missing: ${missing_cni[*]} (install CNI reference plugins into /opt/cni/bin or /usr/lib/cni before cosmo-vm CNI jobs)"
 fi
@@ -146,15 +146,23 @@ else
 	warn "data dirs" "missing: ${missing_dirs[*]}"
 fi
 
-# 13. No stray .196 on the host (the gated macvlan / CNI address must be free).
+# 13. Tailscale-only: the VM has no public IP. The retired macvlan address
+#     69.30.247.196 must not be assigned on the host; host bridge cosmo-br0 is
+#     created by the CNI bridge plugin when the VM starts (missing is a WARN).
 if ip -br addr show 2>/dev/null | grep -qF '69.30.247.196/'; then
-	warn "public .196" "69.30.247.196 already assigned on this host; run net/revert.sh before CNI or apply.sh"
+	fail "retired .196" "69.30.247.196 is assigned on this host; remove the old macvlan link (net/revert.sh) and keep networking Tailscale-only"
 else
-	pass "public .196" "not assigned on host"
+	pass "retired .196" "69.30.247.196 not assigned on host"
+fi
+
+if ip link show dev cosmo-br0 >/dev/null 2>&1; then
+	pass "cosmo-br0" "host bridge present"
+else
+	warn "cosmo-br0" "host bridge not present yet (created by the cosmo-vm CNI bridge plugin when the VM starts)"
 fi
 
 if ip link show dev cosmo-vm0 >/dev/null 2>&1; then
-	warn "cosmo-vm0" "host macvlan link exists; run net/revert.sh before Nomad CNI assigns .196 inside the VM"
+	warn "cosmo-vm0" "legacy macvlan link exists; the retired .196 design is unused, run net/revert.sh to remove it"
 fi
 
 echo

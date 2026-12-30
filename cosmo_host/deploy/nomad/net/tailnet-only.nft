@@ -1,0 +1,21 @@
+#!/usr/sbin/nft -f
+# Tailscale-only binding of the host endpoints the Cosmo Kata VM needs:
+#   tcp/8000  -> cosmo-databend (Nomad CNI port mapping)
+#   tcp/14222 -> cosmo-nats client (Nomad CNI port mapping)
+#
+# Apply on the host (as root):  sudo nft -f cosmo_host/deploy/nomad/net/tailnet-only.nft
+# Inspect:                      sudo nft list table inet cosmo_tailnet
+# Remove (rollback):            sudo nft delete table inet cosmo_tailnet
+#
+# Only the host loopback (lo), the tailnet (tailscale0) and the VM's own
+# private bridge (cosmo-br0) may reach these ports. Packets on eno1 (the
+# public NIC) are dropped before the CNI DNAT rules run. Everything else on
+# the host keeps its existing rules.
+
+table inet cosmo_tailnet {
+	chain prerouting {
+		type filter hook prerouting priority raw; policy accept;
+
+		tcp dport { 8000, 14222 } iifname != { "lo", "tailscale0", "cosmo-br0" } drop
+	}
+}

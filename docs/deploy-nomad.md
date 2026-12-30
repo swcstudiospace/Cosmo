@@ -19,19 +19,33 @@ rollback path.
   loopback-only on a single-user host, Docker runtime allowlist
   `["kata-linux"]`, and its own CNI config dir `/etc/cosmo-nomad.d/cni`.
   `/etc/nomad.d/wanda.hcl` and ports `4646-4648` are never edited.
-- **Tailscale-first, `.196` is a gated macvlan address.**
+- **Tailscale-only, no public IP.**
   Administration and Cosmo's HTTP surface are reached over the tailnet (host
-  `100.93.222.46`, VM node `cosmo-vm`). The public address `69.30.247.196/25`
-  is only assigned by the CNI network `cosmo-vm` (macvlan on `eno1` mode
-  bridge, static host-local IPAM, gateway `.129`, DNS `1.1.1.1`, no `::/0`).
-  For manual testing, `net/apply.sh` creates a host macvlan link `cosmo-vm0`
-  only with `CONFIRM_PUBLIC_IP=1`, records the eno1 baseline, and schedules an
-  auto-revert unit (`cosmo-net-revert-<epoch>`, 600 s default;
-  `AUTO_REVERT_SECONDS=0` keeps it until `net/revert.sh`). **Never run the host
-  `cosmo-vm0` link and the Nomad CNI `cosmo-vm` network at the same time** —
-  they claim the same `.196`. Inside the VM,
-  `net/deny-inbound.nft` drops all inbound except loopback, `tailscale0`,
-  established/related, rate-limited ICMP/ICMPv6 and Tailscale UDP 41641.
+  `100.93.222.46`). The CNI network `cosmo-vm`
+  (`agent/cosmo-vm.conflist`) is a private bridge: `cosmo-br0`, static
+  `10.99.0.10/24`, gateway `10.99.0.1`, NAT (`ipMasq`), `loopback` and
+  `portmap` plugins, DNS `1.1.1.1`. The VM has no public address; the old
+  `69.30.247.196/25` macvlan design and `net/apply.sh` (host `cosmo-vm0` on
+  `eno1`, auto-revert unit) are retired/unused and kept only for history.
+  Tailnet ingress uses the host's existing tailnet identity:
+  `sudo tailscale serve --bg --https=8444 http://10.99.0.10:4000` →
+  `https://baremetal-jxyc.hedgehog-mooneye.ts.net:8444` (tailnet only).
+  There is no admin API/OAuth credential on this host to mint a per-VM node
+  auth key, so the VM runs `COSMO_TAILSCALE_REQUIRED=0` with no authkey
+  template and no VM `tailscaled` up. To give the VM its own node later:
+  create `~/.omega-host/vm/tailscale-authkey` (0600), restore the Nomad
+  template reading it into `local/tailscale-authkey` mounted at
+  `/run/secrets`, and set `COSMO_TAILSCALE_REQUIRED=1`.
+  Host endpoints used by the VM are bound on the tailnet address
+  `100.93.222.46`: `cosmo-databend` tcp/8000 (Nomad CNI port mapping) and
+  `cosmo-nats` client static host port 14222→4222. `net/tailnet-only.nft`
+  (table `inet cosmo_tailnet`, prerouting raw drop) restricts tcp dport
+  `{8000, 14222}` to `iifname { lo, tailscale0, cosmo-br0 }`. Apply with
+  `sudo nft -f cosmo_host/deploy/nomad/net/tailnet-only.nft`; revert with
+  `sudo nft delete table inet cosmo_tailnet`.
+  `net/deny-inbound.nft` was written for a tailscale0-in-VM design; it is
+  optional now and must allow the host gateway `10.99.0.1` on `eth0` (or is
+  not applied by default).
 - **Iceberg reuses the existing continuum stack until re-homed.**
   The default archive stays `continuum-polaris` (`100.93.222.46:18181`),
   `continuum-iceberg-pg` and `continuum-seaweedfs` under `/data/continuum`.
@@ -48,10 +62,12 @@ rollback path.
   `/home/administrator/.omega-host/nats/token`, and a one-shot poststart
   streams task creating `CONTINUUM_MACHINES` and `KANBANOS_BRIDGE` idempotently.
   **Do not touch `omega-plane-nats`** (host service) or its ports:
-  `127.0.0.1:4222`, tailnet `100.93.222.46:4422` and `:8422`. Cosmo's existing
-  Gnat path is kept: `Continuum.Flow` `127.0.0.1:4422` with token
-  `~/.omega-bridge/nats-plane.token` for now; pointing the VM at `cosmo-nats`
-  is a later runtime configuration change.
+  `127.0.0.1:4222`, tailnet `100.93.222.46:4422` and `:8422`. The host Gnat
+  path (`Continuum.Flow` `127.0.0.1:4422`, token
+  `~/.omega-bridge/nats-plane.token`) stays for host-side services; the VM
+  job uses `cosmo-nats` through `COSMO_NATS_HOST=100.93.222.46` and
+  `COSMO_NATS_PORT=14222` with `OMEGA_NATS_TOKEN_PATH` set to the host token
+  file.
 - **Databend is migrated, not thrown away.**
   `jobs/databend.nomad.hcl` runs `datafuselabs/databend-meta:latest` and
   `datafuselabs/databend-query:latest` (pin digests before relying on them),
@@ -67,7 +83,9 @@ rollback path.
   path. `vm/entrypoint.sh` refuses to start unless
   `/home/administrator/src/repos/Cosmo` is a mountpoint owned by
   `1000:1000` and writable, and `/data/dev` is mounted; it brings Tailscale up
-  when the authkey secret exists, then drops to `administrator` (uid 1000) and
+  only when `/run/secrets/tailscale-authkey` exists (optional now:
+  `COSMO_TAILSCALE_REQUIRED=0` in the job, no key template), then drops to
+  `administrator` (uid 1000) and
   runs `source ~/.omega-host/env; source /data/dev/env.sh; MIX_ENV=prod; exec
   mix phx.server` (mirroring `deploy/cosmo-host.service`).
 
@@ -87,10 +105,11 @@ rollback path.
 | `client.cni_config_dir` | `/etc/cosmo-nomad.d/cni` |
 | `client.options["driver.allowlist"]` | `docker` only |
 | `client.meta.cosmo_iceberg_rehome` | `"false"` by default; gate for `cosmo-iceberg` |
-| `client.template.disable_file_sandbox` | `true`, so the NATS job template can `file` the 0600 token |
+| `client.template.disable_file_sandbox` | `true`, so the NATS job template can `file` the 0600 token (and a future VM authkey template can read it) |
 | `host_volume cosmo_src` | `/home/administrator/src/repos/Cosmo` rw |
 | `host_volume cosmo_dev` | `/data/dev` ro |
 | `host_volume cosmo_state` | `/home/administrator/.omega-host` rw |
+| `host_volume cosmo_bridge` | `/home/administrator/.omega-bridge` ro (ledger password, provider token) |
 | `plugin "docker"` | `allow_runtimes = ["kata-linux"]`, `allow_privileged = false`, `volumes.enabled = true`, `gc.image = false` |
 | `acl.enabled` | `false` (loopback-only agent; see comment in the file) |
 
@@ -98,7 +117,7 @@ rollback path.
 
 | Item | Path / creation |
 | --- | --- |
-| Tailscale auth key | `/home/administrator/.omega-host/vm/tailscale-authkey` mode 600 (Nomad template `file` source renders it into `local/tailscale-authkey`, mounted at `/run/secrets`; allocation template fails naming the path if absent; tailscaled state lives at `/var/lib/tailscale` in the VM container, so use a reusable/ephemeral key) |
+| Tailscale auth key (optional, VM node) | Not present by default and not required: no admin API/OAuth credential on this host to mint a per-VM key, so the VM runs `COSMO_TAILSCALE_REQUIRED=0` with no key template and no VM `tailscaled`. To give the VM its own node later, create `/home/administrator/.omega-host/vm/tailscale-authkey` mode 600, restore the Nomad template reading it into `local/tailscale-authkey` mounted at `/run/secrets`, and set `COSMO_TAILSCALE_REQUIRED=1` (tailscaled state lives at `/var/lib/tailscale`, so use a reusable/ephemeral key) |
 | NATS token | `/home/administrator/.omega-host/nats/token` mode 600 (`openssl rand -hex 32`; template fails with path if absent) |
 | Databend root password | `nomad var put nomad/jobs/cosmo-databend/credentials root_password=...` (same value as `~/.omega-bridge/databend-omega.pass` for migration) |
 | Polaris bootstrap credentials | `nomad var put nomad/jobs/cosmo-iceberg/polaris-bootstrap credentials=...` |
@@ -128,8 +147,9 @@ The repo contains no credentials.
 | `agent/cosmo-nomad.hcl` | `/etc/cosmo-nomad.d/cosmo-nomad.hcl` (0644) |
 | `agent/cosmo-vm.conflist` | `/etc/cosmo-nomad.d/cni/cosmo-vm.conflist` (0644) |
 | `vm/Dockerfile`, `vm/build.sh`, `vm/entrypoint.sh` | build `cosmo-kata-ubuntu:0.1` (context repo root + named context `release=...`); entrypoint copied into image |
-| `net/apply.sh`, `net/revert.sh` | run on host (mode 755); schedule/remove host `cosmo-vm0` |
-| `net/deny-inbound.nft` | copy/apply inside the VM: `sudo nft -f deny-inbound.nft` |
+| `net/apply.sh`, `net/revert.sh` | historical/unused: old `.196` macvlan link `cosmo-vm0` on `eno1` (kept for reference only; do not run) |
+| `net/tailnet-only.nft` | run on host: `sudo nft -f cosmo_host/deploy/nomad/net/tailnet-only.nft`; revert `sudo nft delete table inet cosmo_tailnet` |
+| `net/deny-inbound.nft` | optional inside the VM (tailscale0-in-VM design); must allow host gateway `10.99.0.1` on `eth0` if applied; not applied by default |
 | `jobs/databend.nomad.hcl` | `nomad job run -address=http://127.0.0.1:5646 ...` |
 | `jobs/nats.nomad.hcl` | same |
 | `jobs/iceberg.nomad.hcl` | same, after flipping `meta.cosmo_iceberg_rehome` |
@@ -148,9 +168,10 @@ Must exit 0 (WARN is allowed, but fix before the relevant wave). Expected base
 PASS lines: kata binaries, kvm, nomad, ports 5646-5648, eno1 69.30.247.163/25,
 default route via 69.30.247.129 dev eno1, tailscale 100.93.222.46, docker,
 containerd. WARN checks: CNI plugins, docker `kata-linux` runtime, release
-copy, `/data/nomad-cosmo/*` dirs, stray `.196`/`cosmo-vm0`.
+copy, `/data/nomad-cosmo/*` dirs, stray `.196` (retired public address),
+host bridge `cosmo-br0`.
 
-Install CNI reference plugins (`macvlan`, `host-local`, `portmap`, `bridge`,
+Install CNI reference plugins (`host-local`, `portmap`, `bridge`,
 `loopback`) into `/opt/cni/bin` or `/usr/lib/cni` (for example
 `sudo apt-get install -y containernetworking-plugins`; `cni_path` already
 searches both). Create data directories:
@@ -206,26 +227,35 @@ Requires `/data/opt/cosmo-host/current/cosmo_host` with `_build/prod` (run
 --entrypoint /bin/true cosmo-kata-ubuntu:0.1`. Rollback: `docker rmi
 cosmo-kata-ubuntu:0.1` once no allocation uses it.
 
-### Wave 3 — Network (gated, reversible)
+### Wave 3 — Network (Tailscale-only, no public IP)
 
-Do **not** run this together with the `cosmo-host` CNI allocation.
+No public address is assigned to the host or VM. `net/apply.sh` (`.196`
+macvlan `cosmo-vm0` on `eno1`) is retired and unused; keep it only for
+history. The VM gets a private bridge address `10.99.0.10/24` on `cosmo-br0`
+from the `cosmo-vm` CNI conflist, with NAT out of the host.
+
+Bind the host endpoints to the tailnet and restrict them with nftables:
 
 ```sh
-CONFIRM_PUBLIC_IP=1 cosmo_host/deploy/nomad/net/apply.sh   # auto-reverts in 600 s
-# manual keep for longer: AUTO_REVERT_SECONDS=0 .../net/apply.sh
-cosmo_host/deploy/nomad/net/revert.sh                      # or let the unit fire
+sudo nft -c -f cosmo_host/deploy/nomad/net/tailnet-only.nft   # syntax check
+sudo nft -f cosmo_host/deploy/nomad/net/tailnet-only.nft
+sudo nft list table inet cosmo_tailnet
 ```
 
-`apply.sh` refuses unless `CONFIRM_PUBLIC_IP=1`, eno1 is `69.30.247.163/25`,
-the default route is via `69.30.247.129 dev eno1`, and `.196` is not on another
-interface. It records `/run/cosmo-net-baseline.txt` and the auto-revert unit
-name in `/run/cosmo-net-revert.unit`. The link is runtime-only (gone after
-reboot); re-run apply.sh if needed. Rollback: `net/revert.sh` (idempotent;
-deletes `cosmo-vm0` and verifies eno1 against the baseline).
+The table `inet cosmo_tailnet` drops tcp dports `8000` and `14222` on any
+interface other than `lo`, `tailscale0` and `cosmo-br0`. Rollback:
+`sudo nft delete table inet cosmo_tailnet`.
 
-When the VM runs, install the firewall inside it:
-`sudo nft -f net/deny-inbound.nft`; rollback `sudo nft delete table inet
-cosmo_vm`.
+Publish the VM's HTTP surface through the host's tailnet identity:
+
+```sh
+sudo tailscale serve --bg --https=8444 http://10.99.0.10:4000
+```
+
+That serves `https://baremetal-jxyc.hedgehog-mooneye.ts.net:8444` (tailnet
+only). `net/deny-inbound.nft` is optional now (designed for a tailscale0-in-VM
+node) and is not applied by default; if used, it must allow the host gateway
+`10.99.0.1` on `eth0`.
 
 ### Wave 4 — Storage and event-plane jobs
 
@@ -291,44 +321,47 @@ it was stopped.
 
 ### Wave 6 — Submit cosmo-host
 
-Secrets/dirs: `/home/administrator/.omega-host/vm/tailscale-authkey` mode 600;
-ensure no host `cosmo-vm0` (`net/revert.sh` if apply.sh was used); confirm the
-cosmo-nomad node has the `cosmo-vm` CNI network file installed and CNI plugins
-present. Add the VM to the tailnet with hostname `cosmo-vm` via the key file.
+Secrets/dirs: no Tailscale authkey is needed (`COSMO_TAILSCALE_REQUIRED=0`, no
+authkey template; the VM runs no `tailscaled`). Confirm the cosmo-nomad node
+has the `cosmo-vm` CNI network file installed and CNI plugins present, and that
+host files `~/.omega-bridge` (`cosmo_bridge` host volume, mounted read-only)
+and `~/.omega-host/nats/token` exist. The job env sets
+`COSMO_VM_OMEGA_DATABEND_URL=http://100.93.222.46:8000`,
+`COSMO_NATS_HOST=100.93.222.46`, `COSMO_NATS_PORT=14222`,
+`OMEGA_NATS_TOKEN_PATH=/home/administrator/.omega-host/nats/token`,
+`PHX_BIND=0.0.0.0`, and `COSMO_TAILSCALE_REQUIRED=0`.
 
 Before the job can pass `/ready`, also:
-- Confirm the provider routes `69.30.247.196` to this host (the conflist pins
-  it as the VM CNI address; without routing it is an unconfirmed ARP claim).
-- The VM reads host secrets from `~/.omega-bridge` (`cosmo_bridge` host volume,
-  mounted read-only) and needs `capabilities { add = ["NET_ADMIN"] }` so the
-  entrypoint can bring `lo` up (the conflist omits the loopback plugin).
-- `PHX_BIND=0.0.0.0` is set in the job so the service check/tailnet reach the
-  VM address; the host env file's loopback endpoints are not reachable inside
-  the VM. Decide how the VM reaches Databend and NATS (bind them on the host's
-  tailnet address, run them inside the VM, or expose on the LAN), then set
-  `COSMO_VM_OMEGA_DATABEND_URL`, `COSMO_NATS_HOST` and `COSMO_NATS_PORT` in the
-  job env (`COSMO_NATS_*` are read by config/runtime.exs).
+- Apply `net/tailnet-only.nft` on the host (Wave 3) so tcp/8000 and tcp/14222
+  are reachable only from `lo`, `tailscale0` and `cosmo-br0`.
 - Rebuild `cosmo-kata-ubuntu:0.1` with `vm/build.sh` after a release change
   (base is Ubuntu 26.04 to match the host glibc 2.43 toolchain; the image
   mirrors `releases/<name>/cosmo_host` and copies repo-root `SOUL.md`).
 
+Cutover from the host unit:
+
 ```sh
+# 1. Point the nginx public vhost cosmo.swcstudio.space upstream at the VM bridge
+#    (127.0.0.1:4000 -> 10.99.0.10:4000), reload nginx.
+# 2. Stop the host unit and run the Nomad job.
+sudo systemctl stop cosmo-host.service
 nomad job run -address=http://127.0.0.1:5646 cosmo_host/deploy/nomad/jobs/cosmo.nomad.hcl
+# 3. Serve the VM over the tailnet (Wave 3).
+sudo tailscale serve --bg --https=8444 http://10.99.0.10:4000
 ```
 
 Verify: `nomad job status -address=http://127.0.0.1:5646 cosmo-host` running;
-`nomad alloc logs -stderr -address=http://127.0.0.1:5646 <alloc> cosmo` shows
-tailscale up and Phoenix boot; from the tailnet `curl -fsS
-http://cosmo-vm:4000/health` and `/ready`; inside the VM (`tailscale ssh` or
-console) `nft list table inet cosmo_vm` after applying `deny-inbound.nft`.
-The Nomad HTTP service check is `/health` on port 4000; macvlan parent/child
-isolation can make a host-side check flap — verify over tailnet and do not add
-`check_restart` until that is proven.
+from the tailnet `curl -fsS
+https://baremetal-jxyc.hedgehog-mooneye.ts.net:8444/health` and `/ready`;
+`curl -sS http://10.99.0.10:4000/health` on the host (through `cosmo-br0` or
+inside the VM) answers; host `127.0.0.1:4000` no longer serves after the
+cutover. The Nomad HTTP service check is `/health` on port 4000 bound to
+`PHX_BIND=0.0.0.0`.
 
-Rollback: `nomad job stop -address=http://127.0.0.1:5646 cosmo-host`
-(stops the Kata VM and removes the Nomad CNI address); if the host systemd
-service was disabled for the move, `sudo systemctl restart cosmo-host` brings
-the release path back; `net/revert.sh` cleans up any host macvlan link.
+Revert: restore the nginx upstream to `127.0.0.1:4000` and reload; point
+`tailscale serve --bg --https=8444` back at `http://127.0.0.1:4000`;
+`nomad job stop -address=http://127.0.0.1:5646 cosmo-host`; then
+`sudo systemctl start cosmo-host`.
 
 ## Verification command summary
 
@@ -340,6 +373,7 @@ bash -n cosmo_host/deploy/nomad/migrate-databend.sh
 shellcheck cosmo_host/deploy/nomad/preflight.sh cosmo_host/deploy/nomad/vm/build.sh \
   cosmo_host/deploy/nomad/vm/entrypoint.sh cosmo_host/deploy/nomad/net/apply.sh \
   cosmo_host/deploy/nomad/net/revert.sh cosmo_host/deploy/nomad/migrate-databend.sh
+sudo nft -c -f cosmo_host/deploy/nomad/net/tailnet-only.nft
 nomad config validate /etc/cosmo-nomad.d/cosmo-nomad.hcl
 for f in cosmo_host/deploy/nomad/jobs/databend.nomad.hcl \
   cosmo_host/deploy/nomad/jobs/nats.nomad.hcl \
