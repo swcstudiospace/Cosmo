@@ -387,8 +387,9 @@ unit, and let the running VM job (`cosmo-host`) serve the same state.
 ```sh
 nomad job status -address=http://127.0.0.1:5646 cosmo-host  # running and healthy
 # 1. nginx public vhost cosmo.swcstudio.space upstream -> 10.99.0.10:4000, reload nginx
-# 2. stop the host unit
+# 2. stop and disable the host unit (so reboot cannot start two Cosmos)
 sudo systemctl stop cosmo-host.service
+sudo systemctl disable cosmo-host.service
 # 3. tailnet ingress for the VM (host tailnet identity)
 sudo tailscale serve --bg --https=8444 http://10.99.0.10:4000
 ```
@@ -415,11 +416,25 @@ sudo tailscale serve --bg --https=8444 http://127.0.0.1:4000
 # 3. stop the VM job and bring the host unit back
 nomad job stop -address=http://127.0.0.1:5646 cosmo-host
 docker start substrate-prod-databend   # if stopped after the cutover
-sudo systemctl start cosmo-host.service
+sudo systemctl enable --now cosmo-host.service
 ```
 
 The host release `/data/opt/cosmo-host/current` and `~/.omega-host` are
 shared; the host unit picks up the same ledger and journals.
+
+### 7.1 Release updates on the VM
+
+`deploy/release.sh` normally restarts the systemd host unit. After the Kata cutover the systemd unit is stopped, so set `COSMO_RELEASE_NO_RESTART=1` to build the release copy and switch `current` only, then rebuild the image and restart the Nomad job:
+
+```sh
+COSMO_RELEASE_NO_RESTART=1 cosmo_host/deploy/release.sh main
+cosmo_host/deploy/nomad/vm/build.sh
+nomad job stop -address=http://127.0.0.1:5646 cosmo-host
+nomad job run -detach -address=http://127.0.0.1:5646 \
+  cosmo_host/deploy/nomad/jobs/cosmo.nomad.hcl
+```
+
+Verify over the tailnet (`https://baremetal-jxyc.hedgehog-mooneye.ts.net:8444/ready`) and via the public vhost; the host systemd unit stays inactive.
 
 ## 8. Enable the Solana devnet anchor
 
