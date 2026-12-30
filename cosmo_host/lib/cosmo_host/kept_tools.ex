@@ -352,6 +352,20 @@ defmodule CosmoHost.KeptTools do
   # change and every command needs approval.
   @agentos_reads ~w(agentos_fs_list agentos_fs_read agentos_fs_stat)
 
+  # Rivet Actors: durable shared state, one actor per scope, held by the
+  # host's rivet engine (CosmoHost.Actors). Each entry is the port operation
+  # and the arguments it takes.
+  @actor_ops %{
+    "actor_state_get" => {"get", ~w(scope key)},
+    "actor_state_list" => {"list", ~w(scope prefix limit)},
+    "actor_state_put" => {"put", ~w(scope key value)},
+    "actor_state_delete" => {"delete", ~w(scope key)}
+  }
+  # Stored values are whatever a bot wrote, so the reads are sensitive.
+  @actor_reads ~w(actor_state_get actor_state_list)
+  @actor_writes ~w(actor_state_put actor_state_delete)
+  @actors @actor_reads ++ @actor_writes
+
   # The web tools, implemented in CosmoHost.Web. Each sends a request off the
   # host, so they are sensitive reads.
   @web ["web_fetch", "web_extract", "web_search"]
@@ -402,6 +416,7 @@ defmodule CosmoHost.KeptTools do
            @books ++
            @storefront ++
            @agentos ++
+           @actors ++
            @web ++
            @mcp ++
            @dap ++
@@ -422,6 +437,7 @@ defmodule CosmoHost.KeptTools do
                        ~w(book_fulfil_submit) ++
                        ~w(store_listing_submit) ++
                        ~w(agentos_fs_write agentos_fs_move agentos_fs_remove agentos_exec) ++
+                       @actor_writes ++
                        ~w(mcp_call mcp_tools dap_stop a2a_send) ++
                        @ops_writes ++ @authoring_writes ++ ~w(app_tools_load)
 
@@ -478,6 +494,7 @@ defmodule CosmoHost.KeptTools do
                ["infra_db_health"] ++
                @lsp_tools ++
                @agentos_reads ++
+               @actor_reads ++
                @web ++
                @ops_reads ++
                @authoring_reads ++
@@ -512,6 +529,7 @@ defmodule CosmoHost.KeptTools do
                  @books_reads ++
                  @storefront_reads ++
                  @agentos_reads ++
+                 @actor_reads ++
                  @web) --
                 @sensitive
 
@@ -1968,6 +1986,21 @@ defmodule CosmoHost.KeptTools do
       request = args |> Map.take(fields) |> Map.put("op", op)
       result = CosmoHost.AgentOs.request(request)
       CosmoHost.AgentOs.receipt(request, result, safe_correlation(args))
+      result
+    end
+  end
+
+  # Rivet Actors — work in CosmoHost.Actors
+
+  defp dispatch(tool, args) when tool in @actors do
+    if tool in @approval_required and args["approved"] != true do
+      {:error,
+       "approval_required: #{tool} requires approval — re-run with \"approved\" => true once the operator has approved; nothing was done"}
+    else
+      {op, fields} = Map.fetch!(@actor_ops, tool)
+      request = args |> Map.take(fields) |> Map.put("op", op)
+      result = CosmoHost.Actors.request(request)
+      CosmoHost.Actors.receipt(request, result, safe_correlation(args))
       result
     end
   end

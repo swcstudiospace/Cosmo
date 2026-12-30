@@ -231,6 +231,10 @@ defmodule CosmoHost.StructuredOutputTest do
     "agentos_fs_move" => %{},
     "agentos_fs_remove" => %{},
     "agentos_exec" => %{},
+    "actor_state_get" => %{"scope" => "bot", "key" => "k"},
+    "actor_state_list" => %{"scope" => "bot"},
+    "actor_state_put" => %{},
+    "actor_state_delete" => %{},
     "mob_artifact_size_delta" => %{
       "before_path" => "no-such.apk",
       "after_path" => "no-such-2.apk"

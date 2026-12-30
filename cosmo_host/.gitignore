@@ -35,6 +35,7 @@ cosmo_host-*.tar
 /priv/native/cosmo_verify_port
 /priv/native/cosmo_distro_port
 /priv/native/cosmo_agentos_port
+/priv/native/cosmo_actors
 
 # Dialyzer PLTs
 /priv/plts/

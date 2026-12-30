@@ -144,7 +144,7 @@ defmodule CosmoHost.Agent.Tools.Builtin do
         ["seat", "task", "idempotency_key"],
         60_000
       )
-    ] ++ web_tools() ++ agentos_tools() ++ authoring_tools()
+    ] ++ web_tools() ++ agentos_tools() ++ actor_tools() ++ authoring_tools()
   end
 
   # Skill writing and harness entries. Local entries are the calling session's.
@@ -349,6 +349,51 @@ defmodule CosmoHost.Agent.Tools.Builtin do
         },
         ["command"],
         160_000
+      )
+    ]
+  end
+
+  # Rivet Actors: durable key-value state the bots share, one actor per scope.
+  defp actor_tools do
+    scope = string("Which actor: a name such as a bot or a project.")
+    key = string("Entry name inside the scope.")
+
+    [
+      tool(
+        "actor_state_get",
+        "read",
+        "Read one entry of a durable actor's state.",
+        %{"scope" => scope, "key" => key},
+        ["scope", "key"],
+        40_000
+      ),
+      tool(
+        "actor_state_list",
+        "read",
+        "List the entry names of a durable actor's state.",
+        %{
+          "scope" => scope,
+          "prefix" => string("Only names starting with this."),
+          "limit" => integer("Most names to return, at most 200.")
+        },
+        ["scope"],
+        40_000
+      ),
+      tool(
+        "actor_state_put",
+        "write",
+        "Store one entry in a durable actor's state.",
+        %{"scope" => scope, "key" => key, "value" => string("Text to store, at most 64 KiB.")},
+        ["scope", "key", "value"],
+        40_000
+      ),
+      tool(
+        "actor_state_delete",
+        "write",
+        "Delete one entry from a durable actor's state.",
+        %{"scope" => scope, "key" => key},
+        ["scope", "key"],
+        40_000
       )
     ]
   end
