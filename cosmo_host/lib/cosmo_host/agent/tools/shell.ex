@@ -99,7 +99,8 @@ defmodule CosmoHost.Agent.Tools.Shell do
   defp shell(args, context) do
     with {:ok, root, command} <- prepare(args),
          {:ok, timeout} <- duration(args, "timeout_ms", @shell_timeout_ms, @max_shell_timeout_ms),
-         {:ok, result} <- Jobs.run(context.session_id, root, command, max(timeout, 1)) do
+         {:ok, result} <-
+           Jobs.run(context.session_id, root, command, max(timeout, 1), stream_opts(context)) do
       text =
         Jobs.describe(result.status) <>
           "\n" <>
@@ -112,7 +113,8 @@ defmodule CosmoHost.Agent.Tools.Shell do
   defp job_start(args, context) do
     with {:ok, root, command} <- prepare(args),
          {:ok, timeout} <- duration(args, "timeout_ms", @job_timeout_ms, @max_job_timeout_ms),
-         {:ok, id} <- Jobs.start(context.session_id, root, command, max(timeout, 1)) do
+         {:ok, id} <-
+           Jobs.start(context.session_id, root, command, max(timeout, 1), stream_opts(context)) do
       # So that a restart that loses the job can say so.
       _ = Agent.job_started(context.session_id, id, command)
       {:ok, "started #{id}"}
@@ -138,6 +140,15 @@ defmodule CosmoHost.Agent.Tools.Shell do
   end
 
   defp job_kill(_args, _context), do: {:error, "id is required"}
+
+  # The tool call id, when the context carries one: ToolStream keys its streams
+  # by it. Absent, the job runner uses the job's own id.
+  defp stream_opts(context) do
+    case Map.get(context, :call_id) do
+      id when is_binary(id) and id != "" -> [call_id: id]
+      _ -> []
+    end
+  end
 
   defp prepare(%{"command" => command})
        when is_binary(command) and command != "" and byte_size(command) <= @max_command do

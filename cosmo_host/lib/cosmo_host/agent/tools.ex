@@ -11,6 +11,7 @@ defmodule CosmoHost.Agent.Tools do
 
   @type context :: %{
           session_id: String.t(),
+          call_id: String.t() | nil,
           turn: pos_integer(),
           principal: String.t(),
           kind: String.t(),
@@ -20,6 +21,9 @@ defmodule CosmoHost.Agent.Tools do
           provider: module()
         }
 
+  # `:call_id` is optional: when present, the shell and job tools give it to
+  # `CosmoHost.Agent.ToolStream` so chunks key on the tool call; when absent
+  # they fall back to the job id (ToolStream itself falls back to "anonymous").
   @type tool :: %{
           required(:name) => String.t(),
           required(:class) => String.t(),

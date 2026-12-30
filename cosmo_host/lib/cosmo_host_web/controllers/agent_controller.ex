@@ -16,7 +16,7 @@ defmodule CosmoHostWeb.AgentController do
   use CosmoHostWeb, :controller
 
   alias CosmoHost.Agent
-  alias CosmoHost.Agent.{Journal, Warden}
+  alias CosmoHost.Agent.{Journal, ToolStream, Warden}
   alias CosmoHostWeb.Approvals
 
   @lanes ~w(steering aside follow_up continuation)
@@ -25,6 +25,7 @@ defmodule CosmoHostWeb.AgentController do
   @max_title 200
   @max_content 100_000
   @providers "provider must be one of: muse, grokbot"
+  @sse_idle_ms 30_000
 
   # `revive` and `repair` work on the journal of a session that may not read.
   plug :require_session
@@ -214,6 +215,33 @@ defmodule CosmoHostWeb.AgentController do
     end
   end
 
+  # Live tool output: the buffered chunks after `after`, then the chunks
+  # broadcast while the client stays connected, as Server-Sent Events.
+  def tool_stream(conn, %{"id" => id, "call_id" => call_id} = params) do
+    after_seq = after_seq(params)
+
+    conn =
+      conn
+      |> put_resp_content_type("text/event-stream")
+      |> put_resp_header("cache-control", "no-cache")
+      |> put_resp_header("connection", "keep-alive")
+      |> send_chunked(200)
+
+    :ok = Phoenix.PubSub.subscribe(CosmoHost.PubSub, "tool_stream:#{id}:#{call_id}")
+
+    chunks = ToolStream.chunks(id, call_id, after_seq)
+    last_seq = Enum.reduce(chunks, after_seq, fn chunk, last -> max(last, chunk.seq) end)
+
+    conn
+    |> send_tool_chunks(chunks)
+    |> stream_tool_chunks(id, call_id, last_seq, idle_ms())
+    |> send_stream_done()
+  end
+
+  def tool_stream_replay(conn, %{"id" => id, "call_id" => call_id} = params) do
+    json(conn, %{ok: true, chunks: ToolStream.chunks(id, call_id, after_seq(params))})
+  end
+
   def input(conn, %{"id" => id}) do
     content = conn.body_params["content"]
     lane = Map.get(conn.body_params, "lane", "follow_up")
@@ -328,6 +356,72 @@ defmodule CosmoHostWeb.AgentController do
     conn
     |> put_status(503)
     |> json(Map.merge(body, %{ok: false, error: "journal unavailable: #{listing_error}"}))
+  end
+
+  defp after_seq(params) do
+    case Integer.parse(to_string(Map.get(params, "after", "0"))) do
+      {seq, ""} when seq >= 0 -> seq
+      _ -> 0
+    end
+  end
+
+  defp idle_ms do
+    case Application.get_env(:cosmo_host, :tool_stream_sse_idle_ms, @sse_idle_ms) do
+      ms when is_integer(ms) and ms >= 0 -> ms
+      _ -> @sse_idle_ms
+    end
+  end
+
+  defp send_tool_chunks(conn, chunks) do
+    Enum.reduce_while(chunks, {:ok, conn}, fn chunk, {:ok, conn} ->
+      case send_sse(conn, chunk_event(chunk)) do
+        {:ok, conn} -> {:cont, {:ok, conn}}
+        {:error, conn} -> {:halt, {:error, conn}}
+      end
+    end)
+  end
+
+  defp stream_tool_chunks({:error, conn}, _id, _call_id, _last_seq, _idle_ms), do: {:error, conn}
+
+  defp stream_tool_chunks({:ok, conn}, id, call_id, last_seq, idle_ms) do
+    receive do
+      {:tool_chunk, %{session_id: ^id, call_id: ^call_id, seq: seq} = chunk}
+      when seq > last_seq ->
+        case send_sse(conn, chunk_event(chunk)) do
+          {:ok, conn} -> stream_tool_chunks({:ok, conn}, id, call_id, seq, idle_ms)
+          {:error, conn} -> {:error, conn}
+        end
+
+      {:tool_chunk, %{session_id: ^id, call_id: ^call_id}} ->
+        stream_tool_chunks({:ok, conn}, id, call_id, last_seq, idle_ms)
+    after
+      idle_ms -> {:ok, conn}
+    end
+  end
+
+  defp send_stream_done({:ok, conn}) do
+    case send_sse(conn, "event: done\ndata: {}\n\n") do
+      {:ok, conn} -> conn
+      {:error, conn} -> conn
+    end
+  end
+
+  defp send_stream_done({:error, conn}), do: conn
+
+  defp chunk_event(chunk) do
+    data = chunk |> Map.take([:seq, :stream, :text]) |> Jason.encode!()
+    "event: chunk\ndata: " <> data <> "\n\n"
+  end
+
+  defp send_sse(conn, data) do
+    case Plug.Conn.chunk(conn, data) do
+      {:ok, conn} -> {:ok, conn}
+      {:error, _reason} -> {:error, conn}
+    end
+  rescue
+    Plug.Conn.WrapperError -> {:error, conn}
+  catch
+    :exit, _reason -> {:error, conn}
   end
 
   defp parse_flag(params, name) do

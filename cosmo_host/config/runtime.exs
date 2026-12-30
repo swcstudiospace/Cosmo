@@ -109,6 +109,15 @@ if config_env() != :test do
     config :cosmo_host, :agent_drain_ms, String.to_integer(ms)
   end
 
+  # Live shell and job output streaming (config/config.exs). Off unless named.
+  if System.get_env("COSMO_TOOL_STREAM") == "on" do
+    config :cosmo_host, :tool_stream,
+      enabled: true,
+      chunk_bytes: 16_384,
+      max_call_bytes: 4_194_304,
+      buffer_chunks: 256
+  end
+
   # Per-jail limits of the shell and job tools (config/config.exs).
   if memory = System.get_env("COSMO_JOB_MEMORY_MAX") do
     config :cosmo_host, :agent_job_limits, memory_max: memory
@@ -346,4 +355,27 @@ if config_env() in [:dev, :prod] do
     config :cosmo_host, CosmoHostWeb.Endpoint,
       check_origin: String.split(origins, ",", trim: true)
   end
+end
+
+# Solana devnet anchoring: COSMO_ANCHOR=on enables it, SOLANA_RPC_URL and
+# SOLANA_ANCHOR_KEYPAIR override the endpoint and the keypair file path.
+# Only paths and endpoints are configured here; the keypair file is read
+# at call time.
+anchor_overrides =
+  [
+    rpc_url: System.get_env("SOLANA_RPC_URL"),
+    keypair_path: System.get_env("SOLANA_ANCHOR_KEYPAIR")
+  ]
+  |> Enum.reject(fn {_key, value} -> is_nil(value) end)
+
+anchor_overrides =
+  case System.get_env("COSMO_ANCHOR") do
+    "on" -> Keyword.put(anchor_overrides, :enabled, true)
+    "off" -> Keyword.put(anchor_overrides, :enabled, false)
+    _ -> anchor_overrides
+  end
+
+if anchor_overrides != [] do
+  anchor_cfg = Application.get_env(:cosmo_host, CosmoHost.Anchor, [])
+  config :cosmo_host, CosmoHost.Anchor, Keyword.merge(anchor_cfg, anchor_overrides)
 end
