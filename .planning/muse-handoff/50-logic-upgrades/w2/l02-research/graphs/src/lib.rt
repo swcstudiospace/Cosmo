@@ -1,0 +1,79 @@
+//! Graphs: the referential representation for current-carrying
+//! weighted graphs (Cosmo Logic Upgrade W3 lane A model, W5 kernel
+//! module — STAGED, not yet compiled or proved).
+//!
+//! RESEARCH FRAGMENT (50 Logic Upgrades W4 seat C, L-02 remainder,
+//! 2026-12-30): total_mass + largest_share restructured for the
+//! overflow_add-total proof goal. The per-element input bound is
+//! stated in source via specs.Each (specs/Lib.antt, the pattern in
+//! the Rattle checker's own elements/ranges example at the pinned
+//! commit 3237c149): every receipt count is at most 4294967295
+//! (2^32 - 1) and there are at most 4294967295 counts, so the sum is
+//! at most (2^32 - 1)^2 < 2^64 and the u64 addition cannot overflow.
+//! The staged header's bound note stands: the ledger's real counts
+//! are orders below the u64 question; these requires name the bound
+//! the proof is proved under, exactly as canonical's escaped_len
+//! names its length bound.
+//!
+//! The host's continuum graphs are records (continuum_graphs /
+//! continuum_transitions / continuum_receipts, live). This module
+//! specifies the MEASURE decisions the Graphs specialisation adds over
+//! that record, as pure functions of caller-supplied rows (the kernel
+//! judges the shape; the host holds the rows):
+//!   - weight of a node: the count of receipts resolving to it —
+//!     here, the sum over a caller-supplied per-node receipt count
+//!     vector is the graph's total evidence mass;
+//!   - concentration over the weight vector: the measures crate's
+//!     concentration (largest weight) — reused, not redefined; this
+//!     module fixes only the graph-level reading: concentration is
+//!     judged against the total, as a rational pair (largest, total)
+//!     so no division is hidden;
+//!   - convergence is NOT re-specified here: it is the Reconciler's
+//!     ledger == flow == history invariant (W3 model §1.2, cited
+//!     live). A kernel module claiming to re-decide it would be a
+//!     second source of truth; this module's ensures therefore cover
+//!     only the measure arithmetic.
+
+#![targets("x86_64-linux")]
+#![total]
+
+#[cfg(test)]
+mod tests;
+
+/// Total evidence mass of a graph: the sum of per-node receipt counts.
+/// Counts are u64; a graph whose mass overflows u64 is refused by the
+/// question (the ledger's real counts are orders below this).
+pub fn total_mass(receipt_counts: &[u64]) -> u64
+    requires each_bounded { specs.Each receipt_counts.now λ count. count ≤ 4294967295 }
+    requires few_enough { length receipt_counts.now ≤ 4294967295 }
+{
+    let mut total: u64 = 0;
+    for i in 0..receipt_counts.len() {
+        total = total + receipt_counts[i];
+    }
+    total
+}
+
+/// The largest single node's share, as the exact pair (largest, total)
+/// — the caller renders the ratio; the kernel hides no rounding.
+pub fn largest_share(receipt_counts: &[u64]) -> (u64, u64)
+    requires each_bounded { specs.Each receipt_counts.now λ count. count ≤ 4294967295 }
+    requires few_enough { length receipt_counts.now ≤ 4294967295 }
+{
+    let mut largest: u64 = 0;
+    for i in 0..receipt_counts.len() {
+        if receipt_counts[i] > largest {
+            largest = receipt_counts[i];
+        }
+    }
+    (largest, total_mass(receipt_counts))
+}
+
+/// Current over an edge, as the exact pair (transitions, window) —
+/// transitions counted in a caller-supplied window; the rate is the
+/// pair, for the same reason as largest_share.
+pub fn current(transitions_in_window: u64, window_units: u64) -> (u64, u64)
+    ensures honest { result.1 ≡ window_units }
+{
+    (transitions_in_window, window_units)
+}

@@ -1,0 +1,16 @@
+-- Per-element facts over a list, nameable in source contracts.
+-- Pattern: the Rattle checker's own elements/ranges example specs
+-- (rattle/compiler/proving/proof-terms/tests/examples/elements/
+-- ranges/specs/Lib.antt at the pinned Rattle commit 3237c149),
+-- carried verbatim in shape; EachItem itself is the checker's
+-- generated internal (RattleChecker.Goals.EachItem), not this.
+
+from Prim.Native.Nat use ℕ
+from native.List use get_elem?
+from std.List use List
+from std.Option use some
+from std.Path use ◌≡◌
+pub from native.List use get_or
+
+abbrev pub Each : {A : Type 0} → List A → (A → Type 0) → Type 0
+Each {A} all Holds = (index : ℕ) (item : A) → get_elem? all index ≡ some item → Holds item
