@@ -190,6 +190,30 @@ defmodule CosmoHost.Chat.StoreTest do
     assert Chat.list() == []
   end
 
+  test "hidden sessions persist idempotently and stay out of the chat list", %{dir: dir} do
+    assert Chat.hidden() == MapSet.new()
+    assert :ok = Chat.hide(@first)
+    assert :ok = Chat.hide(@first)
+    assert Chat.hidden() == MapSet.new([@first])
+    assert File.exists?(Path.join(dir, "hidden.json"))
+    assert Chat.list() == []
+    assert {:error, :invalid_id} = Chat.hide("not-a-session")
+    assert {:error, :invalid_id} = Chat.hide(nil)
+  end
+
+  test "hide announces a change and a corrupt hidden file hides nothing", %{dir: dir} do
+    assert :ok = Chat.subscribe()
+    assert :ok = Chat.hide(@first)
+    assert_receive {:chats_changed}
+
+    path = Path.join(dir, "hidden.json")
+    File.write!(path, "{nope")
+    assert Chat.hidden() == MapSet.new()
+
+    File.write!(path, Jason.encode!(%{"hidden" => ["not-a-session"]}))
+    assert Chat.hidden() == MapSet.new()
+  end
+
   test "subscribers hear about successful writes only" do
     assert :ok = Chat.subscribe()
 

@@ -121,8 +121,16 @@ defmodule CosmoHostWeb.ChatLive do
             {:noreply, open(socket, chat, :chat)}
 
           {:error, _reason} ->
-            {:noreply,
-             socket |> put_flash(:error, "chat not found") |> push_patch(to: ~p"/console/chat")}
+            case Agent.status(id) do
+              {:ok, status} ->
+                {:noreply, open(socket, synthesized_chat(status), :chat)}
+
+              {:error, _reason} ->
+                {:noreply,
+                 socket
+                 |> put_flash(:error, "chat not found")
+                 |> push_patch(to: ~p"/console/chat")}
+            end
         end
 
       {:plugins, params} ->
@@ -617,21 +625,41 @@ defmodule CosmoHostWeb.ChatLive do
 
   defp load_chats(socket) do
     known = MapSet.new(socket.assigns.chats, & &1.id)
-    chats = Chat.list()
-    added = for %{id: id} <- chats, not MapSet.member?(known, id), do: id
+    stored = Chat.list()
 
     socket =
-      socket
-      |> assign(:chats, chats)
-      |> subscribe(Enum.map(chats, & &1.id))
-      |> refresh_statuses(added)
+      if connected?(socket) do
+        {statuses, stopped, _error} = Agent.list_cached(socket.assigns.stopped)
+        hidden = Chat.hidden()
+        stored_ids = MapSet.new(stored, & &1.id)
+
+        chats =
+          Enum.reduce(statuses, stored, fn status, acc ->
+            id = status["id"]
+
+            if MapSet.member?(stored_ids, id) or MapSet.member?(hidden, id),
+              do: acc,
+              else: [synthesized_chat(status) | acc]
+          end)
+
+        socket
+        |> assign(chats: chats, statuses: Map.new(statuses, &{&1["id"], &1}), stopped: stopped)
+        |> subscribe(Enum.map(chats, & &1.id))
+      else
+        added = for %{id: id} <- stored, not MapSet.member?(known, id), do: id
+
+        socket
+        |> assign(:chats, stored)
+        |> subscribe(Enum.map(stored, & &1.id))
+        |> refresh_statuses(added)
+      end
 
     case socket.assigns.chat do
       nil ->
         put_rows(socket)
 
       %{id: id} ->
-        case Enum.find(chats, &(&1.id == id)) do
+        case Enum.find(socket.assigns.chats, &(&1.id == id)) do
           nil ->
             socket |> assign(:chat, nil) |> put_rows() |> push_patch(to: ~p"/console/chat")
 
@@ -640,6 +668,31 @@ defmodule CosmoHostWeb.ChatLive do
         end
     end
   end
+
+  defp synthesized_chat(status) do
+    time = synthesized_time(status["updated_at"])
+
+    %{
+      id: status["id"],
+      title: status["title"],
+      project: nil,
+      workspace: status["workspace"],
+      pinned: false,
+      archived: false,
+      plugins: %{},
+      created_at: time,
+      updated_at: time
+    }
+  end
+
+  defp synthesized_time(at) when is_binary(at) do
+    case DateTime.from_iso8601(at) do
+      {:ok, time, _offset} -> time
+      {:error, _reason} -> DateTime.utc_now()
+    end
+  end
+
+  defp synthesized_time(_at), do: DateTime.utc_now()
 
   defp subscribe(socket, ids) do
     if connected?(socket) do
@@ -1290,21 +1343,46 @@ defmodule CosmoHostWeb.ChatLive do
 
   defp change_chat(socket, id, attrs) do
     case Chat.update(id, attrs) do
-      {:ok, _chat} -> {:ok, socket |> clear_flash() |> load_chats()}
-      {:error, reason} -> {:error, failed(socket, "update", reason)}
+      {:ok, _chat} ->
+        {:ok, socket |> clear_flash() |> load_chats()}
+
+      {:error, :not_found} ->
+        case Agent.status(id) do
+          {:ok, status} ->
+            with {:ok, _chat} <- Chat.create(id, title: status["title"] || "Task"),
+                 {:ok, _chat} <- Chat.update(id, attrs) do
+              {:ok, socket |> clear_flash() |> load_chats()}
+            else
+              {:error, reason} -> {:error, failed(socket, "update", reason)}
+            end
+
+          {:error, reason} ->
+            {:error, failed(socket, "update", reason)}
+        end
+
+      {:error, reason} ->
+        {:error, failed(socket, "update", reason)}
     end
   end
 
   # The session is halted first, so that it does not go on unseen. Only a chat's:
   # the id comes from the page.
   defp delete_chat(socket, id) do
-    with {:ok, _chat} <- Chat.get(id),
-         :ok <- stop_work(id),
-         :ok <- Chat.delete(id) do
+    with :ok <- stop_work(id),
+         :ok <- delete_record(id),
+         :ok <- Chat.hide(id) do
       socket = socket |> clear_flash() |> update(:pending, &Map.delete(&1, id))
       {:ok, load_chats(socket)}
     else
       {:error, reason} -> {:error, failed(socket, "delete", reason)}
+    end
+  end
+
+  defp delete_record(id) do
+    case Chat.delete(id) do
+      :ok -> :ok
+      {:error, :not_found} -> :ok
+      {:error, _reason} = error -> error
     end
   end
 

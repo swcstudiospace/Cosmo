@@ -13,10 +13,16 @@ defmodule CosmoHostWeb.ChatComponents do
   alias CosmoHost.Chat.Highlight
   alias CosmoHost.Chat.Markdown
   alias CosmoHost.Chat.Transcript
+  import CosmoHostWeb.StructuredComponents, only: [structured_output: 1]
 
   # Bytes of tool input or output shown, and of the one-line argument summary.
   @output_limit 20_000
   @summary_limit 80
+
+  # Long user bubbles collapse into a details; short ones stay one span.
+  @bubble_long_lines 12
+  @bubble_long_bytes 1_200
+  @bubble_preview_chars 120
 
   @efforts [{"Auto", "auto"}, {"low", "low"}, {"medium", "medium"}, {"high", "high"}]
 
@@ -353,14 +359,28 @@ defmodule CosmoHostWeb.ChatComponents do
     item = assigns.item
     command = Map.get(item, :command)
     atts = attachment_paths(Map.get(item, :attachments, []))
-    assigns = assigns |> assign(:command, command) |> assign(:atts, atts)
+    text = Map.get(item, :text) || ""
+    line_count = length(String.split(text, "\n"))
+
+    assigns =
+      assigns
+      |> assign(:command, command)
+      |> assign(:atts, atts)
+      |> assign(:text, text)
+      |> assign(:long, long_bubble?(text, line_count))
+      |> assign(:preview, bubble_preview(text))
+      |> assign(:bubble_note, bubble_note(line_count, String.length(text)))
 
     ~H"""
     <article id={@id} class="cc-msg cc-msg-user">
       <div :if={!@command} class="cc-bubble">
         <div :if={@atts != []} class="cc-msg-atts">
           <span :for={path <- @atts} class="cc-att-chip">{visible(path)}</span>
-        </div><span class="cc-bubble-text" phx-no-format>{Map.get(@item, :text, "")}</span>
+        </div><details :if={@long} class="cc-bubble-long" phx-mounted={JS.ignore_attributes(["open"])}>
+          <summary>
+            <span class="cc-bubble-preview">{@preview}</span><span class="cc-bubble-note">{@bubble_note}</span>
+          </summary><pre class="cc-bubble-full" phx-no-format>{@text}</pre>
+        </details><span :if={!@long} class="cc-bubble-text" phx-no-format>{@text}</span>
       </div>
       <div :if={@command} class="cc-bubble cc-bubble-command">
         <div :if={@atts != []} class="cc-msg-atts">
@@ -659,7 +679,7 @@ defmodule CosmoHostWeb.ChatComponents do
         <div :if={@live_err != ""} class="cc-term-stderr" phx-no-format>{Ansi.to_html(@live_err)}</div>
         <p :if={@live_cut} class="cc-muted cc-term-note">Live output truncated at 20,000 bytes.</p>
       </div>
-      <pre :if={@out not in [nil, ""]} class="cc-tool-output" phx-no-format>{@out}</pre>
+      <.structured_output :if={@out not in [nil, ""]} output={@out} />
       <p :if={@out_cut} class="cc-muted">Output truncated at 20,000 bytes.</p>
     </div>
     """
@@ -1367,7 +1387,12 @@ defmodule CosmoHostWeb.ChatComponents do
       map when is_map(map) ->
         input = number_field(map, :input)
         output = number_field(map, :output)
-        "#{compact_count(input)}↑ #{compact_count(output)}↓ tokens"
+
+        if input == 0 and output == 0 do
+          nil
+        else
+          "#{compact_count(input)}↑ #{compact_count(output)}↓ tokens"
+        end
 
       _ ->
         nil
@@ -1412,6 +1437,39 @@ defmodule CosmoHostWeb.ChatComponents do
   defp compact_count(number) when is_integer(number), do: Integer.to_string(number)
   defp compact_count(number) when is_float(number), do: compact_count(round(number))
   defp compact_count(number), do: to_string(number)
+
+  defp long_bubble?(text, line_count) do
+    byte_size(text) > @bubble_long_bytes or line_count > @bubble_long_lines
+  end
+
+  defp bubble_preview(text) do
+    first = text |> String.split("\n", parts: 2) |> hd() |> String.trim()
+
+    cond do
+      first == "" ->
+        "Full message"
+
+      String.length(first) > @bubble_preview_chars ->
+        String.slice(first, 0, @bubble_preview_chars) <> "…"
+
+      true ->
+        first
+    end
+  end
+
+  defp bubble_note(line_count, char_count) do
+    " · " <> delimit(line_count) <> " lines · " <> delimit(char_count) <> " chars"
+  end
+
+  defp delimit(number) when is_integer(number) do
+    number
+    |> Integer.to_string()
+    |> String.reverse()
+    |> String.graphemes()
+    |> Enum.chunk_every(3)
+    |> Enum.map_join(",", &Enum.join/1)
+    |> String.reverse()
+  end
 
   defp attachment_paths(list) when is_list(list) do
     list

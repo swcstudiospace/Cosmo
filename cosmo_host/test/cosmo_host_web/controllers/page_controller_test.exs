@@ -1,8 +1,8 @@
 defmodule CosmoHostWeb.PageControllerTest do
   use CosmoHostWeb.ConnCase
 
-  test "GET /", %{conn: conn} do
+  test "GET / leads to the chat surface", %{conn: conn} do
     conn = get(conn, ~p"/")
-    assert html_response(conn, 200) =~ "Peace of mind from prototype to production"
+    assert redirected_to(conn) == ~p"/console/chat"
   end
 end

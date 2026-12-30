@@ -49,6 +49,16 @@ defmodule CosmoHostWeb.ChatComponentsTest do
 
   defp text(html, selector), do: html |> LazyHTML.query(selector) |> LazyHTML.text()
 
+  defp commas(number) do
+    number
+    |> Integer.to_string()
+    |> String.reverse()
+    |> String.graphemes()
+    |> Enum.chunk_every(3)
+    |> Enum.map_join(",", &Enum.join/1)
+    |> String.reverse()
+  end
+
   describe "sidebar/1" do
     setup do
       %{
@@ -209,6 +219,62 @@ defmodule CosmoHostWeb.ChatComponentsTest do
       assert text(frag, ".cc-msg-atts") =~ "lib/a.ex"
       assert text(frag, ".cc-msg-atts") =~ "README.md"
       assert text(frag, ".cc-bubble") =~ "look here"
+      assert count(frag, ".cc-bubble-text") == 1
+      assert count(frag, ".cc-bubble-long") == 0
+    end
+
+    test "collapses a long user message into a closed details preview" do
+      long_text =
+        "Imported Claude Code conversation opening line\n" <>
+          String.duplicate("a line of the old conversation\n", 15) <>
+          "<script>alert(1)</script>"
+
+      html =
+        item(%{
+          kind: :user,
+          text: long_text,
+          input_id: "i",
+          command: nil,
+          attachments: [%{path: "lib/a.ex"}]
+        })
+
+      frag = frag(html)
+      assert count(frag, ".cc-bubble-long") == 1
+      assert count(frag, ".cc-bubble-text") == 0
+      assert count(frag, ".cc-bubble-full") == 1
+
+      details = LazyHTML.query(frag, ".cc-bubble-long")
+      assert LazyHTML.attribute(details, "open") == []
+
+      assert text(frag, ".cc-bubble-preview") =~ "Imported Claude Code conversation opening line"
+
+      note = text(frag, ".cc-bubble-note")
+      line_count = length(String.split(long_text, "\n"))
+      assert note =~ "#{line_count} lines"
+      assert note =~ commas(String.length(long_text)) <> " chars"
+
+      assert text(frag, ".cc-bubble-full") =~ long_text
+      refute html =~ "<script>"
+      assert html =~ "&lt;script&gt;alert(1)&lt;/script&gt;"
+      assert count(frag, ".cc-bubble .cc-msg-atts .cc-att-chip") == 1
+    end
+
+    test "treats a message over 1,200 bytes as long even within 12 lines" do
+      long_text = "Start " <> String.duplicate("x", 1_300)
+
+      frag =
+        %{
+          kind: :user,
+          text: long_text,
+          input_id: "i",
+          command: nil,
+          attachments: []
+        }
+        |> item()
+        |> frag()
+
+      assert count(frag, ".cc-bubble-long") == 1
+      assert text(frag, ".cc-bubble-full") =~ long_text
     end
 
     test "truncates long tool output and says so" do
@@ -587,6 +653,19 @@ defmodule CosmoHostWeb.ChatComponentsTest do
       |> frag()
 
     assert text(session_only, ".cc-usage") == "2k↑ 5↓ tokens"
+
+    zero_usage =
+      render_component(&ChatComponents.topbar/1,
+        title: "Empty",
+        activity: :idle,
+        usage: %{
+          "turn" => %{"input" => 0, "output" => 0},
+          "session" => %{"input" => 0, "output" => 0}
+        }
+      )
+      |> frag()
+
+    assert count(zero_usage, ".cc-usage") == 0
   end
 
   describe "composer/1" do
