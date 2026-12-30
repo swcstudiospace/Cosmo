@@ -195,7 +195,8 @@ defmodule CosmoHost.Continuum.Closure do
 
         {:error, reason} ->
           {:halt,
-           {:error, {:child_evidence_unresolvable, child["node_id"], child["evidence_ref"], reason}}}
+           {:error,
+            {:child_evidence_unresolvable, child["node_id"], child["evidence_ref"], reason}}}
       end
     end)
   end
@@ -236,7 +237,6 @@ defmodule CosmoHost.Continuum.Closure do
         error
     end
   end
-
 
   # The hold is driven off a FRESH read, never the read that opened
   # the cycle: between the two, the parent may have been closed by
