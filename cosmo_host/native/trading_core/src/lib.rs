@@ -36,6 +36,7 @@
 //!   becomes a continuous, provenance-carrying archive series with gaps
 //!   named, and a zero-event Portal yield halts loudly in the
 //!   health-check step (shadow only; not wired into the live P3 path).
+//! - [`shadow_session`]: the shadow series-consumption contract (Trading Revival A3) — a shadow session steps a strategy across an archived series window (A1 DIA / A2 SQD), every intent governor-permitted and every evaluation ledgered; shadow only, never the live P3 path.
 //! - [`session`]: the paper-session runner (paper-run phase P2) — the
 //!   session lifecycle around the governed engine for a live paper run:
 //!   feed assembly with recorded per-feed status, `PaperRun`-origin
@@ -82,6 +83,7 @@ pub mod ledger;
 pub mod money;
 pub mod quality;
 pub mod session;
+pub mod shadow_session;
 pub mod source;
 pub mod sqd_series;
 pub mod witness;

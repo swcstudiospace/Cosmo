@@ -1,0 +1,154 @@
+//! `shadow_session` binary (Trading Revival A3): the shadow-only
+//! driver for the series-consumption contract in
+//! `trading_core::shadow_session`.
+//!
+//!   shadow_session run <series-dir> <dia|sqd> <out-dir> [run-id]
+//!
+//! Loads an archived series (A1 DIA archive or A2 SQD series),
+//! verifies it against its manifest, steps the charter strategy
+//! vehicle (`sma-crossover-vehicle` on PLUME) across the window
+//! through the governed session path, and writes two artefacts
+//! under <out-dir>: `shadow-report.json` (the close-out record) and
+//! `evaluation-ledger.jsonl` (one line per evaluation point, in
+//! step order).
+//!
+//! Separation from the live P3 window, by construction:
+//! - this is a separate binary; the live `paper_session` binary has
+//!   no shadow subcommand and never calls this code path;
+//! - both the series dir and the out dir are refused inside the P3
+//!   artefact tree (`/data/administrator/paper-run-2026-12-29/`);
+//! - the run is read-only over the series and writes only under
+//!   <out-dir>.
+//!
+//! Paper only, simulated funds only. Shadow evaluations never touch
+//! the live book, any broker path, or real funds.
+
+use std::env;
+use std::path::Path;
+use std::process::ExitCode;
+
+use trading_core::backtest::BacktestSpec;
+use trading_core::learning::LessonKeyring;
+use trading_core::money::Decimal;
+use trading_core::shadow_session::{load_series, refuse_p3_path, run_shadow_session, SeriesKind};
+
+/// The charter strategy vehicle (session.rs): the SMA crossover that
+/// ships as the component's vehicle — a vehicle for proving the
+/// consumption contract, not a new strategy.
+fn vehicle_spec() -> BacktestSpec {
+    BacktestSpec {
+        strategy_id: "sma-crossover-vehicle".to_string(),
+        instrument: "PLUME".to_string(),
+        short_window: 2,
+        long_window: 3,
+        order_quantity: Decimal::parse("100").expect("literal parses"),
+        initial_cash: Decimal::parse("100000").expect("literal parses"),
+        fee_bps: 10,
+        slippage_bps: 5,
+        slippage_tolerance_bps: 5,
+        legacy_slippage_tolerance_defaulted: false,
+        latency_events: 1,
+    }
+}
+
+fn run(
+    series_dir: &Path,
+    kind: SeriesKind,
+    out_dir: &Path,
+    run_id: &str,
+) -> Result<String, String> {
+    refuse_p3_path(series_dir, "series dir")?;
+    refuse_p3_path(out_dir, "out dir")?;
+    let spec = vehicle_spec();
+    let (identity, events) = load_series(series_dir, kind, &spec.instrument)?;
+    let keyring = LessonKeyring::dev_default();
+    let report = run_shadow_session(run_id, &identity, &events, &spec, &keyring)?;
+    std::fs::create_dir_all(out_dir)
+        .map_err(|e| format!("cannot create out dir {}: {e}", out_dir.display()))?;
+    let report_path = out_dir.join("shadow-report.json");
+    let ledger_path = out_dir.join("evaluation-ledger.jsonl");
+    let report_json = serde_json::to_string_pretty(&report)
+        .map_err(|e| format!("shadow report serialisation failed: {e}"))?;
+    std::fs::write(&report_path, format!("{report_json}\n"))
+        .map_err(|e| format!("cannot write {}: {e}", report_path.display()))?;
+    let mut ledger_text = String::new();
+    for evaluation in &report.evaluations {
+        ledger_text.push_str(
+            &serde_json::to_string(evaluation)
+                .map_err(|e| format!("evaluation serialisation failed: {e}"))?,
+        );
+        ledger_text.push('\n');
+    }
+    std::fs::write(&ledger_path, ledger_text)
+        .map_err(|e| format!("cannot write {}: {e}", ledger_path.display()))?;
+    Ok(format!(
+        "shadow run {run_id}: series {} verified={} evaluations={} fills={} ledger_entries={} trial_balance={} report={} ledger={}",
+        report.series.archive_sha256,
+        report.series.verified,
+        report.evaluations.len(),
+        report.total_fills,
+        report.ledger_entries,
+        report.ledger_trial_balance,
+        report_path.display(),
+        ledger_path.display()
+    ))
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = env::args().collect();
+    let result = match args.get(1).map(String::as_str) {
+        Some("run") if (5..=6).contains(&args.len()) => {
+            let kind = match args[3].as_str() {
+                "dia" => Ok(SeriesKind::DiaArchive),
+                "sqd" => Ok(SeriesKind::SqdSeries),
+                other => Err(format!("unknown series kind {other}: expected dia|sqd")),
+            };
+            match kind {
+                Ok(kind) => run(
+                    Path::new(&args[2]),
+                    kind,
+                    Path::new(&args[4]),
+                    args.get(5).map(String::as_str).unwrap_or("shadow-a3"),
+                ),
+                Err(e) => Err(e),
+            }
+        }
+        _ => Err("usage: shadow_session run <series-dir> <dia|sqd> <out-dir> [run-id]".to_string()),
+    };
+    match result {
+        Ok(line) => {
+            println!("{line}");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("shadow_session: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vehicle_spec_is_the_charter_vehicle() {
+        let spec = vehicle_spec();
+        spec.validate().unwrap();
+        assert_eq!(spec.strategy_id, "sma-crossover-vehicle");
+        assert_eq!(spec.instrument, "PLUME");
+    }
+
+    #[test]
+    fn run_refuses_the_p3_tree_for_output() {
+        let out = std::path::PathBuf::from("/data/administrator/paper-run-2026-12-29/shadow-drill");
+        let err = run(
+            Path::new("/data/administrator/trading-archive/dia-plume"),
+            SeriesKind::DiaArchive,
+            &out,
+            "drill",
+        )
+        .unwrap_err();
+        assert!(err.contains("P3 artefact tree"), "got: {err}");
+    }
+}
