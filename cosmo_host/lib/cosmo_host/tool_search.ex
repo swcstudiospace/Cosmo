@@ -184,11 +184,17 @@ defmodule CosmoHost.ToolSearch do
       {:ok, envelope} ->
         {:ok, %{"tool" => name, "ok" => true, "result" => envelope["result"]}}
 
-      {:error, %{"error" => reason}} ->
+      {:error, %{"error" => reason}} when is_binary(reason) ->
         {:error, reason}
 
-      {:error, reason} ->
+      {:error, reason} when is_binary(reason) ->
         {:error, reason}
+
+      {:error, other} ->
+        # Every dispatch in the kept surface returns a binary reason;
+        # anything else is rendered, never passed through as the error
+        # term — tool_call's own contract is {:error, binary} (F-16).
+        {:error, "tool_call: target #{name} failed: #{inspect(other)}"}
     end
   end
 
@@ -242,7 +248,7 @@ defmodule CosmoHost.ToolSearch do
   # cached: the catalogue is compile-time data, so re-indexing per
   # call would be waste.
   defp catalogue_entries do
-    key = {__MODULE__, :catalogue_entries}
+    key = {__MODULE__, :catalogue_entries, :erlang.phash2(ToolCatalogue.names())}
 
     case :persistent_term.get(key, nil) do
       nil ->
@@ -253,7 +259,7 @@ defmodule CosmoHost.ToolSearch do
             parameters_text =
               entry.properties
               |> Enum.sort_by(fn {key, _spec} -> key end)
-              |> Enum.map(fn {key, spec} -> [key, spec["description"]] end)
+              |> Enum.map(fn {key, spec} -> [key, spec["description"] || ""] end)
               |> List.flatten()
               |> Enum.join(" ")
 
