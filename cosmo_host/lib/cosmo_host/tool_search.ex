@@ -112,7 +112,9 @@ defmodule CosmoHost.ToolSearch do
            "name" => name,
            "served" => true,
            "mounted" => true,
-           "catalogue_entry" => false
+           "catalogue_entry" => false,
+           "approval_required" => name in KeptTools.approval_required_tools(),
+           "sensitive" => name in KeptTools.sensitive_tools()
          }}
 
       name in KeptTools.tools() ->

@@ -181,6 +181,46 @@ defmodule CosmoHost.ToolSearchToolsTest do
   # ------------------------------------------------------------------
   # tool_call through the served surface
 
+  # F-10 regression: the scoped surface is the boundary. A principal
+  # holding only the default scoped reads can search and describe (the
+  # catalogue is documentation) but can never reach tool_call: the
+  # scoped check refuses it before dispatch, whatever its args carry.
+  test "a default scoped principal is refused tool_call at the scoped surface" do
+    args = %{
+      "name" => "skill_read",
+      "arguments" => %{"id" => "cosmo"},
+      "approved" => true
+    }
+
+    assert {:forbidden, "tool_call"} = KeptTools.run_scoped("tool_call", args, [])
+    assert {:forbidden, "tool_call"} = KeptTools.run_scoped("tool_call", args, ["skill_read"])
+
+    # The read side of the bridge stays available to the same principal.
+    assert {:ok, _envelope} =
+             KeptTools.run_scoped("tool_search", %{"query" => "deployments"}, [])
+  end
+
+  # F-8: the mounted-pack describe branch carries the same surface-fact
+  # keys as every other branch — present and boolean, never nil.
+  test "tool_describe of a mounted pack tool reports the full fact shape" do
+    assert {:ok, _} =
+             CosmoHost.ToolPacks.load(%{"app" => "fixture_echo", "task_id" => "w11-f8"})
+
+    assert {:ok, envelope} = KeptTools.run("tool_describe", %{"name" => "fixture_echo_ping"})
+    result = envelope["result"]
+    assert result["mounted"] == true
+    assert result["catalogue_entry"] == false
+    assert result["approval_required"] == false
+    assert result["sensitive"] == false
+
+    assert {:ok, _} =
+             CosmoHost.ToolPacks.load(%{
+               "app" => "fixture_echo",
+               "task_id" => "w11-f8",
+               "unload" => true
+             })
+  end
+
   test "tool_call without its own approval invokes nothing" do
     assert {:error, envelope} =
              KeptTools.run("tool_call", %{"name" => "skill_read", "arguments" => %{"id" => "x"}})
