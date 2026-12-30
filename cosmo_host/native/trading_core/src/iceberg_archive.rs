@@ -874,6 +874,20 @@ pub fn replay_bytes_at_snapshot_unverified(
     replay_bytes_at_snapshot_unchecked(config, snapshot_id)
 }
 
+/// Backward-compatible shim for the pre-F-12 name. Kept so existing
+/// callers keep compiling; the deprecation makes the compiler itself
+/// steer every call site to a name that states whether the replay is
+/// manifest-checked or explicitly unverified.
+#[deprecated(
+    note = "unverified replay: use replay_bytes_at_snapshot_verified, or replay_bytes_at_snapshot_unverified if the opt-out is intended"
+)]
+pub fn replay_bytes_at_snapshot(
+    config: &IcebergReplayConfig,
+    snapshot_id: i64,
+) -> Result<String, String> {
+    replay_bytes_at_snapshot_unchecked(config, snapshot_id)
+}
+
 /// Verify replay bytes against an expected SHA-256 (PR #248 finding
 /// F-2): the integrity check lives in the library, not only in the
 /// proof binary, so any consumer can pin a replay to a manifest.
@@ -956,16 +970,16 @@ fn events_from_batch_inner(
         ));
     }
     // Cooperative cancellation (PR #248 finding F-11): every column
-    // extraction helper checks the flag on entry (see
+    // extraction helper checks the flag on entry and every
+    // CANCEL_CHECK_STRIDE rows inside its materialisation loop (see
     // `check_decode_cancel`), it is checked again after the last
     // extraction, and once per row in the decode loop below — so the
     // span of a blocking decode that cannot observe cancellation is
-    // one column pass, never the whole batch. Extraction is a linear
-    // pass of scalar/borrowed values; the expensive per-row JSON
-    // decode stays checked per row. Without the in-extraction checks
-    // a deadline-expired decode ran the full extraction detached,
-    // and loader retries accumulated orphaned blocking threads
-    // behind it.
+    // one stride of scalar copies, never the whole batch. The
+    // expensive per-row JSON decode stays checked per row. Without
+    // the in-extraction checks a deadline-expired decode ran the
+    // full extraction detached, and loader retries accumulated
+    // orphaned blocking threads behind it.
     // Compatible Arrow types by column name (F-9): Utf8/LargeUtf8 and
     // dictionary-encoded strings, Int32/Int64 integers, and
     // second/milli/micro/nanosecond timestamps are all accepted.
@@ -1068,10 +1082,17 @@ fn events_from_batch_inner(
     Ok(out)
 }
 
+/// Rows between cancellation checks inside one column pass (F-11): the
+/// extraction loops observe the flag at least this often, so the
+/// un-cancellable span of a blocking decode is one stride of scalar
+/// copies — not a column, and never the whole batch.
+const CANCEL_CHECK_STRIDE: usize = 4096;
+
 /// The one cancellation check for batch decode (F-11): every column
-/// extraction helper calls it on entry, and `events_from_batch_inner`
-/// calls it again after the last extraction and once per row, so a
-/// deadline-expired decode is observed within one column pass.
+/// extraction helper calls it on entry and every
+/// [`CANCEL_CHECK_STRIDE`] rows inside its materialisation loop, and
+/// `events_from_batch_inner` calls it again after the last
+/// extraction and once per row.
 fn check_decode_cancel(decode_cancel: Option<&AtomicBool>) -> Result<(), String> {
     if decode_cancel
         .map(|c| c.load(Ordering::SeqCst))
@@ -1091,25 +1112,41 @@ fn col_array<'a>(batch: &'a RecordBatch, name: &str) -> Result<&'a dyn Array, St
     Ok(batch.column(idx).as_ref())
 }
 
-fn utf8_values<'a>(arr: &'a dyn Array, name: &str) -> Result<Vec<Option<&'a str>>, String> {
+fn utf8_values<'a>(
+    arr: &'a dyn Array,
+    name: &str,
+    decode_cancel: Option<&AtomicBool>,
+) -> Result<Vec<Option<&'a str>>, String> {
+    // One materialisation loop for both string widths, with the
+    // cancellation flag observed every CANCEL_CHECK_STRIDE rows
+    // (F-11): the pass itself is inside the deadline's reach.
+    macro_rules! materialise {
+        ($a:expr) => {{
+            let a = $a;
+            let mut out = Vec::with_capacity(a.len());
+            for i in 0..a.len() {
+                if i % CANCEL_CHECK_STRIDE == 0 {
+                    check_decode_cancel(decode_cancel)?;
+                }
+                out.push(if a.is_null(i) { None } else { Some(a.value(i)) });
+            }
+            Ok(out)
+        }};
+    }
     match arr.data_type() {
         DataType::Utf8 => {
             let a = arr
                 .as_any()
                 .downcast_ref::<StringArray>()
                 .ok_or_else(|| format!("column {name} has an unexpected Arrow type"))?;
-            Ok((0..a.len())
-                .map(|i| if a.is_null(i) { None } else { Some(a.value(i)) })
-                .collect())
+            materialise!(a)
         }
         DataType::LargeUtf8 => {
             let a = arr
                 .as_any()
                 .downcast_ref::<LargeStringArray>()
                 .ok_or_else(|| format!("column {name} has an unexpected Arrow type"))?;
-            Ok((0..a.len())
-                .map(|i| if a.is_null(i) { None } else { Some(a.value(i)) })
-                .collect())
+            materialise!(a)
         }
         _ => Err(format!("column {name} has an unexpected Arrow type")),
     }
@@ -1123,12 +1160,15 @@ fn string_values<'a>(
     check_decode_cancel(decode_cancel)?;
     let arr = col_array(batch, name)?;
     match arr.data_type() {
-        DataType::Utf8 | DataType::LargeUtf8 => utf8_values(arr, name),
+        DataType::Utf8 | DataType::LargeUtf8 => utf8_values(arr, name, decode_cancel),
         DataType::Dictionary(_, _) => {
             if let Some(d) = arr.as_any().downcast_ref::<DictionaryArray<Int32Type>>() {
-                let vals = utf8_values(d.values().as_ref(), name)?;
+                let vals = utf8_values(d.values().as_ref(), name, decode_cancel)?;
                 let mut out = Vec::with_capacity(d.len());
                 for i in 0..d.len() {
+                    if i % CANCEL_CHECK_STRIDE == 0 {
+                        check_decode_cancel(decode_cancel)?;
+                    }
                     if d.is_null(i) {
                         out.push(None);
                     } else {
@@ -1157,9 +1197,12 @@ fn string_values<'a>(
                 }
                 Ok(out)
             } else if let Some(d) = arr.as_any().downcast_ref::<DictionaryArray<Int64Type>>() {
-                let vals = utf8_values(d.values().as_ref(), name)?;
+                let vals = utf8_values(d.values().as_ref(), name, decode_cancel)?;
                 let mut out = Vec::with_capacity(d.len());
                 for i in 0..d.len() {
+                    if i % CANCEL_CHECK_STRIDE == 0 {
+                        check_decode_cancel(decode_cancel)?;
+                    }
                     if d.is_null(i) {
                         out.push(None);
                     } else {
@@ -1188,38 +1231,53 @@ fn string_values<'a>(
     }
 }
 
-fn int_values_from_array(arr: &dyn Array, name: &str) -> Result<Vec<Option<i64>>, String> {
+fn int_values_from_array(
+    arr: &dyn Array,
+    name: &str,
+    decode_cancel: Option<&AtomicBool>,
+) -> Result<Vec<Option<i64>>, String> {
     match arr.data_type() {
         DataType::Int32 => {
             let a = arr
                 .as_any()
                 .downcast_ref::<Int32Array>()
                 .ok_or_else(|| format!("column {name} has an unexpected Arrow type"))?;
-            Ok((0..a.len())
-                .map(|i| {
-                    if a.is_null(i) {
-                        None
-                    } else {
-                        Some(a.value(i) as i64)
-                    }
-                })
-                .collect())
+            let mut out = Vec::with_capacity(a.len());
+            for i in 0..a.len() {
+                if i % CANCEL_CHECK_STRIDE == 0 {
+                    check_decode_cancel(decode_cancel)?;
+                }
+                out.push(if a.is_null(i) {
+                    None
+                } else {
+                    Some(a.value(i) as i64)
+                });
+            }
+            Ok(out)
         }
         DataType::Int64 => {
             let a = arr
                 .as_any()
                 .downcast_ref::<Int64Array>()
                 .ok_or_else(|| format!("column {name} has an unexpected Arrow type"))?;
-            Ok((0..a.len())
-                .map(|i| if a.is_null(i) { None } else { Some(a.value(i)) })
-                .collect())
+            let mut out = Vec::with_capacity(a.len());
+            for i in 0..a.len() {
+                if i % CANCEL_CHECK_STRIDE == 0 {
+                    check_decode_cancel(decode_cancel)?;
+                }
+                out.push(if a.is_null(i) { None } else { Some(a.value(i)) });
+            }
+            Ok(out)
         }
         DataType::Dictionary(_, _) => {
             // Dictionary-encoded integers: resolve via the values array.
             if let Some(d) = arr.as_any().downcast_ref::<DictionaryArray<Int32Type>>() {
-                let v = int_values_from_array(d.values().as_ref(), name)?;
+                let v = int_values_from_array(d.values().as_ref(), name, decode_cancel)?;
                 let mut out = Vec::with_capacity(d.len());
                 for i in 0..d.len() {
+                    if i % CANCEL_CHECK_STRIDE == 0 {
+                        check_decode_cancel(decode_cancel)?;
+                    }
                     if d.is_null(i) {
                         out.push(None);
                     } else {
@@ -1243,9 +1301,12 @@ fn int_values_from_array(arr: &dyn Array, name: &str) -> Result<Vec<Option<i64>>
                 }
                 Ok(out)
             } else if let Some(d) = arr.as_any().downcast_ref::<DictionaryArray<Int64Type>>() {
-                let v = int_values_from_array(d.values().as_ref(), name)?;
+                let v = int_values_from_array(d.values().as_ref(), name, decode_cancel)?;
                 let mut out = Vec::with_capacity(d.len());
                 for i in 0..d.len() {
+                    if i % CANCEL_CHECK_STRIDE == 0 {
+                        check_decode_cancel(decode_cancel)?;
+                    }
                     if d.is_null(i) {
                         out.push(None);
                     } else {
@@ -1280,7 +1341,7 @@ fn int_values(
     decode_cancel: Option<&AtomicBool>,
 ) -> Result<Vec<Option<i64>>, String> {
     check_decode_cancel(decode_cancel)?;
-    int_values_from_array(col_array(batch, name)?, name)
+    int_values_from_array(col_array(batch, name)?, name, decode_cancel)
 }
 
 fn timestamp_micros_values(
@@ -1295,52 +1356,67 @@ fn timestamp_micros_values(
         _ => return Err(format!("column {name} has an unexpected Arrow type")),
     };
     // Convert to microseconds; sub-microsecond remainders are caught
-    // later by micros_to_seconds for nanosecond inputs.
+    // later by micros_to_seconds for nanosecond inputs. Every branch
+    // is an explicit loop observing the cancel flag every
+    // CANCEL_CHECK_STRIDE rows (F-11).
     match unit {
         arrow_schema::TimeUnit::Second => {
             let a = arr
                 .as_any()
                 .downcast_ref::<TimestampSecondArray>()
                 .ok_or_else(|| format!("column {name} has an unexpected Arrow type"))?;
-            (0..a.len())
-                .map(|i| {
-                    if a.is_null(i) {
-                        Ok(None)
-                    } else {
+            let mut out = Vec::with_capacity(a.len());
+            for i in 0..a.len() {
+                if i % CANCEL_CHECK_STRIDE == 0 {
+                    check_decode_cancel(decode_cancel)?;
+                }
+                out.push(if a.is_null(i) {
+                    None
+                } else {
+                    Some(
                         a.value(i)
                             .checked_mul(1_000_000)
-                            .map(Some)
-                            .ok_or_else(|| format!("column {name}: timestamp overflow"))
-                    }
-                })
-                .collect()
+                            .ok_or_else(|| format!("column {name}: timestamp overflow"))?,
+                    )
+                });
+            }
+            Ok(out)
         }
         arrow_schema::TimeUnit::Millisecond => {
             let a = arr
                 .as_any()
                 .downcast_ref::<TimestampMillisecondArray>()
                 .ok_or_else(|| format!("column {name} has an unexpected Arrow type"))?;
-            (0..a.len())
-                .map(|i| {
-                    if a.is_null(i) {
-                        Ok(None)
-                    } else {
+            let mut out = Vec::with_capacity(a.len());
+            for i in 0..a.len() {
+                if i % CANCEL_CHECK_STRIDE == 0 {
+                    check_decode_cancel(decode_cancel)?;
+                }
+                out.push(if a.is_null(i) {
+                    None
+                } else {
+                    Some(
                         a.value(i)
                             .checked_mul(1_000)
-                            .map(Some)
-                            .ok_or_else(|| format!("column {name}: timestamp overflow"))
-                    }
-                })
-                .collect()
+                            .ok_or_else(|| format!("column {name}: timestamp overflow"))?,
+                    )
+                });
+            }
+            Ok(out)
         }
         arrow_schema::TimeUnit::Microsecond => {
             let a = arr
                 .as_any()
                 .downcast_ref::<TimestampMicrosecondArray>()
                 .ok_or_else(|| format!("column {name} has an unexpected Arrow type"))?;
-            Ok((0..a.len())
-                .map(|i| if a.is_null(i) { None } else { Some(a.value(i)) })
-                .collect())
+            let mut out = Vec::with_capacity(a.len());
+            for i in 0..a.len() {
+                if i % CANCEL_CHECK_STRIDE == 0 {
+                    check_decode_cancel(decode_cancel)?;
+                }
+                out.push(if a.is_null(i) { None } else { Some(a.value(i)) });
+            }
+            Ok(out)
         }
         arrow_schema::TimeUnit::Nanosecond => {
             let a = arr
@@ -1350,23 +1426,25 @@ fn timestamp_micros_values(
             // Reject any sub-second remainder BEFORE scaling: dividing
             // by 1_000 first would truncate e.g. 2_000_000_500ns to
             // exactly 2_000_000µs and let it pass as a whole second.
-            (0..a.len())
-                .map(|i| {
-                    if a.is_null(i) {
-                        Ok(None)
-                    } else {
-                        let v = a.value(i);
-                        if v % 1_000_000_000 != 0 {
-                            Err(format!(
-                                "column {name}: timestamp {v}ns is not a whole second; \
+            let mut out = Vec::with_capacity(a.len());
+            for i in 0..a.len() {
+                if i % CANCEL_CHECK_STRIDE == 0 {
+                    check_decode_cancel(decode_cancel)?;
+                }
+                out.push(if a.is_null(i) {
+                    None
+                } else {
+                    let v = a.value(i);
+                    if v % 1_000_000_000 != 0 {
+                        return Err(format!(
+                            "column {name}: timestamp {v}ns is not a whole second; \
                              the event schema is second-precision"
-                            ))
-                        } else {
-                            Ok(Some(v / 1_000))
-                        }
+                        ));
                     }
-                })
-                .collect()
+                    Some(v / 1_000)
+                });
+            }
+            Ok(out)
         }
     }
 }
@@ -1972,6 +2050,62 @@ mod tests {
         let flag = AtomicBool::new(true);
         let e = events_from_batch_inner(&batch, usize::MAX, Some(&flag)).unwrap_err();
         assert!(e.contains("cancelled"), "{e}");
+    }
+
+    #[test]
+    fn f11_wide_batch_decodes_across_cancel_stride_boundaries() {
+        // More rows than CANCEL_CHECK_STRIDE, flag unset: the
+        // strided in-loop checks must not disturb a normal decode.
+        let rows = CANCEL_CHECK_STRIDE + 904;
+        let schema = ArrowSchema::new(vec![
+            Field::new("schema_version", DataType::Int32, true),
+            Field::new("event_id", DataType::Utf8, false),
+            Field::new("kind", DataType::Utf8, true),
+            Field::new("source", DataType::Utf8, true),
+            Field::new("instrument", DataType::Utf8, true),
+            Field::new("chain", DataType::Utf8, true),
+            Field::new(
+                "event_ts",
+                DataType::Timestamp(TimeUnit::Microsecond, None),
+                true,
+            ),
+            Field::new(
+                "ingest_ts",
+                DataType::Timestamp(TimeUnit::Microsecond, None),
+                true,
+            ),
+            Field::new("confidence_bps", DataType::Int32, true),
+            Field::new("payload_json", DataType::Utf8, true),
+        ]);
+        let batch = RecordBatch::try_new(
+            StdArc::new(schema),
+            vec![
+                StdArc::new(Int32Array::from(vec![1; rows])),
+                StdArc::new(StringArray::from(vec!["dia:ethereum:PLUME:price:0"; rows])),
+                StdArc::new(StringArray::from(vec!["price_tick"; rows])),
+                StdArc::new(StringArray::from(vec!["dia"; rows])),
+                StdArc::new(StringArray::from(vec!["PLUME"; rows])),
+                StdArc::new(StringArray::from(vec!["ethereum"; rows])),
+                StdArc::new(TimestampMicrosecondArray::from(vec![
+                    1_798_111_800_000_000;
+                    rows
+                ])),
+                StdArc::new(TimestampMicrosecondArray::from(vec![
+                    1_798_112_000_000_000;
+                    rows
+                ])),
+                StdArc::new(Int32Array::from(vec![10_000; rows])),
+                StdArc::new(StringArray::from(vec![
+                    r#"{"price":"0.0088","quote":"USD"}"#;
+                    rows
+                ])),
+            ],
+        )
+        .expect("wide batch");
+        let flag = AtomicBool::new(false);
+        let events = events_from_batch_inner(&batch, usize::MAX, Some(&flag))
+            .expect("wide batch decodes with the flag unset");
+        assert_eq!(events.len(), rows);
     }
 
     #[test]

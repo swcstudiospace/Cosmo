@@ -73,7 +73,10 @@ const LESSON_KEY_OVERRIDE_OPT_IN_ENV: &str = "COSMO_TRADING_ALLOW_KEY_FILE_OVERR
 /// prepared owner path, unless an opted-in test/shadow override
 /// names another file. Pure over its inputs so the branch is
 /// unit-tested (review F-3, PR #421).
-fn lesson_key_secret_path_from(override_value: Option<std::ffi::OsString>, opted_in: bool) -> PathBuf {
+fn lesson_key_secret_path_from(
+    override_value: Option<std::ffi::OsString>,
+    opted_in: bool,
+) -> PathBuf {
     if opted_in {
         if let Some(value) = override_value {
             if !value.is_empty() {
@@ -107,7 +110,9 @@ fn lesson_key_secret_path_from(override_value: Option<std::ffi::OsString>, opted
 }
 
 fn lesson_key_secret_path() -> Result<PathBuf, String> {
-    let opted_in = env::var(LESSON_KEY_OVERRIDE_OPT_IN_ENV).map(|v| v == "1").unwrap_or(false);
+    let opted_in = env::var(LESSON_KEY_OVERRIDE_OPT_IN_ENV)
+        .map(|v| v == "1")
+        .unwrap_or(false);
     let raw_override = env::var_os(LESSON_KEY_SECRET_PATH_ENV);
     // Canonicalise the override before judging it: `..` segments
     // and symlinks are resolved, so the test-path check runs on the
@@ -119,7 +124,9 @@ fn lesson_key_secret_path() -> Result<PathBuf, String> {
         if value.is_empty() {
             None
         } else {
-            std::fs::canonicalize(PathBuf::from(value)).ok().map(|p| p.into_os_string())
+            std::fs::canonicalize(PathBuf::from(value))
+                .ok()
+                .map(|p| p.into_os_string())
         }
     });
     let chosen = lesson_key_secret_path_from(canonical_override.clone(), opted_in);
@@ -217,8 +224,7 @@ fn runner_keyring(secret_path: &Path) -> Result<RunnerKeyring, String> {
                     ));
                 }
             }
-            let provisioned =
-                provision_keyring(&KeySource::SecretFile(secret_path.to_path_buf()))?;
+            let provisioned = provision_keyring(&KeySource::SecretFile(secret_path.to_path_buf()))?;
             Ok(RunnerKeyring::Provisioned(provisioned))
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -237,8 +243,7 @@ const DIA_URL: &str = "https://api.diadata.org/v1/quotation/PLUME";
 // in 11 attempts from this host (429, error 1022), while this route
 // answered 9/9 HTTP 200. See probes/cmc-probe.md in the
 // cosmo-trading-revival-2026-12-29 programme folder.
-const CMC_URL: &str =
-    "https://api.coinmarketcap.com/data-api/v3/cryptocurrency/detail?id=35364";
+const CMC_URL: &str = "https://api.coinmarketcap.com/data-api/v3/cryptocurrency/detail?id=35364";
 const PYTH_URL: &str = "https://hermes.pyth.network/v2/updates/price/latest?ids[]=ded84d57dbf810bf86b97936f12e1f01b8d6d01c251a4d6eac592147988d475c";
 const SQD_HEAD_URL: &str = "https://portal.sqd.dev/datasets/plume-mainnet/head";
 
@@ -297,7 +302,10 @@ fn fetch_with_backoff(url: &str, out: &Path, attempts: u32) -> (Option<u32>, Str
             Err(e) => return (None, e),
         }
     }
-    (last, format!("http {} after {attempts} attempts", last.unwrap_or(0)))
+    (
+        last,
+        format!("http {} after {attempts} attempts", last.unwrap_or(0)),
+    )
 }
 
 fn fetch(dir: &Path) -> Result<Vec<FetchOutcome>, String> {
@@ -305,21 +313,45 @@ fn fetch(dir: &Path) -> Result<Vec<FetchOutcome>, String> {
     let mut outcomes = Vec::new();
 
     let (http, detail) = fetch_with_backoff(DIA_URL, &dir.join("dia_plume.json"), 1);
-    outcomes.push(FetchOutcome { source: "dia", file: "dia_plume.json", http, detail, fetched_at: now_unix_seconds() });
+    outcomes.push(FetchOutcome {
+        source: "dia",
+        file: "dia_plume.json",
+        http,
+        detail,
+        fetched_at: now_unix_seconds(),
+    });
 
     let (http, detail) = fetch_with_backoff(CMC_URL, &dir.join("cmc_plume.json"), 4);
-    outcomes.push(FetchOutcome { source: "coinmarketcap", file: "cmc_plume.json", http, detail, fetched_at: now_unix_seconds() });
+    outcomes.push(FetchOutcome {
+        source: "coinmarketcap",
+        file: "cmc_plume.json",
+        http,
+        detail,
+        fetched_at: now_unix_seconds(),
+    });
 
     // SQD warm-up: the archive head is the liveness + replay
     // verification sample for this phase (full archive replay
     // rides the existing archive path).
     let (http, detail) = fetch_with_backoff(SQD_HEAD_URL, &dir.join("sqd_head.json"), 2);
-    outcomes.push(FetchOutcome { source: "sqd_portal", file: "sqd_head.json", http, detail, fetched_at: now_unix_seconds() });
+    outcomes.push(FetchOutcome {
+        source: "sqd_portal",
+        file: "sqd_head.json",
+        http,
+        detail,
+        fetched_at: now_unix_seconds(),
+    });
 
     // Pyth: attempted, and its standing keyless 401 is recorded as
     // the feed's absence in the report that follows.
     let (http, detail) = fetch_with_backoff(PYTH_URL, &dir.join("pyth_latest.json"), 1);
-    outcomes.push(FetchOutcome { source: "pyth_hermes", file: "pyth_latest.json", http, detail, fetched_at: now_unix_seconds() });
+    outcomes.push(FetchOutcome {
+        source: "pyth_hermes",
+        file: "pyth_latest.json",
+        http,
+        detail,
+        fetched_at: now_unix_seconds(),
+    });
 
     let report = serde_json::json!({
         "fetched_by": "paper_session fetch",
@@ -370,10 +402,7 @@ fn load_fetch_report(dir: &Path) -> Vec<FetchOutcome> {
                             .and_then(|d| d.as_str())
                             .unwrap_or("")
                             .to_string(),
-                        fetched_at: row
-                            .get("fetched_at")
-                            .and_then(|t| t.as_i64())
-                            .unwrap_or(0),
+                        fetched_at: row.get("fetched_at").and_then(|t| t.as_i64()).unwrap_or(0),
                     })
                 })
                 .collect::<Vec<_>>()
@@ -451,9 +480,30 @@ fn run(dir: &Path, run_id: &str, out_file: Option<&Path>) -> Result<String, Stri
     // given payload dir stays deterministic (the W2 standard).
     let stamp_for = |source: &str| outcome_for(source).map(|o| o.fetched_at).unwrap_or(0);
     let feeds = vec![
-        feed_input(dir, outcome_for("dia"), "dia", "dia_plume.json", &DiaAdapter, stamp_for("dia")),
-        feed_input(dir, outcome_for("coinmarketcap"), "coinmarketcap", "cmc_plume.json", &CmcAdapter, stamp_for("coinmarketcap")),
-        feed_input(dir, outcome_for("pyth_hermes"), "pyth_hermes", "pyth_latest.json", &PythHermesAdapter, stamp_for("pyth_hermes")),
+        feed_input(
+            dir,
+            outcome_for("dia"),
+            "dia",
+            "dia_plume.json",
+            &DiaAdapter,
+            stamp_for("dia"),
+        ),
+        feed_input(
+            dir,
+            outcome_for("coinmarketcap"),
+            "coinmarketcap",
+            "cmc_plume.json",
+            &CmcAdapter,
+            stamp_for("coinmarketcap"),
+        ),
+        feed_input(
+            dir,
+            outcome_for("pyth_hermes"),
+            "pyth_hermes",
+            "pyth_latest.json",
+            &PythHermesAdapter,
+            stamp_for("pyth_hermes"),
+        ),
         // SQD's session role is warm-up / replay verification: its
         // head payload carries no price ticks for the book, so it
         // enters as a recorded status, not as session events.
@@ -484,7 +534,10 @@ fn run(dir: &Path, run_id: &str, out_file: Option<&Path>) -> Result<String, Stri
         legacy_slippage_tolerance_defaulted: false,
         latency_events: 1,
     };
-    let config = SessionConfig { run_id: run_id.to_string(), spec };
+    let config = SessionConfig {
+        run_id: run_id.to_string(),
+        spec,
+    };
     // Consume the W5 keyring seam: provision from the prepared
     // secret file when the owner's act has installed it, else the
     // labelled dev default — either way the posture is surfaced
@@ -515,7 +568,11 @@ fn run(dir: &Path, run_id: &str, out_file: Option<&Path>) -> Result<String, Stri
     // F-11, PR #421).
     {
         let keyring = runner_keyring.keyring();
-        let source = if keyring.is_dev_default() { "dev_default" } else { "secret_file" };
+        let source = if keyring.is_dev_default() {
+            "dev_default"
+        } else {
+            "secret_file"
+        };
         eprintln!(
             "lesson keyring: source={source} fingerprint={} is_dev_default={} secret_path={}",
             keyring.fingerprint(),
@@ -527,8 +584,7 @@ fn run(dir: &Path, run_id: &str, out_file: Option<&Path>) -> Result<String, Stri
     let text = serde_json::to_string_pretty(&report)
         .map_err(|e| format!("report serialisation failed: {e}"))?;
     if let Some(path) = out_file {
-        std::fs::write(path, &text)
-            .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+        std::fs::write(path, &text).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
     }
     Ok(text)
 }
@@ -589,7 +645,10 @@ mod tests {
 
     fn temp_secret_path(tag: &str) -> PathBuf {
         let mut path = env::temp_dir();
-        path.push(format!("paper_session-d1b-test-{}-{tag}", std::process::id()));
+        path.push(format!(
+            "paper_session-d1b-test-{}-{tag}",
+            std::process::id()
+        ));
         path
     }
 
@@ -655,7 +714,10 @@ mod tests {
         // A whole `test` token (here a `-`-separated component
         // token) is honoured.
         assert_eq!(
-            lesson_key_secret_path_from(Some(OsString::from("/data/x-test-throwaway/key.secret")), true),
+            lesson_key_secret_path_from(
+                Some(OsString::from("/data/x-test-throwaway/key.secret")),
+                true
+            ),
             PathBuf::from("/data/x-test-throwaway/key.secret")
         );
     }
@@ -665,7 +727,10 @@ mod tests {
         use std::ffi::OsString;
         // A production-looking target is not a test path: ignored.
         assert_eq!(
-            lesson_key_secret_path_from(Some(OsString::from("/data/administrator/prod/key.secret")), true),
+            lesson_key_secret_path_from(
+                Some(OsString::from("/data/administrator/prod/key.secret")),
+                true
+            ),
             PathBuf::from(LESSON_KEY_SECRET_PATH)
         );
         // Even the prepared owner path itself cannot be reached
@@ -685,7 +750,10 @@ mod tests {
         let _ = std::fs::remove_file(&link);
         std::os::unix::fs::symlink(&target, &link).unwrap();
         let result = runner_keyring(&link);
-        assert!(result.is_err(), "a symlink secret path must be refused, not followed");
+        assert!(
+            result.is_err(),
+            "a symlink secret path must be refused, not followed"
+        );
         std::fs::remove_file(&link).unwrap();
         std::fs::remove_file(&target).unwrap();
     }

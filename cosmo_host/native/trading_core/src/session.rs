@@ -32,9 +32,7 @@ use crate::backtest::{run_backtest, BacktestResult, BacktestSpec};
 use crate::broker::Side;
 use crate::event::MarketEvent;
 use crate::governor::RISK_LIMITS_JSON;
-use crate::learning::{
-    capture_from_receipts, EvidenceOrigin, Lesson, LessonKeyring, LessonLedger,
-};
+use crate::learning::{capture_from_receipts, EvidenceOrigin, Lesson, LessonKeyring, LessonLedger};
 use crate::money::Decimal;
 use crate::witness::{hash_hex, leaf_hash, merkle_root_of_hashes};
 
@@ -215,10 +213,14 @@ fn trial_balance_closes(result: &BacktestResult, initial_cash: Decimal) -> bool 
         };
         let Ok(stepped) = stepped else { return false };
         cash = stepped;
-        let Ok(stepped) = fees.checked_add(fill.fee) else { return false };
+        let Ok(stepped) = fees.checked_add(fill.fee) else {
+            return false;
+        };
         fees = stepped;
     }
-    let Ok(cash) = cash.checked_sub(fees) else { return false };
+    let Ok(cash) = cash.checked_sub(fees) else {
+        return false;
+    };
     let final_report = &result.final_report;
     let equity_identity = initial_cash
         .checked_add(final_report.realized_pnl)
@@ -314,8 +316,7 @@ pub fn run_session(
     }
     if events.is_empty() {
         return Err(
-            "session has no input events: every feed was absent, unavailable or empty"
-                .to_string(),
+            "session has no input events: every feed was absent, unavailable or empty".to_string(),
         );
     }
 
@@ -344,9 +345,14 @@ pub fn run_session(
         EvidenceOrigin::PaperRun,
         keyring,
     );
-    let mut ledger_ids: Vec<&str> = lessons.iter().map(|lesson| lesson.lesson_id.as_str()).collect();
-    let mut standalone_ids: Vec<&str> =
-        standalone.iter().map(|lesson| lesson.lesson_id.as_str()).collect();
+    let mut ledger_ids: Vec<&str> = lessons
+        .iter()
+        .map(|lesson| lesson.lesson_id.as_str())
+        .collect();
+    let mut standalone_ids: Vec<&str> = standalone
+        .iter()
+        .map(|lesson| lesson.lesson_id.as_str())
+        .collect();
     ledger_ids.sort_unstable();
     standalone_ids.sort_unstable();
     if standalone_ids != ledger_ids {
@@ -411,7 +417,10 @@ pub fn run_session(
         },
         trial_balance_zero,
         metrics,
-        limitations: SESSION_LIMITATIONS.iter().map(ToString::to_string).collect(),
+        limitations: SESSION_LIMITATIONS
+            .iter()
+            .map(ToString::to_string)
+            .collect(),
     })
 }
 
@@ -488,12 +497,7 @@ mod tests {
     #[test]
     fn session_runs_and_reports_the_governed_loop() {
         let keyring = LessonKeyring::dev_default();
-        let report = run_session(
-            &config(),
-            &[feed("dia", worked_events())],
-            &keyring,
-        )
-        .unwrap();
+        let report = run_session(&config(), &[feed("dia", worked_events())], &keyring).unwrap();
         assert_eq!(report.mode, "paper");
         assert_eq!(report.run_id, "paper-run-test-1");
         assert_eq!(report.metrics.trades, report.result.fills.len());
