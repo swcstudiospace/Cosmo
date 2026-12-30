@@ -81,7 +81,8 @@ RIVETKIT_ENGINE_SPAWN=never
 EOF
 chmod 600 "$settings"
 
-# Replace the two lines, keep every other one and the file's mode.
+# Replace the two lines and keep every other one. The file now holds the engine token, so only
+# its owner may read it.
 mkdir -p "$(dirname "$env_file")"
 [[ -f $env_file ]] || : >"$env_file"
 kept=$(grep -v -E '^COSMO_RIVET_(ENDPOINT|TOKEN)=' "$env_file" || true)
@@ -90,6 +91,7 @@ kept=$(grep -v -E '^COSMO_RIVET_(ENDPOINT|TOKEN)=' "$env_file" || true)
 	printf 'COSMO_RIVET_ENDPOINT=http://127.0.0.1:%s\n' "$port"
 	printf 'COSMO_RIVET_TOKEN=%s\n' "$token"
 } >"$env_file"
+chmod 600 "$env_file"
 
 echo "The rivet engine $version is set up under $root and named in $env_file."
 echo "Next, in this order:"

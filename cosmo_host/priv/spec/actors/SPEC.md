@@ -26,7 +26,7 @@ Another project on this server runs an engine on 6420; Cosmo does not use it.
 | `actor_state_put` | store one entry | approval |
 | `actor_state_delete` | remove one entry | approval |
 
-Limits: scope 128 bytes of `A-Za-z0-9._-:`, key 256 bytes, value 64 KiB, 200
+A scope is shared on purpose: any bot with the tools can name any scope, so do\nnot keep a secret there. Writes ask the operator, reads are primary sessions\nonly, and only a write creates an actor.\n\nLimits: scope 128 bytes of `A-Za-z0-9._-:`, key 256 bytes, value 64 KiB, 200
 names per list. Changes file a receipt with the scope, key and digest, never the
 value. The tools are not on the connector allowlist.
 

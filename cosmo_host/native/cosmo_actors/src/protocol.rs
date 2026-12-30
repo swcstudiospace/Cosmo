@@ -66,24 +66,54 @@ pub fn client(endpoint: &str) -> Client {
     Client::new(ClientConfig::new(endpoint))
 }
 
+/// The reply when a scope has no actor yet: it holds nothing.
+fn empty(request: &Request) -> Value {
+    match request {
+        Request::Get { .. } => json!({"found": false}),
+        Request::Put { .. } => json!({"stored": false}),
+        Request::Delete { .. } => json!({"deleted": false}),
+        Request::List { .. } => json!({"keys": []}),
+    }
+}
+
+/// Only a write creates an actor. A read or delete of a scope that was never
+/// written finds nothing and leaves nothing behind on the engine.
 async fn run(client: &Client, request: Request) -> Result<Value> {
     request.check()?;
-    let actor = client.get_or_create_typed_default::<CosmoState>(NAME, [request.scope()])?;
-    Ok(match request {
-        Request::Get { key, .. } => match actor.send(Get { key }).await? {
+    if let Request::Put { scope, key, value } = request {
+        let actor = client.get_or_create_typed_default::<CosmoState>(NAME, [scope])?;
+        actor.send(Put { key, value }).await?;
+        return Ok(json!({"stored": true}));
+    }
+    let actor = client.get_typed_default::<CosmoState>(NAME, [request.scope()])?;
+    let missing = empty(&request);
+    let result = match request {
+        Request::Get { key, .. } => actor.send(Get { key }).await.map(|value| match value {
             Some(value) => json!({"found": true, "value": value}),
             None => json!({"found": false}),
-        },
-        Request::Put { key, value, .. } => {
-            actor.send(Put { key, value }).await?;
-            json!({"stored": true})
-        }
-        Request::Delete { key, .. } => json!({"deleted": actor.send(Delete { key }).await?}),
+        }),
+        Request::Delete { key, .. } => actor
+            .send(Delete { key })
+            .await
+            .map(|deleted| json!({"deleted": deleted})),
         Request::List { prefix, limit, .. } => {
             let limit = limit.unwrap_or(MAX_LIST);
-            json!({"keys": actor.send(List { prefix, limit }).await?})
+            actor
+                .send(List { prefix, limit })
+                .await
+                .map(|keys| json!({"keys": keys}))
         }
-    })
+        Request::Put { .. } => unreachable!("handled above"),
+    };
+    match result {
+        Err(error) if is_missing_actor(&format!("{error:#}")) => Ok(missing),
+        other => other,
+    }
+}
+
+/// The engine's code for "no actor has this key".
+fn is_missing_actor(error: &str) -> bool {
+    error.contains("actor/not_found") || error.contains("actor.not_found")
 }
 
 /// Carry out one request frame.
@@ -140,6 +170,14 @@ pub fn write_frame(output: &mut impl Write, reply: &Value) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_missing_actor_error_reads_as_empty() {
+        assert!(is_missing_actor(
+            "action failed (actor/not_found): no actor"
+        ));
+        assert!(!is_missing_actor("action failed (auth/invalid_token): no"));
+    }
 
     #[test]
     fn frames_round_trip() {
