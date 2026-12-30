@@ -131,8 +131,32 @@ fn run(
     }
     std::fs::create_dir_all(out_dir)
         .map_err(|e| format!("cannot create out dir {}: {e}", out_dir.display()))?;
+    // After creation, re-resolve the out dir itself (a swapped
+    // parent symlink is visible now) and refuse any leaf that is
+    // a symlink: the writes below must land in the checked
+    // directory, never through a planted link (PR #426 F-15,
+    // following the A1 driver's O_NOFOLLOW posture within std).
+    refuse_p3_path(out_dir, "out dir")?;
+    if trading_core::shadow_session::resolved(out_dir)
+        .starts_with(&trading_core::shadow_session::resolved(series_dir))
+    {
+        return Err(
+            "refusing out dir: inside or equal to the series dir (re-check after creation)"
+                .to_string(),
+        );
+    }
     let report_path = out_dir.join("shadow-report.json");
     let ledger_path = out_dir.join("evaluation-ledger.jsonl");
+    for leaf in [&report_path, &ledger_path] {
+        if let Ok(meta) = std::fs::symlink_metadata(leaf) {
+            if meta.file_type().is_symlink() {
+                return Err(format!(
+                    "refusing to write {}: the leaf is a symlink",
+                    leaf.display()
+                ));
+            }
+        }
+    }
     std::fs::write(&report_path, format!("{report_json}\n"))
         .map_err(|e| format!("cannot write {}: {e}", report_path.display()))?;
     std::fs::write(&ledger_path, ledger_text)

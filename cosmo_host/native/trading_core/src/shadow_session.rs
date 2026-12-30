@@ -154,6 +154,9 @@ pub struct ShadowReport {
     pub limitations: Vec<String>,
 }
 
+/// Hard bound on stepped price ticks per shadow run (F-13).
+pub const MAX_SHADOW_TICKS: usize = 10_000;
+
 pub const SHADOW_LIMITATIONS: [&str; 2] = [
     "shadow only: evaluations run on fresh paper books per prefix through the governed session path; no shadow output reaches the live P3 book, its binary, its crons or its artefact tree",
     "evaluation outcomes are contract evidence (the consumption path works end to end), not strategy performance: no return, PnL or APY claim is made from a shadow run",
@@ -413,6 +416,17 @@ pub fn run_shadow_session(
         .iter()
         .filter(|e| e.kind == EventKind::PriceTick && e.instrument == spec.instrument)
         .collect();
+    // Resource bound (PR #426 F-13): stepping is quadratic in the
+    // window by contract design (each point replays its prefix),
+    // so the window is capped — a crafted or simply huge series is
+    // refused by name instead of exhausting the host.
+    if ticks.len() > MAX_SHADOW_TICKS {
+        return Err(format!(
+            "series holds {} price ticks for {} but the shadow stepping bound is {MAX_SHADOW_TICKS}: refuse to step an unbounded window",
+            ticks.len(),
+            spec.instrument
+        ));
+    }
     if ticks.len() < spec.long_window {
         return Err(format!(
             "series holds {} price ticks for {} but the strategy's long window is {}: no evaluation point exists in this window",
