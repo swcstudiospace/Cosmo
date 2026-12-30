@@ -52,8 +52,7 @@ defmodule CosmoHost.DataMesh.Registry do
         dataset     VARCHAR NOT NULL,
         version     VARCHAR NOT NULL,
         contract_ref VARCHAR,
-        declared_at VARCHAR,
-        PRIMARY KEY (contract_id, product_id, dataset, version)
+        declared_at VARCHAR
     )
     """
   ]
