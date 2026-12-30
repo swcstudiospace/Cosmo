@@ -932,11 +932,12 @@ defmodule CosmoHost.Agent.Tools.Superpose do
   # L-17: the kernel cycle's account of the same verdict, appended
   # to every fresh-verdict result (the Archive discipline: stated
   # plainly, never silent, never overriding the result itself).
+  # verdict/6's branches all return {:ok | :error, text} — the
+  # single clause is exhaustive (the compiler proves it; a
+  # catch-all here is a warnings-as-errors failure).
   defp append_cycle_line({tag, text}, cycle) when tag in [:ok, :error] do
     {tag, text <> Cycle.line(cycle)}
   end
-
-  defp append_cycle_line(other, _cycle), do: other
 
   defp record_lines(%{receipt: {:ok, receipt_id}} = record) do
     "\n\narchive: ledger://receipts/" <>
