@@ -2,7 +2,7 @@ defmodule CosmoHost.Agent.Policy do
   @moduledoc """
   The argument-aware policy of tool calls.
 
-  Built in: shell, job and `agentos_exec` commands that delete the filesystem
+  Built in: shell and job commands that delete the filesystem
   root, format disks, write raw devices or fork-bomb are denied; workspace writes under
   `.git/` or to `.env*` files are denied, and under `.github/` asked.
 
@@ -23,7 +23,7 @@ defmodule CosmoHost.Agent.Policy do
   @plan_tool "plan_write"
   @declared [:name, :class, :decision, :interruptible, :ends_turn, :required]
 
-  @shell ["shell", "job_start", "agentos_exec"]
+  @shell ["shell", "job_start"]
   @writes ["workspace_edit", "workspace_write"]
 
   @device ~S"/dev/(?:sd[a-z]|hd[a-z]|vd[a-z]|xvd[a-z]|nvme\d|mmcblk\d|md\d|dm-\d|mapper/|disk/)"

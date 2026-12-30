@@ -5,14 +5,17 @@
 # rollback. Do not run this job until /data/nomad-cosmo/databend/{meta,data}
 # exist on the host (preflight WARNs if missing).
 #
-# Query HTTP is published on host port 8000 (the legacy instance keeps 18000
-# until cutover). Both tasks are root in their images; host bind directories
-# are created root-owned by the install steps.
+# meta and query are two tasks of ONE group so they share the group network
+# namespace: databend-meta advertises itself as localhost:9191, which the query
+# task reaches only from the same namespace (separate allocations on the Nomad
+# bridge could not). Query HTTP is published on host port 8000 (the legacy
+# instance keeps 18000 until cutover). Both tasks are root in their images;
+# host bind directories are created root-owned by the install steps.
 #
-# Secrets: QUERY_DEFAULT_PASSWORD comes from Nomad variable
+# Secrets: the query root password comes from the Nomad variable
 #   nomad var put nomad/jobs/cosmo-databend/credentials root_password=...
 # (same value as ~/.omega-bridge/databend-omega.pass for the migration run).
-# The variable is rendered into the query env template; no credential is in
+# It is rendered into the query config as its sha256 hash; no credential is in
 # this file.
 
 job "cosmo-databend" {
@@ -20,7 +23,7 @@ job "cosmo-databend" {
   namespace   = "default"
   type        = "service"
 
-  group "meta" {
+  group "databend" {
     count = 1
 
     network {
@@ -34,6 +37,12 @@ job "cosmo-databend" {
       port "admin" {
         to = 28002
       }
+      # Static host port 8000 for migrate-databend.sh and local operator use;
+      # 18000 belongs to substrate-prod-databend until cutover.
+      port "http" {
+        static = 8000
+        to     = 8000
+      }
     }
 
     service {
@@ -45,6 +54,21 @@ job "cosmo-databend" {
 
       check {
         type     = "tcp"
+        interval = "10s"
+        timeout  = "3s"
+      }
+    }
+
+    service {
+      name         = "cosmo-databend-query"
+      provider     = "nomad"
+      port         = "http"
+      address_mode = "alloc"
+      tags         = ["databend", "query", "http"]
+
+      check {
+        type     = "http"
+        path     = "/health"
         interval = "10s"
         timeout  = "3s"
       }
@@ -64,7 +88,7 @@ job "cosmo-databend" {
         # node mode and the /data raft/log locations.
         args = ["-c", "/etc/databend/databend-meta.toml"]
 
-        # Templates are rendered into the task's local/ dir (Nomad docker
+        # Templates are rendered into the alloc's local/ dir (Nomad docker
         # restriction); mount it at /etc/databend so args can use the stable path.
         mount {
           type     = "bind"
@@ -116,35 +140,6 @@ EOF
         mode     = "delay"
       }
     }
-  }
-
-  group "query" {
-    count = 1
-
-    network {
-      mode = "bridge"
-      # Static host port 8000 for migrate-databend.sh and local operator use;
-      # 18000 belongs to substrate-prod-databend until cutover.
-      port "http" {
-        static = 8000
-        to     = 8000
-      }
-    }
-
-    service {
-      name         = "cosmo-databend-query"
-      provider     = "nomad"
-      port         = "http"
-      address_mode = "alloc"
-      tags         = ["databend", "query", "http"]
-
-      check {
-        type     = "http"
-        path     = "/v1/health"
-        interval = "10s"
-        timeout  = "3s"
-      }
-    }
 
     task "query" {
       driver = "docker"
@@ -170,12 +165,10 @@ EOF
         }
       }
 
-      # The query config is rendered by Nomad: [meta] endpoints is the
-      # equivalent of QUERY_META_ADDRS = "meta:9191" resolved through Nomad
-      # service discovery (the meta group is another allocation on the Nomad
-      # bridge); storage is local fs under /data; the root user's password is
-      # the Nomad variable written as a sha256 hash (sha256Hex), never
-      # plaintext. The template waits for the meta service and the variable.
+      # The query config is rendered by Nomad: [meta] endpoints is 127.0.0.1
+      # because meta and query share this group's network namespace; storage is
+      # local fs under /data; the root user's password is the Nomad variable
+      # written as a sha256 hash (sha256Hex), never plaintext.
       template {
         data = <<-EOF
 [query]
@@ -192,7 +185,7 @@ cluster_id = "default"
 [[query.users]]
 name = "root"
 auth_type = "sha256_password"
-auth_string = "{{ with nomadVar "nomad/jobs/cosmo-databend/credentials" }}{{ .root_password | sha256Hex }}{{ end }}"
+auth_string = "{{ with nomadVar "nomad/jobs/cosmo-databend/credentials" }}{{ printf "%s" .root_password | sha256Hex }}{{ end }}"
 
 [log]
 [log.file]
@@ -201,7 +194,7 @@ format = "text"
 dir = "/data/logs"
 
 [meta]
-endpoints = ["{{ range nomadService "cosmo-databend-meta" }}{{ .Address }}:{{ .Port }}{{ end }}"]
+endpoints = ["127.0.0.1:9191"]
 username = "root"
 password = "root"
 client_timeout_in_second = 60

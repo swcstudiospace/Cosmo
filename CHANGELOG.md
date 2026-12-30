@@ -1,4 +1,5 @@
 ## Unreleased
+- Removed AgentOS (the side machine) and Rivet Actors from Cosmo; Cosmo moves to Kata containers for isolation.
 - v27 Agent basics, sessions survive failures:
   - A session keeps its model provider across restarts, and turns no longer hang on a silent or finished model request. Capacity errors are retried with backoff; permanent errors stop.
   - Failed revivals and recoveries are retried, and a fault in the agent engine no longer takes the host down. A restart drains running tool calls first and reports lost background jobs.

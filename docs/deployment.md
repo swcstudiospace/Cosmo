@@ -71,10 +71,8 @@ sudo loginctl enable-linger administrator   # the job limits need the user's sys
 sudo systemctl daemon-reload
 ```
 
-Install `cosmo-actors.service` and `cosmo-rivet-engine.service` the same way
-where `rivet.sh` has set those up. When moving an existing dev-mode host to this
-unit, install the new unit and then run `release.sh`: it writes the secret,
-builds for prod and restarts.
+When moving an existing dev-mode host to this unit, install the new unit and
+then run `release.sh`: it writes the secret, builds for prod and restarts.
 
 | Setting | Value |
 | --- | --- |
@@ -123,25 +121,6 @@ prod host environment (`MIX_ENV=prod`, `/data/dev/env.sh`, and
 `~/.omega-host` for env, journals and operator token). Tool output streams
 and the Solana devnet Merkle anchor stay off until enabled in that env (see
 [Operations](operations.md)).
-
-## The AgentOS side machine
-
-Two commands, on the host, as the service user:
-
-```sh
-cosmo_host/deploy/agentos.sh    # no sudo, restarts nothing
-cosmo_host/deploy/release.sh    # asks for sudo to restart cosmo-host
-```
-
-`agentos.sh` downloads the pinned sidecar and coreutils package into
-`/data/administrator/agentos`, checks their SHA-256, makes the shared folder
-and writes `COSMO_AGENTOS_SHARED`, `_SIDECAR` and `_SOFTWARE` to
-`~/.omega-host/env`. `release.sh` builds the port and restarts the host, which
-then serves the `agentos_*` tools (see `cosmo_host/priv/spec/agentos/SPEC.md`).
-To turn it off, remove those three lines and restart.
-
-The VM runs inside the host service: it has no cgroup limit of its own. The
-tools are not on the connector allowlist.
 
 ## Estate tools
 

@@ -38,6 +38,9 @@ server {
 
 client {
   enabled = true
+  # Keep the alloc-mounts dir inside our own data tree (Nomad defaults it
+  # next to /data, which is not writable by the agent user).
+  alloc_mounts_dir = "/data/nomad-cosmo/alloc_mounts"
   servers = ["127.0.0.1:5647"]
 
   # Allocations use Nomad bridge or the cosmo-vm CNI network, not host

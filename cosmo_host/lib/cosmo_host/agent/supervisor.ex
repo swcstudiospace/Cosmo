@@ -56,10 +56,6 @@ defmodule CosmoHost.Agent.Supervisor do
              CosmoHost.Agent.Goals,
              CosmoHost.Agent.Scheduler,
              CosmoHost.Agent.Curator,
-             # The AgentOS side machine. It opens its port on first use.
-             CosmoHost.AgentOs,
-             # Rivet Actors, the same way.
-             CosmoHost.Actors,
              # Not started without a configured tracker.
              CosmoHost.Tracker.Projector
            ]}

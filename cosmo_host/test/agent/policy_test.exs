@@ -151,11 +151,6 @@ defmodule CosmoHost.Agent.PolicyTest do
     assert bridged("mcp_call", %{"server" => "dev"}) == :allow
   end
 
-  test "agentos_exec is held to the destructive command check, bridged or not" do
-    assert {:deny, _} = decide("agentos_exec", %{"command" => "rm -rf /"})
-    assert {:deny, _} = bridged("agentos_exec", %{"command" => "rm -rf /"})
-  end
-
   test "effort follows length, lists and words that ask for breadth" do
     assert Effort.classify("what time is it") == :low
     assert Effort.classify("refactor the parser") == :medium

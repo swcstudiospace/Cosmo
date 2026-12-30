@@ -12,15 +12,14 @@ StartLimitBurst=10
 
 [Service]
 Type=simple
-User=administrator
-Group=administrator
+# Root, like wanda-nomad: bridge/CNI allocations enter the Docker network
+# namespace under /var/run/docker/netns (mode 0700 root), which the CNI
+# loopback plugin (and the Kata/CNI bridge setup) needs; no bounding set.
+User=root
+Group=root
 WorkingDirectory=/home/administrator/src/repos/Cosmo/cosmo_host/deploy/nomad
 # All config files (cosmo-nomad.hcl and the cni/ subdirectory) live here.
 ExecStart=/usr/local/bin/nomad agent -config /etc/cosmo-nomad.d
-# CNI (macvlan on eno1) and netns setup need network-admin rights even though
-# the agent runs as administrator; the docker socket comes from the docker group.
-AmbientCapabilities=CAP_NET_ADMIN CAP_SYS_ADMIN
-CapabilityBoundingSet=CAP_NET_ADMIN CAP_SYS_ADMIN
 Restart=always
 RestartSec=5
 KillSignal=SIGTERM

@@ -114,7 +114,7 @@ The repo contains no credentials.
 
 | Job file | Job name | Notes / gate |
 | --- | --- | --- |
-| `jobs/databend.nomad.hcl` | `cosmo-databend` | groups `meta` (grpc 9191, raft 28004, admin 28002, addr `meta:9191` via Nomad service discovery) and `query` (http 8000, `/v1/health`); ungated (submission is the gate) |
+| `jobs/databend.nomad.hcl` | `cosmo-databend` | one group `databend` with tasks `meta` (grpc 9191, raft 28004, admin 28002; advertises `localhost:9191`) and `query` (http 8000 static, `/health`) sharing the group netns; Nomad services `cosmo-databend-meta`/`cosmo-databend-query`; ungated (submission is the gate) |
 | `jobs/nats.nomad.hcl` | `cosmo-nats` | group `nats`, image `nats:2.11-alpine`, ports 4222/8222, `/healthz`, poststart `streams` task; ungated |
 | `jobs/iceberg.nomad.hcl` | `cosmo-iceberg` | groups `postgres` (postgres:16-alpine, DB `polaris`), `objectstore` (chrislusf/seaweedfs:latest S3 8333), `polaris` (apache/polaris:1.9.1, 8181, `POLARIS_BOOTSTRAP_CREDENTIALS` from template); gated `${meta.cosmo_iceberg_rehome} = true` |
 | `jobs/cosmo.nomad.hcl` | `cosmo-host` | group `vm`: Kata runtime, CNI `cosmo-vm`, host volumes, `/health` on 4000, cpu 8000/mem 24000, update max_parallel 1/canary 0/auto_revert true; ungated |
@@ -163,6 +163,10 @@ sudo install -d -o 70 -g 70 -m 700 /data/nomad-cosmo/iceberg/pg
 ```
 
 ### Wave 1 — Install the cosmo-nomad agent
+
+The unit runs the agent as `root` (like `wanda-nomad`): bridge/CNI allocations
+enter the Docker network namespace under `/var/run/docker/netns` (mode 0700
+root), which the CNI `loopback` plugin cannot do as `administrator`.
 
 ```sh
 sudo install -d -m 755 /etc/cosmo-nomad.d/cni
@@ -226,8 +230,8 @@ nomad job run -address=http://127.0.0.1:5646 cosmo_host/deploy/nomad/jobs/nats.n
 ```
 
 Verify: `nomad job status -address=http://127.0.0.1:5646 cosmo-databend`;
-`curl -fsS http://127.0.0.1:8000/v1/health`; `nomad service info -address=http://127.0.0.1:5646 cosmo-databend-meta`;
-`nomad alloc logs -address=http://127.0.0.1:5646 -task streams <alloc>` should
+`curl -fsS http://127.0.0.1:8000/health`; `nomad service info -address=http://127.0.0.1:5646 cosmo-databend-meta`;
+`nomad alloc logs -address=http://127.0.0.1:5646 <alloc> streams` should
 show both streams created; `nomad job status ... cosmo-nats` healthy.
 
 `cosmo-iceberg` stays unplaced until operator approval: edit

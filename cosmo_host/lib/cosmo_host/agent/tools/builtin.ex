@@ -145,7 +145,7 @@ defmodule CosmoHost.Agent.Tools.Builtin do
         ["seat", "task", "idempotency_key"],
         60_000
       )
-    ] ++ web_tools() ++ agentos_tools() ++ actor_tools() ++ authoring_tools()
+    ] ++ web_tools() ++ authoring_tools()
   end
 
   # Skill writing and harness entries. Local entries are the calling session's.
@@ -275,126 +275,6 @@ defmodule CosmoHost.Agent.Tools.Builtin do
         %{"query" => string("Search words."), "limit" => integer("1 to 20, default 5.")},
         ["query"],
         30_000
-      )
-    ]
-  end
-
-  # The AgentOS side machine: a separate filesystem and shell with no network,
-  # and the folder the bots share.
-  defp agentos_tools do
-    path = %{"path" => string("Path in the shared folder.")}
-
-    [
-      tool(
-        "agentos_fs_list",
-        "read",
-        "List a folder of the AgentOS shared folder.",
-        path,
-        ["path"],
-        160_000
-      ),
-      tool(
-        "agentos_fs_read",
-        "read",
-        "Read a file of the AgentOS shared folder.",
-        path,
-        ["path"],
-        160_000
-      ),
-      tool(
-        "agentos_fs_stat",
-        "read",
-        "Size and kind of a path in the AgentOS shared folder.",
-        path,
-        ["path"],
-        160_000
-      ),
-      tool(
-        "agentos_fs_write",
-        "write",
-        "Write a file in the AgentOS shared folder.",
-        %{
-          "path" => string("Path in the shared folder."),
-          "content" => string("The file's content."),
-          "encoding" => string("utf8 (default) or base64.")
-        },
-        ["path", "content"],
-        160_000
-      ),
-      tool(
-        "agentos_fs_move",
-        "write",
-        "Move or rename within the AgentOS shared folder.",
-        %{"from" => string("Current path."), "to" => string("New path.")},
-        ["from", "to"],
-        160_000
-      ),
-      tool(
-        "agentos_fs_remove",
-        "write",
-        "Remove a path from the AgentOS shared folder.",
-        %{
-          "path" => string("Path in the shared folder."),
-          "recursive" => boolean("Remove a folder and what is in it.")
-        },
-        ["path"],
-        160_000
-      ),
-      tool(
-        "agentos_exec",
-        "execute",
-        "Run a shell command on the AgentOS side machine.",
-        %{
-          "command" => string("Shell command line."),
-          "timeout_ms" => integer("Time limit for the command, in milliseconds.")
-        },
-        ["command"],
-        160_000
-      )
-    ]
-  end
-
-  # Rivet Actors: durable key-value state the bots share, one actor per scope.
-  defp actor_tools do
-    scope = string("Which actor: a name such as a bot or a project.")
-    key = string("Entry name inside the scope.")
-
-    [
-      tool(
-        "actor_state_get",
-        "read",
-        "Read one entry of a durable actor's state.",
-        %{"scope" => scope, "key" => key},
-        ["scope", "key"],
-        40_000
-      ),
-      tool(
-        "actor_state_list",
-        "read",
-        "List the entry names of a durable actor's state.",
-        %{
-          "scope" => scope,
-          "prefix" => string("Only names starting with this."),
-          "limit" => integer("Most names to return, at most 200.")
-        },
-        ["scope"],
-        40_000
-      ),
-      tool(
-        "actor_state_put",
-        "write",
-        "Store one entry in a durable actor's state.",
-        %{"scope" => scope, "key" => key, "value" => string("Text to store, at most 64 KiB.")},
-        ["scope", "key", "value"],
-        40_000
-      ),
-      tool(
-        "actor_state_delete",
-        "write",
-        "Delete one entry from a durable actor's state.",
-        %{"scope" => scope, "key" => key},
-        ["scope", "key"],
-        40_000
       )
     ]
   end
