@@ -14,7 +14,10 @@
 #   and never on the public NIC.
 # - Host volumes: cosmo_src (repo checkout, rw), cosmo_dev (/data/dev, ro),
 #   cosmo_state (~/.omega-host, rw), cosmo_bridge (~/.omega-bridge, ro:
-#   ledger password + session provider token). The release copy is baked into
+#   ledger password + session provider token), cosmo_muse
+#   (~/.local/share/muse, ro: the chat's Muse conversation import reads
+#   sessions here) and cosmo_claude (~/.claude, ro: Claude Code projects the
+#   chat's Claude import reads). The release copy is baked into
 #   the image by vm/build.sh at /data/opt/cosmo-host/current/cosmo_host.
 # - Event plane is NATS JetStream (no Kafka/brod). The VM uses the Nomad job
 #   cosmo-nats, bound on the host tailnet address 100.93.222.46:14222 (its
@@ -81,6 +84,16 @@ job "cosmo-host" {
       source    = "cosmo_bridge"
       read_only = true
     }
+    volume "muse" {
+      type      = "host"
+      source    = "cosmo_muse"
+      read_only = true
+    }
+    volume "claude" {
+      type      = "host"
+      source    = "cosmo_claude"
+      read_only = true
+    }
 
     network {
       mode = "cni/cosmo-vm"
@@ -144,6 +157,18 @@ job "cosmo-host" {
       volume_mount {
         volume      = "bridge"
         destination = "/home/administrator/.omega-bridge"
+        read_only   = true
+      }
+      # The importers resolve "~/.local/share/muse/sessions" and
+      # "~/.claude/projects" (entrypoint sets HOME=/home/administrator).
+      volume_mount {
+        volume      = "muse"
+        destination = "/home/administrator/.local/share/muse"
+        read_only   = true
+      }
+      volume_mount {
+        volume      = "claude"
+        destination = "/home/administrator/.claude"
         read_only   = true
       }
 
