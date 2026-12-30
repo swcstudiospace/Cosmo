@@ -485,7 +485,7 @@ defmodule CosmoHost.Chat.MuseImport do
   # A text-protocol prompt carries the system text and a prior transcript before
   # the operator's words. Keep only what follows the last "\nUser:\n" marker,
   # up to the next section boundary.
-  defp normalize_user_text(text) when is_binary(text) do
+  defp normalize_user_text(text) do
     text =
       if String.starts_with?(text, "System:") or String.contains?(text, "\nUser:\n") do
         case String.split(text, "\nUser:\n") do
@@ -506,8 +506,6 @@ defmodule CosmoHost.Chat.MuseImport do
     stripped = strip_system_reminds(text)
     if stripped == "", do: text, else: stripped
   end
-
-  defp normalize_user_text(_text), do: ""
 
   defp strip_system_reminds(text) do
     text = String.trim_leading(text)
@@ -804,8 +802,9 @@ defmodule CosmoHost.Chat.MuseImport do
     end
   end
 
-  defp project_name?(name) do
-    is_binary(name) and name != "" and String.valid?(name) and
+  # Callers pass binaries; keep the guard to avoid a dead is_binary branch.
+  defp project_name?(name) when is_binary(name) do
+    name != "" and String.valid?(name) and
       String.length(name) <= 120 and not Regex.match?(~r/\p{Cc}/u, name)
   end
 
