@@ -37,7 +37,7 @@ defmodule CosmoHost.Harness do
 
   alias CosmoHost.Cognitiveos
   alias CosmoHost.Continuum
-  alias CosmoHost.Continuum.{Driver, Flow, Ledger, Machine, Node}
+  alias CosmoHost.Continuum.{Flow, Ledger, Machine, Node}
   alias CosmoHost.Harness.Relay
   alias CosmoHost.Telemetry
 
