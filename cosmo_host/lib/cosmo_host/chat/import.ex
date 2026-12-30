@@ -423,11 +423,9 @@ defmodule CosmoHost.Chat.Import do
     if is_error == true or error_content?(content), do: "failed", else: "ok"
   end
 
-  defp error_content?(content) when is_binary(content) do
+  defp error_content?(content) do
     Regex.match?(~r/^\s*(error|exception|failed|failure|traceback)\b/i, content)
   end
-
-  defp error_content?(_content), do: false
 
   defp time(value) when is_binary(value) do
     case DateTime.from_iso8601(value) do
@@ -536,8 +534,9 @@ defmodule CosmoHost.Chat.Import do
     end
   end
 
-  defp project_name?(name) do
-    is_binary(name) and name != "" and String.valid?(name) and
+  # Callers pass binaries; keep the guard to avoid a dead is_binary branch.
+  defp project_name?(name) when is_binary(name) do
+    name != "" and String.valid?(name) and
       String.length(name) <= 120 and not Regex.match?(~r/\p{Cc}/u, name)
   end
 
