@@ -50,27 +50,26 @@ with phase directories under `milestones/v1-phases/` through
 
 ## Phases
 
-### v27 Agent basics (Phases 231–245) — implemented 2026-12-30, not merged
+### v27 Agent basics (Phases 231–245) — merged 2026-12-30, not deployed
 
-All 50 are on PRs #441–#444, stacked on #440. GitHub Actions is billing-locked
-(HTIL htil-bd3262a06fb5), so nothing is merged or deployed. Boxes are ticked on merge.
-Audit: `milestones/v27-MILESTONE-AUDIT.md`.
+All 50 are on `main` (PRs #440–#444), merged on local test results at the owner's instruction:
+GitHub Actions is billing-locked, so no check ran. Audit: `milestones/v27-MILESTONE-AUDIT.md`.
 
-- [ ] Phase 231: Model dispatch reliability — wave A — AGB-01, AGB-02, AGB-03, AGB-15, AGB-16, AGB-35, AGB-36
-- [ ] Phase 232: Recovery and supervision — wave A — AGB-05, AGB-08, AGB-28
-- [ ] Phase 233: Service and sandbox hardening — wave A — AGB-09, AGB-10, AGB-17, AGB-18
-- [ ] Phase 234: Policy and workspace security — wave A — AGB-44, AGB-45
-- [ ] Phase 235: Durable board writes — wave A — AGB-49
-- [ ] Phase 236: Session lifecycle — wave B, after 231–235 — AGB-04, AGB-07, AGB-11, AGB-12, AGB-21, AGB-24, AGB-25, AGB-26, AGB-30
-- [ ] Phase 237: Operator control plane — wave B, after 231–235 — AGB-06, AGB-20, AGB-22, AGB-23
-- [ ] Phase 238: Tracker projection — wave B, after 231–235 — AGB-13
-- [ ] Phase 239: External processes — wave B, after 231–235 — AGB-43
-- [ ] Phase 240: Agent observability — wave B, after 231–235 — AGB-31, AGB-32, AGB-33
-- [ ] Phase 241: Model and context robustness — wave C, after 236–240 — AGB-19, AGB-37, AGB-39, AGB-40, AGB-41
-- [ ] Phase 242: Unblock from the tracker — wave C, after 236–240 — AGB-14, AGB-48
-- [ ] Phase 243: Background work durability — wave C, after 236–240 — AGB-42, AGB-47, AGB-50
-- [ ] Phase 244: Pause, drain, failover and redaction — wave D, after 241–243 — AGB-27, AGB-29, AGB-34, AGB-38, AGB-46
-- [ ] Phase 245: Close-out — after 231–244 — audit, Plane reconciliation, records
+- [x] Phase 231: Model dispatch reliability — wave A — AGB-01, AGB-02, AGB-03, AGB-15, AGB-16, AGB-35, AGB-36
+- [x] Phase 232: Recovery and supervision — wave A — AGB-05, AGB-08, AGB-28
+- [x] Phase 233: Service and sandbox hardening — wave A — AGB-09, AGB-10, AGB-17, AGB-18
+- [x] Phase 234: Policy and workspace security — wave A — AGB-44, AGB-45
+- [x] Phase 235: Durable board writes — wave A — AGB-49
+- [x] Phase 236: Session lifecycle — wave B, after 231–235 — AGB-04, AGB-07, AGB-11, AGB-12, AGB-21, AGB-24, AGB-25, AGB-26, AGB-30
+- [x] Phase 237: Operator control plane — wave B, after 231–235 — AGB-06, AGB-20, AGB-22, AGB-23
+- [x] Phase 238: Tracker projection — wave B, after 231–235 — AGB-13
+- [x] Phase 239: External processes — wave B, after 231–235 — AGB-43
+- [x] Phase 240: Agent observability — wave B, after 231–235 — AGB-31, AGB-32, AGB-33
+- [x] Phase 241: Model and context robustness — wave C, after 236–240 — AGB-19, AGB-37, AGB-39, AGB-40, AGB-41
+- [x] Phase 242: Unblock from the tracker — wave C, after 236–240 — AGB-14, AGB-48
+- [x] Phase 243: Background work durability — wave C, after 236–240 — AGB-42, AGB-47, AGB-50
+- [x] Phase 244: Pause, drain, failover and redaction — wave D, after 241–243 — AGB-27, AGB-29, AGB-34, AGB-38, AGB-46
+- [x] Phase 245: Close-out — after 231–244 — audit, Plane reconciliation, records
 
 ### v26 Open remainders (Phases 224–230) — code merged 2026-12-29, not deployed
 

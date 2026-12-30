@@ -5,25 +5,26 @@ be unblocked. v27 closes 50 verified agent-basics gaps, led by session durabilit
 Requirements: `v27-REQUIREMENTS.md`. Tracker: Plane project COSMO (programme COSMO-208).
 Worktrees, branches and scratch clones: `v27-RECONCILIATION.md`.
 
-**Status: implemented, not merged, not deployed.** GitHub Actions jobs do not start ("account is
-locked due to a billing issue"), so no required check has run and nothing is on `main` (HTIL
-`htil-bd3262a06fb5`, default: hold). The live host runs none of this.
+**Status: merged, not deployed.** GitHub Actions jobs do not start ("account is locked due to a
+billing issue"), so no check ran: the owner had the PRs merged on local test results (2026-12-30,
+HTIL `htil-bd3262a06fb5`). The live host runs none of this.
 
 ## Delivery
 
-| Wave | Phases | PR | Base |
+| Wave | Phases | PR | Merge commit |
 |---|---|---|---|
-| 0: green main, reconciliation | — | #440 | `main` |
-| A: survive | 231–235 | #441 | #440 |
-| B: unblock | 236–240 | #442 | #441 |
-| C: robust | 241–243 | #443 | #442 |
-| D: graceful, close-out | 244, 245 | #444 | #443 |
+| 0: green main, reconciliation | — | #440 | `ab779760` |
+| A: survive | 231–235 | #441 | `94e97646` |
+| B: unblock | 236–240 | #442 | `d41800f3` |
+| C: robust | 241–243 | #443 | `cd20e8f2` |
+| D: graceful, close-out | 244, 245 | #444 | `ea74984b` |
 
-Merge in that order, retargeting each child to `main` once its parent is in.
+The docs PRs #436, #437 and #439 merged after them. At `c322df2c` everything outside `.planning/`
+equals the tested head `b02939a2`.
 
 ## Requirements
 
-"Met" means on the PR branch: code plus the named tests. Test paths are under `cosmo_host/test/`.
+"Met" means on `main`: code plus the named tests. Test paths are under `cosmo_host/test/`.
 
 | ID | PR | Status | Evidence, or what a later check fixed (in #444) |
 |---|---|---|---|
@@ -96,8 +97,7 @@ Merge in that order, retargeting each child to `main` once its parent is in.
 
 ## Open
 
-- Merge: fix the GitHub billing lock, let the checks run, merge #440 to #444 in order. The docs PRs
-  #436, #437 and #439 wait for the same reason.
+- CI: fix the GitHub billing lock. Until then no check runs on `main` or on new PRs.
 - Deploy (HTIL `htil-fdf97e31b422`): `loginctl enable-linger`, reinstall the units (`KillMode=mixed`,
   alert units), set `COSMO_AGENT_WORKSPACE`, `COSMO_LSP_ROOTS`, the webhook secrets and actor lists,
   the tracker tokens and `COSMO_ALERT_WEBHOOK_URL`; forward only `/hooks/*` (`docs/deployment.md`).
