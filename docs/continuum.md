@@ -1,7 +1,7 @@
 # The Graph Phase Continuum
 
 All governed work in Cosmo is a **graph of nodes**. A node is a unit of work
-with a title, an owner and a history. It is always in exactly one of six
+with a title, an owner and a history. It is always in exactly one of seven
 phases:
 
 | Phase | Meaning |
@@ -12,13 +12,15 @@ phases:
 | `held` | Stopped or blocked, with a reason and the phase it came from |
 | `landed` | Done, with evidence. Terminal: nothing leaves it |
 | `orphaned` | The executor is gone — the lease lapsed and nobody chose to hold the node |
+| `dormant` | Intentionally idle and armed — a named wake condition and a check-in cadence are recorded. Never read as running, never as stopped |
 
 ## The machine
 
-`CosmoHost.Continuum.Machine` (version 1.2.0) is the host's statement of the
-machine: six states, fifteen events — `ACTIVATE`, `GATE`, `GATE_APPROVE`,
+`CosmoHost.Continuum.Machine` (version 1.3.0) is the host's statement of the
+machine: seven states, eighteen events — `ACTIVATE`, `GATE`, `GATE_APPROVE`,
 `GATE_REJECT`, `HOLD`, `BLOCK`, `RESUME`, `REPROPOSE`, `LAND`, `HEARTBEAT`,
-`EXPIRE`, `ADOPT`, `STOP`, `TRANSFER`, `REPARENT`. The legal
+`EXPIRE`, `ADOPT`, `STOP`, `TRANSFER`, `REPARENT`, `DORMANT`, `WAKE`,
+`CHECKIN`. The legal
 transitions are:
 
 | From | Event | To |
@@ -40,6 +42,13 @@ transitions are:
 | orphaned | `HOLD` or `BLOCK` | held |
 | active / gated | `TRANSFER` | the same phase (recorded succession) |
 | proposed / active / gated / orphaned | `REPARENT` | the same phase (recorded parent change) |
+| proposed / active | `DORMANT` | dormant (only with a named wake condition and a check-in cadence) |
+| dormant | `CHECKIN` | dormant (the cadence window renews) |
+| dormant | `WAKE` | the phase it slept from (active re-issues the lease) |
+| dormant | `EXPIRE` | orphaned (the check-in cadence lapsed) |
+| dormant | `HOLD` or `BLOCK` | held |
+| dormant | `STOP` | held, with reason |
+| dormant | `REPARENT` | dormant (recorded parent change) |
 
 No other transition exists. Whether a transition is legal is computed by the
 native layer — `CosmoHost.Native.phase_step`, the Rust twin of the kernel's
@@ -121,6 +130,50 @@ the closure reason.
 A gate is likewise a question, not a formality: `GATE` records the question
 on the node, and the node waits. The machine has no event by which a node
 approves its own gate.
+
+## Dormancy and gates that can die (1.3.0, W3)
+
+**Dormancy (EC-7).** Some work is idle *by design*: a waiter armed for a
+load window, a paper-run between its daily sessions. Before 1.3.0 that
+idleness was recorded as absence of activity — the same signature as a
+dead executor, so a census could not tell the two apart and had to leave
+both alone. A node may now enter `dormant` (`CosmoHost.Continuum.Dormancy`),
+but only as a claim with evidence: `DORMANT` names a **wake condition**
+and a **check-in cadence** (default 24 h, declared per node, clamped to
+1 s..30 days), and optionally the **monitor** — a hook or cron whose
+existence is the heartbeat — that checks in on the node's behalf. The
+machine refuses a `DORMANT` that names no wake condition, exactly as it
+refuses a `LAND` without evidence. `CHECKIN` renews the cadence window;
+`WAKE` — driven by whatever judged the wake condition fired — returns
+the node to the phase it slept from (to `active` with a fresh lease
+under its recorded holder, or to `proposed`). A dormant node whose
+cadence lapses is orphaned by the sweeper's dormancy leg with the same
+`EXPIRE` as a lapsed lease: dormancy without its heartbeat is death,
+and the record says so. Dormant is displayed as dormant on every host
+surface — the console's state list, badge and detail line carry it
+with its wake condition — never as running, never as stopped. The
+reaper does not close dormant records (their silence is explained by
+the cadence; the dormancy leg owns them), and closure judges a dormant
+parent when it wakes, not while it sleeps.
+
+**Gates that can die (EC-4).** A `GATE` record is now the whole gate:
+question, **owner** (default: the node's owner), **expiry** and
+**subject** — the node the gate is about, when it is about one. The
+sweeper's gate leg (`CosmoHost.Continuum.Gates`) gives gates their two
+deaths. When the subject has landed, or its graph has been retired in
+the ledger's retirement journal, the gate auto-transitions to `held`
+by `STOP` with the reason **"gate subject gone"**, naming the subject
+and its fate — the owner's disposition item, on the board, instead of
+a question nobody can answer standing forever. And a gate past its
+declared expiry **re-surfaces exactly once** as a Decision: a ledger
+receipt under a deterministic id (over the gate node and its GATE
+seq), whose detail carries the question, owner, expiry and subject.
+The receipt's existence is the already-surfaced mark — however many
+ticks pass, the gate re-surfaces once; a gate answered and re-asked is
+a new GATE record and re-surfaces under a new id when *it* expires.
+Expiry escalates the question; it never answers it. No host surface
+renders `gated` as running: the board carries gated rows as gated, and
+the console renders the state with its question, expiry and subject.
 
 ## The driver, the ledger, the flow
 

@@ -462,6 +462,15 @@ defmodule CosmoHost.Continuum.Node do
   # differs from the defaults; replay merges the payload's known keys
   # back into the event so the lease, holder and parent are rebuilt
   # exactly. A plain-text note never decodes to those keys.
+  # Machine 1.3.0 adds payload notes of the same shape: a GATE that
+  # carries its expiry/subject, a DORMANT (always — its claim is the
+  # payload) and a CHECKIN that names a monitor. Replay merges their
+  # known keys back the same way, or a restored node would refuse
+  # its own DORMANT row for a missing wake condition.
+  @lease_payload_keys ["holder", "leaseSlaSeconds", "parent", "newParent", "oldHolder"]
+  @gate_payload_keys ["question", "gateOwner", "gateExpiresAt", "gateSubject"]
+  @dormancy_payload_keys ["wakeCondition", "checkinSeconds", "checkinMonitor"]
+
   defp row_event(%{"event" => type, "at" => at, "note" => note} = row) do
     base = %{
       "type" => type,
@@ -472,32 +481,44 @@ defmodule CosmoHost.Continuum.Node do
       "evidenceRef" => row["evidence_ref"] || note
     }
 
-    # Only lease events carry payload notes; a plain-text note on
-    # any other event that happens to be JSON with a lease-shaped
+    # Only payload events carry payload notes; a plain-text note on
+    # any other event that happens to be JSON with a payload-shaped
     # key is text, not a payload (review F-19 on PR #418).
-    if type in ["ACTIVATE", "ADOPT", "TRANSFER", "REPARENT", "HEARTBEAT"] do
-      case lease_payload(note) do
-        nil -> base
-        payload -> merge_lease_payload(base, type, payload)
-      end
-    else
-      base
+    cond do
+      type in ["ACTIVATE", "ADOPT", "TRANSFER", "REPARENT", "HEARTBEAT"] ->
+        case payload_note(note, @lease_payload_keys) do
+          nil -> base
+          payload -> merge_lease_payload(base, type, payload)
+        end
+
+      type == "GATE" ->
+        case payload_note(note, @gate_payload_keys) do
+          nil -> base
+          payload -> Map.merge(base, Map.take(payload, @gate_payload_keys))
+        end
+
+      type in ["DORMANT", "CHECKIN"] ->
+        case payload_note(note, @dormancy_payload_keys) do
+          nil -> base
+          payload -> Map.merge(base, Map.take(payload, @dormancy_payload_keys))
+        end
+
+      true ->
+        base
     end
   end
 
-  @lease_payload_keys ["holder", "leaseSlaSeconds", "parent", "newParent", "oldHolder"]
-
-  defp lease_payload(note) when is_binary(note) do
+  defp payload_note(note, keys) when is_binary(note) do
     with "{" <> _ <- note,
          {:ok, %{} = decoded} <- Jason.decode(note),
-         true <- Enum.any?(@lease_payload_keys, &Map.has_key?(decoded, &1)) do
+         true <- Enum.any?(keys, &Map.has_key?(decoded, &1)) do
       decoded
     else
       _ -> nil
     end
   end
 
-  defp lease_payload(_note), do: nil
+  defp payload_note(_note, _keys), do: nil
 
   defp merge_lease_payload(event, type, payload) do
     event = Map.merge(event, Map.take(payload, @lease_payload_keys))

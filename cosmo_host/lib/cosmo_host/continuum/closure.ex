@@ -33,7 +33,10 @@ defmodule CosmoHost.Continuum.Closure do
     * a `gated` parent already carries a question and an owner —
       that *is* its reasoned wait, so it is left alone; `held` and
       `landed` parents are terminal and skipped entirely (sticky
-      held, EC-10).
+      held, EC-10);
+    * a `dormant` parent (1.3.0, EC-7) is armed and idle by design
+      — its closure is judged when it wakes, not while it sleeps,
+      so it is skipped exactly as a gated parent is.
 
   Every outcome is returned and logged by the sweeper; a parent
   that could not be closed is an `{:error, node_id, reason}` in
@@ -116,7 +119,7 @@ defmodule CosmoHost.Continuum.Closure do
       state = Machine.state(machine)
 
       cond do
-        state in ["landed", "held", "gated"] ->
+        state in ["landed", "held", "gated", "dormant"] ->
           :skip
 
         true ->

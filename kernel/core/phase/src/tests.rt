@@ -10,6 +10,7 @@ fn state_code(state: State) -> u8 {
         State::Held => 3,
         State::Landed => 4,
         State::Orphaned => 5,
+        State::Dormant => 6,
     }
 }
 
@@ -20,6 +21,7 @@ fn origin_code(origin: Origin) -> u8 {
         Origin::FromGated => 2,
         Origin::FromOrphaned => 3,
         Origin::FromProposed => 4,
+        Origin::FromDormant => 5,
     }
 }
 
@@ -143,4 +145,31 @@ fn lease_expiry_orphans_and_adoption_reseats()
     assert!(gives(step(State::Held, Event::Resume, Origin::FromOrphaned, false), State::Orphaned, o));
     assert!(gives(step(State::Proposed, Event::Stop, o, false), State::Held, Origin::FromProposed));
     assert!(gives(step(State::Held, Event::Resume, Origin::FromProposed, false), State::Proposed, o));
+}
+
+#[test]
+fn dormancy_enters_wakes_and_holds_with_origin()
+    panics_only_if { ⊤ }
+{
+    let o = Origin::NoOrigin;
+    assert!(gives(step(State::Active, Event::Dormant, o, false), State::Dormant, Origin::FromActive));
+    assert!(gives(step(State::Proposed, Event::Dormant, o, false), State::Dormant, Origin::FromProposed));
+    assert!(gives(step(State::Dormant, Event::Wake, Origin::FromActive, false), State::Active, o));
+    assert!(gives(step(State::Dormant, Event::Wake, Origin::FromProposed, false), State::Proposed, o));
+    // A check-in carries the dormancy origin through untouched.
+    assert!(gives(step(State::Dormant, Event::Checkin, Origin::FromActive, false), State::Dormant, Origin::FromActive));
+    assert!(gives(step(State::Dormant, Event::Checkin, Origin::FromProposed, false), State::Dormant, Origin::FromProposed));
+    assert!(gives(step(State::Dormant, Event::Expire, Origin::FromActive, false), State::Orphaned, o));
+    assert!(gives(step(State::Dormant, Event::Hold, Origin::FromActive, false), State::Held, Origin::FromDormant));
+    assert!(gives(step(State::Dormant, Event::Stop, Origin::FromActive, false), State::Held, Origin::FromDormant));
+    assert!(gives(step(State::Held, Event::Resume, Origin::FromDormant, false), State::Dormant, o));
+    assert!(refused(State::Dormant, Event::Activate, Origin::FromActive, true));
+    assert!(refused(State::Dormant, Event::Gate, Origin::FromActive, true));
+    assert!(refused(State::Dormant, Event::Land, Origin::FromActive, true));
+    assert!(refused(State::Dormant, Event::Adopt, Origin::FromActive, true));
+    assert!(refused(State::Dormant, Event::Heartbeat, Origin::FromActive, true));
+    assert!(refused(State::Gated, Event::Dormant, o, true));
+    assert!(refused(State::Held, Event::Dormant, o, true));
+    assert!(refused(State::Landed, Event::Dormant, o, true));
+    assert!(refused(State::Orphaned, Event::Dormant, o, true));
 }

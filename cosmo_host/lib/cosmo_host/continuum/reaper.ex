@@ -46,10 +46,17 @@ defmodule CosmoHost.Continuum.Reaper do
   last activity is at least the TTL before `now`. A record with no
   readable activity timestamp is never judged stale — the reaper
   acts on evidence, not on absence.
+
+  A `dormant` record is never stale to the reaper (1.3.0, EC-7):
+  its silence is explained by its declared check-in cadence, and
+  the dormancy leg owns it — a cadence may run to 30 days, past
+  this TTL, and a dormant node inside its cadence is armed, not
+  abandoned. When the cadence lapses the dormancy leg orphans the
+  node, and the TTL runs from there as for any orphan.
   """
   @spec stale?(Machine.t(), DateTime.t()) :: boolean()
   def stale?(machine, now \\ DateTime.utc_now()) do
-    Machine.state(machine) not in ["landed", "held"] and
+    Machine.state(machine) not in ["landed", "held", "dormant"] and
       case Lease.last_activity_at(machine) do
         nil -> false
         last -> DateTime.diff(now, last, :second) >= @ttl_seconds

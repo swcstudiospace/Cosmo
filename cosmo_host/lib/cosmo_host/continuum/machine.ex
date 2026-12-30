@@ -1,8 +1,8 @@
 defmodule CosmoHost.Continuum.Machine do
   @moduledoc """
-  The Continuum Kernel phase machine — phase machine version **1.2.0**
+  The Continuum Kernel phase machine — phase machine version **1.3.0**
   (kernel SPEC 1.0.0 §2/§3/§4, extended by the continuum edge-case
-  fixes W1) as a plain Elixir value.
+  fixes W1 and W3) as a plain Elixir value.
 
   Which transitions are legal, and where each one leads, is decided by the
   kernel twin (`CosmoHost.Native.phase_step/4`), the single source of truth.
@@ -16,8 +16,8 @@ defmodule CosmoHost.Continuum.Machine do
 
   Semantics that are load-bearing (SPEC §4):
 
-    * six states, `landed` the only terminal state — no event exits it;
-    * fifteen events; `REPROPOSE` (held → proposed) is the only backward edge;
+    * seven states, `landed` the only terminal state — no event exits it;
+    * eighteen events; `REPROPOSE` (held → proposed) is the only backward edge;
     * holds record their origin state; `RESUME` returns to the recorded
       origin only — a node held out of a gate returns to its gate, with
       the gate question preserved (a `GATE_REJECT` hold has no question:
@@ -60,12 +60,49 @@ defmodule CosmoHost.Continuum.Machine do
     * Lease payloads that differ from the defaults ride the history
       record's `note` as a JSON object (the LAND evidence pattern), so
       ledger replay reconstructs holder, SLA and parent exactly.
+
+  Machine 1.3.0 (edge-case fixes W3 — EC-7, EC-4):
+
+    * `dormant` is a phase: intentionally idle and **armed** — not
+      running, not stopped, not waiting on a human. `DORMANT` enters
+      it from `proposed` or `active` only with a named **wake
+      condition** and a **check-in cadence** (seconds, declared on the
+      event, clamped like the lease SLA): the machine refuses a
+      DORMANT that names neither, exactly as it refuses a LAND
+      without evidence. The record carries `wakeCondition`,
+      `checkinSeconds`, `dormantSince`, `lastCheckinAt`,
+      `nextCheckinAt`, the optional `checkinMonitor` (the hook/cron
+      whose existence is the heartbeat) and `dormantOrigin` — the
+      phase the node slept from. Entering dormancy suspends the
+      active lease (the node is not working); the holder stays
+      recorded.
+    * `CHECKIN` (dormant, self-step) renews the cadence window;
+      `WAKE` returns the node to its `dormantOrigin` — to `active`
+      with a fresh lease under the recorded holder, or to `proposed`.
+      A dormant node whose cadence lapses is orphaned by the same
+      `EXPIRE` as a lapsed lease: dormancy without its heartbeat is
+      death, and the record says so. `HOLD` / `BLOCK` / `STOP` from
+      dormant hold with origin `dormant`; `RESUME` from such a hold
+      returns to dormant with its wake condition and cadence intact
+      (the record carries the dormancy origin as its own field —
+      `dormantOrigin` — because a node has two origins to remember:
+      where a hold came from, and where it slept from; the twin's
+      `WAKE` step is judged on the dormancy origin, as `RESUME` is
+      judged on the hold origin).
+    * A `GATE` record now carries the whole gate: `gateQuestion`,
+      `gateOwner` (default: the node's owner), `gateExpiresAt` (when
+      declared — an expiry is an ISO instant, never a duration) and
+      `gateSubject` (the node the gate is about, when it is about
+      one). The expiry and subject mechanics live in
+      `CosmoHost.Continuum.Gates`; the machine only records them, in
+      the GATE row's note as JSON when they are present (the plain
+      question string otherwise, as before 1.3.0).
   """
 
   alias CosmoHost.Native
 
-  @version "1.2.0"
-  @states ["proposed", "active", "gated", "held", "landed", "orphaned"]
+  @version "1.3.0"
+  @states ["proposed", "active", "gated", "held", "landed", "orphaned", "dormant"]
   @events [
     "ACTIVATE",
     "GATE",
@@ -81,10 +118,15 @@ defmodule CosmoHost.Continuum.Machine do
     "ADOPT",
     "STOP",
     "TRANSFER",
-    "REPARENT"
+    "REPARENT",
+    "DORMANT",
+    "WAKE",
+    "CHECKIN"
   ]
 
   @default_lease_sla_seconds 7_200
+  @default_checkin_seconds 86_400
+  @max_lease_sla_seconds 30 * 24 * 3_600
 
   @type t :: %{required(String.t()) => term()}
 
@@ -92,17 +134,21 @@ defmodule CosmoHost.Continuum.Machine do
   @spec version() :: String.t()
   def version, do: @version
 
-  @doc "The six states."
+  @doc "The seven states."
   @spec states() :: [String.t()]
   def states, do: @states
 
-  @doc "The fifteen events."
+  @doc "The eighteen events."
   @spec events() :: [String.t()]
   def events, do: @events
 
   @doc "The default heartbeat-lease SLA in seconds (2 h), declared per node at ACTIVATE."
   @spec default_lease_sla_seconds() :: pos_integer()
   def default_lease_sla_seconds, do: @default_lease_sla_seconds
+
+  @doc "The default dormancy check-in cadence in seconds (24 h), declared per node at DORMANT."
+  @spec default_checkin_seconds() :: pos_integer()
+  def default_checkin_seconds, do: @default_checkin_seconds
 
   @doc "A fresh machine for a node, in `proposed` with an empty history."
   @spec new(String.t(), String.t(), String.t()) :: t()
@@ -141,10 +187,16 @@ defmodule CosmoHost.Continuum.Machine do
   @spec send(t(), map()) :: {:ok, t(), map()} | :refused
   def send(%{"state" => from, "context" => context}, %{"type" => type} = event)
       when type in @events and is_binary(from) do
-    held_from = context["holdOrigin"] || "none"
+    # The origin a step is judged on is the recorded origin relevant
+    # to that step: RESUME is judged on the hold origin, WAKE on the
+    # dormancy origin (1.3.0) — a node remembers both, separately.
+    judged_origin =
+      if type == "WAKE",
+        do: context["dormantOrigin"] || "none",
+        else: context["holdOrigin"] || "none"
 
     if payload_guard?(context, type, event) do
-      case Native.phase_step(from, type, held_from, evidence?(event)) do
+      case Native.phase_step(from, type, judged_origin, evidence?(event)) do
         {:ok, {true, to, origin}} -> transition(context, from, to, type, origin, event)
         _refused -> :refused
       end
@@ -165,7 +217,28 @@ defmodule CosmoHost.Continuum.Machine do
   defp payload_guard?(context, "REPARENT", event),
     do: Map.has_key?(event, "newParent") and event["newParent"] != context["nodeId"]
 
+  # Dormancy is a claim with evidence (1.3.0, EC-7): a DORMANT that
+  # names no wake condition, or a cadence that is not a usable
+  # duration, is not dormancy — it is the old ambiguity with a new
+  # label, and the machine refuses it here, before any twin is
+  # consulted, exactly as it refuses an unheld ADOPT.
+  defp payload_guard?(_context, "DORMANT", event) do
+    non_empty?(event["wakeCondition"]) and
+      (checkin_seconds(event) != nil or not Map.has_key?(event, "checkinSeconds"))
+  end
+
   defp payload_guard?(_context, _type, _event), do: true
+
+  # The cadence a DORMANT declares: an integer in the lease SLA's
+  # range (1 s..30 days), or nil when the event declares none (the
+  # default applies) — and nil-with-a-key-present when what was
+  # declared is unusable, which the guard above refuses.
+  defp checkin_seconds(event) do
+    case event["checkinSeconds"] do
+      seconds when is_integer(seconds) and seconds in 1..@max_lease_sla_seconds -> seconds
+      _ -> nil
+    end
+  end
 
   defp non_empty?(value), do: is_binary(value) and value != ""
 
@@ -211,8 +284,49 @@ defmodule CosmoHost.Continuum.Machine do
     {:ok, %{"state" => to, "context" => context}, record}
   end
 
-  defp note(_context, "GATE", event), do: event["question"]
+  # A GATE with no expiry and no subject keeps the pre-1.3.0 note —
+  # the bare question — so old and new records read alike. A gate
+  # that carries its death conditions (1.3.0, EC-4) rides them in the
+  # note as JSON, the lease-payload pattern, so replay reconstructs
+  # the whole gate record from the row alone.
+  defp note(_context, "GATE", event) do
+    payload =
+      %{}
+      |> put_if_present("gateOwner", event)
+      |> put_if_present("gateExpiresAt", event)
+      |> put_if_present("gateSubject", event)
+
+    if payload == %{} do
+      event["question"]
+    else
+      Jason.encode!(Map.put(payload, "question", event["question"]))
+    end
+  end
+
   defp note(_context, "LAND", event), do: event["evidenceRef"]
+
+  # The dormancy claim rides its DORMANT row the same way: wake
+  # condition, cadence (only when it differs from the default) and
+  # the monitor, when one is named — replay reconstructs the claim
+  # exactly.
+  defp note(_context, "DORMANT", event) do
+    payload =
+      %{"wakeCondition" => event["wakeCondition"]}
+      |> put_unless(
+        "checkinSeconds",
+        checkin_seconds(event) || @default_checkin_seconds,
+        @default_checkin_seconds
+      )
+      |> put_if_present("checkinMonitor", event)
+
+    Jason.encode!(payload)
+  end
+
+  defp note(_context, "WAKE", event), do: event["note"] || event["reason"]
+
+  defp note(_context, "CHECKIN", event) do
+    lease_note(%{} |> put_if_present("checkinMonitor", event))
+  end
 
   defp note(_context, type, event) when type in ["HOLD", "BLOCK", "GATE_REJECT", "STOP"],
     do: event["reason"]
@@ -283,9 +397,9 @@ defmodule CosmoHost.Continuum.Machine do
   # The SLA an event declares, else the context's, else the default.
   # A declared SLA outside 1 s..30 days is not a lease, it is a way to
   # never expire: it falls back to the default (review F-42 on
-  # PR #418).
-  @max_lease_sla_seconds 30 * 24 * 3_600
-
+  # PR #418). The bound itself is declared with the module's other
+  # attributes at the head of this file (the dormancy cadence reads
+  # it too, and an attribute must be set before it is read).
   defp lease_sla(event, context) do
     cond do
       is_integer(event["leaseSlaSeconds"]) and
@@ -352,8 +466,18 @@ defmodule CosmoHost.Continuum.Machine do
   # Gating suspends the lease window (the holder is waiting, not
   # working); the holder and SLA stay recorded so GATE_APPROVE
   # re-issues the lease to the same holder (review F-28 on PR #418).
-  defp update_context(context, "GATE", _origin, event),
-    do: context |> drop_lease() |> Map.put("gateQuestion", event["question"])
+  # 1.3.0: the gate record is the whole gate (EC-4) — question,
+  # owner (default: the node's owner), expiry and subject, each
+  # recorded when the GATE names it and cleared when it does not,
+  # so a re-gate never inherits a dead gate's death conditions.
+  defp update_context(context, "GATE", _origin, event) do
+    context
+    |> drop_lease()
+    |> Map.put("gateQuestion", event["question"])
+    |> Map.put("gateOwner", event["gateOwner"] || context["owner"])
+    |> put_or_delete("gateExpiresAt", event["gateExpiresAt"])
+    |> put_or_delete("gateSubject", event["gateSubject"])
+  end
 
   # Landing closes the lease: a landed node has no holder and no
   # window (the holder of record lives in the transition history).
@@ -367,7 +491,7 @@ defmodule CosmoHost.Continuum.Machine do
   # Returning to active re-issues the lease to the recorded holder.
   defp update_context(context, "GATE_APPROVE", _origin, event) do
     context
-    |> Map.delete("gateQuestion")
+    |> drop_gate()
     |> issue_lease(
       context["holder"] || context["owner"],
       lease_sla(%{}, context),
@@ -377,7 +501,7 @@ defmodule CosmoHost.Continuum.Machine do
 
   # The gate was answered, so its question goes with it.
   defp update_context(context, "GATE_REJECT", origin, event),
-    do: context |> hold(origin, event) |> Map.delete("gateQuestion")
+    do: context |> hold(origin, event) |> drop_gate()
 
   # A hold from a gate keeps the question: RESUME returns to the gate
   # (kernel machine 1.1.0, recordHoldFromGated). A hold suspends the
@@ -413,10 +537,11 @@ defmodule CosmoHost.Continuum.Machine do
     do:
       context
       |> drop_lease()
+      |> drop_gate()
+      |> drop_dormancy()
       |> Map.drop([
         "holdReason",
         "holdOrigin",
-        "gateQuestion",
         "holder",
         "leaseSlaSeconds",
         "lastHolder",
@@ -457,6 +582,72 @@ defmodule CosmoHost.Continuum.Machine do
       "orphanedAt" => event["at"] || ""
     })
     |> Map.delete("holder")
+    |> drop_dormancy_if_dormant()
+  end
+
+  # Entering dormancy (1.3.0): the claim is recorded whole — wake
+  # condition, cadence, the window [at, at + cadence] the check-ins
+  # must land in, the monitor when one is named, and the origin the
+  # WAKE will return to (the step's own origin). The active lease is
+  # suspended exactly as GATE suspends it: the holder is not working,
+  # and WAKE into active re-issues the lease.
+  defp update_context(context, "DORMANT", origin, event) do
+    cadence = checkin_seconds(event) || @default_checkin_seconds
+    at = event["at"] || ""
+
+    context
+    |> drop_lease()
+    |> Map.merge(%{
+      "wakeCondition" => event["wakeCondition"],
+      "checkinSeconds" => cadence,
+      "dormantSince" => at,
+      "lastCheckinAt" => at,
+      "dormantOrigin" => origin
+    })
+    |> put_or_delete("checkinMonitor", event["checkinMonitor"])
+    |> put_expiry_at("nextCheckinAt", at, cadence)
+  end
+
+  # A check-in renews the cadence window from the check-in's own
+  # instant; a monitor named on the check-in replaces the recorded
+  # one (a hook that was re-armed under a new name is the heartbeat
+  # now).
+  defp update_context(context, "CHECKIN", _origin, event) do
+    cadence =
+      case context["checkinSeconds"] do
+        seconds when is_integer(seconds) and seconds in 1..@max_lease_sla_seconds -> seconds
+        _ -> @default_checkin_seconds
+      end
+
+    at = event["at"] || ""
+
+    context
+    |> Map.put("lastCheckinAt", at)
+    |> put_or_delete("checkinMonitor", event["checkinMonitor"] || context["checkinMonitor"])
+    |> put_expiry_at("nextCheckinAt", at, cadence)
+  end
+
+  # (The dormancy field helpers — drop_dormancy/1,
+  # drop_dormancy_if_dormant/1, put_expiry_at/3 — live below the
+  # update_context clauses, with the other context helpers.)
+
+  # Waking is leaving dormancy: the claim is spent. Into active the
+  # lease re-issues to the recorded holder, as on GATE_APPROVE; into
+  # proposed the node simply waits to be activated again.
+  defp update_context(context, "WAKE", _origin, event) do
+    target = context["dormantOrigin"] || "active"
+    context = drop_dormancy(context)
+
+    if target == "active" do
+      issue_lease(
+        context,
+        context["holder"] || context["owner"],
+        lease_sla(%{}, context),
+        event["at"] || ""
+      )
+    else
+      context
+    end
   end
 
   defp update_context(context, "ADOPT", _origin, event) do
@@ -493,10 +684,49 @@ defmodule CosmoHost.Continuum.Machine do
 
   defp update_context(context, _type, _origin, _event), do: context
 
+  # An EXPIRE out of dormancy (1.3.0) is a lapsed cadence, not a
+  # lapsed lease: the dormancy claim is spent, so its fields go with
+  # it — the orphaned record names the wake condition that failed in
+  # the EXPIRE row's reason, written by the surface that fired it.
+  defp drop_gate(context),
+    do: Map.drop(context, ["gateQuestion", "gateOwner", "gateExpiresAt", "gateSubject"])
+
+  defp put_or_delete(map, key, value) when is_binary(value) and value != "",
+    do: Map.put(map, key, value)
+
+  defp put_or_delete(map, key, _value), do: Map.delete(map, key)
+
+  defp drop_dormancy_if_dormant(context) do
+    if Map.has_key?(context, "dormantOrigin"), do: drop_dormancy(context), else: context
+  end
+
+  defp drop_dormancy(context),
+    do:
+      Map.drop(context, [
+        "wakeCondition",
+        "checkinSeconds",
+        "checkinMonitor",
+        "dormantSince",
+        "lastCheckinAt",
+        "nextCheckinAt",
+        "dormantOrigin"
+      ])
+
+  defp put_expiry_at(context, key, at, seconds) do
+    case expiry(at, seconds) do
+      nil -> Map.delete(context, key)
+      expires -> Map.put(context, key, expires)
+    end
+  end
+
   # Where RESUME lands, from the recorded hold origin (kernel rule:
-  # a hold out of a gate returns to the gate; 1.2.0 adds orphaned).
+  # a hold out of a gate returns to the gate; 1.2.0 adds orphaned;
+  # 1.3.0 adds dormant — a hold out of dormancy returns to dormancy,
+  # with the wake condition and cadence the hold clause never
+  # dropped).
   defp resume_target(%{"holdOrigin" => "gated"}), do: "gated"
   defp resume_target(%{"holdOrigin" => "orphaned"}), do: "orphaned"
+  defp resume_target(%{"holdOrigin" => "dormant"}), do: "dormant"
   defp resume_target(%{"holdOrigin" => "proposed"}), do: "proposed"
   defp resume_target(_context), do: "active"
 

@@ -242,3 +242,89 @@ F-28 is F-21 re-raised under a new number):
   replay and this check.)
 - Live proof re-run on the round-5 code: proof8, 25/25 checks
   PASS, graph `w2proof1798588787`.
+
+## W3 design (items 3 + 5; EC-7, EC-4)
+
+The primary recommendation is implemented; the named alternative
+(held + a mandatory `wake_condition` field instead of a dormant
+phase) was **not** taken and did not need an owner ruling — the
+phase was buildable, following the W1 `orphaned` precedent exactly:
+a machine change in lockstep across all three twins, proven by the
+shared conformance vectors.
+
+- Machine 1.2.0 → **1.3.0** (Elixir `CosmoHost.Continuum.Machine`,
+  Rust kernel `phase.rs`, Rattle kernel `phase/src/lib.rt` +
+  `kernel_port/src/main.rt`; `kernel/conformance/phase.jsonl` gains
+  three dormancy vectors). New phase `dormant`; new events `DORMANT`,
+  `WAKE`, `CHECKIN` (18 events, 7 states); new origin `dormant`.
+  `DORMANT` enters from `proposed`/`active` only, and the machine
+  refuses it without a named **wake condition** and a usable
+  **check-in cadence** (payload guard, the LAND-evidence pattern).
+  The record carries `wakeCondition`, `checkinSeconds` (default
+  86 400 s = 24 h, clamped 1 s..30 days like the lease SLA),
+  `checkinMonitor`, `dormantSince`, `lastCheckinAt`, `nextCheckinAt`
+  and `dormantOrigin` — the phase the node slept from, carried as
+  its own field because a node has two origins to remember (a hold's
+  origin and a dormancy's origin; `RESUME` is judged on the first,
+  `WAKE` on the second). `CHECKIN` renews the cadence window and
+  carries the dormancy origin through untouched; `WAKE` returns to
+  `dormantOrigin` (active re-issues the lease to the recorded
+  holder; proposed simply waits); a lapsed cadence orphans by the
+  same `EXPIRE` as a lapsed lease. `HOLD`/`BLOCK`/`STOP` from
+  dormant hold with origin `dormant`; `RESUME` from such a hold
+  returns to dormancy with the claim intact. Payload notes round-trip
+  through `Node.row_event/1` replay (DORMANT/CHECKIN/GATE payload
+  keys), as lease payloads did in 1.2.0.
+- `CosmoHost.Continuum.Dormancy` — the surface: `enter/3`,
+  `checkin/2`, `wake/3`, `expire/2`, pure reads (`status/2`,
+  `due?/2`, …) and the Sweeper's dormancy leg (`sweep/1`): a
+  dormant node whose cadence lapsed is expired to `orphaned`,
+  loudly, per node. WAKE is driven by whatever judged the wake
+  condition fired (a hook, a cron, an executor watching a receipt)
+  — conditions are external facts; the host owns the recording.
+  Entering dormancy suspends the active lease (the holder is not
+  working); `Lease.claim/3` on a dormant node is refused as
+  `{:dormant, status}` — armed nodes are not claimable. The Reaper
+  never closes a dormant record (its silence is explained by its
+  cadence; the dormancy leg owns it, and the TTL runs from the
+  orphaning), and Closure skips a dormant parent (closure is judged
+  when it wakes).
+- Gates that can die (EC-4). A `GATE` record is now the whole gate:
+  `gateQuestion`, `gateOwner` (default: the node's owner),
+  `gateExpiresAt`, `gateSubject` — recorded when named, cleared
+  when not, riding the GATE row's note as JSON when present (the
+  bare-question note otherwise, unchanged for pre-1.3.0 gates).
+  `CosmoHost.Continuum.Gates` is the Sweeper's gate leg: a gate
+  whose subject has **landed**, or whose subject's graph stands in
+  the ledger's retirement journal, is STOP-held with reason
+  **"gate subject gone"** (naming subject and fate) for the owner's
+  disposition; an unreadable subject is never judged gone. A gate
+  past its declared expiry **re-surfaces exactly once**: a ledger
+  receipt under the deterministic id `gate-resurface-<digest>`
+  (SHA-256 over gate node + GATE seq, tool
+  `continuum.gate_resurface`) whose detail carries question, owner,
+  expiry and subject; the receipt's existence is the
+  already-surfaced mark, and a re-asked gate is a new GATE record
+  with a new id. Expiry escalates; it never answers.
+- Rendering (the display half of both items). `CosmoHost.Console`
+  states list gains `dormant`; the console badge + detail lines
+  render `dormant` with its wake condition / monitor / next
+  check-in (and `gated` now also shows expiry and subject); badge
+  CSS gains `dormant` (and the previously unstyled `orphaned`);
+  `Harness` node views carry the gate and dormancy fields. No host
+  surface projects `gated` or `dormant` into a running count: the
+  board (`Ledger.held_gated/1`) carries gated rows as gated, and
+  per-state counts key on the state itself.
+
+## W3 proof (required, exercised end-to-end)
+
+Against a booted host from this clone: a node enters dormant with
+a wake condition + cadence and reads `dormant` on the snapshot,
+the lease status surface and the console state counts — never
+running, never stopped; the wake condition firing (a seeded ledger
+receipt the proof's monitor watches for) returns it to active via
+WAKE. A gate is created with a subject; the subject lands, and the
+gate leg holds the gate with reason "gate subject gone"; a second
+gate past its declared expiry re-surfaces as a receipt on the
+first sweep and seeds nothing on the second (exactly once).
+Receipts are filed in the wave record on the VM programme folder.

@@ -35,7 +35,7 @@ Work does not spin. It moves. All state advances through the continuum: a record
 
 ### Nodes
 
-A unit of work is a node with a title, an owner and a history. It is always in exactly one of six phases:
+A unit of work is a node with a title, an owner and a history. It is always in exactly one of seven phases:
 
 | Phase | Meaning |
 |---|---|
@@ -45,6 +45,7 @@ A unit of work is a node with a title, an owner and a history. It is always in e
 | `held` | Stopped or blocked, with a reason and the phase it came from |
 | `landed` | Done, with evidence. Terminal: nothing leaves it |
 | `orphaned` | The executor is gone — the lease lapsed and nobody chose to hold the node. Adopt it or stop it; it is never read as running |
+| `dormant` | Intentionally idle and armed — a named wake condition and a check-in cadence are recorded. It is never read as running and never as stopped |
 
 ### Transitions
 
@@ -67,12 +68,21 @@ A unit of work is a node with a title, an owner and a history. It is always in e
 | orphaned | `HOLD` or `BLOCK` | held |
 | active / gated | `TRANSFER` | the same phase (a continuation takes the node: old holder, new holder, reason — the only way) |
 | proposed / active / gated / orphaned | `REPARENT` | the same phase (the node's parent changes, recorded) |
+| proposed / active | `DORMANT` | dormant (only with a named wake condition and a check-in cadence recorded) |
+| dormant | `CHECKIN` | dormant (the cadence window renews) |
+| dormant | `WAKE` | the phase it slept from (active re-issues the lease to the recorded holder) |
+| dormant | `EXPIRE` | orphaned (the check-in cadence lapsed — dormancy without its heartbeat is death) |
+| dormant | `HOLD` or `BLOCK` | held |
+| dormant | `STOP` | held, with reason |
+| dormant | `REPARENT` | dormant (the node's parent changes, recorded) |
 
 No other transition exists. A refused transition changes nothing; do not work around it.
 
 Lease and reaper rules (machine 1.2.0, continuum edge-case fixes W1): ACTIVATE issues a heartbeat lease naming the holder; the holder renews by heartbeat within its SLA (default 2 h, declared per node at ACTIVATE for long operations). A second live claim on a held node is refused or escalates visibly — never silent duplication. A node with live children cannot be closed without reparenting them first. Agent/runtime records carry a terminal TTL (7 days without activity); a reaper authority may close a record cross-scope with the evidence written to the ledger — a close is a transition, never a delete.
 
 Attempt budget and sticky-held rules (continuum edge-case fixes W2): every retry of a step records (step, failure fingerprint, attempt n) — the fingerprint keys on step + error, never step alone. Identical fingerprint at budget (default 25) forces HOLD with the fingerprint as the recorded reason; return is only via REPROPOSE with a changed approach (RESUME is refused on a budget hold). Held and landed are terminal against every writer: a reconcile or projection writer that meets them skips the node entirely, and the ledger refuses a snapshot write that would mutate one. Each node's phase has exactly one writer of record (the continuum host); other surfaces are projections that must converge within one reconcile cycle, and a reconcile that finds divergence reports it instead of silently picking a winner. A parent whose children are all landed must LAND on their evidence, or GATE/HOLD with a reason, within one cycle. LAND without a ledger-resolvable evidence reference is refused by the host on every path, the unmirrored one included — enforced, not documented.
+
+Dormancy and gate rules (machine 1.3.0, continuum edge-case fixes W3): a node may enter dormant only with a named wake condition and a check-in cadence (its own rare heartbeat, or a monitored hook/cron whose existence is the heartbeat); dormant is displayed as dormant everywhere — never as running, never as stopped. WAKE returns a dormant node to the phase it slept from; a check-in cadence that lapses orphans it, by the same EXPIRE as a lapsed lease. GATE records carry (question, owner, expiry, subject): on expiry a gate re-surfaces exactly once as a Decision; if the gate's subject lands or is retired, the gate auto-transitions to held with the reason "gate subject gone", for the owner's disposition. No surface renders gated as running.
 
 ### Rules
 

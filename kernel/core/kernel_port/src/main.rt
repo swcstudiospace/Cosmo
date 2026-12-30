@@ -191,6 +191,12 @@ fn phase_event(name: &[u8]) -> Option<Event> {
         Some(Event::Transfer)
     } else if is(name, b"REPARENT") {
         Some(Event::Reparent)
+    } else if is(name, b"DORMANT") {
+        Some(Event::Dormant)
+    } else if is(name, b"WAKE") {
+        Some(Event::Wake)
+    } else if is(name, b"CHECKIN") {
+        Some(Event::Checkin)
     } else {
         None
     }
@@ -238,6 +244,7 @@ fn phase_reply(accepted: bool, state: State, origin: Origin) -> Vec<u8> {
         State::Held => b"held",
         State::Landed => b"landed",
         State::Orphaned => b"orphaned",
+        State::Dormant => b"dormant",
     };
     out.extend_from_slice(state);
     out.extend_from_slice(b"\",\"origin\":\"");
@@ -247,6 +254,7 @@ fn phase_reply(accepted: bool, state: State, origin: Origin) -> Vec<u8> {
         Origin::FromGated => b"gated",
         Origin::FromOrphaned => b"orphaned",
         Origin::FromProposed => b"proposed",
+        Origin::FromDormant => b"dormant",
     };
     out.extend_from_slice(origin);
     out.extend_from_slice(b"\"}");
