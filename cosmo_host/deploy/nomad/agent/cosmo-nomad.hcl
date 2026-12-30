@@ -117,7 +117,14 @@ plugin "docker" {
     # Images are built locally (cosmo-kata-ubuntu:0.1) or pinned tags and must
     # not be garbage-collected by the client.
     gc {
-      image = false
+      image     = false
+      container = false
+      # Wanda's Nomad agent shares this Docker daemon: each client's dangling
+      # container reconciler treats the other agent's running containers as
+      # untracked and force-removes them (exit 137). Disabled on both agents.
+      dangling_containers {
+        enabled = false
+      }
     }
   }
 }

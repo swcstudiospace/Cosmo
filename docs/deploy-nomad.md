@@ -181,7 +181,14 @@ Verification: `nomad config validate /etc/cosmo-nomad.d/cosmo-nomad.hcl` before 
 `systemctl is-active cosmo-nomad`; `nomad server members -address=http://127.0.0.1:5646`;
 `nomad node status -address=http://127.0.0.1:5646` shows one `ready` node;
 `nomad job validate -address=http://127.0.0.1:5646 <job file>` for each job.
-Wanda's agent/ports remain untouched.
+Wanda's agent/ports remain untouched, with one config exception: because
+`wanda-nomad` shares this Docker daemon, both agents disable the docker
+driver's dangling-container reconciler (`plugin "docker" { config { gc {
+dangling_containers { enabled = false } } } }` is in
+`cosmo_host/deploy/nomad/agent/cosmo-nomad.hcl`; add the same block inside the
+`gc` block of `/etc/nomad.d/wanda.hcl` and restart `wanda-nomad`). Otherwise
+each agent's reconciler force-removes the other's running containers every
+~10 minutes (exit 137; restarts then fail with a missing netns container).
 
 Rollback: `sudo systemctl disable --now cosmo-nomad`, remove
 `/etc/systemd/system/cosmo-nomad.service` and `/etc/cosmo-nomad.d/` (leave
@@ -260,14 +267,27 @@ non-zero on any `MISMATCH` or pre-existing non-empty target table (unless
 `--force`). Credentials stay in `~/.omega-bridge/databend-omega.pass` and are
 never echoed.
 
-Cutover: point Cosmo's ledger at the Nomad Databend (setting the target
-`OMEGA_DATABEND_URL`/credential path as needed), verify `/ready` and ledger
-reads, and only then stop the legacy container:
+Target auth (run once as root on the target before cutover): create role
+`omega_plane` and user `omega_prime` (same password as the credential file) and
+grant them `kanbanos_bridge`:
+
+```sql
+CREATE ROLE IF NOT EXISTS omega_plane;
+GRANT ALL ON kanbanos_bridge.* TO ROLE omega_plane;
+CREATE USER IF NOT EXISTS omega_prime IDENTIFIED BY '<password>' WITH DEFAULT_ROLE = 'omega_plane';
+GRANT ROLE omega_plane TO USER omega_prime;
+```
+
+Cutover: add `OMEGA_DATABEND_URL=http://127.0.0.1:8000` to `~/.omega-host/env`
+(`Continuum.Ledger` reads it), restart `cosmo-host`, and verify `/ready`
+reports `"ledger":"ok"` (the check runs `SELECT 1` as `omega_prime` with role
+`omega_plane`). Only then stop the legacy container if nothing else uses it:
 `docker stop substrate-prod-databend` (reversible with `docker start
-substrate-prod-databend`; do not remove it). Rollback before cutover is simply
-not stopping the legacy container; after cutover, `docker start
-substrate-prod-databend`, restore the old URL, and stop `cosmo-databend` if
-desired.
+substrate-prod-databend`; do not remove it). Other estate services (e.g. the
+reflex MCP server) may still connect to `127.0.0.1:18000`; if so, leave the
+legacy container running — Cosmo is off it either way. Rollback: remove the
+`OMEGA_DATABEND_URL` line, restart `cosmo-host`, and restore the legacy URL if
+it was stopped.
 
 ### Wave 6 — Submit cosmo-host
 
