@@ -34,7 +34,7 @@ defmodule CosmoHost.Continuum.Driver do
   """
 
   alias CosmoHost.Continuum
-  alias CosmoHost.Continuum.{Attempts, Flow, Lease, Ledger, Machine, Node}
+  alias CosmoHost.Continuum.{Attempts, Dormancy, Flow, Lease, Ledger, Machine, Node}
   alias CosmoHost.Learning.LandGuard
 
   require Logger
@@ -108,6 +108,7 @@ defmodule CosmoHost.Continuum.Driver do
            :ok <- close_precheck(event, node_id, opts, mirror),
            :ok <- future_at_check(event),
            :ok <- lease_precheck(event, node_id),
+           :ok <- dormant_precheck(event, node_id),
            :ok <- budget_precheck(event, node_id) do
         case Node.transition(node_id, event, &mirror(mirror, node_id, event, &1, &2)) do
           {:refused, state} ->
@@ -324,7 +325,17 @@ defmodule CosmoHost.Continuum.Driver do
   # expiry (and the record's last activity, for the reaper) beyond
   # every sweeper's reach (review F-42/F-50 on PR #418).
   defp future_at_check(%{"type" => type} = event)
-       when type in ["ACTIVATE", "ADOPT", "TRANSFER", "HEARTBEAT", "GATE_APPROVE", "RESUME"] do
+       when type in [
+              "ACTIVATE",
+              "ADOPT",
+              "TRANSFER",
+              "HEARTBEAT",
+              "GATE_APPROVE",
+              "RESUME",
+              "DORMANT",
+              "WAKE",
+              "CHECKIN"
+            ] do
     case DateTime.from_iso8601(event["at"] || "") do
       {:ok, at, _offset} ->
         if DateTime.compare(at, DateTime.add(DateTime.utc_now(), 120, :second)) == :gt do
@@ -362,11 +373,21 @@ defmodule CosmoHost.Continuum.Driver do
       # Lapse is judged at the host's own now — never at a
       # caller-supplied `at`, which a direct caller could forge into
       # the future to orphan a live lease (review F-27/F-32 on
-      # PR #418).
-      if Lease.expired?(machine, DateTime.utc_now()) do
-        :ok
-      else
-        {:refused, "lease on #{node_id} has not lapsed; EXPIRE refused"}
+      # PR #418). 1.3.0: the same event orphans a dormant node whose
+      # check-in cadence has lapsed — judged the same way, at the
+      # host's own now, by the dormancy leg's rule.
+      cond do
+        Lease.expired?(machine, DateTime.utc_now()) ->
+          :ok
+
+        Dormancy.due?(machine, DateTime.utc_now()) ->
+          :ok
+
+        Machine.state(machine) == "dormant" ->
+          {:refused, "check-in cadence on #{node_id} has not lapsed; EXPIRE refused"}
+
+        true ->
+          {:refused, "lease on #{node_id} has not lapsed; EXPIRE refused"}
       end
     end
   end
@@ -417,6 +438,55 @@ defmodule CosmoHost.Continuum.Driver do
   end
 
   defp lease_precheck(_event, _node_id), do: :ok
+
+  # The dormancy prechecks (edge-case fixes W3, EC-7): the generic
+  # Driver path names the dormancy refusals, as the lease prechecks
+  # name theirs, so a direct Driver caller meets the same reasons
+  # as a Dormancy-surface caller. The machine's own payload guard
+  # refuses identically underneath (a DORMANT without its claim is
+  # refused at both layers, like a LAND without evidence).
+  defp dormant_precheck(%{"type" => "DORMANT"} = event, node_id) do
+    cond do
+      not (is_binary(event["wakeCondition"]) and event["wakeCondition"] != "") ->
+        {:refused,
+         "dormancy for #{node_id} requires a named wake condition (EC-7): " <>
+           "a node may enter dormant only with the condition that will wake it recorded"}
+
+      Map.has_key?(event, "checkinSeconds") and
+          not (is_integer(event["checkinSeconds"]) and
+                   event["checkinSeconds"] in 1..(30 * 24 * 3_600)) ->
+        {:refused,
+         "check-in cadence #{inspect(event["checkinSeconds"])} for #{node_id} is not a usable " <>
+           "duration (1 s..30 days); dormancy without a cadence is the ambiguity EC-7 removes"}
+
+      true ->
+        :ok
+    end
+  end
+
+  defp dormant_precheck(%{"type" => "CHECKIN"}, node_id) do
+    with {:ok, machine} <- Node.read(node_id) do
+      if Machine.state(machine) == "dormant" do
+        :ok
+      else
+        {:refused,
+         "check-in on a #{Machine.state(machine)} node (#{node_id}): only a dormant node checks in"}
+      end
+    end
+  end
+
+  defp dormant_precheck(%{"type" => "WAKE"}, node_id) do
+    with {:ok, machine} <- Node.read(node_id) do
+      if Machine.state(machine) == "dormant" do
+        :ok
+      else
+        {:refused,
+         "wake on a #{Machine.state(machine)} node (#{node_id}): only a dormant node wakes"}
+      end
+    end
+  end
+
+  defp dormant_precheck(_event, _node_id), do: :ok
 
   # The named new parent must be a node in the same graph, and —
   # when the ledger can say — an existing record (review F-36 on

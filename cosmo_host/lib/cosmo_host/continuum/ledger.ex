@@ -545,7 +545,7 @@ defmodule CosmoHost.Continuum.Ledger do
   end
 
   @terminal_states ["held", "landed"]
-  @all_states ["proposed", "active", "gated", "orphaned", "held", "landed"]
+  @all_states ["proposed", "active", "gated", "orphaned", "held", "landed", "dormant"]
 
   @doc """
   The sticky-terminal conformance check (edge-case fixes W2,

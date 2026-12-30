@@ -242,7 +242,11 @@ defmodule CosmoHost.Continuum.Lease do
       do not take held nodes;
     * `{:adopt, status}` — the node is orphaned; ADOPT is the way in;
     * `{:ok, :unclaimed}` — proposed; ACTIVATE claims it;
-    * `{:refused, {:terminal, status}}` — landed.
+    * `{:refused, {:terminal, status}}` — landed;
+    * `{:refused, {:dormant, status}}` — dormant (1.3.0): the node
+      is armed and idle by design; a claim does not take it — it
+      wakes on its recorded wake condition, or is held/stopped
+      deliberately, never silently claimed.
   """
   @spec claim(String.t(), String.t(), keyword()) ::
           {:ok, atom()} | {:adopt, map()} | {:refused, {atom(), map()}} | {:error, term()}
@@ -261,6 +265,9 @@ defmodule CosmoHost.Continuum.Lease do
 
         "orphaned" ->
           {:adopt, status}
+
+        "dormant" ->
+          {:refused, {:dormant, status}}
 
         "proposed" ->
           {:ok, :unclaimed}

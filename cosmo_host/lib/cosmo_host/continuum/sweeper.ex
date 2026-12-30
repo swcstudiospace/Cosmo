@@ -10,7 +10,15 @@ defmodule CosmoHost.Continuum.Sweeper do
   the ledger. W2 adds the third leg,
   `CosmoHost.Continuum.Closure.sweep/1` — a parent whose children
   are all landed LANDs on their evidence or is held with the
-  closure reason, within the cycle (EC-3).
+  closure reason, within the cycle (EC-3). W3 adds the fourth and
+  fifth legs: `CosmoHost.Continuum.Dormancy.sweep/1` — a dormant
+  node whose check-in cadence has lapsed is orphaned by EXPIRE,
+  so armed idleness that stops checking in becomes visible death
+  instead of a census question (EC-7) — and
+  `CosmoHost.Continuum.Gates.sweep/1` — a gate whose subject has
+  landed or been retired is held with reason "gate subject gone"
+  for the owner's disposition, and a gate past its declared expiry
+  re-surfaces exactly once as a Decision receipt (EC-4).
 
   Without this process the mechanics would be advice: the census
   that motivated the wave existed because no mechanism noticed a
@@ -28,7 +36,7 @@ defmodule CosmoHost.Continuum.Sweeper do
 
   require Logger
 
-  alias CosmoHost.Continuum.{Closure, Lease, Reaper}
+  alias CosmoHost.Continuum.{Closure, Dormancy, Gates, Lease, Reaper}
 
   @default_interval_ms 60_000
 
@@ -36,33 +44,44 @@ defmodule CosmoHost.Continuum.Sweeper do
 
   @doc "Run one sweep now (the same work a tick does) and return the outcome lists."
   @spec sweep_now(keyword()) ::
-          {:ok, %{expired: [tuple()], reaped: [tuple()], closed: [tuple()]}}
+          {:ok,
+           %{
+             expired: [tuple()],
+             reaped: [tuple()],
+             closed: [tuple()],
+             dormancy_expired: [tuple()],
+             gates: [tuple()]
+           }}
           | {:error, term()}
   def sweep_now(opts \\ []) do
     opts = Keyword.put_new(opts, :prefix, sweep_prefix())
 
     # The sweeps run independently: one failing must not discard
     # the others' already-recorded outcomes (review F-46 on
-    # PR #418). Only when all three fail does the caller see an
+    # PR #418). Only when all five fail does the caller see an
     # error.
-    case {Lease.sweep(opts), Reaper.sweep(opts), Closure.sweep(opts)} do
-      {{:ok, expired}, {:ok, reaped}, {:ok, closed}} ->
-        {:ok, %{expired: expired, reaped: reaped, closed: closed}}
+    legs = %{
+      lease: Lease.sweep(opts),
+      reaper: Reaper.sweep(opts),
+      closure: Closure.sweep(opts),
+      dormancy: Dormancy.sweep(opts),
+      gates: Gates.sweep(opts)
+    }
 
-      {lease, reaper, closure} ->
-        outcomes = %{
-          expired: leg_outcomes(lease, "lease"),
-          reaped: leg_outcomes(reaper, "reaper"),
-          closed: leg_outcomes(closure, "closure")
-        }
+    outcomes = %{
+      expired: leg_outcomes(legs.lease, "lease"),
+      reaped: leg_outcomes(legs.reaper, "reaper"),
+      closed: leg_outcomes(legs.closure, "closure"),
+      dormancy_expired: leg_outcomes(legs.dormancy, "dormancy"),
+      gates: leg_outcomes(legs.gates, "gates")
+    }
 
-        if outcomes == %{expired: [], reaped: [], closed: []} and
-             match?({:error, _}, lease) and match?({:error, _}, reaper) and
-             match?({:error, _}, closure) do
-          {:error, {:sweeps_failed, elem(lease, 1), elem(reaper, 1), elem(closure, 1)}}
-        else
-          {:ok, outcomes}
-        end
+    if Enum.all?(legs, fn {_leg, result} -> match?({:error, _}, result) end) do
+      {:error,
+       {:sweeps_failed, elem(legs.lease, 1), elem(legs.reaper, 1), elem(legs.closure, 1),
+        elem(legs.dormancy, 1), elem(legs.gates, 1)}}
+    else
+      {:ok, outcomes}
     end
   end
 
@@ -97,10 +116,12 @@ defmodule CosmoHost.Continuum.Sweeper do
   @impl true
   def handle_info(:sweep, state) do
     case sweep_now(offset: state.offset) do
-      {:ok, %{expired: expired, reaped: reaped, closed: closed}} ->
-        log_outcomes("lease expiry", expired)
-        log_outcomes("reaper close", reaped)
-        log_outcomes("closure", closed)
+      {:ok, outcomes} ->
+        log_outcomes("lease expiry", outcomes.expired)
+        log_outcomes("reaper close", outcomes.reaped)
+        log_outcomes("closure", outcomes.closed)
+        log_outcomes("dormancy expiry", outcomes.dormancy_expired)
+        log_outcomes("gates", outcomes.gates)
 
       {:error, reason} ->
         Logger.warning("continuum sweeper: sweep failed: #{inspect(reason)}")

@@ -1,14 +1,19 @@
 defmodule CosmoHostWeb.ConsoleComponents do
   @moduledoc """
   Shared components for the console face (Wave 6): the state badge
-  (the kernel's six states, colour-coded so a graph's shape reads
+  (the kernel's seven states, colour-coded so a graph's shape reads
   at a glance), the needs-attention row, and small formatting
   helpers the four pages share.
+
+  The rendering rule the census bought (EC-4 / EC-7): a state is
+  rendered as itself, never as another — `gated` reads as a wait
+  with its question, never as running; `dormant` reads as dormant
+  with its wake condition, never as running and never as stopped.
   """
 
   use Phoenix.Component
 
-  @doc "A colour-coded badge for one of the kernel's six states (plus `unknown`)."
+  @doc "A colour-coded badge for one of the kernel's seven states (plus `unknown`)."
   attr :state, :string, required: true
 
   def badge(assigns) do
@@ -70,11 +75,23 @@ defmodule CosmoHostWeb.ConsoleComponents do
   end
 
   defp detail(%{"state" => "gated"} = node) do
-    "gate: #{node["gate_question"] || ""}"
+    base = "gate: #{node["gate_question"] || ""}"
+
+    base
+    |> append_part(node["gate_expires_at"], "expires ")
+    |> append_part(node["gate_subject"], "subject ")
   end
 
   defp detail(%{"state" => "orphaned"}) do
     "orphaned — executor gone (lease expired); adopt or stop this node"
+  end
+
+  defp detail(%{"state" => "dormant"} = node) do
+    base = "dormant — armed, wake condition: #{node["wake_condition"] || ""}"
+
+    base
+    |> append_part(node["checkin_monitor"], "monitor ")
+    |> append_part(node["next_checkin_at"], "next check-in ")
   end
 
   defp detail(%{"state" => "landed"} = node) do
@@ -83,6 +100,10 @@ defmodule CosmoHostWeb.ConsoleComponents do
 
   defp detail(%{"state" => "unknown", "source" => source}), do: source
   defp detail(node), do: node["title"] || ""
+
+  defp append_part(text, nil, _label), do: text
+  defp append_part(text, "", _label), do: text
+  defp append_part(text, value, label), do: text <> " · " <> label <> value
 
   defp format_reason(reason) when is_binary(reason), do: reason
   defp format_reason(reason), do: inspect(reason)

@@ -2,7 +2,7 @@ defmodule CosmoHost.Continuum do
   @moduledoc """
   The Graph Phase Continuum inside the Cosmo host (Wave 3).
 
-  Kernel SPEC 1.0.0 / phase machine 1.2.0: every continuum node is an
+  Kernel SPEC 1.0.0 / phase machine 1.3.0: every continuum node is an
   OTP process (`CosmoHost.Continuum.Node`) running the kernel phase
   machine (`CosmoHost.Continuum.Machine`); every transition is written,
   in SPEC §6 order, to the Databend ledger and the JetStream flow on
@@ -30,6 +30,17 @@ defmodule CosmoHost.Continuum do
   a reason within one cycle), and the LAND evidence guard on the
   node's unmirrored path, so no writer lands without a
   ledger-resolvable reference.
+
+  Machine 1.3.0 adds the `dormant` phase and gates that can die
+  (edge-case fixes W3): a node enters `dormant` only with a named
+  wake condition and a check-in cadence (`CosmoHost.Continuum.Dormancy`)
+  — displayed as dormant everywhere, never as running, never as
+  stopped; WAKE returns it to the phase it slept from, and a lapsed
+  cadence orphans it by the same EXPIRE as a lapsed lease. GATE
+  records carry (question, owner, expiry, subject); the sweeper's
+  gate leg (`CosmoHost.Continuum.Gates`) holds a gate whose subject
+  has landed or been retired with reason "gate subject gone", and
+  re-surfaces an expired gate exactly once as a Decision receipt.
   """
 
   @kernel_version "1.0.0"

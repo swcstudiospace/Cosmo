@@ -70,6 +70,8 @@ body {
 .cx-badge-gated    { background: #3a2a08; color: #fbbf24; border-color: #713f12; }
 .cx-badge-held     { background: #3d1220; color: #fb7185; border-color: #881337; }
 .cx-badge-landed   { background: #2a1650; color: #c4b5fd; border-color: #4c1d95; }
+.cx-badge-orphaned { background: #3d2b12; color: #fdba74; border-color: #7c2d12; }
+.cx-badge-dormant  { background: #0f2f3d; color: #7dd3fc; border-color: #075985; }
 .cx-badge-unknown  { background: #1f2937; color: #9ca3af; }
 
 .cx-counts { display: flex; gap: 14px; flex-wrap: wrap; align-items: center; margin: 10px 0 4px; }

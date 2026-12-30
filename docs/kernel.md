@@ -11,7 +11,7 @@ Under `kernel/core/`, one directory per programme, each with its sources
 
 | Programme | Role |
 | --- | --- |
-| `phase` | The phase machine: six states, fifteen events, a refused event changes nothing; `landed` is terminal and reached only from `active`, with evidence; `active` carries a heartbeat lease and a lapsed lease orphans the node |
+| `phase` | The phase machine (1.3.0): seven states, eighteen events, a refused event changes nothing; `landed` is terminal and reached only from `active`, with evidence; `active` carries a heartbeat lease and a lapsed lease orphans the node; `dormant` is armed idleness with a recorded wake condition and check-in cadence, orphaned by the same lapse if the cadence dies |
 | `turn` | The turn machine and its policy — the agent's per-turn core |
 | `cycle` | The cycle machine (`observe` and its stages) |
 | `protocol` | The wire protocol: envelope, body, effect, session, JSON |

@@ -19,10 +19,200 @@ defmodule CosmoHost.Continuum.MachineTest do
     Enum.map(Machine.history(machine), &[&1["from"], &1["to"], &1["event"]])
   end
 
-  test "vocabulary is exactly the kernel's: six states, fifteen events, machine 1.2.0" do
-    assert Machine.states() == ["proposed", "active", "gated", "held", "landed", "orphaned"]
-    assert length(Machine.events()) == 15
-    assert Machine.version() == "1.2.0"
+  test "vocabulary is exactly the kernel's: seven states, eighteen events, machine 1.3.0" do
+    assert Machine.states() == [
+             "proposed",
+             "active",
+             "gated",
+             "held",
+             "landed",
+             "orphaned",
+             "dormant"
+           ]
+
+    assert length(Machine.events()) == 18
+    assert Machine.version() == "1.3.0"
+  end
+
+  test "GATE records the whole gate (1.3.0): owner, expiry and subject ride the record" do
+    {m, _} = send!(fresh(), %{"type" => "ACTIVATE"})
+
+    {m, record} =
+      send!(m, %{
+        "type" => "GATE",
+        "question" => "ship it?",
+        "gateOwner" => "ove",
+        "gateExpiresAt" => "2026-12-31T00:00:00.000Z",
+        "gateSubject" => "test-graph/subject-1"
+      })
+
+    context = Machine.context(m)
+    assert context["gateQuestion"] == "ship it?"
+    assert context["gateOwner"] == "ove"
+    assert context["gateExpiresAt"] == "2026-12-31T00:00:00.000Z"
+    assert context["gateSubject"] == "test-graph/subject-1"
+
+    # The death conditions ride the row's note as JSON, so replay
+    # reconstructs the whole gate from the row alone.
+    payload = Jason.decode!(record["note"])
+    assert payload["question"] == "ship it?"
+    assert payload["gateOwner"] == "ove"
+    assert payload["gateExpiresAt"] == "2026-12-31T00:00:00.000Z"
+    assert payload["gateSubject"] == "test-graph/subject-1"
+
+    # Answering the gate clears the whole record.
+    {m, _} = send!(m, %{"type" => "GATE_APPROVE"})
+    context = Machine.context(m)
+    refute Map.has_key?(context, "gateQuestion")
+    refute Map.has_key?(context, "gateOwner")
+    refute Map.has_key?(context, "gateExpiresAt")
+    refute Map.has_key?(context, "gateSubject")
+  end
+
+  test "a bare GATE keeps the pre-1.3.0 shape: plain question note, owner defaults to the node's" do
+    {m, _} = send!(fresh(), %{"type" => "ACTIVATE"})
+    {m, record} = send!(m, %{"type" => "GATE", "question" => "proceed?"})
+    assert record["note"] == "proceed?"
+    assert Machine.context(m)["gateOwner"] == "omega-host-w3-tests"
+    refute Map.has_key?(Machine.context(m), "gateExpiresAt")
+    refute Map.has_key?(Machine.context(m), "gateSubject")
+  end
+
+  test "DORMANT requires its claim: no wake condition or an unusable cadence is refused in the machine" do
+    {m, _} = send!(fresh(), %{"type" => "ACTIVATE"})
+    assert :refused = Machine.send(m, %{"type" => "DORMANT"})
+    assert :refused = Machine.send(m, %{"type" => "DORMANT", "wakeCondition" => ""})
+
+    assert :refused =
+             Machine.send(m, %{
+               "type" => "DORMANT",
+               "wakeCondition" => "the window opens",
+               "checkinSeconds" => 0
+             })
+
+    assert :refused =
+             Machine.send(m, %{
+               "type" => "DORMANT",
+               "wakeCondition" => "the window opens",
+               "checkinSeconds" => "daily"
+             })
+
+    assert Machine.state(m) == "active"
+    assert length(Machine.history(m)) == 1
+  end
+
+  test "dormancy from active: the claim is recorded, check-in renews it, WAKE returns to work" do
+    {m, _} =
+      send!(fresh(), %{
+        "type" => "ACTIVATE",
+        "holder" => "seat-a",
+        "leaseSlaSeconds" => 600,
+        "at" => "2026-12-23T00:00:00.000Z"
+      })
+
+    {m, record} =
+      send!(m, %{
+        "type" => "DORMANT",
+        "wakeCondition" => "load window opens",
+        "checkinSeconds" => 3600,
+        "checkinMonitor" => "bw3-waiter-hook",
+        "at" => "2026-12-23T01:00:00.000Z"
+      })
+
+    assert Machine.state(m) == "dormant"
+    context = Machine.context(m)
+    assert context["wakeCondition"] == "load window opens"
+    assert context["checkinSeconds"] == 3600
+    assert context["checkinMonitor"] == "bw3-waiter-hook"
+    assert context["dormantOrigin"] == "active"
+    assert context["dormantSince"] == "2026-12-23T01:00:00.000Z"
+    assert context["nextCheckinAt"] == "2026-12-23T02:00:00.000Z"
+    # The lease is suspended while dormant; the holder stays recorded.
+    assert context["holder"] == "seat-a"
+    refute Map.has_key?(context, "leaseExpiresAt")
+
+    payload = Jason.decode!(record["note"])
+    assert payload["wakeCondition"] == "load window opens"
+    assert payload["checkinSeconds"] == 3600
+    assert payload["checkinMonitor"] == "bw3-waiter-hook"
+
+    {m, _} = send!(m, %{"type" => "CHECKIN", "at" => "2026-12-23T01:30:00.000Z"})
+    assert Machine.state(m) == "dormant"
+    assert Machine.context(m)["lastCheckinAt"] == "2026-12-23T01:30:00.000Z"
+    assert Machine.context(m)["nextCheckinAt"] == "2026-12-23T02:30:00.000Z"
+    # The dormancy origin survives check-ins: WAKE still knows its target.
+    assert Machine.context(m)["dormantOrigin"] == "active"
+
+    {m, _} = send!(m, %{"type" => "WAKE", "at" => "2026-12-23T01:45:00.000Z"})
+    assert Machine.state(m) == "active"
+    context = Machine.context(m)
+    assert context["holder"] == "seat-a"
+    assert context["leaseExpiresAt"] == "2026-12-23T01:55:00.000Z"
+    refute Map.has_key?(context, "wakeCondition")
+    refute Map.has_key?(context, "dormantOrigin")
+  end
+
+  test "dormancy from proposed wakes to proposed; a lapsed cadence orphans and drops the claim" do
+    {m, _} =
+      send!(fresh(), %{
+        "type" => "DORMANT",
+        "wakeCondition" => "the daily window",
+        "at" => "2026-12-23T00:00:00.000Z"
+      })
+
+    assert Machine.state(m) == "dormant"
+    assert Machine.context(m)["dormantOrigin"] == "proposed"
+    # The default cadence is a day.
+    assert Machine.context(m)["checkinSeconds"] == 86_400
+    assert Machine.context(m)["nextCheckinAt"] == "2026-12-24T00:00:00.000Z"
+
+    {m, _} = send!(m, %{"type" => "WAKE"})
+    assert Machine.state(m) == "proposed"
+
+    {m, _} =
+      send!(m, %{
+        "type" => "DORMANT",
+        "wakeCondition" => "the daily window",
+        "checkinSeconds" => 60,
+        "at" => "2026-12-23T00:00:00.000Z"
+      })
+
+    {m, record} =
+      send!(m, %{
+        "type" => "EXPIRE",
+        "reason" => "cadence lapsed",
+        "at" => "2026-12-23T00:01:00.000Z"
+      })
+
+    assert Machine.state(m) == "orphaned"
+    assert record["note"] == "cadence lapsed"
+    refute Map.has_key?(Machine.context(m), "wakeCondition")
+    refute Map.has_key?(Machine.context(m), "dormantOrigin")
+  end
+
+  test "a hold out of dormancy resumes to dormancy with the claim intact" do
+    {m, _} = send!(fresh(), %{"type" => "ACTIVATE"})
+
+    {m, _} =
+      send!(m, %{
+        "type" => "DORMANT",
+        "wakeCondition" => "paper-run window",
+        "checkinSeconds" => 7200,
+        "at" => "2026-12-23T00:00:00.000Z"
+      })
+
+    {m, hold} = send!(m, %{"type" => "HOLD", "reason" => "operator pause"})
+    assert hold["origin"] == "dormant"
+    assert Machine.context(m)["holdOrigin"] == "dormant"
+
+    {m, _} = send!(m, %{"type" => "RESUME"})
+    assert Machine.state(m) == "dormant"
+    assert Machine.context(m)["wakeCondition"] == "paper-run window"
+    assert Machine.context(m)["checkinSeconds"] == 7200
+
+    # And the wake after the hold still returns to the phase it slept from.
+    {m, _} = send!(m, %{"type" => "WAKE"})
+    assert Machine.state(m) == "active"
   end
 
   test "gate, approve, land — with the kernel record shapes" do
