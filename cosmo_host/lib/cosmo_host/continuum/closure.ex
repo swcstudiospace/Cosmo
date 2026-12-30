@@ -178,34 +178,40 @@ defmodule CosmoHost.Continuum.Closure do
   # PR #423): a child whose snapshot claims `landed` on a ref that
   # does not resolve must not be laundered into a legitimate
   # parent LAND by the receipt this leg seeds. With the ledger
-  # enabled every child's ref must resolve; a failure is a loud
+  # enabled every child's ref must resolve AND be the child's own
+  # recorded landing — a LAND row in its transition history, to
+  # `landed`, carrying this ref (review F-31) — so a snapshot
+  # cannot borrow another node's receipt. A failure is a loud
   # error outcome, retried next cycle, never a silent close on
   # unverified evidence. `opts[:evidence_check]` is the seam:
-  # `ref -> :ok | {:error, reason}`.
+  # `child -> :ok | {:error, reason}`.
   defp verify_children_evidence(children, opts) do
     check = Keyword.get(opts, :evidence_check, &default_evidence_check/1)
 
     Enum.reduce_while(children, :ok, fn child, :ok ->
-      case check.(child["evidence_ref"]) do
+      case check.(child) do
         :ok ->
           {:cont, :ok}
 
         {:error, reason} ->
           {:halt,
-           {:error,
-            {:child_evidence_unresolvable, child["node_id"], child["evidence_ref"], reason}}}
+           {:error, {:child_evidence_unresolvable, child["node_id"], child["evidence_ref"], reason}}}
       end
     end)
   end
 
-  defp default_evidence_check(ref) do
+  defp default_evidence_check(child) do
+    ref = child["evidence_ref"]
+
     cond do
       not Ledger.enabled?() ->
         :ok
 
       is_binary(ref) and ref != "" ->
-        case Ledger.lookup_evidence(ref) do
-          {:ok, _receipt_id} -> :ok
+        with {:ok, _receipt_id} <- Ledger.lookup_evidence(ref),
+             :ok <- recorded_landing(child["node_id"], ref) do
+          :ok
+        else
           :unresolvable -> {:error, :unresolvable}
           {:error, reason} -> {:error, reason}
         end
@@ -214,6 +220,23 @@ defmodule CosmoHost.Continuum.Closure do
         {:error, :missing}
     end
   end
+
+  defp recorded_landing(node_id, ref) do
+    case Ledger.transitions(node_id) do
+      {:ok, rows} ->
+        if Enum.any?(rows, fn row ->
+             row["event"] == "LAND" and row["to"] == "landed" and row["evidence_ref"] == ref
+           end) do
+          :ok
+        else
+          {:error, :no_recorded_landing}
+        end
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
 
   # The hold is driven off a FRESH read, never the read that opened
   # the cycle: between the two, the parent may have been closed by

@@ -716,7 +716,7 @@ defmodule CosmoHost.Continuum.Ledger do
         event = %{
           "type" => record["event"],
           "at" => row["at"],
-          "evidenceRef" => row["evidence"],
+          "evidenceRef" => row["evidence_ref"],
           "reason" => row["note"]
         }
 

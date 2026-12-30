@@ -228,3 +228,17 @@ dispositioned as recorded bounds):
 - Live proof re-run on the round-4 code: proof7, 25/25 checks
   PASS, graph `w2proof1798587776` — the driven RESUME passes the
   replay guard against the real ledger.
+
+Round-5 addendum (PR #423 review, round 4: 3/5; new findings
+F-28…F-32 — F-31 fixed here, the rest dispositioned on the PR;
+F-28 is F-21 re-raised under a new number):
+
+- F-31: closure's child-evidence verification now also requires
+  the ref to be the child's own recorded landing — a LAND row in
+  the child's transition history, to `landed`, carrying this ref —
+  so a snapshot cannot borrow another node's receipt. (The fix
+  caught a latent key bug in the round-4 replay: transition rows
+  carry `evidence_ref`, not `evidence` — corrected in both the
+  replay and this check.)
+- Live proof re-run on the round-5 code: proof8, 25/25 checks
+  PASS, graph `w2proof1798588787`.

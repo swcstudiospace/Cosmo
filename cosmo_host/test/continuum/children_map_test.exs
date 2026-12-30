@@ -51,7 +51,30 @@ defmodule CosmoHost.Continuum.ChildrenMapTest do
         {id, [[machine["state"], snapshot]]}
       end)
 
+    transition_rows =
+      Map.new(machines, fn {id, machine} ->
+        rows =
+          machine
+          |> Machine.history()
+          |> Enum.with_index(1)
+          |> Enum.map(fn {record, seq} ->
+            # The row's evidence column carries the event's
+            # evidenceRef, which the machine records as a LAND
+            # record's note.
+            evidence = if record["event"] == "LAND", do: record["note"] || "", else: ""
+            [seq, record["from"], record["to"], record["event"], "", evidence, record["at"], ""]
+          end)
+
+        {id, rows}
+      end)
+
     TestDatabend.start!(tmp, fn
+      "SELECT seq, from_state, to_state, event" <> sql ->
+        case Regex.run(~r/node_id = '([^']+)'/, sql) do
+          [_, id] -> Map.get(transition_rows, id, [])
+          _ -> []
+        end
+
       "SELECT node_id FROM continuum_snapshots" <> _ ->
         Enum.map(Map.keys(machines), &[&1])
 

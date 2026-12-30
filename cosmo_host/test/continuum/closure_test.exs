@@ -96,7 +96,7 @@ defmodule CosmoHost.Continuum.ClosureTest do
 
     opts =
       sweep_opts(parent, machine_in("active", parent), kids,
-        evidence_check: fn _ref -> {:error, :unresolvable} end
+        evidence_check: fn _child -> {:error, :unresolvable} end
       )
 
     assert {:ok, [{:error, ^parent, {:child_evidence_unresolvable, _, _, :unresolvable}}]} =
