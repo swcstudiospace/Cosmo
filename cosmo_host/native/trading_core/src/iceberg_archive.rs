@@ -874,19 +874,14 @@ pub fn replay_bytes_at_snapshot_unverified(
     replay_bytes_at_snapshot_unchecked(config, snapshot_id)
 }
 
-/// Backward-compatible shim for the pre-F-12 name. Kept so existing
-/// callers keep compiling; the deprecation makes the compiler itself
-/// steer every call site to a name that states whether the replay is
-/// manifest-checked or explicitly unverified.
-#[deprecated(
-    note = "unverified replay: use replay_bytes_at_snapshot_verified, or replay_bytes_at_snapshot_unverified if the opt-out is intended"
-)]
-pub fn replay_bytes_at_snapshot(
-    config: &IcebergReplayConfig,
-    snapshot_id: i64,
-) -> Result<String, String> {
-    replay_bytes_at_snapshot_unchecked(config, snapshot_id)
-}
+// NOTE (F-12 vs the round-2 breaking-change finding): the pre-F-12
+// name `replay_bytes_at_snapshot` is deliberately NOT kept, not even
+// as a deprecated shim — a shim would keep the unverified path
+// reachable under the original neutral name, which is exactly what
+// F-12 closes. The rename is a recorded breaking change: this crate
+// is `publish = false`, internal to the Cosmo workspace, and a
+// workspace-wide search shows no remaining caller of the old name
+// (the one in-repo caller, the iceberg_replay binary, is migrated).
 
 /// Verify replay bytes against an expected SHA-256 (PR #248 finding
 /// F-2): the integrity check lives in the library, not only in the
@@ -2050,6 +2045,37 @@ mod tests {
         let flag = AtomicBool::new(true);
         let e = events_from_batch_inner(&batch, usize::MAX, Some(&flag)).unwrap_err();
         assert!(e.contains("cancelled"), "{e}");
+    }
+
+    #[test]
+    fn f11_in_loop_stride_checks_fire_inside_the_helpers() {
+        // Mutation-sensitive coverage for the in-loop checks (F-11):
+        // utf8_values and int_values_from_array have no entry check
+        // of their own — the ONLY cancellation check on these paths
+        // is the stride check inside the materialisation loop. With
+        // the flag set and a valid wide array, both must return the
+        // cancellation error; deleting the stride checks makes this
+        // test fail (both calls would return Ok).
+        let rows = CANCEL_CHECK_STRIDE + 16;
+        let flag = AtomicBool::new(true);
+        let strings = StringArray::from(vec!["x"; rows]);
+        let e = utf8_values(&strings, "kind", Some(&flag)).unwrap_err();
+        assert!(e.contains("cancelled"), "{e}");
+        let ints = Int64Array::from(vec![7i64; rows]);
+        let e = int_values_from_array(&ints, "schema_version", Some(&flag)).unwrap_err();
+        assert!(e.contains("cancelled"), "{e}");
+        // And with the flag unset the same calls succeed.
+        let flag = AtomicBool::new(false);
+        assert_eq!(
+            utf8_values(&strings, "kind", Some(&flag)).unwrap().len(),
+            rows
+        );
+        assert_eq!(
+            int_values_from_array(&ints, "schema_version", Some(&flag))
+                .unwrap()
+                .len(),
+            rows
+        );
     }
 
     #[test]
