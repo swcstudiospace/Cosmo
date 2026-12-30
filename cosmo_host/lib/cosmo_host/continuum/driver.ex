@@ -34,7 +34,7 @@ defmodule CosmoHost.Continuum.Driver do
   """
 
   alias CosmoHost.Continuum
-  alias CosmoHost.Continuum.{Flow, Lease, Ledger, Machine, Node}
+  alias CosmoHost.Continuum.{Attempts, Flow, Lease, Ledger, Machine, Node}
   alias CosmoHost.Learning.LandGuard
 
   require Logger
@@ -107,7 +107,8 @@ defmodule CosmoHost.Continuum.Driver do
            :ok <- close_legality(event, node_id),
            :ok <- close_precheck(event, node_id, opts, mirror),
            :ok <- future_at_check(event),
-           :ok <- lease_precheck(event, node_id) do
+           :ok <- lease_precheck(event, node_id),
+           :ok <- budget_precheck(event, node_id) do
         case Node.transition(node_id, event, &mirror(mirror, node_id, event, &1, &2)) do
           {:refused, state} ->
             {:refused, "machine refused #{event["type"]} in state #{state}", state}
@@ -129,10 +130,91 @@ defmodule CosmoHost.Continuum.Driver do
         record_refusal(node_id, event, nil, why)
         {:refused, why}
 
+      {:error, {:mirror_failed, type, reason}} = error ->
+        record_failed_attempt(node_id, type, reason, opts)
+        error
+
       other ->
         other
     end
   end
+
+  # EC-2 (edge-case fixes W2): a transition step that failed at the
+  # mirror was attempted and the node did not move — that is a
+  # failed attempt of a step, and it is counted
+  # (CosmoHost.Continuum.Attempts). Identical failures at the
+  # budget force the node into a budget HOLD, so a step whose
+  # mirror keeps failing identically stops spinning instead of
+  # retrying forever. Best-effort, like refusal recording: the
+  # attempt record never changes the step's own result, and its
+  # failure is logged, never silent. The caller's mirror seam is
+  # dropped from the attempt's options, so a budget HOLD the
+  # attempt forces commits through the real mirror — never through
+  # the seam that just failed.
+  defp record_failed_attempt(node_id, type, reason, opts) do
+    if Ledger.enabled?() and Keyword.get(opts, :attempts, true) do
+      # The record's outcome is not the step's result — but it is
+      # never silent either (review F-9 on PR #423): a budget
+      # exhaustion, and above all a forced HOLD that itself failed
+      # to land, is logged with its result, as is a failure to
+      # record at all.
+      case Attempts.record(node_id, "transition:" <> type, reason, Keyword.drop(opts, [:mirror])) do
+        {:budget_exhausted, fp, n, {:ok, _record}} ->
+          Logger.warning(
+            "continuum driver: attempt budget exhausted for #{node_id} " <>
+              "(fingerprint #{fp}, attempt #{n}) — node budget-held (EC-2)"
+          )
+
+        {:budget_exhausted, fp, n, hold_result} ->
+          Logger.warning(
+            "continuum driver: attempt budget exhausted for #{node_id} " <>
+              "(fingerprint #{fp}, attempt #{n}) but the forced HOLD did not land: " <>
+              "#{inspect(hold_result)} (EC-2)"
+          )
+
+        {:error, record_error} ->
+          Logger.warning(
+            "continuum driver: attempt record failed for #{node_id}: #{inspect(record_error)}"
+          )
+
+        _other ->
+          :ok
+      end
+    end
+
+    :ok
+  rescue
+    error ->
+      Logger.warning(
+        "continuum driver: attempt record raised for #{node_id}: #{Exception.message(error)}"
+      )
+
+      :ok
+  catch
+    :exit, reason ->
+      Logger.warning("continuum driver: attempt record exit for #{node_id}: #{inspect(reason)}")
+      :ok
+  end
+
+  # EC-2: a budget hold returns only via REPROPOSE with a changed
+  # approach — RESUME would return the node to the very step that
+  # exhausted its budget, unchanged. The refusal names the recorded
+  # reason so the holder of the node can see the fingerprint it
+  # must change away from.
+  defp budget_precheck(%{"type" => "RESUME"}, node_id) do
+    with {:ok, machine} <- Node.read(node_id) do
+      if Attempts.budget_hold?(machine) do
+        {:refused,
+         "node #{node_id} is held by the attempt budget " <>
+           "(#{Machine.context(machine)["holdReason"]}); return is only via REPROPOSE " <>
+           "with a changed approach"}
+      else
+        :ok
+      end
+    end
+  end
+
+  defp budget_precheck(_event, _node_id), do: :ok
 
   # L-06: record a refusal as a receipt (Ledger.record_refusal/5) —
   # a first-class crossing-attempt, never a transition. Best-effort

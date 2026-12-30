@@ -342,6 +342,137 @@ defmodule CosmoHost.Continuum.Lease do
     end
   end
 
+  @doc """
+  All recorded children of `parent_id` — landed ones included —
+  each as `%{"node_id" => _, "state" => _, "evidence_ref" => _}`
+  (the ref the child landed on, or nil). The closure invariant's
+  read (edge-case fixes W2, EC-3): where `live_children/2` answers
+  "what still blocks a close", this answers "what has closed, and
+  on what evidence". Read from the ledger snapshots, fail-closed
+  exactly as `live_children/2`: a child whose snapshot cannot be
+  read is an error, never a silent omission. `opts[:children_all]`
+  replaces the read with a seam returning the same shape.
+  """
+  @spec children(String.t(), keyword()) :: {:ok, [map()]} | {:error, term()}
+  def children(parent_id, opts \\ []) do
+    case Keyword.get(opts, :children_all) do
+      nil -> ledger_all_children(parent_id)
+      seam -> seam.(parent_id)
+    end
+  end
+
+  defp ledger_all_children(parent_id) do
+    if Ledger.enabled?() do
+      graph = Continuum.graph_of(parent_id)
+
+      with {:ok, node_ids} <- Ledger.nodes_under_prefix(graph <> "/") do
+        node_ids
+        |> Enum.reject(&(&1 == parent_id))
+        |> Enum.reduce_while({:ok, []}, fn node_id, {:ok, acc} ->
+          case child_record(node_id, parent_id) do
+            {:ok, nil} -> {:cont, {:ok, acc}}
+            {:ok, record} -> {:cont, {:ok, [record | acc]}}
+            {:error, _} = error -> {:halt, error}
+          end
+        end)
+        |> case do
+          {:ok, children} -> {:ok, Enum.reverse(children)}
+          error -> error
+        end
+      end
+    else
+      {:ok, []}
+    end
+  end
+
+  defp child_record(node_id, parent_id) do
+    case child_entry(node_id) do
+      {:ok, {^parent_id, record}} -> {:ok, record}
+      {:ok, _other} -> {:ok, nil}
+      {:error, _} = error -> error
+    end
+  end
+
+  # One node's child entry: `{parent_id, record}`, or nil when the
+  # node records no parent. Fail-closed on an unreadable snapshot,
+  # exactly as the per-parent reads above.
+  defp child_entry(node_id) do
+    case Ledger.fetch_snapshot(node_id) do
+      {:ok, snapshot} ->
+        machine = Machine.from_persisted_snapshot(snapshot)
+
+        case parent(machine) do
+          nil ->
+            {:ok, nil}
+
+          parent_id ->
+            {:ok,
+             {parent_id,
+              %{
+                "node_id" => node_id,
+                "state" => Machine.state(machine),
+                "evidence_ref" => Machine.context(machine)["evidenceRef"]
+              }}}
+        end
+
+      :none ->
+        {:error, {:child_snapshot_missing, node_id}}
+
+      {:error, reason} ->
+        {:error, {:child_snapshot_unreadable, node_id, reason}}
+    end
+  end
+
+  @doc """
+  Every recorded child under `prefix`, grouped by parent:
+  `%{parent_id => [child record]}` in the `children/2` shape, from
+  ONE pass over the prefix's snapshots. The closure leg's read
+  (edge-case fixes W2): asking `children/2` once per candidate
+  parent re-scans the whole graph per parent — O(parents × graph)
+  snapshot reads per sweep (review F-5 on PR #423) — while this
+  map costs one read per node. Fail-closed identically: any
+  unreadable snapshot under the prefix is an error, never a
+  partial map a parent could be closed on. `opts[:children_map]`
+  replaces the read with a seam.
+  """
+  @spec children_map(String.t(), keyword()) ::
+          {:ok, %{String.t() => [map()]}} | {:error, term()}
+  def children_map(prefix, opts \\ []) do
+    case Keyword.get(opts, :children_map) do
+      nil -> ledger_children_map(prefix)
+      seam -> seam.(prefix)
+    end
+  end
+
+  defp ledger_children_map(prefix) do
+    if Ledger.enabled?() do
+      with {:ok, node_ids} <- Ledger.nodes_under_prefix(prefix) do
+        node_ids
+        |> Enum.reduce_while({:ok, %{}}, fn node_id, {:ok, acc} ->
+          case child_entry(node_id) do
+            {:ok, nil} ->
+              {:cont, {:ok, acc}}
+
+            {:ok, {parent_id, record}} ->
+              {:cont, {:ok, Map.update(acc, parent_id, [record], &[record | &1])}}
+
+            {:error, _} = error ->
+              {:halt, error}
+          end
+        end)
+        |> case do
+          {:ok, grouped} ->
+            {:ok, Map.new(grouped, fn {parent_id, kids} -> {parent_id, Enum.reverse(kids)} end)}
+
+          error ->
+            error
+        end
+      end
+    else
+      {:ok, %{}}
+    end
+  end
+
   # True iff `candidate` appears in the recorded ancestry of
   # `node_id` (walking snapshot parents, bounded at 32 hops). Used
   # to refuse a REPARENT that would close a parent cycle. With the

@@ -18,6 +18,18 @@ defmodule CosmoHost.Continuum do
   the recorded succession; and `CosmoHost.Continuum.Reaper` closes
   records past a 7-day terminal TTL cross-scope, by transition, never
   by delete. `CosmoHost.Continuum.Sweeper` runs both on a tick.
+
+  Edge-case fixes W2 add the mechanics around the machine, no new
+  phase or event: `CosmoHost.Continuum.Attempts` (attempt budget
+  with failure fingerprinting — identical failures at budget force
+  a HOLD whose only return is REPROPOSE), sticky held/landed at the
+  ledger's snapshot chokepoint (`Ledger.terminal_write_check/2`
+  refuses a write that would mutate a terminal node), the closure
+  invariant (`CosmoHost.Continuum.Closure`, a sweeper leg: a parent
+  whose children all landed lands on their evidence or holds with
+  a reason within one cycle), and the LAND evidence guard on the
+  node's unmirrored path, so no writer lands without a
+  ledger-resolvable reference.
   """
 
   @kernel_version "1.0.0"

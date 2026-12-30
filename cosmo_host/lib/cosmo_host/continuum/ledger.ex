@@ -22,6 +22,8 @@ defmodule CosmoHost.Continuum.Ledger do
 
   alias CosmoHost.Continuum
 
+  require Logger
+
   @query_deadline_ms 120_000
 
   # ------------------------------------------------------------------
@@ -348,6 +350,96 @@ defmodule CosmoHost.Continuum.Ledger do
   end
 
   # ------------------------------------------------------------------
+  # Attempt records (edge-case fixes W2, EC-2 — the attempt
+  # budget's durable counter: one receipt per attempt, written by
+  # CosmoHost.Continuum.Attempts)
+
+  @doc """
+  Record one failed attempt of a step against a node as a receipt:
+  tool `continuum.attempts`, outcome `attempt`, detail the attempt
+  (node, step, fingerprint, error, n) as JSON. The receipt id
+  carries the `(node, fingerprint)` digest as a prefix and a
+  unique suffix per call: two concurrent recorders of the same
+  step can never collapse into one row (a deterministic id +
+  REPLACE would lose attempts under exactly the concurrent-drain
+  load the counter exists for — review F-4 on PR #423), so
+  `count_attempts/2` — the row count under the prefix — is the
+  exact number of recorded attempts. The `n` in the detail is the
+  recorder's observed count + 1, informational only. The
+  fingerprint keys on step + error (see
+  `CosmoHost.Continuum.Attempts.fingerprint/2`), never on the step
+  alone.
+  """
+  @spec record_attempt(String.t(), String.t(), String.t(), String.t(), pos_integer()) ::
+          :ok | {:error, term()}
+  def record_attempt(node_id, step, fingerprint, error, n)
+      when is_integer(n) and n > 0 do
+    if enabled?() do
+      detail =
+        Jason.encode!(%{
+          "node" => node_id,
+          "step" => step,
+          "fingerprint" => fingerprint,
+          "error" => error,
+          "attempt" => n
+        })
+
+      seed_receipt(
+        attempt_receipt_id(node_id, fingerprint, n),
+        "continuum.attempts",
+        "attempt",
+        detail,
+        Continuum.graph_of(node_id)
+      )
+    else
+      {:error, :ledger_disabled}
+    end
+  end
+
+  def record_attempt(_node_id, _step, _fingerprint, _error, _n),
+    do: {:error, :invalid_input}
+
+  @doc """
+  How many attempts are recorded against a node under one failure
+  fingerprint — the count the budget is judged on. Receipt ids
+  carry the `(node, fingerprint)` digest as a prefix, so the count
+  is one indexed read, never a scan of details.
+  """
+  @spec count_attempts(String.t(), String.t()) ::
+          {:ok, non_neg_integer()} | {:error, term()}
+  def count_attempts(node_id, fingerprint) do
+    if enabled?() do
+      prefix = attempt_receipt_prefix(node_id, fingerprint)
+
+      with {:ok, like} <- lit(prefix <> "%") do
+        case query("SELECT count() FROM continuum_receipts WHERE receipt_id LIKE #{like}") do
+          {:ok, [[n] | _]} -> {:ok, to_int(n)}
+          {:ok, []} -> {:ok, 0}
+          {:error, _} = error -> error
+        end
+      end
+    else
+      {:error, :ledger_disabled}
+    end
+  end
+
+  # The digest binds the node and the fingerprint; the prefix is
+  # hex + dashes only, so it is safe inside a LIKE pattern.
+  defp attempt_receipt_prefix(node_id, fingerprint) do
+    digest =
+      :crypto.hash(:sha256, node_id <> <<0>> <> fingerprint)
+      |> Base.encode16(case: :lower)
+
+    "attempt-" <> binary_part(digest, 0, 24)
+  end
+
+  defp attempt_receipt_id(node_id, fingerprint, n),
+    do:
+      attempt_receipt_prefix(node_id, fingerprint) <>
+        "-" <>
+        Integer.to_string(n) <> "-" <> Integer.to_string(System.unique_integer([:positive]))
+
+  # ------------------------------------------------------------------
   # Transitions + snapshots (SPEC §6)
 
   @doc "How many transition rows the ledger holds for a node."
@@ -417,6 +509,13 @@ defmodule CosmoHost.Continuum.Ledger do
   Persist the node's snapshot (delete + insert, as the reference
   driver): a cache of the machine state, reproducible by replay —
   never the truth (SPEC §4.4).
+
+  The write passes the sticky-terminal guard first
+  (`terminal_write_check/2`, edge-case fixes W2, EC-10): a snapshot
+  standing in `held` or `landed` may only be rewritten by the
+  node's own recorded continuation of its history — every other
+  writer is refused here, at the one chokepoint every snapshot
+  write passes through.
   """
   @spec upsert_snapshot(String.t(), String.t(), map()) :: :ok | {:error, term()}
   def upsert_snapshot(node_id, graph_id, machine) do
@@ -435,12 +534,201 @@ defmodule CosmoHost.Continuum.Ledger do
       Continuum.iso_now()
     ]
 
-    with {:ok, [node | _] = literals} <- lits(values),
+    with :ok <- terminal_write_check(node_id, machine),
+         {:ok, [node | _] = literals} <- lits(values),
          :ok <- exec("DELETE FROM continuum_snapshots WHERE node_id = #{node}") do
       exec(
         "INSERT INTO continuum_snapshots (node_id, graph_id, state, gate_question, hold_reason, hold_origin, snapshot, kernel_version, saved_at) " <>
           "VALUES (#{Enum.join(literals, ", ")})"
       )
+    end
+  end
+
+  @terminal_states ["held", "landed"]
+  @all_states ["proposed", "active", "gated", "orphaned", "held", "landed"]
+
+  @doc """
+  The sticky-terminal conformance check (edge-case fixes W2,
+  EC-10): may `machine` be written as the snapshot of `node_id`?
+
+  `held` and `landed` are terminal against every writer. When the
+  stored snapshot stands in one of them, the only writes accepted
+  are the node's own:
+
+    * the identical snapshot (a resave of the state the node
+      already stands in — the node's repair loop, not a mutation);
+    * for a `held` node, a machine whose history **strictly
+      extends** the stored history **by records that stand in the
+      ledger as transition rows** — the recorded RESUME /
+      REPROPOSE transition the host itself drove. A locally
+      fabricated extension (a record appended in memory, with no
+      row behind it) is a foreign mutation, not a continuation:
+      the appended records must agree, seq by seq, with
+      `continuum_transitions` (review F-3/F-6 on PR #423). A
+      `landed` node has no legal exit, so no extension is ever
+      accepted for it.
+
+  Anything else — a recomputed phase, a truncated or rewritten
+  history, a context edited without a transition — is a foreign
+  writer mutating a terminal node, and is refused with
+  `{:error, {:terminal_snapshot_write_refused, node_id, state}}`:
+  the conformance failure a mutating writer fails by. Writers that
+  encounter a held or landed node must skip it entirely; this
+  check is what makes skipping enforceable rather than advised.
+
+  With the ledger disabled there is no stored snapshot to guard:
+  `:ok` (the disabled plane's writers are the node's own seams).
+  A stored snapshot that cannot be read is an error, never a pass:
+  the guard fails closed.
+  """
+  @spec terminal_write_check(String.t(), map()) :: :ok | {:error, term()}
+  def terminal_write_check(node_id, machine) do
+    if enabled?() do
+      case fetch_snapshot_row(node_id) do
+        {:ok, {_column_state, stored}} ->
+          stored_state = stored["value"]
+
+          cond do
+            stored_state in @terminal_states ->
+              check_terminal_write(node_id, stored, stored_state, machine)
+
+            stored_state in @all_states ->
+              :ok
+
+            true ->
+              # A stored snapshot whose state is not a phase the
+              # machine knows is not "non-terminal" — it is
+              # unreadable, and the guard fails closed on it
+              # (review F-23 on PR #423).
+              Logger.warning(
+                "continuum ledger: refused a snapshot write over an unreadable " <>
+                  "stored snapshot for #{node_id} (state #{inspect(stored_state)})"
+              )
+
+              {:error, {:terminal_snapshot_unreadable, node_id, stored_state}}
+          end
+
+        :none ->
+          :ok
+
+        {:error, _} = error ->
+          error
+      end
+    else
+      :ok
+    end
+  end
+
+  defp check_terminal_write(node_id, stored, stored_state, machine) do
+    incoming = Continuum.Machine.persisted_snapshot(machine)
+    stored_history = get_in(stored, ["context", "history"]) || []
+    incoming_history = get_in(incoming, ["context", "history"]) || []
+
+    cond do
+      incoming == stored ->
+        :ok
+
+      stored_state == "held" and strict_extension?(stored_history, incoming_history) ->
+        recorded_extension(node_id, stored, incoming, stored_history, incoming_history)
+
+      true ->
+        refuse_terminal_write(node_id, stored_state)
+    end
+  end
+
+  defp refuse_terminal_write(node_id, stored_state) do
+    Logger.warning(
+      "continuum ledger: refused a snapshot write mutating #{stored_state} node " <>
+        "#{node_id} (sticky terminal, EC-10)"
+    )
+
+    {:error, {:terminal_snapshot_write_refused, node_id, stored_state}}
+  end
+
+  # The incoming history continues the stored one: every stored
+  # record stands unchanged at the head, and at least one recorded
+  # transition follows it.
+  defp strict_extension?(stored_history, incoming_history) do
+    length(incoming_history) > length(stored_history) and
+      Enum.take(incoming_history, length(stored_history)) == stored_history
+  end
+
+  # …and the records past the stored prefix are the host's own:
+  # each one must stand in the ledger as the transition row of its
+  # seq, agreeing on (from, to, event), and replaying those events
+  # through the machine from the stored snapshot must produce
+  # exactly the incoming snapshot. The host's write order
+  # (row first, snapshot second) means a genuine continuation
+  # always satisfies this; a fabricated one cannot, short of
+  # writing the row itself through the append-only, seq-checked
+  # insert — at which point the transition is recorded and the
+  # reconciler, not this guard, is its judge. An unreadable
+  # transition record fails closed.
+  defp recorded_extension(node_id, stored, incoming, stored_history, incoming_history) do
+    case transitions(node_id) do
+      {:ok, rows} ->
+        by_seq = Map.new(rows, fn row -> {row["seq"], row} end)
+
+        appended =
+          incoming_history
+          |> Enum.with_index(1)
+          |> Enum.drop(length(stored_history))
+
+        records_match =
+          Enum.all?(appended, fn {record, seq} ->
+            case by_seq[seq] do
+              %{"from" => from, "to" => to, "event" => event} ->
+                from == record["from"] and to == record["to"] and event == record["event"]
+
+              _ ->
+                false
+            end
+          end)
+
+        if records_match and recompute_matches?(stored, incoming, appended, by_seq) do
+          :ok
+        else
+          refuse_terminal_write(node_id, "held")
+        end
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  # The strongest form of the continuation check (review F-22/F-26
+  # on PR #423): replay the appended records' events — rebuilt
+  # from their ledger rows (type, at, evidence, note) — through
+  # the machine from the stored snapshot, and require the result
+  # to be EXACTLY the incoming snapshot. Record agreement says the
+  # transitions happened; this says the snapshot being written is
+  # the one those transitions produce — no state, context or
+  # history field can ride along rewritten. A replay the machine
+  # refuses (an event that cannot leave held, a second exit after
+  # the first) is not a continuation at all.
+  defp recompute_matches?(stored, incoming, appended, by_seq) do
+    stored_machine = Continuum.Machine.from_persisted_snapshot(stored)
+
+    replayed =
+      Enum.reduce_while(appended, {:ok, stored_machine}, fn {record, seq}, {:ok, machine} ->
+        row = by_seq[seq]
+
+        event = %{
+          "type" => record["event"],
+          "at" => row["at"],
+          "evidenceRef" => row["evidence_ref"],
+          "reason" => row["note"]
+        }
+
+        case Continuum.Machine.send(machine, event) do
+          {:ok, next, _record} -> {:cont, {:ok, next}}
+          :refused -> {:halt, :refused}
+        end
+      end)
+
+    case replayed do
+      {:ok, machine} -> Continuum.Machine.persisted_snapshot(machine) == incoming
+      :refused -> false
     end
   end
 

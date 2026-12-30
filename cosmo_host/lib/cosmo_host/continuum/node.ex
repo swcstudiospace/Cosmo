@@ -102,6 +102,11 @@ defmodule CosmoHost.Continuum.Node do
   Send an event to the node's machine without mirroring it.
   `{:ok, record}` when the transition was taken, `{:refused, state}`
   when the machine refused it (nothing changed).
+
+  Unmirrored is not unguarded: a `LAND` here must still resolve its
+  evidence ref in the ledger when the ledger is enabled (layer 2 of
+  the evidence guard — this path never reaches the Driver, so the
+  node applies the resolution itself).
   """
   @spec send_event(String.t(), map()) ::
           {:ok, map()} | {:refused, String.t()} | {:error, term()}
@@ -209,9 +214,18 @@ defmodule CosmoHost.Continuum.Node do
   def handle_call({:send_event, event}, _from, data) do
     case restore(data) do
       {:ok, data} ->
-        case Machine.send(data.machine, event) do
-          {:ok, machine, record} -> reply({:ok, record}, %{data | machine: machine})
-          :refused -> reply({:refused, Machine.state(data.machine)}, data)
+        case send_event_guard(event, data.machine) do
+          :ok ->
+            case Machine.send(data.machine, event) do
+              {:ok, machine, record} -> reply({:ok, record}, %{data | machine: machine})
+              :refused -> reply({:refused, Machine.state(data.machine)}, data)
+            end
+
+          :refused ->
+            reply({:refused, Machine.state(data.machine)}, data)
+
+          {:error, reason} ->
+            reply({:error, reason}, data)
         end
 
       {:error, reason} ->
@@ -267,6 +281,40 @@ defmodule CosmoHost.Continuum.Node do
   end
 
   def handle_info(_other, data), do: noreply(data)
+
+  # The unmirrored path is not a bypass (edge-case fixes W2): the
+  # host-level guards the Driver enforces must hold here too,
+  # because this path never reaches the Driver.
+  #
+  # LAND — a LAND sent directly to the node must still carry a
+  # ledger-resolvable evidence ref: layer 2 of the SPEC §4.1
+  # guard, the same resolution the Driver performs. The machine's
+  # own layer 1 (a non-empty ref) applies either way. With the
+  # ledger disabled there is no ledger to resolve against, and
+  # layer 1 is the guard — the disabled plane's posture everywhere
+  # (the storefront's local mode records the same rule).
+  #
+  # RESUME — a budget-held node returns only via REPROPOSE (EC-2);
+  # the Driver's budget precheck refuses the RESUME there, and this
+  # path must refuse it identically (review F-7 on PR #423), or
+  # the only-return rule is a Driver courtesy, not a mechanism.
+  defp send_event_guard(%{"type" => "LAND"} = event, _machine) do
+    if Ledger.enabled?() do
+      case Ledger.lookup_evidence(event["evidenceRef"]) do
+        {:ok, _receipt_id} -> :ok
+        :unresolvable -> :refused
+        {:error, reason} -> {:error, {:evidence_unreadable, reason}}
+      end
+    else
+      :ok
+    end
+  end
+
+  defp send_event_guard(%{"type" => "RESUME"}, machine) do
+    if Continuum.Attempts.budget_hold?(machine), do: :refused, else: :ok
+  end
+
+  defp send_event_guard(_event, _machine), do: :ok
 
   defp reply(reply, data), do: {:reply, reply, data, data.io.idle_ms}
   defp noreply(data), do: {:noreply, data, data.io.idle_ms}

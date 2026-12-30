@@ -75,6 +75,49 @@ layer: the reference must resolve in the ledger to something that happened —
 a test run, a build, an observed response. A statement that something works
 is not evidence.
 
+The guard has no bypass (W2): the node's unmirrored `send_event` path, which
+never reaches the driver, applies the same ledger resolution itself before
+the machine sees a `LAND` — and refuses a `RESUME` on a budget-held node
+identically to the driver, so the budget's only-return rule holds on every
+path. Missing and unresolvable references are both
+refused, and a refusal changes nothing.
+
+## Attempt budgets, sticky held and closure (W2)
+
+A step that keeps failing identically must not spin. `CosmoHost.Continuum.Attempts`
+records every failed attempt of a step against a node as a ledger receipt,
+keyed by a **failure fingerprint** — step + error, never step alone (the same
+construction the Muse-side layers use, so one failure names one fingerprint
+estate-wide). At the budget (default 25 identical failures) the node is forced
+into `held` through the driver, with the fingerprint in the recorded reason.
+A budget hold returns only via `REPROPOSE` with a changed approach: the
+driver refuses `RESUME` on it, and the counters are ledger history that is
+never cleared — a "changed approach" that reproduces the identical
+fingerprint re-holds on its next failure.
+
+`held` and `landed` are **sticky**: terminal against every writer. The
+ledger's snapshot write — the one chokepoint every projection passes
+through — refuses any write that would mutate a terminal node
+(`Ledger.terminal_write_check/2`): only the identical resave, or for a held
+node a continuation whose appended records stand in the ledger as transition
+rows — the host's own recorded `RESUME`/`REPROPOSE`, never a locally
+fabricated extension — is accepted. Writers
+that meet a held or landed node skip it entirely; the attempt recorder does
+the same (`{:skipped, state}`, nothing incremented), so a drain that keeps
+meeting a held node cannot move its counters.
+
+Each node's phase has exactly one writer of record — this host, through the
+driver. Everything else is a projection (snapshot, flow, board) that must
+converge within one reconcile cycle; the reconciler reports divergence as a
+held graph instead of silently picking a winner. The **closure invariant**
+completes the picture: a parent whose children are all landed must land on
+their evidence or hold with a reason within one cycle.
+`CosmoHost.Continuum.Closure`, run by the sweeper beside the lease and
+reaper legs, lands an active parent on a seeded closure receipt naming
+every child and its evidence ref (or holds it, with the refusal recorded,
+when the LAND is refused), and holds a proposed or orphaned parent with
+the closure reason.
+
 A gate is likewise a question, not a formality: `GATE` records the question
 on the node, and the node waits. The machine has no event by which a node
 approves its own gate.

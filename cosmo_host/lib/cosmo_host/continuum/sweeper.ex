@@ -7,7 +7,10 @@ defmodule CosmoHost.Continuum.Sweeper do
   and the node reads `orphaned` on every surface — and
   `CosmoHost.Continuum.Reaper.sweep/1` — a record past its 7-day
   terminal TTL is closed cross-scope by STOP, with the evidence in
-  the ledger.
+  the ledger. W2 adds the third leg,
+  `CosmoHost.Continuum.Closure.sweep/1` — a parent whose children
+  are all landed LANDs on their evidence or is held with the
+  closure reason, within the cycle (EC-3).
 
   Without this process the mechanics would be advice: the census
   that motivated the wave existed because no mechanism noticed a
@@ -25,36 +28,49 @@ defmodule CosmoHost.Continuum.Sweeper do
 
   require Logger
 
-  alias CosmoHost.Continuum.{Lease, Reaper}
+  alias CosmoHost.Continuum.{Closure, Lease, Reaper}
 
   @default_interval_ms 60_000
 
   def start_link(arg), do: GenServer.start_link(__MODULE__, arg, name: __MODULE__)
 
-  @doc "Run one sweep now (the same work a tick does) and return both outcome lists."
+  @doc "Run one sweep now (the same work a tick does) and return the outcome lists."
   @spec sweep_now(keyword()) ::
-          {:ok, %{expired: [tuple()], reaped: [tuple()]}} | {:error, term()}
+          {:ok, %{expired: [tuple()], reaped: [tuple()], closed: [tuple()]}}
+          | {:error, term()}
   def sweep_now(opts \\ []) do
     opts = Keyword.put_new(opts, :prefix, sweep_prefix())
 
-    # The two sweeps run independently: one failing must not discard
-    # the other's already-recorded outcomes (review F-46 on
-    # PR #418). Only when both fail does the caller see an error.
-    case {Lease.sweep(opts), Reaper.sweep(opts)} do
-      {{:ok, expired}, {:ok, reaped}} ->
-        {:ok, %{expired: expired, reaped: reaped}}
+    # The sweeps run independently: one failing must not discard
+    # the others' already-recorded outcomes (review F-46 on
+    # PR #418). Only when all three fail does the caller see an
+    # error.
+    case {Lease.sweep(opts), Reaper.sweep(opts), Closure.sweep(opts)} do
+      {{:ok, expired}, {:ok, reaped}, {:ok, closed}} ->
+        {:ok, %{expired: expired, reaped: reaped, closed: closed}}
 
-      {{:ok, expired}, {:error, reason}} ->
-        Logger.warning("continuum sweeper: reaper sweep failed: #{inspect(reason)}")
-        {:ok, %{expired: expired, reaped: []}}
+      {lease, reaper, closure} ->
+        outcomes = %{
+          expired: leg_outcomes(lease, "lease"),
+          reaped: leg_outcomes(reaper, "reaper"),
+          closed: leg_outcomes(closure, "closure")
+        }
 
-      {{:error, reason}, {:ok, reaped}} ->
-        Logger.warning("continuum sweeper: lease sweep failed: #{inspect(reason)}")
-        {:ok, %{expired: [], reaped: reaped}}
-
-      {{:error, lease_reason}, {:error, reaper_reason}} ->
-        {:error, {:sweeps_failed, lease_reason, reaper_reason}}
+        if outcomes == %{expired: [], reaped: [], closed: []} and
+             match?({:error, _}, lease) and match?({:error, _}, reaper) and
+             match?({:error, _}, closure) do
+          {:error, {:sweeps_failed, elem(lease, 1), elem(reaper, 1), elem(closure, 1)}}
+        else
+          {:ok, outcomes}
+        end
     end
+  end
+
+  defp leg_outcomes({:ok, outcomes}, _leg), do: outcomes
+
+  defp leg_outcomes({:error, reason}, leg) do
+    Logger.warning("continuum sweeper: #{leg} sweep failed: #{inspect(reason)}")
+    []
   end
 
   # The enumeration scope: `:continuum_sweep_prefix` (default "" — the
@@ -81,9 +97,10 @@ defmodule CosmoHost.Continuum.Sweeper do
   @impl true
   def handle_info(:sweep, state) do
     case sweep_now(offset: state.offset) do
-      {:ok, %{expired: expired, reaped: reaped}} ->
+      {:ok, %{expired: expired, reaped: reaped, closed: closed}} ->
         log_outcomes("lease expiry", expired)
         log_outcomes("reaper close", reaped)
+        log_outcomes("closure", closed)
 
       {:error, reason} ->
         Logger.warning("continuum sweeper: sweep failed: #{inspect(reason)}")

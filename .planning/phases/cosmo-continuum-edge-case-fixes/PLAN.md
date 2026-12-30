@@ -90,3 +90,155 @@ process) is killed mid-flight; at lease expiry the node transitions to
 `orphaned` on the ledger + snapshot (no surface keeps calling it running);
 ADOPT and TRANSFER are then exercised with receipts. Receipts are filed in
 the wave record on the VM programme folder.
+
+## W2 design (items 2 + 6-host; EC-2, EC-3, EC-10)
+
+Primary recommendations only; no alternative was named for these items
+beyond the primaries, and none was needed. No new phase or event: the
+machine stays 1.2.0 across all three twins, and the mechanics live in
+the host layers around it, where W1 put the lease prechecks.
+
+- `CosmoHost.Continuum.Attempts` — attempt budget with failure
+  fingerprinting (EC-2). Every failed attempt of a step against a node
+  is a ledger receipt (`Ledger.record_attempt/5`, tool
+  `continuum.attempts`): (node, step, fingerprint, attempt n); the id
+  carries the (node, fingerprint) digest plus a unique suffix per
+  call, so concurrent recorders can never collapse into one row and
+  the count is exact (round-2 review fix, F-4). The fingerprint is SHA-256 over
+  `step <> <<0>> <> normalised error`, 16 hex chars — byte-identical
+  to the W4 Muse-side core's construction, so one failure names one
+  fingerprint in every layer. Identical fingerprint at budget
+  (default 25; config `:continuum_attempt_budget`) forces a HOLD
+  through the Driver with the fingerprint in the recorded reason
+  (STOP is the verb from `proposed`). `Attempts.run/4` is the
+  step-executor surface; the Driver additionally records an attempt
+  for every transition step that fails at the mirror. Return from a
+  budget hold is only via REPROPOSE with a changed approach: the
+  Driver refuses RESUME on a budget-held node, and the counters are
+  never cleared — an identical fingerprint after REPROPOSE re-holds
+  on its next failure.
+- Sticky held (EC-10), host side. `held` and `landed` are terminal
+  against every writer: `Ledger.terminal_write_check/2` guards
+  `Ledger.upsert_snapshot/3` — the one chokepoint every snapshot
+  write passes through. Over a terminal snapshot only the identical
+  resave, or (held only) a strict extension of the stored history
+  whose appended records stand in the ledger as transition rows —
+  the node's own recorded RESUME/REPROPOSE (a locally fabricated
+  extension is refused; round-2 review fix, F-3/F-6) — is accepted;
+  any other write is refused `{:terminal_snapshot_write_refused, node, state}`,
+  the conformance failure a mutating writer fails by. The attempt
+  recorder skips terminal nodes without incrementing.
+- Single-writer convergence (EC-3). The host (through the Driver)
+  is the only writer of record — the snapshot guard above is its
+  enforcement at the ledger boundary; projections converge within
+  one reconcile cycle and the Reconciler already reports divergence
+  as a held graph rather than picking a winner (unchanged).
+- Closure invariant (EC-3). `CosmoHost.Continuum.Closure` is a third
+  Sweeper leg beside lease + reaper: a parent whose children are all
+  landed LANDs on a seeded closure receipt naming every child and
+  its evidence ref (a LAND refusal falls back to HOLD with the
+  refusal in the reason), or — from `proposed`/`orphaned`, which
+  cannot LAND — is held with the closure reason. `Lease.children/2`
+  is the all-children read (landed included, fail-closed).
+- LAND evidence enforcement (item 6). Already two layers (machine:
+  non-empty ref; Driver: ref must resolve). W2 closes the bypass:
+  `Node.send_event/2` — the unmirrored path that never reaches the
+  Driver — applies the same ledger resolution to a LAND itself.
+  Missing and unresolvable refs are refused on every path, node
+  unchanged.
+
+## W2 proof (required, exercised end-to-end)
+
+Against a booted host from this clone: a step is driven to identical
+failure past its budget — the node HOLDs with the fingerprint
+recorded, a further drain/reconcile attempt does not increment it,
+RESUME is refused and REPROPOSE exercised as the only way back; a
+LAND with no evidence reference and one with an unresolvable
+reference are both refused with the node unchanged; a foreign writer
+attempting to mutate a held node's snapshot fails the conformance
+check; a parent whose children all land is closed by the closure
+sweep on their evidence. Receipts are filed in the wave record on
+the VM programme folder.
+
+Round-2 addendum (PR #423 review, round 1: 3/5, 8 findings — five
+real, fixed in the fix-up commit; F-2 dispositioned not-real on the
+PR with the code path cited; F-5 fixed by construction):
+
+- F-1/F-8 (blocker/minor, recursion): the forced budget close is
+  now driven with `attempts: false`, so a mirror failure of the
+  close itself is returned, never re-recorded — the recursion is
+  impossible by construction, pinned by a unit test.
+- F-3/F-6 (major/minor, guard strength): `terminal_write_check`
+  now verifies a held extension's appended records against the
+  ledger's transition rows, seq by seq — a locally fabricated
+  extension is refused; unit-tested both ways, and the live proof
+  now refuses the unrecorded continuation and accepts the driven
+  one (proof4: 25/25 checks PASS, graph `w2proof1798585537`).
+- F-4 (major, counter race): attempt receipt ids carry a unique
+  suffix per record call — concurrent recorders cannot collapse
+  into one row; the count is the exact row count.
+- F-5 (minor, sweep cost): the closure leg reads children through
+  `Lease.children_map/2` — one pass over the prefix's snapshots per
+  sweep instead of a per-parent graph scan.
+- F-7 (minor, unmirrored RESUME): `Node.send_event` refuses a
+  RESUME on a budget-held node identically to the Driver.
+
+Round-3 addendum (PR #423 review, round 2: 3/5; F-1/F-3/F-4/F-5
+re-listed verbatim from round 1 — the known review-ledger
+carry-over defect; per-finding dispositions on the PR are the
+accurate record. New findings F-9…F-20 triaged: seven fixed here,
+the rest dispositioned in writing on the PR):
+
+- F-9: the Driver logs the attempt record's outcome — a budget
+  exhaustion, and above all a forced HOLD that did not land, is
+  never silent.
+- F-11/F-18: the held-extension check also requires the appended
+  records to be exits the machine allows from held (RESUME /
+  REPROPOSE) and the incoming state to be where the last appended
+  record lands — record agreement alone no longer suffices.
+- F-12: `Attempts.run/4` returns the hold result with the
+  exhaustion tuple, matching `record/4`.
+- F-14/F-15/F-16: integration pins — the no-recursion property is
+  exercised through the real Driver with a persistently failing
+  mirror; the `send_event` LAND evidence guard has a committed
+  ledger-backed test; the closure production read path
+  (`Lease.children_map/2`) has committed ledger-backed tests.
+- F-19: closure verifies every landed child's evidence ref
+  resolves before seeding the closure receipt that names it; an
+  unresolvable child ref is a loud error outcome, never a close.
+- Live proof re-run on the round-3 code: proof6, 25/25 checks
+  PASS, graph `w2proof1798586875`.
+
+Round-4 addendum (PR #423 review, round 3: 3/5; the outstanding
+list again carries every earlier finding verbatim — the ledger
+carry-over defect; dispositions on the PR are the record. New
+findings F-21…F-27 triaged: four fixed here, F-21 dispositioned
+not-real with the Driver's normalisation cited, F-25/F-27
+dispositioned as recorded bounds):
+
+- F-22/F-26: the held-extension check is now a replay — the
+  appended records' events, rebuilt from their ledger rows, are
+  re-run through the machine from the stored snapshot, and the
+  result must equal the incoming snapshot exactly. No state,
+  context or history field can ride a genuine record rewritten.
+- F-23: a stored snapshot whose state is not a known phase fails
+  the guard closed (`:terminal_snapshot_unreadable`), not open.
+- F-24: `Attempts.run/4` returns the step's own error when the
+  node turned terminal mid-step; the uncounted attempt is logged.
+- Live proof re-run on the round-4 code: proof7, 25/25 checks
+  PASS, graph `w2proof1798587776` — the driven RESUME passes the
+  replay guard against the real ledger.
+
+Round-5 addendum (PR #423 review, round 4: 3/5; new findings
+F-28…F-32 — F-31 fixed here, the rest dispositioned on the PR;
+F-28 is F-21 re-raised under a new number):
+
+- F-31: closure's child-evidence verification now also requires
+  the ref to be the child's own recorded landing — a LAND row in
+  the child's transition history, to `landed`, carrying this ref —
+  so a snapshot cannot borrow another node's receipt. (The fix
+  caught a latent key bug in the round-4 replay: transition rows
+  carry `evidence_ref`, not `evidence` — corrected in both the
+  replay and this check.)
+- Live proof re-run on the round-5 code: proof8, 25/25 checks
+  PASS, graph `w2proof1798588787`.
