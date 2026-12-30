@@ -587,6 +587,23 @@ defmodule CosmoHost.ToolCatalogue do
        {"timeout_ms", "integer", :opt, "Default 30000, at most 120000."}
      ]},
 
+    # Tool search / deferral bridge (CosmoHost.ToolSearch)
+    {"tool_search",
+     "Search the kept tool catalogue by capability: BM25 ranking over tool names, descriptions and parameter text. Returns names and one-line descriptions only.",
+     [
+       {"query", "string", :req, "Capability to look for, in plain words."},
+       {"limit", "integer", :opt, "Most matches to return; default 5, at most 20."}
+     ]},
+    {"tool_describe",
+     "Return one tool's full catalogue entry: description, argument properties and required keys, and whether it needs approval, is a sensitive read, and is currently served.",
+     [{"name", "string", :req, "Name of the tool to describe."}]},
+    {"tool_call",
+     "Invoke one served tool by name through the kept surface; the target's own gates apply unchanged, so an approval-required target still needs its own approval in its arguments.",
+     [
+       {"name", "string", :req, "Name of the served tool to invoke."},
+       {"arguments", "object", :opt, "Arguments for that tool; default none."}
+     ]},
+
     # Tool packs (CosmoHost.ToolPacks)
     {"app_tools_load",
      "Load or unload an application tool pack for one ticket. At most 20 pack tools live at once, at most 5 per pack; a pack whose backend is dead is refused.",

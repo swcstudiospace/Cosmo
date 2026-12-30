@@ -405,6 +405,12 @@ defmodule CosmoHost.KeptTools do
   # dynamically on top of this static roster (see served_tools/0).
   @pack_machinery ["app_tools_load"]
 
+  # The Wave 11 tool search / deferral bridge (CosmoHost.ToolSearch):
+  # catalogue search and describe are plain reads over catalogue
+  # metadata; `tool_call` invokes other tools by name, so it is
+  # approval-required like `mcp_call` and joins no default scoped grant.
+  @tool_search ["tool_search", "tool_describe", "tool_call"]
+
   @tools @gate_trio ++
            @desk_reads ++
            @ult_reads ++
@@ -423,7 +429,8 @@ defmodule CosmoHost.KeptTools do
            @ops ++
            @authoring ++
            @a2a ++
-           @pack_machinery
+           @pack_machinery ++
+           @tool_search
 
   # Approval-required in the Python originals (catalogue, tag
   # python-build-final-2026-12-23): these refuse without an
@@ -439,7 +446,8 @@ defmodule CosmoHost.KeptTools do
                        ~w(agentos_fs_write agentos_fs_move agentos_fs_remove agentos_exec) ++
                        @actor_writes ++
                        ~w(mcp_call mcp_tools dap_stop a2a_send) ++
-                       @ops_writes ++ @authoring_writes ++ ~w(app_tools_load)
+                       @ops_writes ++ @authoring_writes ++ ~w(app_tools_load) ++
+                       ~w(tool_call)
 
   @doc "The restored desk-core tools that require approval before they run."
   def approval_required_tools, do: @approval_required
@@ -523,7 +531,7 @@ defmodule CosmoHost.KeptTools do
                  @desk_reads ++
                  @ult_reads ++
                  @desk_core_reads ++
-                 ["skill_read", "infra_db_health"] ++
+                 ["skill_read", "infra_db_health", "tool_search", "tool_describe"] ++
                  @compute_reads ++
                  @lsp_tools ++
                  @books_reads ++
@@ -1867,6 +1875,25 @@ defmodule CosmoHost.KeptTools do
     else
       {:error,
        "approval_required: app_tools_load requires approval — re-run with \"approved\" => true once the operator has approved; nothing was done"}
+    end
+  end
+
+  # ------------------------------------------------------------------
+  # The tool search / deferral bridge (Wave 11) — work in
+  # CosmoHost.ToolSearch
+
+  defp dispatch("tool_search", args), do: CosmoHost.ToolSearch.search(args)
+  defp dispatch("tool_describe", args), do: CosmoHost.ToolSearch.describe(args)
+
+  # An invoke-by-name surface asks first, like mcp_call: without an
+  # explicit approval it refuses and invokes nothing. The target's own
+  # gates then apply unchanged inside ToolSearch.call_tool/1.
+  defp dispatch("tool_call", args) do
+    if args["approved"] == true do
+      CosmoHost.ToolSearch.call_tool(args)
+    else
+      {:error,
+       "approval_required: tool_call requires approval — re-run with \"approved\" => true once the operator has approved; nothing was done"}
     end
   end
 
