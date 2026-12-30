@@ -46,14 +46,17 @@ defmodule CosmoHost.Lsp.Broker do
   a glob such as `*.rs` matches in nearly every source
   directory, and letting it win at the file's own directory
   would root the session there instead of at the project root
-  a `Cargo.toml` further up names.
+  a `Cargo.toml` further up names. The search does not climb
+  above `ceiling`.
   """
-  def resolve_workspace(path, nil, server) do
+  def resolve_workspace(path, workspace, server, ceiling \\ nil)
+
+  def resolve_workspace(path, nil, server, ceiling) do
     start = Path.dirname(Path.expand(path))
-    {:ok, find_root(start, server.root_markers) || start}
+    {:ok, find_root(start, server.root_markers, ceiling) || start}
   end
 
-  def resolve_workspace(_path, workspace, _server) when is_binary(workspace) do
+  def resolve_workspace(_path, workspace, _server, _ceiling) when is_binary(workspace) do
     expanded = Path.expand(workspace)
 
     if File.dir?(expanded) do
@@ -63,18 +66,18 @@ defmodule CosmoHost.Lsp.Broker do
     end
   end
 
-  defp find_root(dir, markers) do
+  defp find_root(dir, markers, ceiling) do
     {specific, glob} = Enum.split_with(markers, &(not String.contains?(&1, "*")))
-    walk_up(dir, specific) || walk_up(dir, glob)
+    walk_up(dir, specific, ceiling) || walk_up(dir, glob, ceiling)
   end
 
-  defp walk_up(_dir, []), do: nil
+  defp walk_up(_dir, [], _ceiling), do: nil
 
-  defp walk_up(dir, markers) do
+  defp walk_up(dir, markers, ceiling) do
     cond do
       Enum.any?(markers, &marker_present?(dir, &1)) -> dir
-      Path.dirname(dir) == dir -> nil
-      true -> walk_up(Path.dirname(dir), markers)
+      dir == ceiling or Path.dirname(dir) == dir -> nil
+      true -> walk_up(Path.dirname(dir), markers, ceiling)
     end
   end
 

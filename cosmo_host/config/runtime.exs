@@ -88,6 +88,36 @@ if config_env() != :test do
     config :cosmo_host, :app_root, app_root
   end
 
+  # Which board is canonical. Unset, the board's own default stands.
+  case System.get_env("COSMO_BOARD_CANONICAL") do
+    nil ->
+      :ok
+
+    "space" ->
+      config :cosmo_host, CosmoHost.Board, canonical: :space
+
+    "host" ->
+      config :cosmo_host, CosmoHost.Board, canonical: :host
+
+    other ->
+      raise "COSMO_BOARD_CANONICAL must be \"space\" or \"host\", got: #{inspect(other)}"
+  end
+
+  # Per-jail limits of the shell and job tools (config/config.exs).
+  if memory = System.get_env("COSMO_JOB_MEMORY_MAX") do
+    config :cosmo_host, :agent_job_limits, memory_max: memory
+  end
+
+  if tasks = System.get_env("COSMO_JOB_TASKS_MAX") do
+    config :cosmo_host, :agent_job_limits, tasks_max: String.to_integer(tasks)
+  end
+
+  # Directories the language servers may work in, colon-separated. Unset, only
+  # the agent workspace.
+  if roots = System.get_env("COSMO_LSP_ROOTS") do
+    config :cosmo_host, :lsp_roots, String.split(roots, ":", trim: true)
+  end
+
   # The operator's rules for the agent's tools. Unset, there is no rules file.
   config :cosmo_host, :agent_rules, System.get_env("COSMO_AGENT_RULES")
 
@@ -194,11 +224,6 @@ if config_env() == :dev do
     secret_key_base:
       System.get_env("SECRET_KEY_BASE") || Base.encode64(:crypto.strong_rand_bytes(48))
 
-  if origins = System.get_env("PHX_CHECK_ORIGIN") do
-    config :cosmo_host, CosmoHostWeb.Endpoint,
-      check_origin: String.split(origins, ",", trim: true)
-  end
-
   # Reload browser tabs when matching files change.
   config :cosmo_host, CosmoHostWeb.Endpoint,
     live_reload: [
@@ -241,10 +266,14 @@ if config_env() == :prod do
 
   config :cosmo_host, :dns_cluster_query, System.get_env("DNS_CLUSTER_QUERY")
 
+  # LiveView sockets: the loopback console (or its tunnel) and the public name.
+  public = if name = System.get_env("PHX_HOST"), do: ["//" <> name], else: []
+
   config :cosmo_host, CosmoHostWeb.Endpoint,
     url: [host: host, port: 443, scheme: "https"],
     http: [ip: bind_ip],
-    secret_key_base: secret_key_base
+    secret_key_base: secret_key_base,
+    check_origin: ["//localhost", "//127.0.0.1"] ++ public
 
   # ## SSL Support
   #
@@ -277,4 +306,12 @@ if config_env() == :prod do
   #       force_ssl: [hsts: true]
   #
   # Check `Plug.SSL` for all available options in `force_ssl`.
+end
+
+# Replaces the default origins above (dev: config/dev.exs).
+if config_env() in [:dev, :prod] do
+  if origins = System.get_env("PHX_CHECK_ORIGIN") do
+    config :cosmo_host, CosmoHostWeb.Endpoint,
+      check_origin: String.split(origins, ",", trim: true)
+  end
 end

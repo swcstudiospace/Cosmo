@@ -15,7 +15,7 @@ defmodule CosmoHost.Agent.SessionTest do
       {:ok, pid} =
         Task.Supervisor.start_child(CosmoHost.Agent.TaskSupervisor, fn ->
           receive do
-            :never -> :ok
+            :agent_cancel -> :ok
           end
         end)
 
@@ -480,5 +480,43 @@ defmodule CosmoHost.Agent.SessionTest do
     refute Reviver.unfinished?(turn ++ [%{"kind" => "turn_end", "turn" => 1}])
     assert Reviver.unfinished?([%{"kind" => "queued", "id" => "in-2", "turn" => 0}])
     refute Reviver.unfinished?([%{"kind" => "session", "turn" => 0}])
+  end
+
+  test "a failed dispatch is asked again once, under a new attempt" do
+    failed = {:error, {:dispatch_failed, "dsp-1", "FAILED"}}
+    id = start([failed, reply("back")])
+
+    assert %{"completed" => true} = turn_end(id)
+    assert [%{attempt: 0}, %{attempt: 1}] = Scripted.requests()
+  end
+
+  test "a dispatch that fails twice ends the turn" do
+    failed = {:error, {:dispatch_failed, "dsp-1", "failed"}}
+    id = start([failed, failed, reply("never")])
+
+    assert %{"reason" => "provider_failed"} = turn_end(id)
+    assert length(Scripted.requests()) == 2
+  end
+
+  test "a cancelled dispatch is not asked again" do
+    id = start([{:error, {:dispatch_failed, "dsp-1", "CANCELLED"}}, reply("never")])
+
+    assert %{"reason" => "provider_failed"} = turn_end(id)
+    assert length(Scripted.requests()) == 1
+  end
+
+  test "a lost submit is retried as the same attempt, a dead dispatch is not" do
+    lost = {:error, {:submit_failed, :transport}}
+    id = start([lost, {:error, :unavailable}, reply("back")])
+
+    assert %{"completed" => true} = turn_end(id)
+    assert [%{attempt: 0}, %{attempt: 0}, %{attempt: 1}] = Scripted.requests()
+  end
+
+  test "a restart does not reuse the attempt of a failed dispatch" do
+    id = seed(unfinished_turn([%{"kind" => "dispatch_failed", "turn" => 1}]))
+
+    assert %{"completed" => true} = turn_end(id)
+    assert [%{attempt: 1}] = Scripted.requests()
   end
 end

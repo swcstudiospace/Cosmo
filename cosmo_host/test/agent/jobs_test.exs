@@ -8,6 +8,15 @@ defmodule CosmoHost.Agent.JobsTest do
   alias CosmoHost.Agent.Provider.Scripted
   alias CosmoHost.Agent.Tools
 
+  # A scope needs the user's systemd, which not every test host has.
+  @user_systemd System.find_executable("systemd-run") != nil and
+                  match?(
+                    {_, 0},
+                    System.cmd("systemd-run", ~w(--user --scope --quiet --collect true),
+                      stderr_to_stdout: true
+                    )
+                  )
+
   setup do
     root = Path.join(System.tmp_dir!(), "cosmo-jobs-test-#{System.unique_integer([:positive])}")
     File.mkdir_p!(root)
@@ -299,6 +308,83 @@ defmodule CosmoHost.Agent.JobsTest do
 
     assert_receive {:receipt, sql}, 20_000
     assert sql =~ "result of #{id} not delivered"
+  end
+
+  test "a command cannot write past the tmpfs limit", %{root: root, session: session} do
+    put_env(:agent_job_limits, tmpfs_bytes: 1_048_576)
+
+    assert {:ok, result} =
+             Jobs.run(session, root, "head -c 4000000 /dev/zero > /tmp/big", 20_000)
+
+    assert result.status != {:exit, 0}
+    assert result.stderr.data =~ "No space"
+  end
+
+  test "a command cannot write a file past the size limit", %{root: root, session: session} do
+    put_env(:agent_job_limits, file_size_bytes: 1_048_576)
+
+    assert {:ok, result} = Jobs.run(session, root, "head -c 4000000 /dev/zero > big", 20_000)
+
+    assert result.status != {:exit, 0}
+    assert File.stat!(Path.join(root, "big")).size == 1_048_576
+  end
+
+  @tag skip: if(@user_systemd, do: false, else: "needs a user systemd")
+  test "a command over its memory limit is killed alone", %{root: root, session: session} do
+    put_env(:agent_job_limits, memory_max: "64M", tasks_max: 64)
+
+    # `tail` holds a line until it ends, and /dev/zero never ends one.
+    assert {:ok, result} =
+             Jobs.run(session, root, "head -c 400000000 /dev/zero | tail | wc -c", 60_000)
+
+    assert result.status != {:exit, 0}
+    refute result.stdout.data =~ "400000000"
+    assert {:ok, %{status: {:exit, 0}}} = Jobs.run(session, root, "true", 20_000)
+  end
+
+  @tag skip: if(@user_systemd, do: false, else: "needs a user systemd")
+  test "a command in a scope keeps its dollar signs", %{root: root, session: session} do
+    put_env(:agent_job_limits, memory_max: "256M", tasks_max: 64)
+
+    # Quoted from the shell, so only the wrapper could change them.
+    command = ~S(printf '%s\n' '$var ${f%.txt} $$')
+
+    assert {:ok, result} = Jobs.run(session, root, command, 20_000)
+    assert result.status == {:exit, 0}
+    assert result.stdout.data == ~S($var ${f%.txt} $$) <> "\n"
+  end
+
+  test "a failed probe is not remembered", %{root: root, session: session} do
+    up = Path.join(root, "up")
+    bwrap = Path.join(root, "bwrap")
+    real = System.find_executable("bwrap")
+    File.write!(bwrap, "#!/bin/sh\n[ -e '#{up}' ] && exec '#{real}' \"$@\"\nexit 1\n")
+    File.chmod!(bwrap, 0o755)
+    put_env(:agent_bwrap, bwrap)
+
+    assert {:error, _} = Jobs.run(session, root, "true", 1_000)
+    File.write!(up, "")
+    assert {:ok, %{status: {:exit, 0}}} = Jobs.run(session, root, "true", 20_000)
+  end
+
+  test "a limiter that does not work means no shell tools", %{root: root, session: session} do
+    put_env(:agent_job_limits, memory_max: "not-a-size")
+
+    assert Tools.Shell.tools() == []
+    assert {:error, message} = Jobs.run(session, root, "touch ran", 1_000)
+    assert message =~ "sandbox"
+    refute File.exists?(Path.join(root, "ran"))
+  end
+
+  test "the host's cap on running jobs refuses the next one", %{root: root, session: session} do
+    # Earlier tests may have left jobs running.
+    running = Enum.count(:sys.get_state(Jobs).jobs, fn {_, job} -> job.status == :running end)
+    put_env(:agent_job_limits, max_running_total: running + 1)
+
+    assert {:ok, id} = Jobs.start(session, root, "sleep 30", 60_000)
+    assert {:error, message} = Jobs.start("agt-job-other", root, "true", 20_000)
+    assert message =~ "on this host"
+    assert :ok = Jobs.kill(session, id)
   end
 
   defp job_dirs, do: Path.wildcard(Path.join(System.tmp_dir!(), "cosmo-job-*"))

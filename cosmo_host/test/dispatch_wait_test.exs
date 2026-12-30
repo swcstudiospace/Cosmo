@@ -110,6 +110,12 @@ defmodule CosmoHost.DispatchWaitTest do
     assert DispatchWait.classify(%{"status" => "failed"}) == :failed
     assert DispatchWait.classify(%{"status" => "cancelled"}) == :failed
     assert DispatchWait.classify(%{}) == :queued
+
+    # The Muse Session Provider answers in capitals.
+    assert DispatchWait.classify(%{"status" => "COMPLETED"}) == :completed
+    assert DispatchWait.classify(%{"status" => "FAILED"}) == :failed
+    assert DispatchWait.classify(%{"status" => "CANCELLED"}) == :failed
+    assert DispatchWait.classify(%{"status" => "CLAIMED"}) == :claimed
   end
 
   test "a ledger error keeps the wait open and the next tick finishes it" do

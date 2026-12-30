@@ -49,6 +49,16 @@ config :cosmo_host,
   agent_journal_dir: Path.join(System.tmp_dir!(), "cosmo-host-test-journal-#{System.pid()}"),
   agent_recover_every_ms: 0
 
+# CI has no user systemd to make scopes in, and the suite leaves jobs running
+# across tests: the tests of those limits turn them on.
+config :cosmo_host, :agent_job_limits, memory_max: nil, tasks_max: nil, max_running_total: nil
+
+# The fixture language server lives in the build directory, outside any jail.
+config :cosmo_host, lsp_sandbox: false
+
+# A session that may give up does so at once.
+config :cosmo_host, :agent_give_up_after_ms, 0
+
 # The verify-before-done nudge would add a model request to scripted turns.
 config :cosmo_host, agent_verify: false
 

@@ -88,7 +88,7 @@ defmodule CosmoHost.BoardLedgerPlaneTest do
   test "ensure_tables/0 loads the DDL file and execs one statement per table" do
     assert :ok = Ledger.ensure_tables()
     execs = FakePlane.execs()
-    assert length(execs) == 4
+    assert length(execs) == 5
     assert Enum.all?(execs, &String.starts_with?(&1, "CREATE TABLE IF NOT EXISTS board_"))
     refute Enum.any?(execs, &String.contains?(&1, "Board core tables"))
   end
@@ -165,10 +165,46 @@ defmodule CosmoHost.BoardLedgerPlaneTest do
   end
 
   test "max_id/1 reads max(id), 0 on an empty table" do
-    FakePlane.queue([{:ok, [["7"]]}, {:ok, [[nil]]}])
+    FakePlane.queue([{:ok, [["7"]]}, {:ok, [[nil]]}, {:ok, [[nil]]}, {:ok, [[nil]]}])
     assert {:ok, 7} = Ledger.max_id(:entries)
     assert {:ok, 0} = Ledger.max_id(:tasks)
     assert hd(FakePlane.queries()) == "SELECT max(id) FROM board_thread_entries"
+  end
+
+  test "max_id/1 counts the ids reserved by idempotency keys" do
+    FakePlane.queue([{:ok, [["7"]]}, {:ok, [["9"]]}])
+    assert {:ok, 9} = Ledger.max_id(:tasks)
+
+    assert List.last(FakePlane.queries()) ==
+             "SELECT max(row_id) FROM board_idempotency WHERE kind IN ('create_task')"
+  end
+
+  test "keyed/3 looks the key up escaped, narrowed to the task" do
+    FakePlane.queue([{:ok, [["1", "a'b", "reply", "2", "3"]]}, {:ok, []}])
+    assert {:ok, %{id: 1, row_id: 3}} = Ledger.keyed("reply", "a'b", 2)
+
+    assert hd(FakePlane.queries()) =~
+             "AND kind = 'reply' AND idem_key = 'a\\'b' AND task_id = 2"
+  end
+
+  test "a keyed create stores the key before the task, and stops where a put fails" do
+    previous = Application.fetch_env(:cosmo_host, Board)
+    Application.put_env(:cosmo_host, Board, canonical: :host)
+
+    on_exit(fn ->
+      case previous do
+        {:ok, value} -> Application.put_env(:cosmo_host, Board, value)
+        :error -> Application.delete_env(:cosmo_host, Board)
+      end
+    end)
+
+    FakePlane.fail_on("REPLACE INTO board_waves")
+    attrs = %{"title" => "t", "prompt" => "p", "waves" => [%{"title" => "w"}]}
+
+    assert {:error, :plane_down} = CosmoHost.Board.Write.create_task(attrs, "k")
+
+    assert ["board_idempotency", "board_tasks", "board_thread_entries", "board_waves"] ==
+             for("REPLACE INTO " <> rest <- FakePlane.execs(), do: hd(String.split(rest)))
   end
 
   test "search/2 escapes quotes and backslashes and refills a short page" do

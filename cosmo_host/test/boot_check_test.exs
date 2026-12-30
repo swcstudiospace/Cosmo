@@ -1,5 +1,5 @@
 defmodule CosmoHost.BootCheckTest do
-  use ExUnit.Case, async: true
+  use ExUnit.Case, async: false
 
   import ExUnit.CaptureLog
 
@@ -26,5 +26,23 @@ defmodule CosmoHost.BootCheckTest do
 
     assert log =~ "missing or unreadable"
     refute log =~ "secret"
+  end
+
+  test "says at boot that the configured workspace is refused", %{tmp_dir: tmp} do
+    previous =
+      for key <- [:agent_workspace, :agent_journal_dir],
+          do: {key, Application.fetch_env(:cosmo_host, key)}
+
+    on_exit(fn ->
+      Enum.each(previous, fn
+        {key, {:ok, value}} -> Application.put_env(:cosmo_host, key, value)
+        {key, :error} -> Application.delete_env(:cosmo_host, key)
+      end)
+    end)
+
+    Application.put_env(:cosmo_host, :agent_workspace, tmp)
+    Application.put_env(:cosmo_host, :agent_journal_dir, Path.join(tmp, "journal"))
+
+    assert capture_log(fn -> CosmoHost.BootCheck.run([]) end) =~ "is refused"
   end
 end

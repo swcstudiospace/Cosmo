@@ -10,16 +10,20 @@ defmodule CosmoHost.Agent.Provider.Muse do
   The bridge token stays inside `SessionProvider`; error reasons carry
   no response body and no exception message.
 
+  A dispatch that is abandoned (`:agent_cancel`, the window closing or the
+  caller dying) is cancelled on the bridge, so that it holds no bridge slot.
+
   A `purpose: :planning` request is passed raw: its system and user text
   are the prompt, and the reply is returned as it is, never parsed.
 
   Application env (`:cosmo_host`): `:agent_muse_session` (module with
-  `submit/2`, `fetch/1`, `fetch_events/1`), `:agent_muse_window_ms`
+  `submit/2`, `fetch/1`, `fetch_events/1`, `cancel/2`), `:agent_muse_window_ms`
   (default 30 minutes), `:agent_muse_poll_ms` (default 5 seconds).
   """
 
   @behaviour CosmoHost.Agent.Provider
 
+  alias CosmoHost.Agent.Provider
   alias CosmoHost.Agent.Provider.Prompt
   alias CosmoHost.{DispatchWait, SessionProvider}
 
@@ -40,7 +44,9 @@ defmodule CosmoHost.Agent.Provider.Muse do
       window_ms: Application.get_env(:cosmo_host, :agent_muse_window_ms, @window_ms),
       poll_ms: Application.get_env(:cosmo_host, :agent_muse_poll_ms, @poll_ms),
       # Reads of a finished dispatch's reply before it counts as having none.
-      empty_reads: 3
+      empty_reads: 3,
+      bad_reads: 0,
+      read_logged: false
     }
 
     caller = self()
@@ -99,11 +105,22 @@ defmodule CosmoHost.Agent.Provider.Muse do
           ArgumentError -> :ok
         end
 
-        unless result == :owner_down do
-          send(job.reply_to, {:agent_model, job.ref, result})
-        end
+        finish(job, result)
     end
   end
+
+  # The slot is free by now: a cancel that takes long holds up no other request.
+  defp finish(job, {:abandon, id, reason}), do: cancel(job, id, reason)
+
+  # Cancelled before the error is delivered, so before any retry is submitted.
+  defp finish(job, {:expired, id}) do
+    cancel(job, id, "the window closed")
+    finish(job, {:error, :timeout})
+  end
+
+  defp finish(job, result), do: send(job.reply_to, {:agent_model, job.ref, result})
+
+  defp cancel(job, id, reason), do: job.session.cancel(id, reason: reason)
 
   defp register(name) do
     Process.register(self(), name)
@@ -123,7 +140,7 @@ defmodule CosmoHost.Agent.Provider.Muse do
   defp wait(job, id, deadline, owner) do
     case deadline - now() do
       remaining when remaining <= 0 ->
-        {:error, :timeout}
+        {:expired, id}
 
       remaining ->
         tick = make_ref()
@@ -133,7 +150,13 @@ defmodule CosmoHost.Agent.Provider.Muse do
           ^tick ->
             case check(job, id) do
               :pending ->
-                wait(job, id, deadline, owner)
+                wait(%{job | bad_reads: 0}, id, deadline, owner)
+
+              {:read_error, reason} ->
+                case Provider.read_failed(job, reason) do
+                  {:cont, job} -> wait(job, id, deadline, owner)
+                  {:halt, result} -> result
+                end
 
               # A failed events read looks like an empty reply: ask again.
               {:error, :no_reply_text} when job.empty_reads > 0 ->
@@ -143,8 +166,11 @@ defmodule CosmoHost.Agent.Provider.Muse do
                 result
             end
 
+          :agent_cancel ->
+            {:abandon, id, "cancelled by the host"}
+
           {:DOWN, ^owner, :process, _pid, _reason} ->
-            :owner_down
+            {:abandon, id, "the caller stopped"}
         end
     end
   end
@@ -159,13 +185,19 @@ defmodule CosmoHost.Agent.Provider.Muse do
           _ -> :pending
         end
 
+      {:error, {:status_http, 404, _body}} ->
+        {:error, {:http_error, 404}}
+
+      {:error, reason} ->
+        {:read_error, reason}
+
       _ ->
-        :pending
+        {:read_error, :unexpected_response}
     end
   rescue
-    _ -> :pending
+    _ -> {:read_error, :raised}
   catch
-    _kind, _reason -> :pending
+    _kind, _reason -> {:read_error, :raised}
   end
 
   defp completed(job, id, meta) do
@@ -180,27 +212,20 @@ defmodule CosmoHost.Agent.Provider.Muse do
 
   defp reply(job, text), do: Prompt.parse(text, job.turn)
 
-  defp submit_error({:create_failed, status, _body}) when status in [409, 429],
-    do: capacity(status)
+  defp submit_error({:create_failed, status, body}), do: Provider.refusal(status, body)
 
-  defp submit_error({:create_failed, status, body}) do
-    if bound_text?(inspect(body)), do: capacity(status), else: {:submit_failed, status}
-  end
+  # Unreadable while the token is rotated: waited out, not a failed turn.
+  defp submit_error({:token_unreadable, _path}), do: {:submit_failed, :token_unreadable}
 
   defp submit_error({:create_transport, _reason}), do: {:submit_failed, :transport}
 
   defp submit_error(reason) when is_binary(reason) do
-    if bound_text?(reason),
+    if Provider.bound_text?(reason),
       do: {:capacity, "bridge refused the dispatch: bound reached"},
       else: {:submit_failed, :refused}
   end
 
   defp submit_error(_other), do: {:submit_failed, :unexpected_response}
-
-  defp capacity(status), do: {:capacity, "bridge refused the dispatch (HTTP #{status})"}
-
-  defp bound_text?(text),
-    do: Regex.match?(~r/(in[ _-]?flight|hourly|rate)[ _-](dispatch[ _-])?(bound|limit)/i, text)
 
   defp now, do: System.monotonic_time(:millisecond)
 end

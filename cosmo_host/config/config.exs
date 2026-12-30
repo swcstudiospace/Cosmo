@@ -83,6 +83,23 @@ config :cosmo_host, CosmoHost.ConnectorSurface, token_path: "~/.omega-host/conne
 # `mix cosmo.operator_token` writes the file. Absent file = no surface.
 config :cosmo_host, CosmoHost.OperatorSurface, token_path: "~/.omega-host/operator-token"
 
+# What one shell or job jail may use (CosmoHost.Agent.Jobs); false turns it off.
+config :cosmo_host, :agent_job_limits,
+  memory_max: "8G",
+  tasks_max: 4096,
+  tmpfs_bytes: 1_073_741_824,
+  file_size_bytes: 4_294_967_296,
+  max_running_total: 16
+
+# Where the language servers and their toolchains live, readable in their jail.
+# Never all of /data/dev: it also holds other agents' session transcripts.
+config :cosmo_host,
+  lsp_ro_binds:
+    Enum.map(
+      ~w(bin bun cargo rustup elixir elixir-ls erlang hex mix node npm-global python rattle),
+      &Path.join("/data/dev", &1)
+    )
+
 # Import environment specific config. This must remain at the bottom
 # of this file so it overrides the configuration defined above.
 import_config "#{config_env()}.exs"

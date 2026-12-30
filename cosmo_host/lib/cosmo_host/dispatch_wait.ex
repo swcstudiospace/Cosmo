@@ -114,11 +114,12 @@ defmodule CosmoHost.DispatchWait do
 
   @doc """
   Classify a bridge dispatch meta map (pure; tested):
-  `:completed | :failed | :claimed | :queued`.
+  `:completed | :failed | :claimed | :queued`. Statuses match in any case.
   """
   @spec classify(map()) :: :completed | :failed | :claimed | :queued
   def classify(meta) when is_map(meta) do
-    status = meta["status"] || ""
+    # The bridges disagree on case: the Muse provider answers in capitals.
+    status = String.downcase(meta["status"] || "")
     claimed_by = meta["claimed_by"] || ""
 
     cond do

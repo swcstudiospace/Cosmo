@@ -21,6 +21,7 @@ defmodule CosmoHost.SessionProvider do
       * `GROKBOT_BRIDGE_TOKEN_PATH` — default `~/.omega-host/grokbot-provider/bridge-token`
   """
 
+  alias CosmoHost.DispatchWait
   alias CosmoHostWeb.Plugs.OperatorAuth
 
   @type provider_name :: :muse | :grokbot
@@ -113,6 +114,23 @@ defmodule CosmoHost.SessionProvider do
     end
   end
 
+  @doc """
+  Ask the bridge to cancel a dispatch. Options: `provider`, `reason`. A bridge
+  that refuses (the dispatch is over or unknown) has nothing left to cancel.
+  """
+  def cancel(dispatch_id, opts \\ []) do
+    with {:ok, provider} <- resolve_provider(Keyword.get(opts, :provider)),
+         {:ok, token} <- fetch_token(provider) do
+      url = base_url(provider) <> "/dispatch/" <> dispatch_id <> "/cancel"
+      reason = Keyword.get(opts, :reason, "cancelled by the host")
+
+      case http(:post, url, token, Jason.encode!(%{"reason" => reason})) do
+        {:ok, _status, _resp} -> :ok
+        {:error, reason} -> {:error, reason}
+      end
+    end
+  end
+
   defp dispatch_body(:muse, prompt, opts) do
     %{
       "contract_version" => "1.0.0",
@@ -172,22 +190,26 @@ defmodule CosmoHost.SessionProvider do
 
   defp poll(url, token, dispatch_id, deadline) do
     case http(:get, url <> "/dispatch/" <> dispatch_id, token, nil) do
-      {:ok, 200, %{"status" => status} = meta}
-      when status in ["completed", "complete", "done"] ->
-        events = fetch_events(url, token, dispatch_id)
+      {:ok, 200, %{"status" => status} = meta} ->
+        case DispatchWait.classify(meta) do
+          :completed ->
+            events = fetch_events(url, token, dispatch_id)
 
-        {:ok,
-         %{
-           dispatch_id: dispatch_id,
-           status: status,
-           meta: meta,
-           events: events,
-           reply: extract_reply(meta, events)
-         }}
+            {:ok,
+             %{
+               dispatch_id: dispatch_id,
+               status: status,
+               meta: meta,
+               events: events,
+               reply: extract_reply(meta, events)
+             }}
 
-      {:ok, 200, %{"status" => status}}
-      when status in ["failed", "cancelled", "error"] ->
-        {:error, {:dispatch_terminal, dispatch_id, status}}
+          :failed ->
+            {:error, {:dispatch_terminal, dispatch_id, status}}
+
+          _ ->
+            continue_poll(url, token, dispatch_id, deadline)
+        end
 
       {:ok, 200, _other} ->
         continue_poll(url, token, dispatch_id, deadline)
@@ -259,19 +281,31 @@ defmodule CosmoHost.SessionProvider do
     request = build_request(method, url, headers, body)
 
     case :httpc.request(method, request, [timeout: 30_000], body_format: :binary) do
-      {:ok, {{_v, status, _phrase}, _resp_headers, resp_body}} ->
+      {:ok, {{_v, status, _phrase}, resp_headers, resp_body}} ->
         decoded =
           case Jason.decode(resp_body) do
             {:ok, json} -> json
             _ -> %{"raw" => resp_body}
           end
 
-        {:ok, status, decoded}
+        {:ok, status, retry_after(decoded, status, resp_headers)}
 
       {:error, reason} ->
         {:error, reason}
     end
   end
+
+  # A refusal's `Retry-After` header, in seconds, goes on in its body.
+  defp retry_after(body, status, headers) when status not in 200..299 and is_map(body) do
+    with {_name, value} <- List.keyfind(headers, ~c"retry-after", 0),
+         {seconds, ""} <- Integer.parse(List.to_string(value)) do
+      Map.put(body, "retry_after", seconds)
+    else
+      _ -> body
+    end
+  end
+
+  defp retry_after(body, _status, _headers), do: body
 
   defp build_request(:get, url, headers, _body) do
     {String.to_charlist(url), headers}

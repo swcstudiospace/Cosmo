@@ -309,7 +309,8 @@ defmodule CosmoHost.Agent.Planning do
 
       {_ref, %{pid: pid, monitor: monitor}} ->
         Process.demonitor(monitor, [:flush])
-        _ = Task.Supervisor.terminate_child(CosmoHost.Agent.TaskSupervisor, pid)
+        # Asked, not killed, so that it can cancel its dispatch.
+        send(pid, :agent_cancel)
     end)
   end
 

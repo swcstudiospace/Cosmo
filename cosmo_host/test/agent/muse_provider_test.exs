@@ -8,7 +8,27 @@ defmodule CosmoHost.Agent.MuseProviderTest do
       if pid = Application.get_env(:cosmo_host, :fake_muse_observer),
         do: send(pid, {:submitted, prompt})
 
-      {:ok, "dsp-fake"}
+      case Application.get_env(:cosmo_host, :fake_muse_submit) do
+        nil ->
+          {:ok, "dsp-fake"}
+
+        {:block, test} ->
+          send(test, {:submitting, self()})
+
+          receive do
+            :go -> {:ok, "dsp-fake"}
+          end
+
+        {:error, _} = error ->
+          error
+      end
+    end
+
+    def cancel(id, _opts) do
+      if pid = Application.get_env(:cosmo_host, :fake_muse_observer),
+        do: send(pid, {:cancelled, id})
+
+      :ok
     end
 
     def fetch(_id) do
@@ -17,6 +37,8 @@ defmodule CosmoHost.Agent.MuseProviderTest do
         :fail -> {:ok, %{"status" => "failed"}}
         :raw -> {:ok, %{"status" => "completed", "result" => %{"text" => ~s({"score": 1})}}}
         :hang -> {:ok, %{"status" => "queued"}}
+        {:status, status} -> {:ok, %{"status" => status}}
+        {:read, reason} -> {:error, reason}
       end
     end
 
@@ -26,7 +48,10 @@ defmodule CosmoHost.Agent.MuseProviderTest do
         raise "bridge read exploded"
       end
 
-      []
+      case Application.get_env(:cosmo_host, :fake_muse_mode) do
+        {:status, _} -> [%{"payload" => %{"text" => "from the event"}}]
+        _ -> []
+      end
     end
   end
 
@@ -39,7 +64,14 @@ defmodule CosmoHost.Agent.MuseProviderTest do
     Application.put_env(:cosmo_host, :agent_muse_poll_ms, 10)
 
     on_exit(fn ->
-      for key <- [:agent_muse_session, :agent_muse_poll_ms, :fake_muse_mode] do
+      for key <- [
+            :agent_muse_session,
+            :agent_muse_poll_ms,
+            :agent_muse_window_ms,
+            :fake_muse_mode,
+            :fake_muse_submit,
+            :fake_muse_observer
+          ] do
         Application.delete_env(:cosmo_host, key)
       end
     end)
@@ -115,6 +147,108 @@ defmodule CosmoHost.Agent.MuseProviderTest do
     for {{:started, _pid}, ref} <- accepted do
       assert_receive {:agent_model, ^ref, {:ok, _}}, 1_000
     end
+  end
+
+  defp observe, do: Application.put_env(:cosmo_host, :fake_muse_observer, self())
+
+  defp refusal(error) do
+    Application.put_env(:cosmo_host, :fake_muse_submit, {:error, error})
+    assert {{:started, _pid}, ref} = submit()
+    assert_receive {:agent_model, ^ref, {:error, reason}}, 1_000
+    reason
+  end
+
+  test "the bridge's capital statuses end the wait" do
+    mode({:status, "COMPLETED"})
+    assert {{:started, _pid}, ref} = submit()
+    assert_receive {:agent_model, ^ref, {:ok, %{text: "from the event"}}}, 1_000
+
+    for status <- ["FAILED", "CANCELLED"] do
+      mode({:status, status})
+      assert {{:started, _pid}, ref} = submit()
+      assert_receive {:agent_model, ^ref, {:error, {:dispatch_failed, _, ^status}}}, 1_000
+    end
+  end
+
+  test "a window timeout cancels the dispatch before the error is delivered" do
+    mode(:hang)
+    observe()
+    Application.put_env(:cosmo_host, :agent_muse_window_ms, 30)
+    assert {{:started, _pid}, ref} = submit()
+    assert_receive {:submitted, _}, 1_000
+
+    assert_receive first, 1_000
+    assert first == {:cancelled, "dsp-fake"}
+    assert_receive {:agent_model, ^ref, {:error, :timeout}}, 1_000
+  end
+
+  test "an abandoned request cancels its dispatch and frees its slot" do
+    mode(:hang)
+    observe()
+    assert {{:started, pid}, ref} = submit()
+    monitor = Process.monitor(pid)
+
+    send(pid, :agent_cancel)
+
+    assert_receive {:cancelled, "dsp-fake"}, 1_000
+    assert_receive {:DOWN, ^monitor, :process, ^pid, :normal}, 1_000
+    refute_received {:agent_model, ^ref, _}
+  end
+
+  test "a request abandoned during its submit is cancelled once the id is known" do
+    mode(:hang)
+    observe()
+    Application.put_env(:cosmo_host, :fake_muse_submit, {:block, self()})
+    assert {{:started, pid}, _ref} = submit()
+    assert_receive {:submitting, ^pid}, 1_000
+
+    send(pid, :agent_cancel)
+    send(pid, :go)
+
+    assert_receive {:cancelled, "dsp-fake"}, 1_000
+  end
+
+  test "a caller that dies has its dispatch cancelled" do
+    mode(:hang)
+    observe()
+
+    caller =
+      spawn(fn ->
+        receive do
+          :never -> :ok
+        end
+      end)
+
+    request = %{session_id: "agt-0000000000000000", turn: 1, messages: [], tools: []}
+    assert {:started, _pid} = Muse.request(request, caller, make_ref())
+    assert_receive {:submitted, _}, 1_000
+
+    Process.exit(caller, :kill)
+
+    assert_receive {:cancelled, "dsp-fake"}, 1_000
+  end
+
+  @tag :capture_log
+  test "a dispatch the bridge no longer knows, or refuses to show, fails" do
+    mode({:read, {:status_http, 404, %{}}})
+    assert {{:started, _pid}, ref} = submit()
+    assert_receive {:agent_model, ^ref, {:error, {:http_error, 404}}}, 1_000
+
+    mode({:read, {:status_http, 401, %{}}})
+    assert {{:started, _pid}, ref} = submit()
+    assert_receive {:agent_model, ^ref, {:error, {:http_error, 401}}}, 1_000
+  end
+
+  test "refusals are told apart: token, hourly bound, Retry-After, conflict" do
+    assert refusal({:token_unreadable, "/x"}) == {:submit_failed, :token_unreadable}
+
+    hourly = %{"reason" => "hourly dispatch bound reached"}
+    assert {:capacity, %{retry_after_ms: 300_000}} = refusal({:create_failed, 403, hourly})
+
+    after_600 = %{"retry_after" => 600}
+    assert {:capacity, %{retry_after_ms: 600_000}} = refusal({:create_failed, 429, after_600})
+
+    assert refusal({:create_failed, 409, %{}}) == {:submit_failed, 409}
   end
 
   describe "Prompt.render/1" do

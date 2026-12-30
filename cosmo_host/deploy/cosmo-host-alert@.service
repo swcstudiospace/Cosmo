@@ -1,0 +1,10 @@
+# Posts one alert when systemd gives up on a unit (OnFailure=). Set
+# COSMO_ALERT_WEBHOOK_URL in ~/.omega-host/env.
+[Unit]
+Description=Alert that %i has failed
+
+[Service]
+Type=oneshot
+User=administrator
+EnvironmentFile=-/home/administrator/.omega-host/env
+ExecStart=/usr/local/lib/cosmo-host/cosmo-host-alert.sh %i

@@ -50,6 +50,13 @@ reading.
   held graph with the discrepancy named, and is worked as a finding until
   the views agree again.
 
+## Board writes
+
+`COSMO_BOARD_CANONICAL=host` makes the host's board writable; mirror imports
+then refuse (`host_is_canonical`). Switching is an operator cutover decision.
+Clients retry a creating board write with the same `Idempotency-Key` header;
+the write lock is per node.
+
 ## Configuration discipline
 
 Secrets live in the host environment or in mode-0600 files beside it —
