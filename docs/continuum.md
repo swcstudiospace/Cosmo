@@ -142,3 +142,25 @@ The machine is pure. Around it:
 
 Because the record is append-only and complete, a node can be continued by
 another session or agent from the record alone: the history is the handoff.
+
+## Queue waits and the load gate (W5)
+
+The Texas concurrency governor's queue is a continuum surface too, and
+since W5 it is made of nodes. A governor wait is a node-shaped record
+in the governor's own state — phase, named holder, a lease the waiting
+seat renews by heartbeat, a dedupe key of `(programme, wave)`, and a
+terminal check: a wait whose programme or wave has stopped or landed,
+whose lease has lapsed, or which duplicates a live wait's dedupe key
+expires immediately, as a recorded transition into an archive, never
+a delete. The records live governor-side rather than in this host on
+purpose: the gate guards access to the host, so its own state cannot
+depend on the host being up.
+
+The load gate is likewise a node, and its threshold is
+baseline-relative. The gate publishes, in every snapshot, the measured
+always-on service baseline, the current load, the headroom over that
+baseline, and the time since the window last opened; its open/held
+state is its phase. A gate whose threshold is an absolute constant
+calibrated below the service baseline is a hold with no exit — the
+census specimen (EC-6) that starved real lanes while reading as
+patience.
