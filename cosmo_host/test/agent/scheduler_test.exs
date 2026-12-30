@@ -64,6 +64,56 @@ defmodule CosmoHost.Agent.SchedulerTest do
   defp start_scheduler,
     do: {:ok, _} = Supervisor.restart_child(CosmoHost.Agent.BetweenTurns, Scheduler)
 
+  # An occurrence claimed and never noted, as after a crash in between.
+  defp cut_off(schedule, session_id, every, next_at) do
+    :ok =
+      Scheduler.Store.default().put("schedules", schedule, %{
+        "id" => schedule,
+        "session_id" => session_id,
+        "every_ms" => every,
+        "next_at" => next_at,
+        "prompt" => "cut off",
+        "tag" => nil,
+        "state" => if(every, do: "active", else: "done"),
+        "occurrences" => [%{"instant" => 1, "fired_at" => 1, "missed" => 0}],
+        "created_at" => 1
+      })
+  end
+
+  test "a claimed, unsubmitted occurrence is delivered once after a restart", %{id: id} do
+    stop_scheduler()
+    cut_off("sch-cut-off", id, nil, nil)
+    start_scheduler()
+    turn_end(id)
+
+    stop_scheduler()
+    start_scheduler()
+
+    assert [%{"key" => "sch-cut-off@1", "content" => "cut off"}] = fired(id)
+  end
+
+  test "a heartbeat is skipped while a stopped session has a queued input" do
+    id = "agt-" <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
+
+    :ok =
+      Journal.Memory.append(id, [
+        %{"kind" => "session", "seq" => 1, "turn" => 0},
+        %{"kind" => "queued", "seq" => 2, "turn" => 0, "id" => "in-1", "content" => "go"}
+      ])
+
+    stop_scheduler()
+    cut_off("sch-stopped", id, 3_600_000, System.os_time(:millisecond) + 3_600_000)
+    start_scheduler()
+    # The first answer may precede the resubmission, the second cannot.
+    {:ok, _} = Scheduler.list(id)
+
+    assert {:ok, [%{"occurrences" => [%{"result" => "skipped: input already queued"}]}]} =
+             Scheduler.list(id)
+
+    assert Agent.whereis(id) == nil
+    :ok = Scheduler.remove("sch-stopped")
+  end
+
   test "a one-shot fires once, also across a restart", %{id: id} do
     at = DateTime.add(DateTime.utc_now(), 50, :millisecond)
     {:ok, _} = Scheduler.add(id, {:at, at}, "wake up")

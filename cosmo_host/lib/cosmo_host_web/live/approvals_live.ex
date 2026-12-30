@@ -1,12 +1,16 @@
 defmodule CosmoHostWeb.ApprovalsLive do
   @moduledoc """
   `/console/approvals`: every call waiting for the operator, across sessions,
-  with approve and deny, and the given-up sessions with revive. The console sits
-  behind operator authentication, so it acts as the `operator` principal. All
-  content is rendered escaped.
+  with approve and deny, the given-up sessions with revive (with or without
+  their unfinished turn), and every other stuck session: held ones to resume,
+  failed turns to retry, open questions, goals that need the operator and
+  journals that do not read. The console sits behind operator authentication, so
+  it acts as the `operator` principal. All content is rendered escaped.
   """
 
   use CosmoHostWeb, :live_view
+
+  import CosmoHostWeb.ConsoleComponents, only: [error_panel: 1]
 
   alias CosmoHost.Agent
   alias CosmoHostWeb.Approvals
@@ -19,6 +23,7 @@ defmodule CosmoHostWeb.ApprovalsLive do
     if connected?(socket) do
       Process.send_after(self(), :refresh, @refresh_ms)
       Agent.subscribe_turns()
+      Agent.subscribe_writes()
     end
 
     {:ok,
@@ -36,6 +41,9 @@ defmodule CosmoHostWeb.ApprovalsLive do
   end
 
   def handle_info({:agent_turn, id, _summary}, socket),
+    do: {:noreply, socket |> update(:stopped, &Map.delete(&1, id)) |> load()}
+
+  def handle_info({:agent_written, id}, socket),
     do: {:noreply, socket |> update(:stopped, &Map.delete(&1, id)) |> load()}
 
   def handle_info(_other, socket), do: {:noreply, socket}
@@ -61,28 +69,44 @@ defmodule CosmoHostWeb.ApprovalsLive do
     {:noreply, socket |> update(:stopped, &Map.delete(&1, id)) |> load()}
   end
 
-  def handle_event("revive", %{"session_id" => id}, socket) when is_binary(id) do
-    result =
-      if Regex.match?(@session_id, id),
-        do: CosmoHost.Agent.Warden.revive(id),
-        else: {:error, :not_found}
+  def handle_event("revive", %{"session_id" => id} = params, socket) when is_binary(id) do
+    opts = if params["abandon"], do: [abandon_turn: true], else: []
+    act(socket, id, "revive", &CosmoHost.Agent.Warden.revive(&1, opts))
+  end
+
+  def handle_event("retry", %{"session_id" => id}, socket) when is_binary(id),
+    do: act(socket, id, "retry", &Agent.retry/1)
+
+  def handle_event("resume_all", _params, socket) do
+    {:ok, ids} = Approvals.revive_all(:held)
+    socket = put_flash(socket, :info, "resuming #{length(ids)} held sessions")
+    {:noreply, load(socket)}
+  end
+
+  defp act(socket, id, what, action) do
+    result = if Regex.match?(@session_id, id), do: action.(id), else: {:error, :not_found}
 
     socket =
       case result do
-        {:ok, _pid} -> clear_flash(socket)
-        {:error, reason} -> put_flash(socket, :error, "revive failed: #{inspect(reason)}")
+        {:ok, _} -> clear_flash(socket)
+        {:error, reason} -> put_flash(socket, :error, "#{what} failed: #{inspect(reason)}")
       end
 
     {:noreply, socket |> update(:stopped, &Map.delete(&1, id)) |> load()}
   end
 
   defp load(socket) do
-    {approvals, gave_up, stopped} = Approvals.list(socket.assigns.stopped)
+    listed = Approvals.list(socket.assigns.stopped)
+
+    # Approvals and given-up sessions have sections of their own.
+    others = Enum.reject(listed.attention, &(&1.kind in [:waiting_approval, :given_up]))
 
     socket
-    |> assign(:approvals, approvals)
-    |> assign(:gave_up, gave_up)
-    |> assign(:stopped, stopped)
+    |> assign(:approvals, listed.approvals)
+    |> assign(:gave_up, listed.gave_up)
+    |> assign(:attention, others)
+    |> assign(:listing_error, listed.listing_error)
+    |> assign(:stopped, listed.stopped)
   end
 
   defp encode_args(args) do
@@ -98,6 +122,8 @@ defmodule CosmoHostWeb.ApprovalsLive do
     <section class="cx-page">
       <h1>Approvals</h1>
       <p class="cx-sub">Calls waiting for the operator, in every session.</p>
+
+      <.error_panel :if={@listing_error} title="Journal unavailable" reason={@listing_error} />
 
       <p :if={@approvals == []} class="cx-empty">Nothing is waiting.</p>
       <div class="cx-gates">
@@ -148,6 +174,7 @@ defmodule CosmoHostWeb.ApprovalsLive do
         <div :for={session <- @gave_up} class="cx-gate" id={"gave-up-#{session["id"]}"}>
           <div class="cx-gate-node">{session["title"] || session["id"]}</div>
           <div class="cx-node-meta">{session["id"]}</div>
+          <p :if={session["give_up_reason"]} class="cx-node-detail">{session["give_up_reason"]}</p>
           <button
             type="button"
             phx-click="revive"
@@ -155,6 +182,54 @@ defmodule CosmoHostWeb.ApprovalsLive do
             class="cx-btn cx-btn-primary"
           >
             Revive
+          </button>
+          <button
+            type="button"
+            phx-click="revive"
+            phx-value-session_id={session["id"]}
+            phx-value-abandon="true"
+            class="cx-btn"
+          >
+            Revive without the turn
+          </button>
+        </div>
+      </div>
+
+      <h2 :if={@attention != []}>Stuck sessions</h2>
+      <button
+        :if={Enum.any?(@attention, &(&1.kind == :held))}
+        type="button"
+        id="resume-all"
+        phx-click="resume_all"
+        class="cx-btn cx-btn-primary"
+      >
+        Resume all held
+      </button>
+      <div class="cx-gates">
+        <div :for={item <- @attention} class="cx-gate" id={"attention-#{item.kind}-#{item.id}"}>
+          <div class="cx-gate-node">{item.kind}</div>
+          <div class="cx-node-meta">
+            <.link href={"/console/agents?session=#{item.id}"}>{item.title || item.id}</.link>
+            <span :if={item.since}>· since {item.since}</span>
+          </div>
+          <p :if={item.reason} class="cx-node-detail">{item.reason}</p>
+          <button
+            :if={item.kind == :held}
+            type="button"
+            phx-click="revive"
+            phx-value-session_id={item.id}
+            class="cx-btn cx-btn-primary"
+          >
+            Resume
+          </button>
+          <button
+            :if={item.kind == :provider_failed}
+            type="button"
+            phx-click="retry"
+            phx-value-session_id={item.id}
+            class="cx-btn"
+          >
+            Retry
           </button>
         </div>
       </div>

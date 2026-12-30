@@ -183,6 +183,64 @@ defmodule CosmoHost.Agent.Journal.FileTest do
     end
   end
 
+  # Flips a payload bit of the second of the written frames.
+  defp damage_second(log) do
+    <<size::32, _::binary>> = bytes = File.read!(log)
+    at = 12 + size + 14
+    <<head::binary-size(^at), byte, rest::binary>> = bytes
+    damaged = head <> <<Bitwise.bxor(byte, 1)>> <> rest
+    File.write!(log, damaged)
+    damaged
+  end
+
+  test "repair keeps the valid prefix and preserves the original bytes", %{id: id, log: log} do
+    start = %{"seq" => 2, "turn" => 1, "kind" => "turn_start"}
+    :ok = Journal.File.append(id, [entry(1), start])
+    written(id, [3, 4])
+    damaged = damage_second(log)
+
+    assert {:ok, %{"kept_entries" => 2, "restored" => 0, "backup" => backup}} =
+             Journal.File.repair(id)
+
+    assert File.read!(backup) == damaged
+    assert {:ok, [_, _, cancel, gave_up]} = Journal.File.load(id)
+    # The turn left open is cancelled and the session stays down.
+    assert %{"seq" => 3, "kind" => "cancel", "turn" => 1} = cancel
+    assert %{"seq" => 4, "kind" => "gave_up"} = gave_up
+    assert :ok = Journal.File.append(id, [entry(5)])
+  end
+
+  test "repair of a healthy or torn-tail-only journal is refused unchanged", %{id: id, log: log} do
+    written(id, [1, 2])
+    healthy = File.read!(log)
+
+    assert Journal.File.repair(id) == {:error, :not_corrupt}
+    assert File.read!(log) == healthy
+
+    File.write!(log, healthy <> <<0, 0, 0>>)
+    assert Journal.File.repair(id) == {:error, :not_corrupt}
+    assert File.read!(log) == healthy <> <<0, 0, 0>>
+    assert Path.wildcard(log <> ".corrupt.*") == []
+  end
+
+  test "repair is refused under a writer, for no journal and when nothing would be left",
+       %{id: id, log: log} do
+    assert Journal.File.repair(id) == {:error, :not_found}
+
+    written(id, [1, 2])
+    bytes = File.read!(log)
+    <<head::binary-size(14), byte, rest::binary>> = bytes
+    damaged = head <> <<Bitwise.bxor(byte, 1)>> <> rest
+    File.write!(log, damaged)
+    assert Journal.File.repair(id) == {:error, :nothing_to_keep}
+    assert File.read!(log) == damaged
+
+    File.write!(log, bytes)
+    :ok = Journal.File.hold(id)
+    assert Journal.File.repair(id) == {:error, :locked}
+    Journal.File.close(id)
+  end
+
   test "damage in the middle raises and changes nothing", %{id: id, log: log} do
     written(id, [1, 2, 3])
     <<size::32, _::binary>> = bytes = File.read!(log)

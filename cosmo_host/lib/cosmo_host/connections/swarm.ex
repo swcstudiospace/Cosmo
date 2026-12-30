@@ -19,7 +19,8 @@ defmodule CosmoHost.Connections.Swarm do
   """
   def read do
     case Exec.cmd("python3", ["scripts/swarm_live.py", "--json"], 60,
-           cd: Connections.repo(:swarm_repo)
+           cd: Connections.repo(:swarm_repo),
+           keep: ["SWARM_", "GSD_"]
          ) do
       {:ok, out} -> parse_live(out)
       {:error, e} -> {:error, "swarm_live exec exit #{e.exit}: #{e.output}"}

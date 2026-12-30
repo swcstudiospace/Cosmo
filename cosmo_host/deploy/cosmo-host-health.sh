@@ -6,8 +6,12 @@ url=${HEALTH_URL:-http://127.0.0.1:4000/health}
 limit=${HEALTH_FAILS:-3}
 count=${STATE_DIRECTORY:-/var/lib/cosmo-host-health}/failures
 
+# /health stays ok with a dead agent engine. /ready answers 503 for any dependency, so no -f, and only what
+# a restart can mend counts: not the journal (a full disk stays full) and not a remote dependency.
 if body=$(curl -fsS -m 10 "$url" 2>/dev/null) &&
-	grep -q '"status":"ok"' <<<"$body" && grep -q '"native":"loaded"' <<<"$body"; then
+	grep -q '"status":"ok"' <<<"$body" && grep -q '"native":"loaded"' <<<"$body" &&
+	ready=$(curl -sS -m 10 "${url%/health}/ready" 2>/dev/null) &&
+	grep -q '"agent_supervisor":"ok"' <<<"$ready" && ! grep -q '"turn_core":"down"' <<<"$ready"; then
 	rm -f "$count"
 	exit 0
 fi

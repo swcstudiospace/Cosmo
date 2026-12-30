@@ -12,13 +12,13 @@ defmodule CosmoHost.Agent.ListCacheTest do
   end
 
   test "a stopped session's journal is not loaded again while its status is cached" do
-    assert {_, %{@id => %{"title" => "one"}} = cache} = Agent.list_cached(%{})
+    assert {_, %{@id => %{"title" => "one"}} = cache, nil} = Agent.list_cached(%{})
 
     :ok = Journal.default().append(@id, [%{"seq" => 1, "kind" => "session", "title" => "two"}])
 
-    assert {sessions, _} = Agent.list_cached(cache)
+    assert {sessions, _, nil} = Agent.list_cached(cache)
     assert %{"title" => "one"} = Enum.find(sessions, &(&1["id"] == @id))
 
-    assert {_, %{@id => %{"title" => "two"}}} = Agent.list_cached(Map.delete(cache, @id))
+    assert {_, %{@id => %{"title" => "two"}}, nil} = Agent.list_cached(Map.delete(cache, @id))
   end
 end

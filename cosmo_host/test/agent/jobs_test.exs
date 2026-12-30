@@ -271,6 +271,47 @@ defmodule CosmoHost.Agent.JobsTest do
     assert output =~ "finished-work"
   end
 
+  test "a job the runner no longer holds is told to its session exactly once", %{root: root} do
+    put_env(:agent_journal, Journal.Memory)
+    put_env(:agent_graph, Graph.Memory)
+    reply = {:ok, %{stop: "end", text: "noted", calls: [], usage: nil}}
+    start_supervised!({Scripted, [reply]})
+    {:ok, session} = Agent.open_session(provider: Scripted, tools: [])
+    :ok = Agent.subscribe_turns()
+
+    # One still running, and one the runner never heard of, as after a restart.
+    assert {:ok, running} = Jobs.start(session, root, "sleep 30", 60_000)
+    :ok = Agent.job_started(session, running, "sleep 30")
+    :ok = Agent.job_started(session, "job-lost", "sleep 30")
+
+    :ok = Agent.reconcile_jobs(session)
+    :ok = Agent.reconcile_jobs(session)
+    assert_receive {:agent_turn, ^session, %{"completed" => true}}, 20_000
+
+    assert [%{"content" => content}] = records_of(session, "queued")
+    assert content =~ "job-lost"
+    assert :ok = Jobs.kill(session, running)
+  end
+
+  test "a job whose end is journalled is not reported after a restart" do
+    put_env(:agent_journal, Journal.Memory)
+    put_env(:agent_graph, Graph.Memory)
+    {:ok, session} = Agent.open_session(provider: Scripted, tools: [])
+
+    :ok = Agent.job_started(session, "job-done", "true")
+    :ok = Agent.job_ended(session, "job-done", nil)
+    :ok = GenServer.stop(Agent.whereis(session))
+    assert {:ok, _} = Agent.revive(session, provider: Scripted)
+    :ok = Agent.reconcile_jobs(session)
+
+    assert records_of(session, "queued") == []
+  end
+
+  defp records_of(session, kind) do
+    {:ok, records} = Journal.Memory.load(session)
+    Enum.filter(records, &(&1["kind"] == kind))
+  end
+
   defp receipts(tmp_dir) do
     test = self()
 

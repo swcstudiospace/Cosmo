@@ -83,7 +83,7 @@ defmodule CosmoHost.Connections.SwarmOps do
                "--json"
              ],
              60,
-             cd: repo()
+             exec_opts()
            ) do
       {:ok, %{"task_id" => prefix <> "-" <> unit["suffix"], "raw" => summarise_raw(out)}}
     else
@@ -110,7 +110,7 @@ defmodule CosmoHost.Connections.SwarmOps do
              "--json"
            ],
            60,
-           cd: repo()
+           exec_opts()
          ) do
       {:ok, out} -> {:ok, %{"task_id" => task_id, "state" => state, "raw" => summarise_raw(out)}}
       {:error, e} -> {:error, "swarm_transition exec exit #{e.exit}: #{e.output}"}
@@ -143,7 +143,7 @@ defmodule CosmoHost.Connections.SwarmOps do
                  "--json"
                ],
                60,
-               cd: repo()
+               exec_opts()
              ) do
         {:ok, %{"task_id" => task_id, "raw" => summarise_raw(out)}}
       else
@@ -158,7 +158,7 @@ defmodule CosmoHost.Connections.SwarmOps do
            "python3",
            ["scripts/orch_status.py", "--json", "--correlation-id", correlation_id],
            60,
-           cd: repo()
+           exec_opts()
          ) do
       {:ok, out} -> parse_status(out)
       {:error, e} -> {:error, "swarm_status exec exit #{e.exit}: #{e.output}"}
@@ -185,8 +185,11 @@ defmodule CosmoHost.Connections.SwarmOps do
   Returns `{:ok, text}` with the verdict output verbatim.
   """
   def verify(correlation_id) do
-    case Exec.cmd("python3", ["scripts/orch_status.py", "--verify", correlation_id], 60,
-           cd: repo()
+    case Exec.cmd(
+           "python3",
+           ["scripts/orch_status.py", "--verify", correlation_id],
+           60,
+           exec_opts()
          ) do
       {:ok, out} -> {:ok, String.trim(out)}
       {:error, e} -> {:error, "swarm_verify exec exit #{e.exit}: #{e.output}"}
@@ -243,6 +246,9 @@ defmodule CosmoHost.Connections.SwarmOps do
       {:error, _} -> %{"text" => String.slice(String.trim(out), 0, 500)}
     end
   end
+
+  # The scripts take their signing keys and engine from the environment.
+  defp exec_opts, do: [cd: repo(), keep: ["SWARM_", "GSD_"]]
 
   defp repo, do: Connections.repo(:swarm_repo)
 end

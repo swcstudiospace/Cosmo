@@ -4,7 +4,7 @@ defmodule CosmoHost.Agent.Supervisor do
   providers and tools, the verifier of calls, the in-memory journal, graph and store, one temporary
   session process per live session, the job runner and guests behind the file
   and shell tools, and the processes that act between turns: memory, learning,
-  goals and the scheduler.
+  goals, the scheduler, alerts and the tracker reports.
   """
 
   use Supervisor
@@ -50,13 +50,16 @@ defmodule CosmoHost.Agent.Supervisor do
        children:
          learning ++
            [
+             CosmoHost.Agent.Alerts,
              CosmoHost.Agent.Goals,
              CosmoHost.Agent.Scheduler,
              CosmoHost.Agent.Curator,
              # The AgentOS side machine. It opens its port on first use.
              CosmoHost.AgentOs,
              # Rivet Actors, the same way.
-             CosmoHost.Actors
+             CosmoHost.Actors,
+             # Not started without a configured tracker.
+             CosmoHost.Tracker.Projector
            ]}
 
     resuming = [

@@ -1,6 +1,6 @@
 defmodule CosmoHost.VendorApi do
   @moduledoc """
-  One bounded JSON request to a vendor's API with a bearer token. TLS is
+  One bounded JSON request to a vendor's API with a secret header. TLS is
   verified, redirects are not followed, and the token is never put in an error.
   """
 
@@ -10,19 +10,37 @@ defmodule CosmoHost.VendorApi do
   @max_bytes 4_194_304
   @loopback ["127.0.0.1", "localhost"]
 
+  @type method :: :get | :post | :patch
+
   @doc """
-  Send `body` (POST only) as JSON and decode the reply. A reply outside 2xx is
-  an error naming the vendor, the status and the vendor's own message.
+  Send `body` (POST and PATCH) as JSON with a bearer token and decode the
+  reply. A reply outside 2xx is an error naming the vendor, the status and the
+  vendor's own message.
   """
-  @spec request(String.t(), :get | :post, String.t(), String.t(), map() | nil) ::
+  @spec request(String.t(), method(), String.t(), String.t(), map() | nil) ::
           {:ok, term()} | {:error, String.t()}
   def request(vendor, method, url, token, body \\ nil) do
-    with :ok <- encrypted(vendor, url),
-         {:ok, status, reply} <- send_request(vendor, method, url, token, body) do
+    auth = {"authorization", "Bearer " <> token}
+
+    with {:ok, status, reply} <- exchange(vendor, method, url, auth, body) do
       if status in 200..299,
         do: {:ok, reply},
-        else: {:error, "#{vendor} answered #{status}#{message(reply)}"}
+        else: {:error, refusal(vendor, status, reply)}
     end
+  end
+
+  @doc "The error `request/5` gives for a reply outside 2xx."
+  @spec refusal(String.t(), pos_integer(), term()) :: String.t()
+  def refusal(vendor, status, reply), do: "#{vendor} answered #{status}#{message(reply)}"
+
+  @doc """
+  `request/5` for a caller that reads the status itself, or whose vendor takes
+  the secret in another header than `authorization`.
+  """
+  @spec exchange(String.t(), method(), String.t(), {String.t(), String.t()}, map() | nil) ::
+          {:ok, pos_integer(), term()} | {:error, String.t()}
+  def exchange(vendor, method, url, auth, body \\ nil) do
+    with :ok <- encrypted(vendor, url), do: send_request(vendor, method, url, auth, body)
   end
 
   # Plain HTTP would put the token on the wire; only a local test server may.
@@ -34,9 +52,9 @@ defmodule CosmoHost.VendorApi do
     end
   end
 
-  defp send_request(vendor, method, url, token, body) do
+  defp send_request(vendor, method, url, {name, secret}, body) do
     headers = [
-      {~c"authorization", String.to_charlist("Bearer " <> token)},
+      {String.to_charlist(name), String.to_charlist(secret)},
       {~c"user-agent", ~c"cosmo-host/1"},
       {~c"accept", ~c"application/json"}
     ]
@@ -46,7 +64,7 @@ defmodule CosmoHost.VendorApi do
     request =
       case method do
         :get -> {address, headers}
-        :post -> {address, headers, ~c"application/json", Jason.encode!(body || %{})}
+        _write -> {address, headers, ~c"application/json", Jason.encode!(body || %{})}
       end
 
     options = [
@@ -76,6 +94,10 @@ defmodule CosmoHost.VendorApi do
   end
 
   defp message(%{"error" => %{"message" => message}}) when is_binary(message),
+    do: ": " <> String.slice(message, 0, 200)
+
+  # GitHub names its error at the top level.
+  defp message(%{"message" => message}) when is_binary(message),
     do: ": " <> String.slice(message, 0, 200)
 
   defp message(_reply), do: ""

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build a release copy of Cosmo under /data/opt/cosmo-host, point cosmo-host at it, restart, and roll back if it
-# does not answer /health or its agent tree is down (/ready). The copy is cloned from the project folder on this host, not from GitHub. Only
+# does not answer /health or its agent engine is down (/ready). The copy is cloned from the project folder on this host, not from GitHub. Only
 # committed history is copied, so uncommitted edits there cannot reach the live host.
 # Usage: deploy/release.sh [ref]   (default: the folder's main)
 set -euo pipefail
@@ -47,12 +47,13 @@ git -C "$dir" checkout --quiet --detach "$sha"
 healthy() {
 	local body ready
 	for _ in $(seq 1 90); do
-		# /health stays ok with a dead agent tree. /ready answers 503 for any dependency, so no -f: only the
-		# agent tree decides here.
+		# /health stays ok with a dead agent engine. /ready answers 503 for any dependency, so no -f: only the
+		# agent tree, the journal and the turn core decide here. An older release reports neither of the last two.
 		if body=$(curl -fsS -m 5 "$health" 2>/dev/null) &&
 			grep -q '"status":"ok"' <<<"$body" && grep -q '"native":"loaded"' <<<"$body" &&
 			ready=$(curl -sS -m 5 "${health%/health}/ready" 2>/dev/null) &&
-			grep -q '"agent_supervisor":"ok"' <<<"$ready"; then
+			grep -q '"agent_supervisor":"ok"' <<<"$ready" &&
+			! grep -qE '"(journal|turn_core)":"down"' <<<"$ready"; then
 			return 0
 		fi
 		sleep 2
@@ -97,6 +98,6 @@ if healthy; then
 	fi
 	exit 0
 fi
-echo "cosmo-host ${sha:0:12} is not healthy at $health (or /ready reports the agent tree down)" >&2
+echo "cosmo-host ${sha:0:12} is not healthy at $health (or /ready reports the agent engine down)" >&2
 rollback || true
 exit 1

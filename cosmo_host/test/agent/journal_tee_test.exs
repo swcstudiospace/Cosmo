@@ -185,6 +185,38 @@ defmodule CosmoHost.Agent.Journal.TeeTest do
     assert {:ok, [^first, ^later]} = Journal.File.load(id)
   end
 
+  test "repair restores later entries from the ledger, and cuts nothing without it",
+       %{tmp_dir: tmp} do
+    id = "agt-repaired"
+    first = %{"seq" => 1, "kind" => "session", "turn" => 0, "title" => "t", "tools" => []}
+    second = %{"seq" => 2, "kind" => "note", "turn" => 0, "reason" => "lost to a bad sector"}
+    third = %{"seq" => 3, "kind" => "note", "turn" => 0, "reason" => "behind the damage"}
+    for entry <- [first, second, third], do: :ok = Journal.File.append(id, [entry])
+    :ok = Journal.File.close(id)
+
+    # A payload byte of the second frame.
+    log = Path.join([Application.get_env(:cosmo_host, :agent_journal_dir), id, "journal.log"])
+    <<size::32, _::binary>> = bytes = File.read!(log)
+    at = 12 + size + 14
+    <<head::binary-size(^at), byte, rest::binary>> = bytes
+    damaged = head <> <<Bitwise.bxor(byte, 1)>> <> rest
+    File.write!(log, damaged)
+
+    # On, and not answering.
+    outage(tmp)
+    assert {:error, {:ledger_unavailable, _}} = Tee.repair(id)
+    assert File.read!(log) == damaged
+
+    TestDatabend.start!(tmp, fn sql ->
+      if sql =~ "receipt_id > 'rcpt-agent-#{id}-0000000001'",
+        do: [row(id, second), row(id, third)],
+        else: []
+    end)
+
+    assert {:ok, %{"kept_entries" => 1, "restored" => 2}} = Tee.repair(id)
+    assert {:ok, [^first, ^second, ^third, %{"kind" => "gave_up"}]} = Journal.File.load(id)
+  end
+
   test "ledger entries that cannot be written to disk fail the load, another writer or not",
        %{tmp_dir: tmp} do
     id = "agt-unwritable"

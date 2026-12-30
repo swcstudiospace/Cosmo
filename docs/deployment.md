@@ -128,6 +128,22 @@ token and projects are both in `~/.omega-host/env`; restart to apply.
 production and need approval. The request shapes follow the vendors' published
 API; they have been run against a local stand-in only, not the live services.
 
+## Session progress on GitHub and Plane
+
+A session with work links reports its state, what it waits for and how to
+resume it: one comment on a linked GitHub issue or pull request, and one
+sub-issue under a linked Plane issue. It is brought up to date after each turn
+and at least every minute, and a failed write is tried again. Tool arguments and
+transcripts are never sent. Each tracker stays off until its settings are in
+`~/.omega-host/env`; restart to apply.
+
+| Setting | Value |
+| --- | --- |
+| `COSMO_GITHUB_TOKEN` | a GitHub token that may write issue comments |
+| `COSMO_PLANE_TOKEN` | a Plane API key |
+| `COSMO_PLANE_WORKSPACE` | the workspace slug |
+| `COSMO_PLANE_URL` | the API origin of a self-hosted Plane (default `https://api.plane.so`) |
+
 ## The health watchdog
 
 A BEAM that answers with errors is still "up" to systemd, so the host has a

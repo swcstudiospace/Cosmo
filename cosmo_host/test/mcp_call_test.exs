@@ -94,6 +94,40 @@ defmodule CosmoHost.McpCallTest do
            end)
   end
 
+  test "killing the caller kills the server tree", %{dir: dir} do
+    pid_file = Path.join(dir, "child")
+    server(dir, "sleep 60 & echo $! > #{pid_file}; wait")
+
+    {caller, ref} = spawn_monitor(fn -> call(%{"timeout_ms" => 30_000}) end)
+
+    assert Enum.any?(1..500, fn _ ->
+             Process.sleep(20)
+             match?({:ok, <<_, _::binary>>}, File.read(pid_file))
+           end)
+
+    pid = pid_file |> File.read!() |> String.trim()
+    Process.exit(caller, :kill)
+    assert_receive {:DOWN, ^ref, :process, ^caller, :killed}, 5_000
+
+    assert Enum.any?(1..500, fn _ ->
+             Process.sleep(20)
+             not alive?(pid)
+           end)
+  end
+
+  test "the server inherits no host secret", %{dir: dir} do
+    secret = "COSMO_TEST_SECRET_#{System.unique_integer([:positive])}"
+    System.put_env(secret, "hunter2")
+    on_exit(fn -> System.delete_env(secret) end)
+    env_file = Path.join(dir, "env")
+    server(dir, "env > #{env_file}; exit 0")
+
+    refused(%{})
+    env = File.read!(env_file)
+    assert env =~ ~r/^PATH=/m
+    refute env =~ secret
+  end
+
   # A killed process may linger as a zombie until it is reaped.
   defp alive?(pid) do
     case File.read("/proc/#{pid}/stat") do

@@ -183,6 +183,25 @@ if config_env() != :test do
     config :cosmo_host, :estate_ops, units: String.split(units, ",", trim: true)
   end
 
+  # Where linked sessions report their progress (CosmoHost.Tracker). A tracker
+  # stays off until its settings are all named.
+  if token = System.get_env("COSMO_GITHUB_TOKEN") do
+    config :cosmo_host, :tracker, github: [token: token]
+  end
+
+  with token when is_binary(token) <- System.get_env("COSMO_PLANE_TOKEN"),
+       workspace when is_binary(workspace) <- System.get_env("COSMO_PLANE_WORKSPACE") do
+    config :cosmo_host, :tracker,
+      plane: [
+        token: token,
+        workspace: workspace,
+        api_url: System.get_env("COSMO_PLANE_URL", "https://api.plane.so")
+      ]
+  end
+
+  # Where the agent's alerts are posted. Unset, none are.
+  config :cosmo_host, :agent_alerts, url: System.get_env("COSMO_ALERT_WEBHOOK_URL")
+
   # The MCP servers mcp_call may start: a JSON object of name to argv list.
   if raw = System.get_env("COSMO_MCP_SERVERS") do
     config :cosmo_host, :mcp_servers, Jason.decode!(raw)

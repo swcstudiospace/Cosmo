@@ -20,7 +20,8 @@ defmodule CosmoHost.Agent.Jobs do
   the end of a child's turn. (An idle session that merely stopped keeps its
   jobs, and is revived when one ends.) When a background job ends on its own the
   session gets a runtime continuation input with its exit status and last
-  output.
+  output. The session journals its jobs, and tells itself of one that this
+  runner no longer holds (`known/1`): lost with a restart, or its end undelivered.
   """
 
   use GenServer
@@ -121,6 +122,13 @@ defmodule CosmoHost.Agent.Jobs do
   @doc "Kill a running job of the session."
   @spec kill(String.t(), String.t()) :: :ok | {:error, String.t()}
   def kill(session_id, id), do: call({:kill, session_id, id}, 30_000)
+
+  @doc """
+  The session's background jobs whose end is still to be told: running, or ended
+  with the input on its way or not needed.
+  """
+  @spec known(String.t()) :: {:ok, [String.t()]} | {:error, String.t()}
+  def known(session_id), do: call({:known, session_id}, 5_000)
 
   @doc """
   Tie a session's jobs to its process. Every new one says so, or the crash of a
@@ -464,6 +472,18 @@ defmodule CosmoHost.Agent.Jobs do
   def handle_call({:watch, session_id, pid}, _from, state),
     do: {:reply, :ok, monitor_pid(state, session_id, pid)}
 
+  def handle_call({:known, session_id}, _from, state) do
+    ids =
+      for {id, %{session_id: ^session_id, kind: :job, undelivered: false}} <- state.jobs,
+          do: id
+
+    {:reply, {:ok, ids}, state}
+  end
+
+  @impl true
+  def handle_cast({:undelivered, id}, state),
+    do: {:noreply, update_job(state, id, &%{&1 | undelivered: true})}
+
   @impl true
   def handle_info({port, {:data, data}}, %{ports: ports} = state) when is_map_key(ports, port) do
     {id, stream} = ports[port]
@@ -651,6 +671,8 @@ defmodule CosmoHost.Agent.Jobs do
           status: :running,
           reason: nil,
           notify: kind == :job,
+          # The session was not told of its end and is not going to be.
+          undelivered: false,
           code: nil,
           err_done: false,
           stdout: ring(),
@@ -795,7 +817,7 @@ defmodule CosmoHost.Agent.Jobs do
       {id, %{session_id: ^session_id, status: :running} = job}, acc ->
         detail = "#{id} killed with its session"
         Telemetry.record_later("agent.job", "killed", detail, "agent/" <> session_id)
-        put_in(acc.jobs[id], stop(%{job | notify: false}, :killed, false))
+        put_in(acc.jobs[id], stop(%{job | notify: false, undelivered: true}, :killed, false))
 
       {id, %{session_id: ^session_id}}, acc ->
         drop(acc, id)
@@ -880,8 +902,8 @@ defmodule CosmoHost.Agent.Jobs do
   end
 
   defp submit(session_id, id, content, attempt) do
-    case Agent.submit(session_id, content, lane: "continuation", source: "runtime") do
-      {:ok, _} ->
+    case Agent.job_ended(session_id, id, content) do
+      :ok ->
         :ok
 
       {:error, reason} when attempt < @submit_attempts and reason != :not_found ->
@@ -892,6 +914,7 @@ defmodule CosmoHost.Agent.Jobs do
         Logger.warning("agent #{session_id}: job result not delivered: #{inspect(reason)}")
         detail = "result of #{id} not delivered: #{inspect(reason)}"
         Telemetry.record("agent.job", "undelivered", detail, "agent/" <> session_id)
+        GenServer.cast(__MODULE__, {:undelivered, id})
     end
   end
 
