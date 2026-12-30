@@ -28,7 +28,7 @@
 
 use trading_core::archive::sha256_hex;
 use trading_core::iceberg_archive::{
-    replay_bytes_at_snapshot, replay_bytes_at_snapshot_verified, IcebergReplayConfig,
+    replay_bytes_at_snapshot_unverified, replay_bytes_at_snapshot_verified, IcebergReplayConfig,
 };
 
 fn usage_exit(msg: &str) -> ! {
@@ -88,7 +88,12 @@ fn main() {
 
     // Fail closed on integrity (F-12): without an expected hash the
     // replay would emit whatever the warehouse served, checked
-    // against nothing. The opt-out must be explicit.
+    // against nothing. The opt-out must be explicit — and the two
+    // modes are alternatives, never both: passing both is a usage
+    // error, not a silent win for either.
+    if expect_sha256.is_some() && allow_unverified {
+        usage_exit("--expect-sha256 and --allow-unverified are alternatives; pass only one");
+    }
     if expect_sha256.is_none() && !allow_unverified {
         usage_exit(
             "--expect-sha256 is required (pass --allow-unverified to emit \
@@ -120,7 +125,7 @@ fn main() {
     // `replay_bytes_at_snapshot_verified`, not a printed afterthought.
     let result = match &expected_normalized {
         Some(expected) => replay_bytes_at_snapshot_verified(&config, snapshot_id, expected),
-        None => replay_bytes_at_snapshot(&config, snapshot_id),
+        None => replay_bytes_at_snapshot_unverified(&config, snapshot_id),
     };
     match result {
         Ok(bytes) => {

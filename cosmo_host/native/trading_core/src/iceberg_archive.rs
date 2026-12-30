@@ -672,8 +672,8 @@ impl Storage for ReplayStorage {
 /// Load every event in `archive.trading_events` **as of `snapshot_id`**
 /// (an Iceberg time-travel read: later appends are invisible), in table
 /// scan order. Callers wanting archive order apply
-/// [`crate::archive::canonical_order`] — [`replay_bytes_at_snapshot`]
-/// already does.
+/// [`crate::archive::canonical_order`] — the `replay_bytes_*`
+/// entry points already do.
 ///
 /// This blocking entry point builds its own Tokio runtime and calls
 /// `block_on`, so it must be called from outside any Tokio runtime
@@ -845,22 +845,33 @@ async fn load_events_at_snapshot_async(
     Ok(events)
 }
 
-/// The byte-identical replay proof path: load the snapshot's events,
-/// canonicalise, and emit the archive bytes. `sha256_hex` of the result
-/// is directly comparable with the archive manifest's `sha256`.
-///
-/// **No integrity check is performed** (PR #248 finding F-12): the
-/// returned bytes are exactly what the warehouse served, verified
-/// against nothing. Callers who need the replay pinned to a manifest
-/// must use [`replay_bytes_at_snapshot_verified`] — this function is
-/// the unverified primitive that verified path builds on.
-pub fn replay_bytes_at_snapshot(
+/// The replay primitive: load the snapshot's events, canonicalise,
+/// and emit the archive bytes. Private, so no caller can reach the
+/// unverified path without going through a name that says so
+/// (PR #248 finding F-12): the public surface is
+/// [`replay_bytes_at_snapshot_verified`] (manifest-checked) and
+/// [`replay_bytes_at_snapshot_unverified`] (explicit opt-out).
+fn replay_bytes_at_snapshot_unchecked(
     config: &IcebergReplayConfig,
     snapshot_id: i64,
 ) -> Result<String, String> {
     let mut events = load_events_at_snapshot(config, snapshot_id)?;
     canonical_order(&mut events);
     Ok(archive_bytes(&events))
+}
+
+/// Replay a snapshot **without any integrity check**: the returned
+/// bytes are exactly what the warehouse served, verified against
+/// nothing. `sha256_hex` of the result is directly comparable with
+/// the archive manifest's `sha256` — by the caller, manually. Prefer
+/// [`replay_bytes_at_snapshot_verified`]; this entry point exists
+/// for exploratory reads where being unverified is the caller's
+/// explicit, visible choice (PR #248 finding F-12).
+pub fn replay_bytes_at_snapshot_unverified(
+    config: &IcebergReplayConfig,
+    snapshot_id: i64,
+) -> Result<String, String> {
+    replay_bytes_at_snapshot_unchecked(config, snapshot_id)
 }
 
 /// Verify replay bytes against an expected SHA-256 (PR #248 finding
@@ -892,7 +903,7 @@ pub fn replay_bytes_at_snapshot_verified(
     snapshot_id: i64,
     expected_sha256: &str,
 ) -> Result<String, String> {
-    let bytes = replay_bytes_at_snapshot(config, snapshot_id)?;
+    let bytes = replay_bytes_at_snapshot_unchecked(config, snapshot_id)?;
     verify_replay_sha256(&bytes, expected_sha256)?;
     Ok(bytes)
 }
@@ -944,49 +955,31 @@ fn events_from_batch_inner(
             batch.num_rows()
         ));
     }
-    // Cooperative cancellation (PR #248 finding F-11): the flag is
-    // checked before extraction starts and between column
-    // extractions, so the span of a blocking decode that cannot
-    // observe cancellation is one column pass — never the whole
-    // batch. Extraction is a linear pass of scalar/borrowed values;
-    // the expensive per-row JSON decode below stays checked once
-    // per row. Without these checks a deadline-expired decode ran
-    // the full extraction detached, and loader retries accumulated
-    // orphaned blocking threads behind it.
-    let check_cancel = || -> Result<(), String> {
-        if decode_cancel
-            .map(|c| c.load(Ordering::SeqCst))
-            .unwrap_or(false)
-        {
-            Err("batch decode cancelled: total deadline exceeded".to_string())
-        } else {
-            Ok(())
-        }
-    };
+    // Cooperative cancellation (PR #248 finding F-11): every column
+    // extraction helper checks the flag on entry (see
+    // `check_decode_cancel`), it is checked again after the last
+    // extraction, and once per row in the decode loop below — so the
+    // span of a blocking decode that cannot observe cancellation is
+    // one column pass, never the whole batch. Extraction is a linear
+    // pass of scalar/borrowed values; the expensive per-row JSON
+    // decode stays checked per row. Without the in-extraction checks
+    // a deadline-expired decode ran the full extraction detached,
+    // and loader retries accumulated orphaned blocking threads
+    // behind it.
     // Compatible Arrow types by column name (F-9): Utf8/LargeUtf8 and
     // dictionary-encoded strings, Int32/Int64 integers, and
     // second/milli/micro/nanosecond timestamps are all accepted.
-    check_cancel()?;
-    let schema_version = int_values(batch, "schema_version")?;
-    check_cancel()?;
-    let event_id = string_values(batch, "event_id")?;
-    check_cancel()?;
-    let kind = string_values(batch, "kind")?;
-    check_cancel()?;
-    let source = string_values(batch, "source")?;
-    check_cancel()?;
-    let instrument = string_values(batch, "instrument")?;
-    check_cancel()?;
-    let chain = string_values(batch, "chain")?;
-    check_cancel()?;
-    let event_ts = timestamp_micros_values(batch, "event_ts")?;
-    check_cancel()?;
-    let ingest_ts = timestamp_micros_values(batch, "ingest_ts")?;
-    check_cancel()?;
-    let confidence_bps = int_values(batch, "confidence_bps")?;
-    check_cancel()?;
-    let payload_json = string_values(batch, "payload_json")?;
-    check_cancel()?;
+    let schema_version = int_values(batch, "schema_version", decode_cancel)?;
+    let event_id = string_values(batch, "event_id", decode_cancel)?;
+    let kind = string_values(batch, "kind", decode_cancel)?;
+    let source = string_values(batch, "source", decode_cancel)?;
+    let instrument = string_values(batch, "instrument", decode_cancel)?;
+    let chain = string_values(batch, "chain", decode_cancel)?;
+    let event_ts = timestamp_micros_values(batch, "event_ts", decode_cancel)?;
+    let ingest_ts = timestamp_micros_values(batch, "ingest_ts", decode_cancel)?;
+    let confidence_bps = int_values(batch, "confidence_bps", decode_cancel)?;
+    let payload_json = string_values(batch, "payload_json", decode_cancel)?;
+    check_decode_cancel(decode_cancel)?;
 
     // Every column is required: reject nulls instead of fabricating
     // events from the buffer default behind a null slot.
@@ -1015,7 +1008,7 @@ fn events_from_batch_inner(
         // so a deadline-expired decode stops promptly instead of
         // running to the end of an already-materialised batch
         // detached.
-        check_cancel()?;
+        check_decode_cancel(decode_cancel)?;
         let sv = req(schema_version[row], row, "schema_version")?;
         let event_id_s = req(event_id[row], row, "event_id")?;
         let kind_str = req(kind[row], row, "kind")?;
@@ -1075,6 +1068,21 @@ fn events_from_batch_inner(
     Ok(out)
 }
 
+/// The one cancellation check for batch decode (F-11): every column
+/// extraction helper calls it on entry, and `events_from_batch_inner`
+/// calls it again after the last extraction and once per row, so a
+/// deadline-expired decode is observed within one column pass.
+fn check_decode_cancel(decode_cancel: Option<&AtomicBool>) -> Result<(), String> {
+    if decode_cancel
+        .map(|c| c.load(Ordering::SeqCst))
+        .unwrap_or(false)
+    {
+        Err("batch decode cancelled: total deadline exceeded".to_string())
+    } else {
+        Ok(())
+    }
+}
+
 fn col_array<'a>(batch: &'a RecordBatch, name: &str) -> Result<&'a dyn Array, String> {
     let idx = batch
         .schema()
@@ -1107,7 +1115,12 @@ fn utf8_values<'a>(arr: &'a dyn Array, name: &str) -> Result<Vec<Option<&'a str>
     }
 }
 
-fn string_values<'a>(batch: &'a RecordBatch, name: &str) -> Result<Vec<Option<&'a str>>, String> {
+fn string_values<'a>(
+    batch: &'a RecordBatch,
+    name: &str,
+    decode_cancel: Option<&AtomicBool>,
+) -> Result<Vec<Option<&'a str>>, String> {
+    check_decode_cancel(decode_cancel)?;
     let arr = col_array(batch, name)?;
     match arr.data_type() {
         DataType::Utf8 | DataType::LargeUtf8 => utf8_values(arr, name),
@@ -1261,11 +1274,21 @@ fn int_values_from_array(arr: &dyn Array, name: &str) -> Result<Vec<Option<i64>>
     }
 }
 
-fn int_values(batch: &RecordBatch, name: &str) -> Result<Vec<Option<i64>>, String> {
+fn int_values(
+    batch: &RecordBatch,
+    name: &str,
+    decode_cancel: Option<&AtomicBool>,
+) -> Result<Vec<Option<i64>>, String> {
+    check_decode_cancel(decode_cancel)?;
     int_values_from_array(col_array(batch, name)?, name)
 }
 
-fn timestamp_micros_values(batch: &RecordBatch, name: &str) -> Result<Vec<Option<i64>>, String> {
+fn timestamp_micros_values(
+    batch: &RecordBatch,
+    name: &str,
+    decode_cancel: Option<&AtomicBool>,
+) -> Result<Vec<Option<i64>>, String> {
+    check_decode_cancel(decode_cancel)?;
     let arr = col_array(batch, name)?;
     let unit = match arr.data_type() {
         DataType::Timestamp(unit, _) => unit,

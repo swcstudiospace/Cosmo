@@ -38,11 +38,38 @@ the merge itself — dispositioned here with evidence, not redone:
 - **F-12** — the `iceberg_replay` binary is fail-closed on integrity:
   `--expect-sha256` is required unless `--allow-unverified` is passed
   explicitly (usage error, exit 2, before any config/network work);
-  the unverified path keeps its UNVERIFIED labelling. The library's
-  `replay_bytes_at_snapshot` doc now states plainly that it performs
-  no manifest check and points at `replay_bytes_at_snapshot_verified`
-  (it is the primitive the verified path builds on; no other in-repo
-  callers exist).
+  the unverified path keeps its UNVERIFIED labelling. In the library
+  the unverified primitive is now private
+  (`replay_bytes_at_snapshot_unchecked`): the public surface is
+  `replay_bytes_at_snapshot_verified` (manifest-checked) and
+  `replay_bytes_at_snapshot_unverified` (the opt-out, named as such).
+  No other in-repo callers of the old name exist.
+
+## PR #449 review round 1 (score 3/5, driver 3.5/5) — dispositions
+
+Four findings raised on this wave's own changes; all fixed by hand
+(the PR carries `muse:no-fix`):
+
+- **F-1 (round 1) minor · security** — "F-12 fix is binary-only; the
+  library default is not enforced in code." Fixed in code: the
+  unverified library primitive is private now; the only public
+  unverified entry point is named `replay_bytes_at_snapshot_unverified`.
+- **F-2 (round 1) minor · correctness** — `--expect-sha256` +
+  `--allow-unverified` together were ambiguous. Fixed: the
+  combination is a usage error (exit 2, proven live).
+- **F-3 (round 1) minor · test-quality** — the F-11 test proved the
+  pre-extraction check, not the between-column checks. Restructured
+  so the property is structural: every column-extraction helper
+  (`int_values`, `string_values`, `timestamp_micros_values`) takes
+  the cancel flag and checks it on entry via the single
+  `check_decode_cancel`. The regression test now asserts the contract
+  that is observable for a synchronous decode — with the flag set,
+  the cancellation error takes precedence over an extraction error
+  (missing `payload_json` column); removing the helper checks makes
+  the extraction error win and the test fail.
+- **F-4 (round 1) nit · runtime** — no check after the last
+  extraction. Fixed: `check_decode_cancel` runs again after the
+  final extraction, before the row loop.
 
 ## Verification
 
