@@ -1,49 +1,40 @@
-<!-- openwiki:v1 {"module":"cosmo_host/deploy","sourcesHash":"2ebaa43c5edd8c3f28b4c98cafea30bcaeb65b487fd06a454ae6b5f97e7812ea","sourceSha":"1b0e5c468fef95d0c5cc7edf0c0c96dc30ed26b3","sources":["cosmo_host/deploy/agentos.sh","cosmo_host/deploy/cosmo-host-alert.sh","cosmo_host/deploy/cosmo-host-health.sh","cosmo_host/deploy/distro/build.sh","cosmo_host/deploy/distro/manifest.py","cosmo_host/deploy/guests/install.sh","cosmo_host/deploy/release.sh","cosmo_host/deploy/rivet.sh"]} -->
+<!-- openwiki:v1 {"module":"cosmo_host/deploy","sourcesHash":"df737a549b15530c9f0f8a296d86f997bfd3b3b809a1df5fd58341b36c67098b","sourceSha":"1bead02830b828ad8ee75e2285856141dc64f561","sources":["cosmo_host/deploy/agentos.sh","cosmo_host/deploy/cosmo-host-alert.sh","cosmo_host/deploy/cosmo-host-health.sh","cosmo_host/deploy/distro/build.sh","cosmo_host/deploy/distro/manifest.py","cosmo_host/deploy/guests/install.sh","cosmo_host/deploy/nomad/migrate-databend.sh","cosmo_host/deploy/nomad/net/apply.sh","cosmo_host/deploy/nomad/net/revert.sh","cosmo_host/deploy/nomad/preflight.sh","cosmo_host/deploy/nomad/vm/build.sh","cosmo_host/deploy/nomad/vm/entrypoint.sh","cosmo_host/deploy/release.sh","cosmo_host/deploy/rivet.sh"]} -->
 # cosmo_host/deploy
 
 > Written by a model from the files listed below. Whoever can change those files can influence this text: check a claim in the code before relying on it.
 
-This part of the codebase provides shell and Python scripts to provision, build, release, monitor, and remove Cosmo host components on a Linux host.
+This module contains the scripts that provision, build, release, monitor, and remove the Cosmo host, its side services, guest VMs, and distro image on a host.
 
 ## Interface
 
-- `cosmo_host/deploy/agentos.sh` takes no arguments, reads `COSMO_AGENTOS_ROOT` and `COSMO_HOST_ENV`, downloads the pinned sidecar and coreutils files, and rewrites `COSMO_AGENTOS_SHARED`, `COSMO_AGENTOS_SIDECAR`, and `COSMO_AGENTOS_SOFTWARE` in the host env file.
-- `cosmo_host/deploy/rivet.sh` takes no arguments, reads `COSMO_RIVET_ROOT`, `COSMO_HOST_ENV`, and `COSMO_RIVET_PORT`, installs the pinned engine under its root, writes `config.json` and `rivet.env` there, and rewrites `COSMO_RIVET_ENDPOINT` and `COSMO_RIVET_TOKEN` in the host env file.
-- `cosmo_host/deploy/release.sh` takes an optional git ref argument, reads `COSMO_HOST_ROOT`, `COSMO_HOST_SOURCE`, `HEALTH_URL`, and `COSMO_HOST_ENV`, clones committed history into a per-commit release directory, builds it, repoints `current`, and restarts `cosmo-host` via `sudo systemctl`.
-- `cosmo_host/deploy/cosmo-host-health.sh` takes no arguments, reads `HEALTH_URL`, `HEALTH_FAILS`, `STATE_DIRECTORY`, and `RESTART_CMD`, probes `/health` and `/ready`, and restarts `cosmo-host` after consecutive failures.
-- `cosmo_host/deploy/cosmo-host-alert.sh` requires one `UNIT` argument, reads `COSMO_ALERT_WEBHOOK_URL`, and posts a JSON body containing unit, hostname, and UTC time to that URL.
-- `cosmo_host/deploy/guests/install.sh` accepts `--user NAME` or `--uninstall`, requires EUID 0, builds a guest image, applies a Nomad namespace, policy, and job, writes `/etc/cosmo-guest/guests.env`, and dispatches one guest per kernel for verification; `--uninstall` purges jobs, tokens, policy, namespace, image, and `/etc/cosmo-guest`.
-- `cosmo_host/deploy/distro/build.sh` takes no arguments, reads `OUT`, `BUILD_DIR`, `MKOSI`, `LOAD_MAX`, and `ALLOW_HIGH_LOAD`, sources or builds `cosmo-executor`, then invokes render, mkosi build, and measure.
-- `cosmo_host/deploy/distro/manifest.py` provides `render`, `measure`, and `judge` subcommands; `judge` requires `--port`, `--definition`, and `--measured` and returns 0 only when its final verdict succeeds.
+- Directly run shell entry points: `cosmo_host/deploy/release.sh` `[ref]`, `cosmo_host/deploy/agentos.sh`, `cosmo_host/deploy/rivet.sh`, `cosmo_host/deploy/cosmo-host-health.sh`, `cosmo_host/deploy/cosmo-host-alert.sh` `UNIT`, `cosmo_host/deploy/guests/install.sh` `[--user NAME|--uninstall]`, `cosmo_host/deploy/nomad/preflight.sh`, `cosmo_host/deploy/nomad/migrate-databend.sh` `[--dry-run|--force|...]`, `cosmo_host/deploy/nomad/net/apply.sh`, `cosmo_host/deploy/nomad/net/revert.sh`, `cosmo_host/deploy/nomad/vm/build.sh`, `cosmo_host/deploy/nomad/vm/entrypoint.sh`, and `cosmo_host/deploy/distro/build.sh`.
+- `cosmo_host/deploy/distro/manifest.py` provides `render <​definition> <​build_dir>`, `measure <​root> <​out> [--name N]`, and `judge --port B --definition F --measured F`; within the given source, `cosmo_host/deploy/distro/build.sh` calls the first two.
+- `cosmo_host/deploy/cosmo-host-health.sh` and `cosmo_host/deploy/release.sh` print status through `systemctl` actions; no other callers are shown in the given source.
 
 ## Contracts
 
-- `cosmo_host/deploy/agentos.sh` and `cosmo_host/deploy/rivet.sh` exit 1 when `uname -m` is not `x86_64`; both verify downloaded bytes against a hardcoded SHA-256 and delete the `.part` file and exit 1 on mismatch.
-- `cosmo_host/deploy/agentos.sh` reuses an existing destination file whose digest already matches; `cosmo_host/deploy/rivet.sh` re-downloads only when its existing engine file does not match.
-- `cosmo_host/deploy/agentos.sh`, `cosmo_host/deploy/rivet.sh`, and `cosmo_host/deploy/release.sh` rewrite env files by filtering out only the keys they own; `cosmo_host/deploy/rivet.sh` reuses an existing `RIVET_TOKEN` value from `rivet.env` when present and generates one otherwise.
-- `cosmo_host/deploy/release.sh` resolves the requested ref to a commit before cloning, creates `SECRET_KEY_BASE` in the env file only when no line starting `SECRET_KEY_BASE=[redacted] is present, and on restart or health failure repoints `current` to the previous release and restarts again when a distinct previous release exists.
-- `cosmo_host/deploy/cosmo-host-health.sh` counts consecutive probe failures in a state file, removes that file on success or after acting, uses `reset-failed` plus `start` for a failed unit, and otherwise uses `try-restart`.
-- `cosmo_host/deploy/cosmo-host-alert.sh` exits 0 without posting when `COSMO_ALERT_WEBHOOK_URL` is empty or unset.
-- `cosmo_host/deploy/distro/manifest.py` rejects definitions failing its token, text, absolute-path, user-name, service-name, and optional `executor_sha256` checks, and refuses a render build directory that is a symlink or whose real path is outside `/data/administrator/scratch/` or `/tmp/`; `render` deletes an existing build directory tree before recreating it.
-- `cosmo_host/deploy/distro/manifest.py` measurement includes only non-symlink regular files, sorted by path bytes; its port protocol rejects oversized request frames and reply lengths outside `1..4194304`.
-- `cosmo_host/deploy/distro/build.sh` refuses to start when the 1-minute load average is at least `LOAD_MAX` unless `ALLOW_HIGH_LOAD=1`, and refuses a pre-existing or docker-sourced `cosmo-executor` that is empty, non-ELF, or, for the docker path, mismatched to `executor_sha256` in `definition/definition.json`.
-- `cosmo_host/deploy/guests/install.sh` exits 1 when required tools, Wanda files under `/etc/wanda`, active `wanda-nomad`, a non-root owner, or both Kata runtimes are absent.
+- Most scripts use `set -euo pipefail`; `cosmo_host/deploy/cosmo-host-alert.sh` and `cosmo_host/deploy/cosmo-host-health.sh` use only `set -u`. Several scripts exit `1` with a message on unmet preconditions.
+- `cosmo_host/deploy/agentos.sh` and `cosmo_host/deploy/rivet.sh` exit `1` unless `uname -m` is `x86_64`, download only over HTTPS, verify pinned SHA-256 digests before keeping files, and delete the `.part` file on mismatch.
+- `cosmo_host/deploy/distro/manifest.py` `validate_definition` rejects non-token `name`/`base`/`release`/`architecture`/`kernel`/`packages`, non-absolute or whitespace-containing paths, invalid user/service names including `..` or `/` in services, and a non-hex `executor_sha256`; `render` refuses a symlinked build dir or one outside `/data/administrator/scratch/` or `/tmp/`, then removes and recreates it. `measure` skips symlinks and non-regular files and sorts entries by UTF-8 path. `judge` enforces frame bounds, `verified` verdicts, and hex digests.
+- `cosmo_host/deploy/distro/build.sh` refuses to start when 1-minute load is at or above `LOAD_MAX` unless `ALLOW_HIGH_LOAD=1`, requires an executable `mkosi`, checks the executor for ELF magic and non-empty size, and requires the pin match for a pre-existing or image-sourced executor.
+- `cosmo_host/deploy/cosmo-host-health.sh` clears its failure counter on success; after `HEALTH_FAILS` consecutive failures it resets and starts a failed unit, otherwise it runs `${RESTART_CMD:-systemctl try-restart cosmo-host.service}`.
+- `cosmo_host/deploy/release.sh` resolves the argument to a commit, swaps the `current` symlink, restarts, polls health for up to 90 attempts, and on failure re-points `current` to the previous release and restarts again.
+- `cosmo_host/deploy/nomad/migrate-databend.sh` validates the database as a simple identifier and, without `--force`, fails if a target table already has rows; it compares source and target row counts per table and fails on any mismatch.
+- `cosmo_host/deploy/nomad/net/apply.sh` refuses to run without `CONFIRM_PUBLIC_IP=1` and refuses when `eno1`, the default route, or an existing `69.30.247.196` assignment does not match the coded expectations.
+- `cosmo_host/deploy/nomad/vm/entrypoint.sh` refuses to start unless it runs as root and the coded mount, ownership, writability, and release-copy checks pass.
 
 ## Connections
 
-- `cosmo_host/deploy/agentos.sh` and `cosmo_host/deploy/rivet.sh` depend on `curl`, `sha256sum`, HTTPS access to `releases.rivet.dev`, and writable roots and env files.
-- `cosmo_host/deploy/release.sh` depends on `git`, `/data/dev/env.sh`, `mix`, `cargo`, `curl`, `systemctl`, and `sudo`.
-- `cosmo_host/deploy/cosmo-host-health.sh` and `cosmo_host/deploy/cosmo-host-alert.sh` depend on `curl` and, for health, `systemctl` and a writable state directory.
-- `cosmo_host/deploy/distro/build.sh` depends on `python3`, a `mkosi` binary, `/proc/loadavg`, and optionally `docker` or the Cargo musl target for `cosmo_host/native/cosmo_executor`; `cosmo_host/deploy/distro/manifest.py` depends only on the Python standard library and, for `judge`, an external port binary speaking its framed stdio protocol.
-- `cosmo_host/deploy/guests/install.sh` depends on `docker`, `nomad`, `curl`, `python3`, `openssl`, `systemctl`, files under `/etc/wanda`, and `cosmo_host/deploy/guests/Dockerfile`, `host-policy.hcl`, and `cosmo-guest.nomad.hcl` referenced by relative path.
+- External commands used across the module include `curl`, `sha256sum`, `git`, `cargo`, `docker`, `nomad`, `systemctl`, `systemd-run`, `ip`, `openssl`, `python3`, `mkosi`, and `tailscale`/`tailscaled`.
+- Network endpoints referenced include `[link removed]`, the release URLs built in `cosmo_host/deploy/agentos.sh`, Databend HTTP endpoints in `cosmo_host/deploy/nomad/migrate-databend.sh`, Nomad at `[link removed]` in `cosmo_host/deploy/guests/install.sh`, and `[link removed]` and `/ready` in the health and release scripts.
+- Filesystem paths are hard-coded or environment-overridable under `/data`, `$HOME/.omega-host/env`, `/etc/cosmo-guest`, `/etc/wanda`, `/run`, and `/var/lib/cosmo-host-health`.
 
 ## Review notes
 
-- Check that version strings, SHA-256 pins, download URLs, default roots, ports, and env key names stay consistent across `cosmo_host/deploy/agentos.sh`, `cosmo_host/deploy/rivet.sh`, and the env consumers not shown here.
-- Check env-file rewriting in `cosmo_host/deploy/agentos.sh`, `cosmo_host/deploy/rivet.sh`, `cosmo_host/deploy/release.sh`, and `cosmo_host/deploy/guests/install.sh` for preservation of unrelated lines, file mode, and ownership after edits.
-- Check health criteria in `cosmo_host/deploy/cosmo-host-health.sh` and `cosmo_host/deploy/release.sh` separately: they grep different `/ready` fields, so a change to the `/ready` payload can affect one without the other.
-- Check cleanup ordering in failure paths: `.part` removal, temporary executor handling, rollback symlink restoration, and the uninstall loops in `cosmo_host/deploy/guests/install.sh`.
-- Check that changes to `cosmo_host/deploy/distro/manifest.py` validation, chunking, framing, or sorted measurement preserve the manifest entry shape consumed by `judge`.
+- Check version and digest pairs together in `cosmo_host/deploy/agentos.sh` and `cosmo_host/deploy/rivet.sh`, and the `executor_sha256` pin against `cosmo_host/deploy/distro/build.sh` and `cosmo_host/deploy/distro/manifest.py`.
+- Check every hard-coded IP, port, unit name, path, and the exact `/health` and `/ready` substrings grepped in `cosmo_host/deploy/cosmo-host-health.sh` and `cosmo_host/deploy/release.sh` against the services they address.
+- Review destructive paths closely: `shutil.rmtree` in `render`, job/token/namespace purge and `rm -rf` in `cosmo_host/deploy/guests/install.sh`, `TRUNCATE` under `--force` in `cosmo_host/deploy/nomad/migrate-databend.sh`, symlink replacement and rollback in `cosmo_host/deploy/release.sh`, and link creation/deletion in `cosmo_host/deploy/nomad/net/apply.sh` and `cosmo_host/deploy/nomad/net/revert.sh`.
+- Verify environment-variable names written to env files match the consumers named in the scripts, and that file modes set after writing (`chmod 600`, `chmod 700`, `chmod 0400`) are preserved.
 
 <!-- openwiki:generated -->
 
@@ -55,5 +46,11 @@ This part of the codebase provides shell and Python scripts to provision, build,
 - `cosmo_host/deploy/distro/build.sh`
 - `cosmo_host/deploy/distro/manifest.py`
 - `cosmo_host/deploy/guests/install.sh`
+- `cosmo_host/deploy/nomad/migrate-databend.sh`
+- `cosmo_host/deploy/nomad/net/apply.sh`
+- `cosmo_host/deploy/nomad/net/revert.sh`
+- `cosmo_host/deploy/nomad/preflight.sh`
+- `cosmo_host/deploy/nomad/vm/build.sh`
+- `cosmo_host/deploy/nomad/vm/entrypoint.sh`
 - `cosmo_host/deploy/release.sh`
 - `cosmo_host/deploy/rivet.sh`
