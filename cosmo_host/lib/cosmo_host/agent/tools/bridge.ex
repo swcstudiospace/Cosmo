@@ -20,8 +20,12 @@ defmodule CosmoHost.Agent.Tools.Bridge do
   @max_hits 8
 
   # Fixed-data tools, and those whose record says a person approved or confirmed.
+  # The Wave 11 kept-surface meta-tools join the list: they are served
+  # tools since W11, but a meta-tool is not a deferred target (the same
+  # no-recursion rule CosmoHost.ToolSearch applies), so this bridge's
+  # tool_call does not run them either.
   @excluded ~w(omega_capacity cron_jobs_list qua_receipt_approve qua_contract_ack
-               store_tags_set)
+               store_tags_set tool_search tool_describe tool_call)
 
   # Arguments that say who acted. A model does not choose that.
   @identity ~w(actor approver checker verified_by)

@@ -16,9 +16,9 @@ defmodule CosmoHost.BoundedSurfaceTest do
   # ------------------------------------------------------------------
   # Registry
 
-  test "the served set is exactly 134 tools" do
+  test "the served set is exactly 137 tools" do
     tools = KeptTools.tools()
-    assert length(tools) == 134
+    assert length(tools) == 137
     assert "skill_read" in tools
     assert "forge_run" in tools
     assert "dispatch" in tools
