@@ -343,8 +343,10 @@ Cutover from the host unit:
 ```sh
 # 1. Point the nginx public vhost cosmo.swcstudio.space upstream at the VM bridge
 #    (127.0.0.1:4000 -> 10.99.0.10:4000), reload nginx.
-# 2. Stop the host unit and run the Nomad job.
+# 2. Stop and disable the host unit (so reboot cannot start two Cosmos on the
+#    shared state) and run the Nomad job.
 sudo systemctl stop cosmo-host.service
+sudo systemctl disable cosmo-host.service
 nomad job run -address=http://127.0.0.1:5646 cosmo_host/deploy/nomad/jobs/cosmo.nomad.hcl
 # 3. Serve the VM over the tailnet (Wave 3).
 sudo tailscale serve --bg --https=8444 http://10.99.0.10:4000
@@ -361,7 +363,16 @@ cutover. The Nomad HTTP service check is `/health` on port 4000 bound to
 Revert: restore the nginx upstream to `127.0.0.1:4000` and reload; point
 `tailscale serve --bg --https=8444` back at `http://127.0.0.1:4000`;
 `nomad job stop -address=http://127.0.0.1:5646 cosmo-host`; then
-`sudo systemctl start cosmo-host`.
+`sudo systemctl enable --now cosmo-host`.
+
+Ship a new release to the VM (without starting the host unit):
+
+```sh
+COSMO_RELEASE_NO_RESTART=1 cosmo_host/deploy/release.sh main
+cosmo_host/deploy/nomad/vm/build.sh
+nomad job stop  -address=http://127.0.0.1:5646 cosmo-host
+nomad job run -detach -address=http://127.0.0.1:5646 cosmo_host/deploy/nomad/jobs/cosmo.nomad.hcl
+```
 
 ## Verification command summary
 

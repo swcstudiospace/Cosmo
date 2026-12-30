@@ -75,6 +75,13 @@ if ! grep -q '^SECRET_KEY_BASE=.' "$env_file" 2>/dev/null; then
 fi
 
 ln -sfn "$dir" "$root/current"
+# Nomad/Kata hosts run Cosmo in the cosmo-host VM job, not the systemd unit.
+# Skip the systemd restart (and health gate) so the caller can rebuild the
+# Kata image and restart the Nomad job instead of starting the stopped host unit.
+if [[ ${COSMO_RELEASE_NO_RESTART:-0} == 1 ]]; then
+	echo "cosmo-host current -> $dir (restart skipped: COSMO_RELEASE_NO_RESTART=1)"
+	exit 0
+fi
 # A failed restart can leave the old process serving, so its health answer must not count as success.
 if ! sudo systemctl restart cosmo-host; then
 	echo "cosmo-host ${sha:0:12}: restart failed" >&2
