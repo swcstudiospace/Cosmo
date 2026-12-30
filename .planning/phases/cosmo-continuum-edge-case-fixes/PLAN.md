@@ -242,3 +242,91 @@ F-28 is F-21 re-raised under a new number):
   replay and this check.)
 - Live proof re-run on the round-5 code: proof8, 25/25 checks
   PASS, graph `w2proof1798588787`.
+
+## W5 design (items 7 + 8; EC-5, EC-6)
+
+Queue-as-nodes + baseline-relative gating live in the Texas concurrency
+governor (`~/workspace/programmes/claude-connection-optimisation-2026-12-29/governor/texas-build-gate.sh`,
+VM-side tooling), not in this repo — deliberately. The governor gates
+access to the host; a gate that had to write to the host continuum
+before it could decide would be circular (a down or busy host would
+leave the gate itself undecidable), and the governor's state must
+survive host restarts. So waits and the gate are **node-shaped records
+in the governor's own state**, carrying the same fields and lifecycle
+as host nodes (phase, named holder, lease, history, terminal
+transitions) — the architecture supports the shape exactly; only the
+store differs, for the circularity reason above.
+
+- A governor wait is a node (`state/waits/<lane>.json`, field `node`):
+  `id governor-wait/<lane>`, `kind governor-wait`, phase `active`,
+  a named holder, a **dedupe key `(programme, wave)`**, and a **lease**
+  (default SLA 86 400 s = 24 h — longer than a host node's 2 h because
+  a governor waiter's whole job is one long blocking acquire; the
+  waiting seat renews by `heartbeat`, which now works for waits as
+  well as slots, and every acquire poll heartbeats). Legacy wait
+  records are migrated to the node shape in place.
+- **Terminal check** (`sweep`, also run inside every held acquire): a
+  wait expires immediately when (1) its wave or programme is terminal
+  in the operator terminal-evidence registry
+  (`state/terminal-evidence.json` — recorded stop/land rulings with
+  evidence refs), or (2) its programme's own state file leads with a
+  terminal status, or its wave's recorded status there is terminal, or
+  (3) its lease lapses with no heartbeat (the waiter is gone), or
+  (4) another live wait already holds its dedupe key (the earliest
+  wait is kept). Terminal means the status **leads** with the terminal
+  word — "running — Wave 4 LANDED" is not terminal. Expiry is a
+  transition, never a delete: the record moves to
+  `state/waits-expired/` with phase `held`, the reason and the evidence
+  ref in its history, and an event in `state/events.jsonl`.
+- **Baseline-relative gating (EC-6).** The load window's threshold is
+  no longer an absolute constant: `measure-baseline` measures the
+  Texas always-on service baseline (the census §6.2 SERVICE classes)
+  as instantaneous CPU cores (per-process `/proc` utime delta over
+  ~30 s) plus mean runnable/D-state service threads across the sample
+  — that sum is `baseline_load1`, written to `state/baseline.json`.
+  The effective threshold is `baseline + HEADROOM_LOAD1` (48), falling
+  back to the legacy `LOAD1_LT` when no fresh baseline exists. Every
+  snapshot (`check`, `status`, `state/status.json`, `QUEUE.md`)
+  publishes **(baseline, current load, headroom, time-since-window-open)**.
+  The gate itself is a node (`state/gate-node.json`, `id
+  texas-build-gate`): its phase follows the window (`active` = open,
+  `held` = closed), transitions are recorded in its history and in
+  `events.jsonl`.
+- **Calibration only.** The owner's 2026-12-30 ruling stands:
+  `governor.conf` MODE remains `advisory`; W5 does not re-enable
+  enforcement. The calibration exists so any future enforcement is
+  sound. Measured baseline at W5 landing: **31.76 load units**
+  (gate-measured 2026-12-30T00:39:47Z; a standalone measurement minutes
+  earlier read 36.28 — the estimator's variance is recorded, not
+  hidden), effective threshold **79.76** at HEADROOM 48, against a
+  current load1 of ~245–255 (headroom ≈ −175: the window is closed on
+  real lane demand, not on a miscalibrated constant).
+
+## W5 proof (required, exercised end-to-end)
+
+- The census's named phantom waits (FINDINGS §6.1) were pruned through
+  the new terminal check, not by hand: queue 8 → 2 live waits, 6
+  expired with reasons + evidence refs in `state/waits-expired/`
+  (50-upgrades W4 stopped; Storefront W3 programme complete; tool
+  re-port W6 landed; tool re-port W1-P waiter-gone — verified from its
+  own lane record, the work unit itself untouched; EF1 programme
+  complete; EF2 W2 programme complete — the pair's second lane file
+  was already gone, verified). The two remaining waits belong to
+  programmes whose state files lead with `running`.
+- Stop-a-programme proof (sandbox state dir, enforce conf): a wait
+  for a live programme was held; the programme's state file was
+  flipped to `stopped`; `sweep` expired the wait and the live queue
+  length fell to match live demand (0). Duplicate-wait, wait-heartbeat
+  and lease-expiry legs were exercised in the same sandbox, plus a
+  regression case: a programme whose status reads "running — Wave 4
+  LANDED" keeps its wait.
+- Gate snapshot proof: live `check` publishes baseline 31.76, current
+  load1, headroom and time-since-window-open from the measured
+  baseline; `QUEUE.md` carries the gate node's open/held line.
+- One defect the proof caught in the wave's own code: the first live
+  sweep's terminal matcher used a substring test and expired two live
+  waits whose status strings contain "landed" mid-sentence. Fixed to
+  a leading-word match, both waits restored verbatim from the
+  pre-deploy backup, the correction logged in `events.jsonl`, and the
+  regression case above added. Full receipts: `W5-RECORD.md` in the
+  VM programme folder.
