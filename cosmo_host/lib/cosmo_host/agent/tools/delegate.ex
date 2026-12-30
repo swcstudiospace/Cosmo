@@ -121,8 +121,9 @@ defmodule CosmoHost.Agent.Tools.Delegate do
   def run_child(content, context, opts) do
     depth = context.depth + 1
 
-    # The limits and guards the parent was opened with bind each child too.
-    inherited = Map.merge(Map.get(context, :budgets, %{}), Map.take(context, [:hooks]))
+    # The limits and guards the parent was opened with bind each child too, and
+    # the child asks the parent's model.
+    inherited = Map.merge(Map.get(context, :budgets, %{}), Map.take(context, [:hooks, :provider]))
 
     session = [
       kind: "child",

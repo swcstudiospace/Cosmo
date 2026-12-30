@@ -8,6 +8,9 @@ defmodule CosmoHostWeb.BoardController do
   `COSMO_CONNECTOR_ALLOW`): `board_write` opens the write routes,
   `board_mirror` the mirror, which can delete every row. Neither implies
   the other. A reply is the operator's and takes the operator token.
+
+  The routes that create a row (task, wave, update, reply, call) honour an
+  `Idempotency-Key` header: a retry under one key answers the same id.
   """
 
   use CosmoHostWeb, :controller
@@ -27,22 +30,25 @@ defmodule CosmoHostWeb.BoardController do
   plug :require_grant, "board_write" when action in @writes
   plug :require_grant, "board_mirror" when action == :mirror
 
-  def create_task(conn, _params), do: respond(conn, Write.create_task(conn.body_params))
+  def create_task(conn, _params),
+    do: respond(conn, Write.create_task(conn.body_params, idempotency_key(conn)))
 
   def add_wave(conn, %{"id" => id}),
-    do: with_id(conn, id, &Write.add_wave(&1, conn.body_params))
+    do: with_id(conn, id, &Write.add_wave(&1, conn.body_params, idempotency_key(conn)))
 
   def wave_status(conn, %{"id" => id}),
     do: with_id(conn, id, &Write.set_wave_status(&1, body_param(conn, "status")))
 
-  def log_update(conn, %{"id" => id}),
-    do: with_id(conn, id, &Write.log_update(&1, body_param(conn, "body")))
+  def log_update(conn, %{"id" => id}) do
+    with_id(conn, id, &Write.log_update(&1, body_param(conn, "body"), idempotency_key(conn)))
+  end
 
-  def reply(conn, %{"id" => id}),
-    do: with_id(conn, id, &Write.post_reply(&1, body_param(conn, "body")))
+  def reply(conn, %{"id" => id}) do
+    with_id(conn, id, &Write.post_reply(&1, body_param(conn, "body"), idempotency_key(conn)))
+  end
 
   def start_call(conn, %{"id" => id}),
-    do: with_id(conn, id, &Write.start_call(&1, conn.body_params))
+    do: with_id(conn, id, &Write.start_call(&1, conn.body_params, idempotency_key(conn)))
 
   def complete_call(conn, %{"id" => id, "call_id" => call_id}) do
     with_id(conn, id, call_id, &Write.complete_call(&1, &2, conn.body_params))
@@ -90,6 +96,8 @@ defmodule CosmoHostWeb.BoardController do
       conn |> refuse(403, error) |> halt()
     end
   end
+
+  defp idempotency_key(conn), do: conn |> get_req_header("idempotency-key") |> List.first()
 
   # `body_params` stays `Plug.Conn.Unfetched`, which has no `[]` access, for
   # a content type no parser reads.

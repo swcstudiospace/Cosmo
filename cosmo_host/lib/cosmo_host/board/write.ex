@@ -9,6 +9,12 @@ defmodule CosmoHost.Board.Write do
   task row is written before its thread, and an entry row before the
   chain head that names it, which the next append adopts if the head
   write was lost. A chain is never started here.
+
+  A write that creates a row takes an optional idempotency key. The key
+  is stored with the row's id before the row, so a repeat writes what is
+  still missing and answers the same id; it never overwrites a stored
+  row, and the first payload wins. Keys are scoped to the operation and,
+  except for `create_task`, the task.
   """
 
   alias CosmoHost.Board
@@ -51,35 +57,42 @@ defmodule CosmoHost.Board.Write do
     duration_ms: {"durationMs", {:int, 0, @max_duration_ms}, {:default, nil}}
   ]
 
+  @key_spec [key: {"Idempotency-Key", {:string, 1, 200}, {:default, nil}}]
+
   @type error ::
           {:error, {:invalid, [String.t()]} | :not_found | :already_completed | term()}
   @type created :: {:ok, %{id: pos_integer()}} | error()
 
   @doc "A new task with its prompt (and uplift) entries and its waves."
-  @spec create_task(map()) :: created()
-  def create_task(attrs) do
+  @spec create_task(map(), String.t() | nil) :: created()
+  def create_task(attrs, key \\ nil) do
     with :ok <- host_canonical(),
-         {:ok, args} <- cast(attrs, @new_task_spec) do
-      locked(fn -> insert_task(args, now()) end)
+         {:ok, args} <- cast(attrs, @new_task_spec),
+         {:ok, key} <- cast_key(key) do
+      locked(fn ->
+        once(
+          {"create_task", :tasks, nil},
+          key,
+          &fill_task(&1, args, now()),
+          &insert_task(args, &1, now())
+        )
+      end)
     end
   end
 
   @doc "One more running wave at the end of a task's list."
-  @spec add_wave(integer(), map()) :: created()
-  def add_wave(task_id, attrs) do
+  @spec add_wave(integer(), map(), String.t() | nil) :: created()
+  def add_wave(task_id, attrs, key \\ nil) do
     with :ok <- host_canonical(),
-         {:ok, args} <- cast(attrs, @wave_spec) do
+         {:ok, args} <- cast(attrs, @wave_spec),
+         {:ok, key} <- cast_key(key) do
       locked(fn ->
-        now = now()
-
-        with {:ok, task} <- fetch(:tasks, task_id),
-             {:ok, waves} <- Ledger.where(:waves, :task_id, task_id),
-             {:ok, max} <- Ledger.max_id(:waves),
-             wave = wave(max + 1, task_id, length(waves) + 1, args, "running", now),
-             :ok <- Ledger.put(:waves, [wave]),
-             :ok <- touch(task, now) do
-          {:ok, %{id: wave.id}, {:wave, :added, task_id}}
-        end
+        once(
+          {"add_wave", :waves, task_id},
+          key,
+          &{:ok, %{id: &1.id}, nil},
+          &insert_wave(task_id, args, &1, now())
+        )
       end)
     end
   end
@@ -93,7 +106,8 @@ defmodule CosmoHost.Board.Write do
              status: {"status", {:enum, @wave_statuses}, :required}
            ) do
       locked(fn ->
-        with {:ok, wave} <- fetch(:waves, wave_id),
+        with :ok <- Ledger.ensure_tables(),
+             {:ok, wave} <- fetch(:waves, wave_id),
              {:ok, task} <- fetch(:tasks, wave.task_id) do
           move_wave(task, wave, status, now())
         end
@@ -102,21 +116,24 @@ defmodule CosmoHost.Board.Write do
   end
 
   @doc "An agent's update in the thread."
-  @spec log_update(integer(), String.t()) :: created()
-  def log_update(task_id, body), do: post(task_id, body, "update", "agent", 12_000)
+  @spec log_update(integer(), String.t(), String.t() | nil) :: created()
+  def log_update(task_id, body, key \\ nil),
+    do: post(task_id, body, {"log_update", "update", "agent", 12_000}, key)
 
   @doc "The owner's reply in the thread."
-  @spec post_reply(integer(), String.t()) :: created()
-  def post_reply(task_id, body), do: post(task_id, body, "reply", "user", 8000)
+  @spec post_reply(integer(), String.t(), String.t() | nil) :: created()
+  def post_reply(task_id, body, key \\ nil),
+    do: post(task_id, body, {"reply", "reply", "user", 8000}, key)
 
   @doc ~S"""
   A tool call: running until `complete_call/3`, or recorded already
   finished when `toolStatus` is `"ok"` or `"error"`.
   """
-  @spec start_call(integer(), map()) :: created()
-  def start_call(task_id, attrs) do
+  @spec start_call(integer(), map(), String.t() | nil) :: created()
+  def start_call(task_id, attrs, key \\ nil) do
     with :ok <- host_canonical(),
-         {:ok, args} <- cast(attrs, @call_spec) do
+         {:ok, args} <- cast(attrs, @call_spec),
+         {:ok, key} <- cast_key(key) do
       locked(fn ->
         now = now()
         running? = args.tool_status == "running"
@@ -137,11 +154,8 @@ defmodule CosmoHost.Board.Write do
           heartbeat_at: now
         }
 
-        with {:ok, task} <- fetch(:tasks, task_id),
-             {:ok, id} <- append(task, fields, now) do
-          verb = if running?, do: :started, else: :completed
-          {:ok, %{id: id}, {:call, verb, task_id}}
-        end
+        verb = if running?, do: :started, else: :completed
+        keyed_append("start_call", task_id, key, fields, {:call, verb, task_id}, now)
       end)
     end
   end
@@ -218,19 +232,57 @@ defmodule CosmoHost.Board.Write do
     end
   end
 
-  defp insert_task(args, now) do
+  # `replay` finishes a write whose first row the key already names;
+  # `insert` writes afresh and calls `reserve` before that first row. A key
+  # whose row never landed inserts again under new ids.
+  defp once({kind, table, task_id}, key, replay, insert) do
     with :ok <- Ledger.ensure_tables(),
-         {:ok, task_max} <- Ledger.max_id(:tasks),
-         {:ok, wave_max} <- Ledger.max_id(:waves),
-         {:ok, entry_max} <- Ledger.max_id(:entries) do
-      id = task_max + 1
-      uplift = if args.uplifted_prompt != "", do: args.uplifted_prompt
+         {:ok, record} <- lookup(kind, key, task_id),
+         {:ok, row} <- reserved_row(table, record) do
+      if row, do: replay.(row), else: insert.(reserver(kind, key, record))
+    end
+  end
+
+  defp lookup(_kind, nil, _task_id), do: {:ok, nil}
+  defp lookup(kind, key, task_id), do: Ledger.keyed(kind, key, task_id)
+
+  defp reserved_row(_table, nil), do: {:ok, nil}
+
+  defp reserved_row(table, record) do
+    case fetch(table, record.row_id) do
+      {:error, :not_found} -> {:ok, nil}
+      result -> result
+    end
+  end
+
+  defp reserver(_kind, nil, _record), do: &unkeyed/2
+
+  defp reserver(kind, key, record) do
+    fn task_id, row_id ->
+      with {:ok, id} <- record_id(record) do
+        row = %{id: id, idem_key: key, kind: kind, task_id: task_id, row_id: row_id}
+        Ledger.put(:idempotency, [row])
+      end
+    end
+  end
+
+  defp unkeyed(_task_id, _row_id), do: :ok
+
+  defp record_id(%{id: id}), do: {:ok, id}
+
+  defp record_id(nil) do
+    with {:ok, max} <- Ledger.max_id(:idempotency), do: {:ok, max + 1}
+  end
+
+  defp insert_task(args, reserve, now) do
+    with {:ok, max} <- Ledger.max_id(:tasks) do
+      id = max + 1
 
       task = %{
         id: id,
         title: args.title,
         prompt: args.prompt,
-        uplifted_prompt: uplift,
+        uplifted_prompt: if(args.uplifted_prompt != "", do: args.uplifted_prompt),
         status_override: nil,
         sla_limit_minutes: args.sla_limit_minutes,
         chain_head_hash: nil,
@@ -242,23 +294,62 @@ defmodule CosmoHost.Board.Write do
         updated_at: now
       }
 
-      prompt = %{kind: "prompt", author: "user", body: args.prompt}
-      uplifts = if uplift, do: [%{kind: "uplift", author: "agent", body: uplift}], else: []
-
-      entries =
-        for {fields, n} <- Enum.with_index([prompt | uplifts], entry_max + 1),
-            do: entry(n, id, fields, now)
-
-      waves =
-        for {wave, position} <- Enum.with_index(args.waves, 1),
-            do: wave(wave_max + position, id, position, wave, wave.status, now)
-
       # The task first: a partial create stays visible and keeps its id.
-      with :ok <- Ledger.put(:tasks, [task]),
-           :ok <- Ledger.put(:entries, entries),
-           :ok <- Ledger.put(:waves, waves) do
-        {:ok, %{id: id}, {:task, :created, id}}
+      with :ok <- reserve.(id, id),
+           :ok <- Ledger.put(:tasks, [task]),
+           {:ok, reply, _event} <- fill_task(task, args, now) do
+        {:ok, reply, {:task, :created, id}}
       end
+    end
+  end
+
+  # Write the thread and the waves a new task starts with, where missing.
+  # Each is one statement, so it landed whole or not at all.
+  defp fill_task(%{id: id} = task, args, now) do
+    with {:ok, entries} <- Ledger.where(:entries, :task_id, id),
+         {:ok, waves} <- Ledger.where(:waves, :task_id, id),
+         {:ok, entry_max} <- Ledger.max_id(:entries),
+         {:ok, wave_max} <- Ledger.max_id(:waves) do
+      prompt = %{kind: "prompt", author: "user", body: task.prompt}
+
+      uplifts =
+        if task.uplifted_prompt,
+          do: [%{kind: "uplift", author: "agent", body: task.uplifted_prompt}],
+          else: []
+
+      new_entries =
+        if Enum.any?(entries, &(&1.kind == "prompt")) do
+          []
+        else
+          for {fields, n} <- Enum.with_index([prompt | uplifts], entry_max + 1),
+              do: entry(n, id, fields, now)
+        end
+
+      new_waves =
+        if waves == [] do
+          for {wave, position} <- Enum.with_index(args.waves, 1),
+              do: wave(wave_max + position, id, position, wave, wave.status, now)
+        else
+          []
+        end
+
+      with :ok <- Ledger.put(:entries, new_entries),
+           :ok <- Ledger.put(:waves, new_waves) do
+        event = if new_entries != [] or new_waves != [], do: {:task, :created, id}
+        {:ok, %{id: id}, event}
+      end
+    end
+  end
+
+  defp insert_wave(task_id, args, reserve, now) do
+    with {:ok, task} <- fetch(:tasks, task_id),
+         {:ok, waves} <- Ledger.where(:waves, :task_id, task_id),
+         {:ok, max} <- Ledger.max_id(:waves),
+         wave = wave(max + 1, task_id, length(waves) + 1, args, "running", now),
+         :ok <- reserve.(task_id, wave.id),
+         :ok <- Ledger.put(:waves, [wave]),
+         :ok <- touch(task, now) do
+      {:ok, %{id: wave.id}, {:wave, :added, task_id}}
     end
   end
 
@@ -283,22 +374,41 @@ defmodule CosmoHost.Board.Write do
     end
   end
 
-  defp post(task_id, body, kind, author, max) do
+  defp post(task_id, body, {operation, kind, author, max}, key) do
     with :ok <- host_canonical(),
          {:ok, %{body: body}} <-
-           cast(%{"body" => body}, body: {"body", {:string, 1, max}, :required}) do
+           cast(%{"body" => body}, body: {"body", {:string, 1, max}, :required}),
+         {:ok, key} <- cast_key(key) do
       locked(fn ->
-        with {:ok, task} <- fetch(:tasks, task_id),
-             {:ok, id} <- append(task, %{kind: kind, author: author, body: body}, now()) do
-          {:ok, %{id: id}, {:entry, :appended, task_id}}
-        end
+        fields = %{kind: kind, author: author, body: body}
+        keyed_append(operation, task_id, key, fields, {:entry, :appended, task_id}, now())
       end)
     end
   end
 
-  defp append(task, fields, now) do
+  defp keyed_append(operation, task_id, key, fields, event, now) do
+    once(
+      {operation, :entries, task_id},
+      key,
+      fn entry ->
+        with {:ok, task} <- fetch(:tasks, task_id),
+             :ok <- adopt_head(task) do
+          {:ok, %{id: entry.id}, nil}
+        end
+      end,
+      fn reserve ->
+        with {:ok, task} <- fetch(:tasks, task_id),
+             {:ok, id} <- append(task, fields, now, reserve) do
+          {:ok, %{id: id}, event}
+        end
+      end
+    )
+  end
+
+  defp append(task, fields, now, reserve \\ &unkeyed/2) do
     with {:ok, max} <- Ledger.max_id(:entries),
          {:ok, task, entry} <- link(task, entry(max + 1, task.id, fields, now)),
+         :ok <- reserve.(task.id, entry.id),
          :ok <- Ledger.put(:entries, [entry]),
          :ok <- touch(task, now) do
       {:ok, entry.id}
@@ -318,6 +428,16 @@ defmodule CosmoHost.Board.Write do
   end
 
   defp link(task, entry), do: {:ok, task, entry}
+
+  # A replayed entry landed; the write that made it the head may not have.
+  defp adopt_head(task) when chained(task) do
+    with {:ok, entries} <- Ledger.where(:entries, :task_id, task.id),
+         {:ok, adopted} <- adopt_tail(task, entries) do
+      if adopted == task, do: :ok, else: Ledger.put(:tasks, [adopted])
+    end
+  end
+
+  defp adopt_head(_task), do: :ok
 
   # Crash repair: an entry that was written but never became the head.
   defp adopt_tail(task, entries) do
@@ -478,6 +598,10 @@ defmodule CosmoHost.Board.Write do
   # ------------------------------------------------------------------
   # Attributes. An absent or null key takes its default; strings are
   # trimmed and measured in UTF-16 units, as zod measures them.
+
+  defp cast_key(key) do
+    with {:ok, %{key: key}} <- cast(%{"Idempotency-Key" => key}, @key_spec), do: {:ok, key}
+  end
 
   defp cast(attrs, spec) do
     case cast_map(attrs, spec) do

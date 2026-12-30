@@ -6,7 +6,7 @@ defmodule CosmoHost.Agent.Recovery do
   sessions and sessions given up are left alone, as is a journal that cannot be
   read. Sessions are started one at a time with `:agent_recover_every_ms`
   between them. A journal that does not answer (the ledger may come up after
-  the host) is asked again.
+  the host) is asked again, as is a session whose start failed.
   """
 
   use Task, restart: :transient
@@ -35,8 +35,8 @@ defmodule CosmoHost.Agent.Recovery do
   end
 
   # A round lists the sources not yet listed, takes up what they name and asks
-  # again for the sessions that did not answer, so that neither a source nor a
-  # session that stays unreadable keeps another from being taken up.
+  # again for the sessions that did not answer or did not start, so that neither
+  # a source nor a session that stays unreadable keeps another from being taken up.
   defp take_up_all(sources, seen, unanswered, journal, opts, failures) do
     unanswered = take_up(unanswered, journal, opts)
 
@@ -72,13 +72,12 @@ defmodule CosmoHost.Agent.Recovery do
   defp list(Journal.Ledger), do: Journal.Tee.ledger_sessions()
   defp list(source), do: source.sessions()
 
-  # The sessions whose journal did not answer.
+  # The sessions to ask for again: no answer from the journal, or a failed start.
   defp take_up(ids, journal, opts) do
     Enum.filter(ids, fn id ->
       case attempt(fn -> journal.load(id) end) do
         {:ok, records} ->
-          if interrupted?(records), do: start(id, opts)
-          false
+          interrupted?(records) and not start(id, opts)
 
         {:error, :corrupt_journal} ->
           Logger.warning("agent #{id}: not taken up: its journal cannot be read")
@@ -122,13 +121,20 @@ defmodule CosmoHost.Agent.Recovery do
     end)
   end
 
+  # Whether there is nothing more to try.
   defp start(id, opts) do
-    case Agent.revive(id, Keyword.take(opts, [:journal, :provider, :graph, :tools, :hooks])) do
-      {:ok, _pid} -> :ok
-      {:error, reason} -> Logger.warning("agent #{id}: not taken up: #{inspect(reason)}")
-    end
+    settled? =
+      case Agent.revive(id, Keyword.take(opts, [:journal, :provider, :graph, :tools, :hooks])) do
+        {:ok, _pid} ->
+          true
+
+        {:error, reason} ->
+          Logger.warning("agent #{id}: not taken up: #{inspect(reason)}")
+          reason == :corrupt_journal or Reviver.permanent?(reason)
+      end
 
     Process.sleep(Application.get_env(:cosmo_host, :agent_recover_every_ms, @every_ms))
+    settled?
   end
 
   defp wait(failures) do

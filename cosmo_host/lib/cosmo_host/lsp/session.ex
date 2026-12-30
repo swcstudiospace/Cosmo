@@ -5,6 +5,15 @@ defmodule CosmoHost.Lsp.Session do
   running the server as an OS process over an Erlang Port and
   speaking Content-Length-framed JSON-RPC.
 
+  A server runs the project's own code (build scripts, macros), so
+  it runs in the jail of the shell tools (`CosmoHost.Agent.Jobs`):
+  the workspace writable but for its `.git`; the `:lsp_roots` entry
+  holding it (sibling path dependencies), `:lsp_ro_binds` and the
+  directory a linked server executable really lives in readable; no network, and only `:lsp_env` (default: the
+  toolchain variables) plus the row's own `env` of the host's
+  environment. Without a jail it is unavailable
+  (`:lsp_sandbox` false is for the tests' fixture server).
+
   The behaviours the design turns on:
 
     * **Lazy start, warmup gating.** The process starts on the
@@ -41,6 +50,8 @@ defmodule CosmoHost.Lsp.Session do
 
   use GenServer
 
+  alias CosmoHost.Agent.Jobs
+  alias CosmoHost.Lsp
   alias CosmoHost.Lsp.Cache
 
   require Logger
@@ -51,6 +62,8 @@ defmodule CosmoHost.Lsp.Session do
   @max_respawn_delay_ms 30_000
   @max_respawns 8
   @stable_ms 60_000
+  # What of the host's environment a toolchain needs.
+  @host_env ~w(PATH RUSTUP_HOME CARGO_HOME MIX_HOME HEX_HOME)
 
   @language_ids %{
     ".rs" => "rust",
@@ -262,6 +275,10 @@ defmodule CosmoHost.Lsp.Session do
 
       exe ->
         case open_port(exe, state) do
+          :no_jail ->
+            Logger.warning("lsp session: no sandbox for #{server.id} in #{state.workspace}")
+            %{state | status: :unavailable, port: nil}
+
           {:error, reason} ->
             Logger.warning("lsp session: spawn of #{server.id} failed: #{reason}")
             server_died(state, "spawn failed (#{reason})")
@@ -272,23 +289,82 @@ defmodule CosmoHost.Lsp.Session do
     end
   end
 
-  # Port.open and the charlist conversions can raise (the
-  # workspace removed between validation and spawn, a bad env
-  # value): a raise here is a failed spawn, not a session crash.
+  # Making the command and Port.open can raise (the workspace removed
+  # between validation and spawn, a bad env value): a raise here is a
+  # failed spawn, not a session crash.
   defp open_port(exe, state) do
-    server = state.server
-
-    {:ok,
-     Port.open({:spawn_executable, exe}, [
-       :binary,
-       :exit_status,
-       args: server.args,
-       env: Enum.map(server.env, fn {k, v} -> {String.to_charlist(k), String.to_charlist(v)} end),
-       cd: String.to_charlist(state.workspace)
-     ])}
+    with {:ok, argv} <- command(exe, state) do
+      {:ok,
+       Port.open({:spawn_executable, "/usr/bin/env"}, [
+         :binary,
+         :exit_status,
+         args: ["-i" | argv],
+         cd: String.to_charlist(state.workspace)
+       ])}
+    end
   rescue
     e -> {:error, Exception.message(e)}
   end
+
+  # The arguments for `env -i`: nothing of the host's environment but what is
+  # named here reaches the server, or the jail around it.
+  defp command(exe, %{workspace: workspace, server: server}) do
+    host =
+      Application.get_env(:cosmo_host, :lsp_env) || Map.take(System.get_env(), @host_env)
+
+    env = Map.merge(host, server.env)
+
+    if Application.get_env(:cosmo_host, :lsp_sandbox, true) do
+      # A symlinked `.git` cannot be mounted read-only.
+      with false <- match?({:ok, %{type: :symlink}}, File.lstat(Path.join(workspace, ".git"))),
+           {:ok, bwrap} <- Jobs.host_jail(workspace) do
+        ro_binds = Application.get_env(:cosmo_host, :lsp_ro_binds, [])
+        {env, install} = mix_install(server.id, env)
+
+        # All of these go in before the writable workspace bind.
+        binds =
+          List.wrap(Lsp.root_for(workspace)) ++ ro_binds ++ exe_binds(exe, ro_binds) ++ install
+
+        {:ok, Jobs.jailed(bwrap, workspace, [exe | server.args], binds, env)}
+      else
+        _ -> :no_jail
+      end
+    else
+      env = Map.merge(%{"HOME" => "/tmp", "LANG" => "C.UTF-8"}, env)
+      {:ok, Enum.map(env, fn {key, value} -> "#{key}=#{value}" end) ++ [exe | server.args]}
+    end
+  end
+
+  # The executable may be a link out of everything the jail binds. Then its real
+  # directory is bound too, and for one in a `bin` the directory above, which
+  # holds what it loads — unless that is `/`, the home or a toolchain's parent.
+  defp exe_binds(exe, ro_binds) do
+    real = Lsp.canonical(exe)
+
+    if is_nil(real) or Enum.any?(["/usr" | ro_binds], &Lsp.within?(real, &1)) do
+      []
+    else
+      dir = Path.dirname(real)
+      above = Path.dirname(dir)
+
+      wide? =
+        above in ["/", System.user_home()] or Enum.any?(ro_binds, &Lsp.within?(&1, above))
+
+      if Path.basename(dir) == "bin" and not wide?, do: [above], else: [dir]
+    end
+  end
+
+  # ElixirLS loads itself with `Mix.install`, from a build made beforehand under
+  # the home the jail hides. It only reads it.
+  defp mix_install("elixirls", env) do
+    dir =
+      env["MIX_INSTALL_DIR"] || System.get_env("MIX_INSTALL_DIR") ||
+        Path.join(System.user_home!(), ".cache/mix/installs")
+
+    {Map.put(env, "MIX_INSTALL_DIR", dir), [dir]}
+  end
+
+  defp mix_install(_server_id, env), do: {env, []}
 
   defp continue_spawn(state, port) do
     id = state.next_id

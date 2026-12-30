@@ -29,11 +29,12 @@ reach the live host. Bring the folder's `main` up to date first. It:
 2. builds there: `mix deps.get`, `mix compile`, and a release cargo build
    of `cosmo_turn_port` and `cosmo_verify_port`, installed into
    `priv/native/`;
-3. points the `current` symlink at the new release and restarts
+3. writes a `SECRET_KEY_BASE` into `~/.omega-host/env` (mode 600) if it has
+   none, points the `current` symlink at the new release and restarts
    `cosmo-host.service`;
 4. health-gates the result: `/health` must answer `"status":"ok"` with
-   `"native":"loaded"`. If it does not, the release is rolled back to the
-   previous `current`.
+   `"native":"loaded"`, and `/ready` must report `"agent_supervisor":"ok"`.
+   If either does not, the release is rolled back to the previous `current`.
 
 A merge is not a deployment: code reaches the live host only through this
 script, at the ref it is given.
@@ -44,6 +45,45 @@ script, at the ref it is given.
 directory at `/data/opt/cosmo-host/current/cosmo_host`, an environment file
 at `~/.omega-host/env` (the path predates the Cosmo naming and is kept), and
 `/data/dev/env.sh` sourced for the toolchain and `COSMO_CONNECTOR_ALLOW`.
+It runs with `MIX_ENV=prod`, so errors show no stack traces and the VM exits
+(and systemd restarts it) if the application stops. The build is a prod build.
+
+`release.sh` installs no units. After a change under `deploy/`, install them
+by hand:
+
+```sh
+cd cosmo_host/deploy
+sudo install -m 644 cosmo-host.service cosmo-host-alert@.service \
+  cosmo-host-health.service cosmo-host-health.timer /etc/systemd/system/
+sudo install -D -m 755 -t /usr/local/lib/cosmo-host/ cosmo-host-health.sh cosmo-host-alert.sh
+sudo loginctl enable-linger administrator   # the job limits need the user's systemd
+sudo systemctl daemon-reload
+```
+
+Install `cosmo-actors.service` and `cosmo-rivet-engine.service` the same way
+where `rivet.sh` has set those up. When moving an existing dev-mode host to this
+unit, install the new unit and then run `release.sh`: it writes the secret,
+builds for prod and restarts.
+
+| Setting | Value |
+| --- | --- |
+| `SECRET_KEY_BASE` | signs the console's cookies; written by `release.sh` |
+| `PHX_HOST` | the public host name, if the console has one |
+| `PHX_CHECK_ORIGIN` | comma-separated LiveView origins, replacing localhost, 127.0.0.1 and `PHX_HOST` |
+| `COSMO_ALERT_WEBHOOK_URL` | where to post when systemd gives up on a unit |
+| `COSMO_JOB_MEMORY_MAX`, `COSMO_JOB_TASKS_MAX` | per-command limits of the shell and job tools (default `8G`, 4096) |
+| `COSMO_LSP_ROOTS` | colon-separated directories language servers may work in (default: the agent workspace) |
+
+Plain HTTP on any name but localhost and 127.0.0.1 is redirected to HTTPS.
+
+Each shell or job command runs in a transient user scope with those limits.
+Where the user's systemd cannot make one, the shell and job tools are absent.
+Language servers run in the same jail: no network, so dependencies must already
+be fetched. Readable there: the toolchain directories under `/data/dev`
+(`lsp_ro_binds` in `cosmo_host/config/config.exs`), the `COSMO_LSP_ROOTS` entry
+holding the workspace, the directory a linked server executable really lives in,
+and for ElixirLS its `Mix.install` cache (`MIX_INSTALL_DIR`, default
+`~/.cache/mix/installs`), which `/data/dev/setup.sh` fills.
 
 Runtime configuration is environment-driven (`cosmo_host/config/runtime.exs`):
 `PORT` (default 4000) for the web surface, the `WANDA_*` family for the
@@ -95,6 +135,9 @@ watchdog of its own: `cosmo-host-health.timer` runs
 `cosmo-host-health.sh`, which probes `/health` and counts consecutive
 failures; after `HEALTH_FAILS` (default 3) failed probes in a row it
 restarts the service with `try-restart` — a host an operator stopped on
-purpose stays stopped. The health body must carry both `"status":"ok"` and
+purpose stays stopped. A unit systemd has given up on (20 starts in 10 minutes)
+is reset and started again. Giving up, and only that, runs
+`cosmo-host-alert@.service`, which posts `{unit, host, time}` to
+`COSMO_ALERT_WEBHOOK_URL`; a release that never boots alerts once per cycle. The health body must carry both `"status":"ok"` and
 `"native":"loaded"`: a host whose native layer failed to load is not
 healthy, however politely it answers.

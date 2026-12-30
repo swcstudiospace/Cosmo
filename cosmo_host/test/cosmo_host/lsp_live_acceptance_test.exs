@@ -46,7 +46,14 @@ defmodule CosmoHost.LspLiveAcceptanceTest do
     lib = Path.join(workspace, "src/lib.rs")
     File.write!(lib, "pub fn answer() -> i32 {\n    \"not a number\"\n}\n")
 
+    # The production path: jailed, within an allowed root.
+    Application.put_env(:cosmo_host, :lsp_roots, [workspace])
+    Application.put_env(:cosmo_host, :lsp_sandbox, true)
+
     on_exit(fn ->
+      Application.delete_env(:cosmo_host, :lsp_roots)
+      Application.put_env(:cosmo_host, :lsp_sandbox, false)
+
       CosmoHost.Lsp.ServerSupervisor
       |> DynamicSupervisor.which_children()
       |> Enum.each(fn {_id, pid, _type, _modules} ->

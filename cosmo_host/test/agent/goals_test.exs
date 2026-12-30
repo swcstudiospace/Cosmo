@@ -17,6 +17,25 @@ defmodule CosmoHost.Agent.GoalsTest do
     end
   end
 
+  # A Grok Bot bridge that answers the work and judges it done.
+  defmodule FakeGrokBot do
+    def submit(prompt, _opts),
+      do: {:ok, if(prompt =~ "You judge whether", do: "judge", else: "work")}
+
+    def fetch("work", _opts), do: done("working")
+
+    # The reply follows the output contract: the verdict is its answer text.
+    def fetch("judge", _opts) do
+      verdict = Jason.encode!(%{"verdict" => "done", "reason" => "met"})
+      done(Jason.encode!(%{"text" => verdict, "calls" => []}))
+    end
+
+    def fetch_events(_id, _opts), do: []
+    def cancel(_id, _opts), do: :ok
+
+    defp done(text), do: {:ok, %{"status" => "completed", "result" => %{"text" => text}}}
+  end
+
   # Takes a new goal, and refuses its progress.
   defmodule NoProgress do
     @moduledoc false
@@ -142,5 +161,29 @@ defmodule CosmoHost.Agent.GoalsTest do
     assert %{"tag" => "goal", "kind" => "once", "state" => "active"} = await.(await, 200)
     assert :ok = Goals.clear(id)
     assert {:ok, []} = Scheduler.list(id)
+  end
+
+  test "the judge asks the judged session's model" do
+    Application.put_env(:cosmo_host, :agent_grokbot_session, FakeGrokBot)
+    Application.put_env(:cosmo_host, :agent_grokbot_poll_ms, 10)
+
+    on_exit(fn ->
+      Application.delete_env(:cosmo_host, :agent_grokbot_session)
+      Application.delete_env(:cosmo_host, :agent_grokbot_poll_ms)
+    end)
+
+    {:ok, id} =
+      Agent.open_session(
+        provider: CosmoHost.Agent.Provider.GrokBot,
+        tools: [],
+        journal: Journal.Memory,
+        graph: Graph.Memory
+      )
+
+    {:ok, _} = Goals.set(id, "ship it")
+    on_exit(fn -> Goals.clear(id) end)
+    {:ok, _} = Agent.submit(id, "go")
+
+    assert %{"turns" => 1, "reason" => "met"} = await_goal(id, "done")
   end
 end

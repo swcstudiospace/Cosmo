@@ -9,13 +9,17 @@ defmodule CosmoHost.Agent.Provider.GrokBot do
   `{:webhook_unconfigured, detail}`, which `CosmoHost.Agent.Session` treats
   as a clear, non-transient failure rather than retrying indefinitely.
 
+  An abandoned dispatch is cancelled on the bridge, except when the caller of a
+  `:resumable` request dies: the request made again finds it by its key.
+
   Application env (`:cosmo_host`): `:agent_grokbot_session` (module with
-  `submit/2`, `fetch/1|2`, `fetch_events/1|2`), `:agent_grokbot_window_ms`
+  `submit/2`, `fetch/1|2`, `fetch_events/1|2`, `cancel/2`), `:agent_grokbot_window_ms`
   (default 30 minutes), `:agent_grokbot_poll_ms` (default 5 seconds).
   """
 
   @behaviour CosmoHost.Agent.Provider
 
+  alias CosmoHost.Agent.Provider
   alias CosmoHost.Agent.Provider.Prompt
   alias CosmoHost.{DispatchWait, SessionProvider}
 
@@ -42,7 +46,10 @@ defmodule CosmoHost.Agent.Provider.GrokBot do
       session: Application.get_env(:cosmo_host, :agent_grokbot_session, SessionProvider),
       window_ms: Application.get_env(:cosmo_host, :agent_grokbot_window_ms, @window_ms),
       poll_ms: Application.get_env(:cosmo_host, :agent_grokbot_poll_ms, @poll_ms),
-      empty_reads: 3
+      empty_reads: 3,
+      bad_reads: 0,
+      read_logged: false,
+      resumable: request[:resumable] == true
     }
 
     caller = self()
@@ -101,11 +108,25 @@ defmodule CosmoHost.Agent.Provider.GrokBot do
           ArgumentError -> :ok
         end
 
-        unless result == :owner_down do
-          send(job.reply_to, {:agent_model, job.ref, result})
-        end
+        finish(job, result)
     end
   end
+
+  # The slot is free by now: a cancel that takes long holds up no other request.
+  defp finish(job, {:abandon, id, reason}), do: cancel(job, id, reason)
+
+  # Cancelled before the error is delivered, so before any retry is submitted.
+  defp finish(job, {:expired, id}) do
+    cancel(job, id, "the window closed")
+    finish(job, {:error, :timeout})
+  end
+
+  # The dispatch is left for the retry, which finds it by the same key.
+  defp finish(_job, :reattach), do: :ok
+
+  defp finish(job, result), do: send(job.reply_to, {:agent_model, job.ref, result})
+
+  defp cancel(job, id, reason), do: job.session.cancel(id, provider: :grokbot, reason: reason)
 
   defp register(name) do
     Process.register(self(), name)
@@ -131,7 +152,7 @@ defmodule CosmoHost.Agent.Provider.GrokBot do
   defp wait(job, id, deadline, owner) do
     case deadline - now() do
       remaining when remaining <= 0 ->
-        {:error, :timeout}
+        {:expired, id}
 
       remaining ->
         tick = make_ref()
@@ -141,7 +162,13 @@ defmodule CosmoHost.Agent.Provider.GrokBot do
           ^tick ->
             case check(job, id) do
               :pending ->
-                wait(job, id, deadline, owner)
+                wait(%{job | bad_reads: 0}, id, deadline, owner)
+
+              {:read_error, reason} ->
+                case Provider.read_failed(job, reason) do
+                  {:cont, job} -> wait(job, id, deadline, owner)
+                  {:halt, result} -> result
+                end
 
               {:error, :no_reply_text} when job.empty_reads > 0 ->
                 wait(%{job | empty_reads: job.empty_reads - 1}, id, deadline, owner)
@@ -150,8 +177,11 @@ defmodule CosmoHost.Agent.Provider.GrokBot do
                 result
             end
 
+          :agent_cancel ->
+            {:abandon, id, "cancelled by the host"}
+
           {:DOWN, ^owner, :process, _pid, _reason} ->
-            :owner_down
+            if job.resumable, do: :reattach, else: {:abandon, id, "the caller stopped"}
         end
     end
   end
@@ -165,13 +195,19 @@ defmodule CosmoHost.Agent.Provider.GrokBot do
           _ -> :pending
         end
 
+      {:error, {:status_http, 404, _body}} ->
+        {:error, {:http_error, 404}}
+
+      {:error, reason} ->
+        {:read_error, reason}
+
       _ ->
-        :pending
+        {:read_error, :unexpected_response}
     end
   rescue
-    _ -> :pending
+    _ -> {:read_error, :raised}
   catch
-    _kind, _reason -> :pending
+    _kind, _reason -> {:read_error, :raised}
   end
 
   defp classify_failure(_id, %{"error_code" => "WEBHOOK_UNCONFIGURED"} = meta) do
@@ -218,32 +254,23 @@ defmodule CosmoHost.Agent.Provider.GrokBot do
     {:webhook_unconfigured, "Grok Bot bridge token is not provisioned"}
   end
 
-  defp submit_error({:create_failed, status, _body}) when status in [409, 429],
-    do: capacity(status)
-
-  defp submit_error({:create_failed, status, body}) do
-    if bound_text?(inspect(body)), do: capacity(status), else: {:submit_failed, status}
-  end
+  defp submit_error({:create_failed, status, body}), do: Provider.refusal(status, body)
 
   defp submit_error({:create_transport, _reason}), do: {:submit_failed, :transport}
 
   defp submit_error(reason) when is_binary(reason) do
-    if bound_text?(reason),
+    if Provider.bound_text?(reason),
       do: {:capacity, "bridge refused the dispatch: bound reached"},
       else: {:submit_failed, :refused}
   end
 
   defp submit_error(_other), do: {:submit_failed, :unexpected_response}
 
-  defp capacity(status), do: {:capacity, "bridge refused the dispatch (HTTP #{status})"}
-
-  defp bound_text?(text),
-    do: Regex.match?(~r/(in[ _-]?flight|hourly|rate)[ _-](dispatch[ _-])?(bound|limit)/i, text)
-
   defp now, do: System.monotonic_time(:millisecond)
 
-  # Stable across retries of the same session turn and request, so a lost
-  # submit response cannot mint a second work order.
+  # Stable across retries of the same session turn, request and attempt, so a
+  # lost submit response cannot mint a second work order. `:attempt` counts the
+  # dispatches that are over, whose key the bridge would answer with them.
   defp idempotency_key(request) do
     "idem-grokbot-" <> request_digest(request)
   end
@@ -252,6 +279,7 @@ defmodule CosmoHost.Agent.Provider.GrokBot do
     "corr-grokbot-" <> request_digest(request)
   end
 
+  # Tools count by name: their `run` closures differ between host starts.
   defp request_digest(request) do
     material =
       Map.take(request, [
@@ -263,10 +291,13 @@ defmodule CosmoHost.Agent.Provider.GrokBot do
         :mode,
         :purpose,
         :system,
-        :user
+        :user,
+        :attempt
       ])
 
-    :crypto.hash(:sha256, :erlang.term_to_binary(material))
+    material = Map.replace(material, :tools, Enum.map(request[:tools] || [], & &1.name))
+
+    :crypto.hash(:sha256, :erlang.term_to_binary(material, [:deterministic]))
     |> Base.encode16(case: :lower)
   end
 end

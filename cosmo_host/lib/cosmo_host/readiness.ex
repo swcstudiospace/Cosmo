@@ -56,6 +56,7 @@ defmodule CosmoHost.Readiness do
     checks =
       [
         {"agent_supervisor", &agent/0},
+        {"agent_between_turns", &between_turns/0},
         {"ledger", &ledger/0},
         {"nats_flow", &flow/0},
         {"connections", &connections/0}
@@ -92,6 +93,8 @@ defmodule CosmoHost.Readiness do
   end
 
   defp agent, do: word(Enum.all?(@agent_processes, &Process.whereis/1))
+
+  defp between_turns, do: word(is_pid(Process.whereis(CosmoHost.Agent.BetweenTurns)))
 
   defp ledger do
     if Ledger.enabled?(),

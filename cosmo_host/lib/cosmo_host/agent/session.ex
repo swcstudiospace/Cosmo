@@ -10,7 +10,8 @@ defmodule CosmoHost.Agent.Session do
   The journal holds the transcript entries and, beside them, the records a
   restart needs: `session`, `queued`, `prepared`, `turn_start`, `started`,
   `approval`, `approval_answer`, `outcome`, `mode`, `plan`, `question`,
-  `answer` and `usage`, and the `summary` records of compaction.
+  `answer`, `usage` and `dispatch_failed`, and the `summary` records of
+  compaction.
 
   Every call is checked by `CosmoHost.Agent.Verifier` before it runs and before
   its result is journalled; the verdict is kept as the outcome's `verify`.
@@ -43,6 +44,10 @@ defmodule CosmoHost.Agent.Session do
   # A session with nothing to do stops; any call revives it from its journal.
   @idle_stop_ms 10 * 60 * 1_000
   @outage_max_ms 30 * 60 * 1_000
+  # Capacity refusals are waited out for longer than an outage, but not for ever.
+  @capacity_max_ms 2 * 60 * 60 * 1_000
+  # Above the providers' 30 minute window: a request still unanswered is dead.
+  @model_deadline_ms 35 * 60 * 1_000
   # What the preparation task gets past its own bound to hand back a partial plan.
   @prepare_margin_ms 5_000
   # How often one turn takes up a new core for one that ended under it.
@@ -272,7 +277,7 @@ defmodule CosmoHost.Agent.Session do
 
   def handle_info({:agent_model, ref, result}, %{turn: %{model_ref: ref}} = state)
       when is_reference(ref) do
-    state = %{state | turn: %{state.turn | model_ref: nil, model_pid: nil}}
+    state = clear_model_wait(state)
 
     state =
       case result do
@@ -286,6 +291,19 @@ defmodule CosmoHost.Agent.Session do
   def handle_info({:agent_model, ref, result}, %{compaction: %{ref: ref} = compaction} = state) do
     Process.cancel_timer(compaction.timer)
     {:noreply, compacted(%{state | compaction: nil}, compaction.plan, result)}
+  end
+
+  # The provider task died without replying.
+  def handle_info({:DOWN, mon, :process, _pid, reason}, %{turn: %{model_mon: mon}} = state) do
+    state = clear_model_wait(state)
+    {:noreply, state |> model_failed({:unavailable, describe(reason)}) |> drain()}
+  end
+
+  def handle_info({:model_deadline, ref}, %{turn: %{model_ref: ref, model_pid: pid}} = state)
+      when is_reference(ref) do
+    if pid, do: Task.Supervisor.terminate_child(CosmoHost.Agent.TaskSupervisor, pid)
+    state = clear_model_wait(state)
+    {:noreply, state |> model_failed({:timeout, :deadline}) |> drain()}
   end
 
   def handle_info({:compaction_timeout, ref}, %{compaction: %{ref: ref} = compaction} = state),
@@ -386,6 +404,7 @@ defmodule CosmoHost.Agent.Session do
       "kind" => session["kind_of"] || "primary",
       "depth" => session["depth"] || 0,
       "parent" => session["parent"],
+      "provider" => session["provider"],
       "state" => name,
       "turn" => turn,
       "pending_approvals" => Enum.map(pending, &Map.take(&1, ["id", "name", "args", "reason"])),
@@ -503,6 +522,7 @@ defmodule CosmoHost.Agent.Session do
       "kind_of" => state.kind,
       "depth" => state.depth,
       "parent" => state.parent,
+      "provider" => Provider.name(state.provider),
       "max_model_calls" => state.max_model_calls,
       "fixed_calls" => state.fixed_calls,
       "budgets" => Map.new(state.budgets, fn {key, limit} -> {Atom.to_string(key), limit} end),
@@ -1032,6 +1052,8 @@ defmodule CosmoHost.Agent.Session do
   # up from the journal.
   defp core_lost(state) do
     Logger.warning("agent #{state.id}: the turn core ended during turn #{state.turn_no}")
+    # The request in flight is about to be cancelled.
+    state = if state.turn.model_pid, do: dispatch_spent(state, :core_lost), else: state
     state = state |> stop_tasks() |> stop_model_task() |> stop_capacity_hold()
     Core.close(state.turn.kernel)
     losses = state.turn.core_losses + 1
@@ -1543,7 +1565,10 @@ defmodule CosmoHost.Agent.Session do
       messages: messages,
       tools: state.tools,
       nudge: nudge,
-      mode: state.mode
+      mode: state.mode,
+      attempt: requests_spent(state),
+      # A turn's request is made again by the process that takes the turn up.
+      resumable: true
     }
 
     turn = %{
@@ -1566,11 +1591,34 @@ defmodule CosmoHost.Agent.Session do
       end
 
     case result do
-      :ok -> state
-      {:started, pid} -> %{state | turn: %{state.turn | model_pid: pid}}
+      :ok -> await_model(state, nil)
+      {:started, pid} -> await_model(state, pid)
       {:error, reason} -> model_failed(%{state | turn: %{state.turn | model_ref: nil}}, reason)
       _other -> model_failed(%{state | turn: %{state.turn | model_ref: nil}}, :provider_crash)
     end
+  end
+
+  # The dispatches of this turn that are over: a retry after one is a new request.
+  defp requests_spent(%{turn: %{n: n}, records: records}) do
+    records
+    |> Enum.take_while(&(&1["turn"] == n))
+    |> Enum.count(fn
+      %{"kind" => "usage"} = used -> not Map.get(used, "off_turn", false)
+      %{"kind" => kind} -> kind == "dispatch_failed"
+    end)
+  end
+
+  defp await_model(state, pid) do
+    deadline = Application.get_env(:cosmo_host, :agent_model_deadline_ms, @model_deadline_ms)
+    timer = Process.send_after(self(), {:model_deadline, state.turn.model_ref}, deadline)
+    monitor = pid && Process.monitor(pid)
+    %{state | turn: %{state.turn | model_pid: pid, model_mon: monitor, model_timer: timer}}
+  end
+
+  defp clear_model_wait(%{turn: turn} = state) do
+    if turn.model_mon, do: Process.demonitor(turn.model_mon, [:flush])
+    if turn.model_timer, do: Process.cancel_timer(turn.model_timer)
+    %{state | turn: %{turn | model_ref: nil, model_pid: nil, model_mon: nil, model_timer: nil}}
   end
 
   # One request, beside the turns: the next one does not wait for it, and the
@@ -1673,7 +1721,16 @@ defmodule CosmoHost.Agent.Session do
         byte_size(text) + byte_size(Jason.encode!(calls))
       )
 
-    state = %{state | turn: %{state.turn | reply_text: text, attempt: 0, outage_since: nil}}
+    turn = %{
+      state.turn
+      | reply_text: text,
+        attempt: 0,
+        outage_since: nil,
+        capacity_since: nil,
+        redispatched: 0
+    }
+
+    state = %{state | turn: turn}
 
     state
     |> push({:persist, [usage]})
@@ -1709,40 +1766,88 @@ defmodule CosmoHost.Agent.Session do
     end
   end
 
-  defp model_failed(state, {:capacity, message}) do
+  defp model_failed(state, {:capacity, refusal}) do
+    {message, floor} =
+      case refusal do
+        %{message: message, retry_after_ms: ms} -> {message, ms}
+        message -> {message, 0}
+      end
+
     # The provider answered: an outage seen before this is over.
-    put_in(state.turn.outage_since, nil)
-    |> end_model_span("capacity")
-    |> park("provider capacity: " <> Frame.cap_input(to_string(message)))
+    state = put_in(state.turn.outage_since, nil) |> end_model_span("capacity")
+    now = monotonic()
+    since = state.turn.capacity_since || now
+    wait = max(delay(state, state.turn.attempt), floor)
+    longest = Application.get_env(:cosmo_host, :agent_capacity_max_ms, @capacity_max_ms)
+    reason = "provider capacity: " <> Frame.cap_input(to_string(message))
+
+    if now - since + wait <= longest,
+      do: park(put_in(state.turn.capacity_since, since), reason, wait),
+      else: provider_failed(state, reason)
   end
 
-  # An outage is waited out like capacity, but not for ever.
+  # An outage is waited out like capacity, but not for ever. A dispatch that
+  # failed, and was not cancelled, is asked again once.
   defp model_failed(state, reason) do
-    state = end_model_span(state, "error")
+    state = state |> end_model_span("error") |> spend_dispatch(reason)
     now = monotonic()
     since = state.turn.outage_since || now
     longest = Application.get_env(:cosmo_host, :agent_outage_max_ms, @outage_max_ms)
+    wait = delay(state, state.turn.attempt)
 
-    if transient?(reason) and now - since + delay(state, state.turn.attempt) <= longest do
-      state = %{state | turn: %{state.turn | outage_since: since}}
-      park(state, "provider unavailable: " <> describe(reason))
-    else
-      message = describe(reason)
-      state = %{state | turn: %{state.turn | error: message}}
-      push(state, {:event, "model.error", %{"message" => message}})
+    cond do
+      redispatch?(state, reason) ->
+        state = update_in(state.turn.redispatched, &(&1 + 1))
+        park(state, "provider dispatch failed: " <> describe(reason), wait)
+
+      transient?(reason) and now - since + wait <= longest ->
+        state = %{state | turn: %{state.turn | outage_since: since}}
+        park(state, "provider unavailable: " <> describe(reason), wait)
+
+      true ->
+        provider_failed(state, describe(reason))
     end
   end
 
+  defp provider_failed(state, message) do
+    state = %{state | turn: %{state.turn | error: message}}
+    push(state, {:event, "model.error", %{"message" => message}})
+  end
+
+  # These say the dispatch that was made is over, so it must not be asked for
+  # again. A submit whose answer was lost, or a waiter that died, is not one.
+  defp spend_dispatch(state, reason)
+       when reason in [:timeout, :unavailable, :no_reply_text],
+       do: dispatch_spent(state, reason)
+
+  defp spend_dispatch(state, {:dispatch_failed, _, _} = reason),
+    do: dispatch_spent(state, reason)
+
+  defp spend_dispatch(state, {:webhook_unconfigured, _} = reason),
+    do: dispatch_spent(state, reason)
+
+  defp spend_dispatch(state, _reason), do: state
+
+  defp dispatch_spent(state, reason),
+    do: push(state, {:persist, [%{"kind" => "dispatch_failed", "reason" => describe(reason)}]})
+
+  defp redispatch?(%{turn: %{redispatched: 0}}, {:dispatch_failed, _id, status}),
+    do: String.downcase(to_string(status)) != "cancelled"
+
+  defp redispatch?(_state, _reason), do: false
+
   defp transient?(reason) when reason in [:timeout, :unavailable], do: true
   defp transient?({kind, _}) when kind in [:timeout, :unavailable], do: true
-  defp transient?({:submit_failed, :transport}), do: true
+
+  defp transient?({:submit_failed, reason}) when reason in [:transport, :token_unreadable],
+    do: true
 
   defp transient?({kind, status}) when kind in [:submit_failed, :http_error],
-    do: is_integer(status) and status >= 500
+    do: is_integer(status) and (status >= 500 or status == 408)
 
   defp transient?(_reason), do: false
 
-  defp park(state, reason) do
+  defp park(state, reason, wait) do
     attempt = state.turn.attempt
 
     # Hold on every capacity failure that follows a resume, not only the
@@ -1758,7 +1863,7 @@ defmodule CosmoHost.Agent.Session do
       end
 
     n = state.turn.n
-    timer = Process.send_after(self(), {:capacity_retry, n}, delay(state, attempt))
+    timer = Process.send_after(self(), {:capacity_retry, n}, wait)
 
     turn = %{state.turn | capacity_timer: timer, attempt: attempt + 1, held_reason: reason}
     %{state | turn: turn}
@@ -1847,7 +1952,8 @@ defmodule CosmoHost.Agent.Session do
       tools: state.tools,
       budgets: state.budgets,
       hooks: state.hooks,
-      journal: state.journal
+      journal: state.journal,
+      provider: state.provider
     }
 
     context =
@@ -1948,15 +2054,15 @@ defmodule CosmoHost.Agent.Session do
     %{state | turn: %{state.turn | tasks: %{}}}
   end
 
-  # The provider task Muse runs (if any) is not in `tasks`; without this a
-  # cancelled turn keeps its in-flight slot and polls until the window ends.
+  # The provider task (if any) is not in `tasks`; without this a cancelled turn
+  # keeps its in-flight slot and polls until the window ends. It is asked, not
+  # killed, so that it can cancel its dispatch first.
   defp stop_model_task(state) do
     state = end_model_span(state, "cancelled")
 
-    if state.turn.model_pid,
-      do: Task.Supervisor.terminate_child(CosmoHost.Agent.TaskSupervisor, state.turn.model_pid)
+    if state.turn.model_pid, do: send(state.turn.model_pid, :agent_cancel)
 
-    %{state | turn: %{state.turn | model_pid: nil}}
+    clear_model_wait(state)
   end
 
   # ------------------------------------------------------------------
@@ -2082,8 +2188,12 @@ defmodule CosmoHost.Agent.Session do
     %{state | stall: nil}
   end
 
-  defp delay(%{backoff: {first, longest}}, attempt),
-    do: min(first * Integer.pow(2, min(attempt, 20)), longest)
+  # Jittered over the upper half, so that held sessions do not retry together.
+  defp delay(%{backoff: {first, longest}}, attempt) do
+    ceiling = min(first * Integer.pow(2, min(attempt, 20)), longest)
+    half = div(ceiling, 2)
+    ceiling - half + :rand.uniform(half + 1) - 1
+  end
 
   # ------------------------------------------------------------------
   # State
@@ -2102,6 +2212,8 @@ defmodule CosmoHost.Agent.Session do
       spent: 0,
       model_ref: nil,
       model_pid: nil,
+      model_mon: nil,
+      model_timer: nil,
       capacity_held: false,
       reply_text: "",
       nudge: false,
@@ -2117,6 +2229,9 @@ defmodule CosmoHost.Agent.Session do
       effort: nil,
       request_bytes: 0,
       outage_since: nil,
+      capacity_since: nil,
+      # Failed dispatches asked again since the last reply.
+      redispatched: 0,
       held_reason: nil,
       # The arguments each call was decided on, by id.
       decided: %{},
@@ -2242,6 +2357,7 @@ defmodule CosmoHost.Agent.Session do
       "kind" => state.kind,
       "depth" => state.depth,
       "parent" => state.parent,
+      "provider" => Provider.name(state.provider),
       "state" => name,
       "turn" => state.turn_no,
       "pending_approvals" =>
@@ -2300,7 +2416,8 @@ defmodule CosmoHost.Agent.Session do
       "completed" => completed,
       "kind" => state.kind,
       "depth" => state.depth,
-      "parent" => state.parent
+      "parent" => state.parent,
+      "provider" => Provider.name(state.provider)
     }
 
     Phoenix.PubSub.broadcast(CosmoHost.PubSub, "agent:turns", {:agent_turn, state.id, summary})

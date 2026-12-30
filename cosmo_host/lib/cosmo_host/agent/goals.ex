@@ -120,10 +120,12 @@ defmodule CosmoHost.Agent.Goals do
   end
 
   @impl true
-  def handle_info({:agent_turn, session_id, %{"completed" => true}}, state) do
+  def handle_info({:agent_turn, session_id, %{"completed" => true} = summary}, state) do
     case state.goals do
       %{^session_id => %{"status" => "active", "judging" => false} = goal} ->
         goal = %{goal | "turns" => goal["turns"] + 1, "judging" => true}
+        # Kept with the goal: a judge asked again after a restart uses it too.
+        goal = Map.put(goal, "provider", summary["provider"])
         {:noreply, state |> keep(goal) |> judge(goal, 1)}
 
       _ ->
@@ -177,7 +179,10 @@ defmodule CosmoHost.Agent.Goals do
       turn: goal["turns"],
       messages: [%{role: "user", content: prompt(goal)}],
       tools: [],
-      nudge: false
+      nudge: false,
+      attempt: attempt,
+      # A restart asks again, and finds the dispatch by its key.
+      resumable: true
     }
 
     info = %{
@@ -189,7 +194,12 @@ defmodule CosmoHost.Agent.Goals do
 
     state = put_in(state.judges[ref], info)
 
-    case Provider.default().request(request, self(), ref) do
+    # The session's own model judges it, never another's.
+    accepted =
+      with {:ok, provider} <- Provider.resolve(goal["provider"]),
+           do: provider.request(request, self(), ref)
+
+    case accepted do
       {:error, reason} -> judged(state, ref, {:error, reason})
       :ok -> state
       {:started, _pid} -> state

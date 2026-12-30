@@ -110,6 +110,52 @@ defmodule CosmoHost.Agent.PolicyTest do
     assert decide("workspace_read", %{"path" => "a"}, "read") == :allow
   end
 
+  defp operator_rules(source) do
+    previous = Application.fetch_env(:cosmo_host, :agent_rules)
+    Application.put_env(:cosmo_host, :agent_rules, source)
+
+    on_exit(fn ->
+      case previous do
+        {:ok, old} -> Application.put_env(:cosmo_host, :agent_rules, old)
+        :error -> Application.delete_env(:cosmo_host, :agent_rules)
+      end
+    end)
+  end
+
+  defp bridged(name, arguments),
+    do: decide("tool_call", %{"name" => name, "arguments" => arguments}, "external")
+
+  test "the operator's rules hold for what tool_call runs" do
+    path = Path.join(System.tmp_dir!(), "policy-rules-#{System.unique_integer([:positive])}.json")
+    File.write!(path, ~s({"tools": {"mcp_call": "deny", "cron_jobs_add": "allow"}}))
+    on_exit(fn -> File.rm(path) end)
+    operator_rules(path)
+
+    assert {:deny, _} = bridged("mcp_call", %{"server" => "x"})
+    # An inner allow is no verdict of its own: `tool_call` keeps its declared ask.
+    assert bridged("cron_jobs_add", %{}) == :allow
+  end
+
+  test "a bridged call is denied when the operator's rules cannot be read" do
+    operator_rules("/nonexistent/agent-rules.json")
+
+    assert {:deny, _} = bridged("mcp_call", %{})
+  end
+
+  test "a configured rule on a bridged tool's argument matches the bridged call" do
+    Application.put_env(:cosmo_host, :agent_policy, [
+      %{tool: "mcp_call", arg: "server", match: ~r/^prod$/, action: :deny, reason: "no prod"}
+    ])
+
+    assert bridged("mcp_call", %{"server" => "prod"}) == {:deny, "no prod"}
+    assert bridged("mcp_call", %{"server" => "dev"}) == :allow
+  end
+
+  test "agentos_exec is held to the destructive command check, bridged or not" do
+    assert {:deny, _} = decide("agentos_exec", %{"command" => "rm -rf /"})
+    assert {:deny, _} = bridged("agentos_exec", %{"command" => "rm -rf /"})
+  end
+
   test "effort follows length, lists and words that ask for breadth" do
     assert Effort.classify("what time is it") == :low
     assert Effort.classify("refactor the parser") == :medium

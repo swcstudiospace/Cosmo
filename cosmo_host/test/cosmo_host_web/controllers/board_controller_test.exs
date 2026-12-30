@@ -180,6 +180,31 @@ defmodule CosmoHostWeb.BoardControllerTest do
     assert %{kind: "reply", author: "user", body: "thanks"} = entries[reply_id]
   end
 
+  test "a retry under one Idempotency-Key answers the same id", %{conn: conn, path: path} do
+    grant(path, ["board_write"])
+    host_canonical()
+    {route, attrs} = hd(@writes)
+
+    post_keyed = fn route, attrs ->
+      conn
+      |> put_req_header("idempotency-key", "retry-1")
+      |> write(route, attrs)
+      |> json_response(200)
+    end
+
+    %{"id" => task} = post_keyed.(route, attrs)
+    assert %{"id" => ^task} = post_keyed.(route, attrs)
+
+    calls = "/connector/board/tasks/#{task}/calls"
+    call = %{"toolName" => "bash", "summary" => "s"}
+    %{"id" => id} = post_keyed.(calls, call)
+    assert %{"id" => ^id} = post_keyed.(calls, call)
+
+    assert {:ok, [_]} = Board.list_tasks()
+    assert {:ok, detail} = Board.get_task(task)
+    assert Enum.map(detail.entries, & &1.kind) == ["prompt", "tool_call"]
+  end
+
   test "bad input is a 400 and an unknown or malformed id a 404", %{conn: conn, path: path} do
     grant(path, ["board_write", "board_mirror"])
 

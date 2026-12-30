@@ -16,7 +16,8 @@ defmodule CosmoHost.Agent.Tools do
           kind: String.t(),
           depth: non_neg_integer(),
           tools: [tool()],
-          journal: module()
+          journal: module(),
+          provider: module()
         }
 
   @type tool :: %{

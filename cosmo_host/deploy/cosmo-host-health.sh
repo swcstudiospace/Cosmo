@@ -20,5 +20,11 @@ if ((n < limit)); then
 fi
 rm -f "$count"
 echo "cosmo-host health: restarting cosmo-host"
-# try-restart: a host an operator stopped stays stopped.
-${RESTART_CMD:-systemctl try-restart cosmo-host.service}
+if systemctl is-failed --quiet cosmo-host.service; then
+	# systemd gave up (start limit), and try-restart does nothing to a failed unit.
+	systemctl reset-failed cosmo-host.service
+	systemctl start cosmo-host.service
+else
+	# try-restart: a host an operator stopped stays stopped.
+	${RESTART_CMD:-systemctl try-restart cosmo-host.service}
+fi

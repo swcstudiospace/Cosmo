@@ -8,7 +8,7 @@ defmodule CosmoHost.Metrics do
   use GenServer
 
   alias CosmoHost.Continuum.Ledger
-  alias CosmoHost.{Dispatch, Readiness}
+  alias CosmoHost.{Board, Dispatch, Readiness}
 
   @table __MODULE__
   @counted [:turn, :tool, :model]
@@ -41,6 +41,7 @@ defmodule CosmoHost.Metrics do
   @spec render() :: iodata()
   def render do
     counts = @table |> :ets.tab2list() |> Enum.sort()
+    mirror = mirror_stamp()
 
     [
       gauge("cosmo_agent_sessions_running", "Agent session processes running.", sessions()),
@@ -56,6 +57,16 @@ defmodule CosmoHost.Metrics do
         "cosmo_dispatch_in_flight",
         "Dispatched work orders not yet finished; absent when the ledger cannot say.",
         dispatch_in_flight()
+      ),
+      gauge(
+        "cosmo_board_mirror_age_seconds",
+        "Age of the mirrored board export; absent unless the Space is canonical and one is stored.",
+        mirror_age(mirror)
+      ),
+      gauge(
+        "cosmo_board_mirror_incomplete",
+        "1 while a board import has started and not finished; absent as the age is.",
+        mirror && if(mirror.incomplete, do: 1, else: 0)
       ),
       gauge("cosmo_beam_memory_bytes", "Memory allocated by the BEAM.", :erlang.memory(:total)),
       gauge("cosmo_beam_processes", "Processes on the BEAM.", :erlang.system_info(:process_count))
@@ -99,6 +110,29 @@ defmodule CosmoHost.Metrics do
       do: Registry.count(CosmoHost.Agent.Registry),
       else: 0
   end
+
+  # Nil when the host owns the board, nothing was mirrored or the ledger
+  # cannot say.
+  defp mirror_stamp do
+    with :space <- Board.canonical(),
+         {:ok, stamp} <- Readiness.bounded(&Board.mirror_stamp/0, nil) do
+      stamp
+    else
+      _ -> nil
+    end
+  end
+
+  # An export without a stamp is aged from its import.
+  defp mirror_age(%{exported_at: exported_at, mirrored_at: mirrored_at}) do
+    with iso when is_binary(iso) <- exported_at || mirrored_at,
+         {:ok, at, _offset} <- DateTime.from_iso8601(iso) do
+      max(0, DateTime.diff(DateTime.utc_now(), at))
+    else
+      _ -> nil
+    end
+  end
+
+  defp mirror_age(nil), do: nil
 
   defp dispatch_in_flight do
     if Ledger.enabled?(), do: Readiness.bounded(&count_in_flight/0, nil)

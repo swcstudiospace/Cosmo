@@ -43,6 +43,36 @@ defmodule CosmoHost.Agent.EngineTest do
     def stop(_context), do: {:continue, "look once more"}
   end
 
+  # Answers from the script, in a supervised task that never ends by itself.
+  defmodule Tasked do
+    @behaviour CosmoHost.Agent.Provider
+
+    @impl true
+    def request(request, reply_to, ref) do
+      :ok = CosmoHost.Agent.Provider.Scripted.request(request, reply_to, ref)
+
+      {:ok, pid} =
+        Task.Supervisor.start_child(CosmoHost.Agent.TaskSupervisor, fn ->
+          receive do
+            :agent_cancel -> :ok
+          after
+            5_000 -> :ok
+          end
+        end)
+
+      send(Application.fetch_env!(:cosmo_host, :engine_test_pid), {:provider_task, pid})
+      {:started, pid}
+    end
+  end
+
+  # The model a session opened with another one must never reach.
+  defmodule OtherModel do
+    @behaviour CosmoHost.Agent.Provider
+
+    @impl true
+    def request(_request, _reply_to, _ref), do: {:error, :other_model}
+  end
+
   # Refuses to open a turn while `:engine_test_graph_down` is set.
   defmodule FlakyGraph do
     @behaviour CosmoHost.Agent.Graph
@@ -547,5 +577,90 @@ defmodule CosmoHost.Agent.EngineTest do
 
     assert_receive {:span, :tool, %{trace_id: ^trace, name: "echo", ok: true}}, 2_000
     assert_receive {:span, :turn, %{trace_id: ^trace, reason: "text_response"}}, 2_000
+  end
+
+  test "a provider task killed mid-request holds the turn and asks again" do
+    put_env(:engine_test_pid, self())
+    id = start([:hang, reply("back")], provider: Tasked)
+
+    assert_receive {:provider_task, task}, 2_000
+    Process.exit(task, :kill)
+
+    assert %{"completed" => true} = turn_end(id)
+    assert length(Scripted.requests()) == 2
+  end
+
+  test "a request past its deadline is stopped and asked again" do
+    put_env(:engine_test_pid, self())
+    put_env(:agent_model_deadline_ms, 200)
+    id = start([:hang, reply("back")], provider: Tasked)
+
+    assert_receive {:provider_task, task}, 2_000
+    monitor = Process.monitor(task)
+    assert_receive {:DOWN, ^monitor, :process, ^task, _}, 2_000
+
+    assert %{"completed" => true} = turn_end(id)
+    assert length(Scripted.requests()) == 2
+  end
+
+  defp capacity_wait(id) do
+    assert_receive {:agent_event, ^id, %{"event" => "held"}}, 2_000
+    Process.read_timer(:sys.get_state(Agent.whereis(id)).turn.capacity_timer)
+  end
+
+  test "capacity is not retried before the time the bridge gave" do
+    refusal = %{message: "busy", retry_after_ms: 600_000}
+    id = start([{:error, {:capacity, refusal}}])
+
+    assert capacity_wait(id) > 590_000
+    assert :ok = Agent.cancel(id)
+  end
+
+  test "capacity past the ceiling ends the turn" do
+    put_env(:agent_capacity_max_ms, 1_000)
+    id = start([{:error, {:capacity, %{message: "busy", retry_after_ms: 600_000}}}])
+
+    assert %{"reason" => "provider_failed", "detail" => detail} = turn_end(id)
+    assert detail =~ "provider capacity"
+  end
+
+  test "two held sessions wait different times" do
+    busy = {:error, {:capacity, "busy"}}
+    first = start([busy, busy], backoff_ms: {1_000_000, 1_000_000})
+
+    {:ok, second} =
+      Agent.open_session(
+        provider: Scripted,
+        tools: tools(),
+        journal: Journal.Memory,
+        graph: Graph.Memory,
+        backoff_ms: {1_000_000, 1_000_000}
+      )
+
+    :ok = Agent.subscribe(second)
+    {:ok, _} = Agent.submit(second, "go")
+
+    waits = [capacity_wait(first), capacity_wait(second)]
+    assert Enum.all?(waits, &(&1 > 400_000 and &1 <= 1_000_000))
+    assert abs(Enum.at(waits, 0) - Enum.at(waits, 1)) > 5
+    assert :ok = Agent.cancel(first)
+    assert :ok = Agent.cancel(second)
+  end
+
+  test "a delegated child asks its parent's model" do
+    put_env(:agent_provider, OtherModel)
+    put_env(:agent_journal, Journal.Memory)
+    put_env(:agent_graph, Graph.Memory)
+
+    script = [
+      use_tool("delegate", %{"task" => "look"}),
+      reply("from the parent's"),
+      reply("done")
+    ]
+
+    id = start(script, tools: Tools.Delegate.tools())
+
+    assert %{"completed" => true} = turn_end(id)
+    assert [%{"content" => "from the parent's"}] = entries(id, "tool_result")
   end
 end

@@ -39,24 +39,37 @@ defmodule CosmoHost.Agent.Supervisor do
         do: [CosmoHost.Agent.Learning],
         else: []
 
-    between_turns = [
-      CosmoHost.Agent.Goals,
+    # What acts between turns has a tree and a restart budget of its own: a
+    # crash loop in it, as on one bad persisted record, restarts no session.
+    between_turns =
+      {CosmoHost.TreeKeeper,
+       name: CosmoHost.Agent.BetweenTurnsKeeper,
+       tree_name: CosmoHost.Agent.BetweenTurns,
+       strategy: :one_for_one,
+       label: "agent between-turns tree",
+       children:
+         learning ++
+           [
+             CosmoHost.Agent.Goals,
+             CosmoHost.Agent.Scheduler,
+             CosmoHost.Agent.Curator,
+             # The AgentOS side machine. It opens its port on first use.
+             CosmoHost.AgentOs,
+             # Rivet Actors, the same way.
+             CosmoHost.Actors
+           ]}
+
+    resuming = [
+      between_turns,
       CosmoHost.Agent.Reviver,
-      CosmoHost.Agent.Scheduler,
-      CosmoHost.Agent.Curator,
       # Nothing depends on the copying of journals to the ledger, so it is near
       # the end: its own failure restarts no session. Recovery comes after all
       # the session machinery, so that a restart of anything above takes the
       # pending sessions up again.
       CosmoHost.Agent.Journal.Audit,
-      CosmoHost.Agent.Recovery,
-      # The AgentOS side machine. Nothing above depends on it, so it is last:
-      # its failure restarts nothing else. It opens its port on first use.
-      CosmoHost.AgentOs,
-      # Rivet Actors, the same way: its port opens on first use.
-      CosmoHost.Actors
+      CosmoHost.Agent.Recovery
     ]
 
-    Supervisor.init(children ++ learning ++ between_turns, strategy: :rest_for_one)
+    Supervisor.init(children ++ resuming, strategy: :rest_for_one)
   end
 end

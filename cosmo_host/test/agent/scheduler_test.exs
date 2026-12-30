@@ -59,10 +59,10 @@ defmodule CosmoHost.Agent.SchedulerTest do
   end
 
   defp stop_scheduler,
-    do: :ok = Supervisor.terminate_child(CosmoHost.Agent.Supervisor, Scheduler)
+    do: :ok = Supervisor.terminate_child(CosmoHost.Agent.BetweenTurns, Scheduler)
 
   defp start_scheduler,
-    do: {:ok, _} = Supervisor.restart_child(CosmoHost.Agent.Supervisor, Scheduler)
+    do: {:ok, _} = Supervisor.restart_child(CosmoHost.Agent.BetweenTurns, Scheduler)
 
   test "a one-shot fires once, also across a restart", %{id: id} do
     at = DateTime.add(DateTime.utc_now(), 50, :millisecond)

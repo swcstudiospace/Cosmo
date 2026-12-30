@@ -60,6 +60,13 @@ defmodule CosmoHost.Agent.GrokBotProviderTest do
     end
 
     def fetch_events(_id, _opts \\ []), do: []
+
+    def cancel(id, opts) do
+      if pid = Application.get_env(:cosmo_host, :fake_gb_observer),
+        do: send(pid, {:cancelled, id, opts[:provider]})
+
+      :ok
+    end
   end
 
   setup do
@@ -230,5 +237,105 @@ defmodule CosmoHost.Agent.GrokBotProviderTest do
     File.ln_s!(path, link)
     System.put_env("GROKBOT_BRIDGE_TOKEN_PATH", link)
     assert {:error, {:token_unreadable, ^link}} = SessionProvider.submit("hi", provider: :grokbot)
+  end
+
+  # Waits for the waiter to end, so its slot is free for the next request.
+  defp key(request) do
+    assert {:started, pid} = GrokBot.request(request, self(), make_ref())
+    monitor = Process.monitor(pid)
+    assert_receive {:submitted, _prompt, opts}, 1_000
+    assert_receive {:DOWN, ^monitor, :process, ^pid, _reason}, 1_000
+    Keyword.fetch!(opts, :idempotency_key)
+  end
+
+  test "the key changes with the attempt, not with a tool's closure" do
+    mode(:complete)
+    Application.put_env(:cosmo_host, :fake_gb_observer, self())
+
+    tool = fn reply ->
+      %{name: "t", description: "t", schema: %{}, run: fn _, _ -> {:ok, reply} end}
+    end
+
+    request = %{session_id: "agt-1", turn: 1, messages: [], tools: [tool.("a")], attempt: 0}
+
+    assert key(request) == key(%{request | tools: [tool.("b")]})
+    refute key(request) == key(%{request | attempt: 1})
+  end
+
+  test "a resumable request is left running when its caller dies, another is cancelled" do
+    mode(:hang)
+    Application.put_env(:cosmo_host, :fake_gb_observer, self())
+    request = %{session_id: "agt-1", turn: 1, messages: [], tools: []}
+
+    die = fn request ->
+      caller =
+        spawn(fn ->
+          receive do
+            :never -> :ok
+          end
+        end)
+
+      assert {:started, pid} = GrokBot.request(request, caller, make_ref())
+      assert_receive {:submitted, _, _}, 1_000
+      monitor = Process.monitor(pid)
+      Process.exit(caller, :kill)
+      assert_receive {:DOWN, ^monitor, :process, ^pid, :normal}, 1_000
+    end
+
+    die.(Map.put(request, :resumable, true))
+    refute_received {:cancelled, _, _}
+
+    die.(request)
+    assert_received {:cancelled, "gb-dsp-fake", :grokbot}
+  end
+
+  test "a Retry-After header reaches the caller and cancel posts to the dispatch" do
+    token = Path.join(System.tmp_dir!(), "gb-http-#{System.unique_integer([:positive])}")
+    File.write!(token, "secret-token\n")
+    File.chmod!(token, 0o600)
+
+    {:ok, listen} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}])
+    {:ok, port} = :inet.port(listen)
+    test = self()
+
+    start_supervised!(
+      {Task,
+       fn ->
+         for _ <- 1..2 do
+           {:ok, socket} = :gen_tcp.accept(listen)
+           {:ok, request} = :gen_tcp.recv(socket, 0)
+           send(test, {:http, request |> String.split("\r\n") |> hd()})
+
+           :ok =
+             :gen_tcp.send(
+               socket,
+               "HTTP/1.1 429 Too Many Requests\r\nretry-after: 600\r\n" <>
+                 "content-length: 2\r\nconnection: close\r\n\r\n{}"
+             )
+
+           :gen_tcp.close(socket)
+         end
+       end}
+    )
+
+    names = ["GROKBOT_BRIDGE_TOKEN_PATH", "GROKBOT_BRIDGE_URL"]
+    previous = Map.new(names, &{&1, System.get_env(&1)})
+    System.put_env("GROKBOT_BRIDGE_TOKEN_PATH", token)
+    System.put_env("GROKBOT_BRIDGE_URL", "http://127.0.0.1:#{port}")
+
+    on_exit(fn ->
+      for {name, value} <- previous do
+        if value, do: System.put_env(name, value), else: System.delete_env(name)
+      end
+
+      File.rm(token)
+    end)
+
+    assert {:error, {:create_failed, 429, %{"retry_after" => 600}}} =
+             SessionProvider.submit("hi", provider: :grokbot)
+
+    assert :ok = SessionProvider.cancel("dsp-1", provider: :grokbot)
+    assert_received {:http, "POST /dispatch HTTP/1.1"}
+    assert_received {:http, "POST /dispatch/dsp-1/cancel HTTP/1.1"}
   end
 end

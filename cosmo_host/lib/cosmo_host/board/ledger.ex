@@ -8,6 +8,10 @@ defmodule CosmoHost.Board.Ledger do
 
   Rows are maps keyed by column field. Writes are per statement (no
   transaction); a repeated import converges after a partial failure.
+
+  A row of `:idempotency` maps an `Idempotency-Key` to the row a write
+  starts with (`row_id`). It is stored before that row, so `max_id/1`
+  counts the ids it reserves as taken.
   """
 
   alias CosmoHost.Continuum.Ledger, as: Plane
@@ -16,6 +20,12 @@ defmodule CosmoHost.Board.Ledger do
   # Keyset page size for reads and row/id batch sizes for writes.
   @page 1_000
   @insert_batch 100
+  # The idempotency kinds whose `row_id` is an id of the table.
+  @reserving %{
+    tasks: ["create_task"],
+    waves: ["add_wave"],
+    entries: ["log_update", "reply", "start_call"]
+  }
 
   @tables %{
     tasks:
@@ -72,10 +82,13 @@ defmodule CosmoHost.Board.Ledger do
        ]},
     mirror:
       {"board_mirror",
-       [id: :int, exported_at: :string, mirrored_at: :string, pending_exported_at: :string]}
+       [id: :int, exported_at: :string, mirrored_at: :string, pending_exported_at: :string]},
+    idempotency:
+      {"board_idempotency",
+       [id: :int, idem_key: :string, kind: :string, task_id: :int, row_id: :int]}
   }
 
-  @type kind :: :tasks | :waves | :entries | :mirror
+  @type kind :: :tasks | :waves | :entries | :mirror | :idempotency
 
   @doc "Whether rows are durable (the plane) rather than in memory."
   @spec enabled?() :: boolean()
@@ -117,31 +130,70 @@ defmodule CosmoHost.Board.Ledger do
 
   def where(_kind, _field, _value), do: {:error, :invalid_input}
 
-  @doc "The highest id in a table, 0 when it is empty."
-  @spec max_id(:tasks | :waves | :entries) :: {:ok, non_neg_integer()} | {:error, term()}
-  def max_id(kind) when kind in [:tasks, :waves, :entries] do
+  @doc """
+  The stored key row of a write, or nil. `task_id` narrows it to one task
+  unless nil.
+  """
+  @spec keyed(String.t(), String.t(), integer() | nil) :: {:ok, map() | nil} | {:error, term()}
+  def keyed(kind, key, task_id) do
+    wanted = [kind: kind, idem_key: key] ++ if(task_id, do: [task_id: task_id], else: [])
+
+    if enabled?() do
+      clause = Enum.map_join(wanted, fn {field, value} -> " AND #{field} = #{lit(value)}" end)
+
+      with {:ok, rows} <- select_page(:idempotency, clause, -1, []), do: {:ok, List.first(rows)}
+    else
+      {:ok,
+       Enum.find(memory_rows(:idempotency), fn row ->
+         Enum.all?(wanted, fn {field, value} -> Map.fetch!(row, field) == value end)
+       end)}
+    end
+  end
+
+  @doc "The highest id stored or reserved by a key row, 0 when there is none."
+  @spec max_id(:tasks | :waves | :entries | :idempotency) ::
+          {:ok, non_neg_integer()} | {:error, term()}
+  def max_id(kind) when kind in [:tasks, :waves, :entries, :idempotency] do
+    reserving = Map.get(@reserving, kind, [])
+
     if enabled?() do
       {table, _columns} = Map.fetch!(@tables, kind)
 
-      case plane().query("SELECT max(id) FROM #{table}") do
-        {:ok, []} ->
-          {:ok, 0}
-
-        {:ok, [[value]]} ->
-          case decode_int(value) do
-            {:ok, id} -> {:ok, id || 0}
-            :error -> {:error, {:invalid_integer, :id, value}}
-          end
-
-        {:ok, _rows} ->
-          {:error, :invalid_row}
-
-        {:error, _} = error ->
-          error
+      with {:ok, stored} <- query_max("SELECT max(id) FROM #{table}"),
+           {:ok, reserved} <- reserved_max(reserving) do
+        {:ok, max(stored, reserved)}
       end
     else
       ids = Agent.get(memory(), &(&1 |> Map.get(kind, %{}) |> Map.keys()))
-      {:ok, Enum.max(ids, fn -> 0 end)}
+      reserved = for row <- memory_rows(:idempotency), row.kind in reserving, do: row.row_id
+
+      {:ok, Enum.max(reserved ++ ids, fn -> 0 end)}
+    end
+  end
+
+  defp reserved_max([]), do: {:ok, 0}
+
+  defp reserved_max(kinds) do
+    list = Enum.map_join(kinds, ",", &lit/1)
+    query_max("SELECT max(row_id) FROM board_idempotency WHERE kind IN (#{list})")
+  end
+
+  defp query_max(sql) do
+    case plane().query(sql) do
+      {:ok, []} ->
+        {:ok, 0}
+
+      {:ok, [[value]]} ->
+        case decode_int(value) do
+          {:ok, id} -> {:ok, id || 0}
+          :error -> {:error, {:invalid_integer, :id, value}}
+        end
+
+      {:ok, _rows} ->
+        {:error, :invalid_row}
+
+      {:error, _} = error ->
+        error
     end
   end
 

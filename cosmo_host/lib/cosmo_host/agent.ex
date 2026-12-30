@@ -238,19 +238,22 @@ defmodule CosmoHost.Agent do
   @doc false
   # Start a stopped session from its journal. `opts` are the modules and tools it
   # was opened with when they are still known (crash revival); at boot they are
-  # the defaults, with the tools limited to those the session was granted.
+  # the defaults, with the provider the session was opened with and the tools
+  # limited to those it was granted.
   @spec revive(String.t(), keyword()) :: {:ok, pid()} | {:error, term()}
   def revive(session_id, opts \\ []) do
     case whereis(session_id) do
-      nil -> start_from_journal(session_id, defaults(opts))
+      nil -> start_from_journal(session_id, opts)
       pid -> {:ok, pid}
     end
   end
 
   defp start_from_journal(session_id, opts) do
+    journal = Keyword.get_lazy(opts, :journal, &Journal.default/0)
+
     loaded =
       try do
-        Keyword.fetch!(opts, :journal).load(session_id)
+        journal.load(session_id)
       rescue
         _ -> {:error, :corrupt_journal}
       catch
@@ -264,12 +267,27 @@ defmodule CosmoHost.Agent do
       {:ok, records} ->
         tools = Keyword.get_lazy(opts, :tools, fn -> granted(records) end)
 
-        with {:ok, tools} <- Tools.validate(tools) do
-          start(session_id, opts |> Keyword.delete(:new) |> Keyword.put(:tools, tools))
+        with {:ok, opts} <- journalled_provider(opts, records),
+             {:ok, tools} <- Tools.validate(tools) do
+          opts = opts |> defaults() |> Keyword.delete(:new) |> Keyword.put(:tools, tools)
+          start(session_id, opts)
         end
 
       {:error, _} = error ->
         error
+    end
+  end
+
+  # The provider the caller still knows, else the journalled one. A name this
+  # host does not know starts nothing: the transcript goes to no other model.
+  defp journalled_provider(opts, records) do
+    if Keyword.has_key?(opts, :provider) do
+      {:ok, opts}
+    else
+      session = Enum.find(records, %{}, &(&1["kind"] == "session"))
+
+      with {:ok, provider} <- Provider.resolve(session["provider"]),
+           do: {:ok, Keyword.put(opts, :provider, provider)}
     end
   end
 

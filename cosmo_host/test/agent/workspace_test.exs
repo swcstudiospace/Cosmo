@@ -43,6 +43,47 @@ defmodule CosmoHost.Agent.WorkspaceTest do
     refute Enum.any?(Tools.default(), &(&1.name == "workspace_read"))
   end
 
+  defp put_env(key, value) do
+    previous = Application.fetch_env(:cosmo_host, key)
+    Application.put_env(:cosmo_host, key, value)
+
+    on_exit(fn ->
+      case previous do
+        {:ok, old} -> Application.put_env(:cosmo_host, key, old)
+        :error -> Application.delete_env(:cosmo_host, key)
+      end
+    end)
+  end
+
+  test "a workspace that holds the journal is refused", %{root: root} do
+    put_env(:agent_journal_dir, Path.join(root, "state/journal"))
+
+    assert Workspace.root() == nil
+    assert Workspace.refusal() =~ "state/journal"
+    assert Tools.Workspace.tools() == []
+    assert Tools.Shell.tools() == []
+  end
+
+  test "a workspace inside a secret directory is refused", %{root: root} do
+    put_env(:harness_state_dir, Path.dirname(root))
+
+    assert Workspace.root() == nil
+  end
+
+  test "a linked workspace above the token file is refused, a sibling is not", %{root: root} do
+    base = Path.dirname(root)
+    home = Path.join(base, "home")
+    File.mkdir_p!(Path.join(home, "secrets"))
+    link = Path.join(base, "link")
+    File.ln_s!(home, link)
+    put_env(CosmoHost.OperatorSurface, token_path: Path.join(home, "secrets/token"))
+
+    assert Workspace.root() == root
+
+    put_env(:agent_workspace, link)
+    assert Workspace.root() == nil
+  end
+
   test "reads numbered lines with the file's hash", %{session: session} do
     assert {:ok, text} = read(session, "lib/a.txt", 2, 2)
     assert text =~ "2|two\n3|three\n"
