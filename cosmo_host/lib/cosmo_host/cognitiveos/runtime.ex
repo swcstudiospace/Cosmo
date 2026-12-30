@@ -110,6 +110,8 @@ defmodule CosmoHost.Cognitiveos.Runtime do
   # (the two source kinds `propagate_coupling_evidence/6` takes).
   @deferrable_kinds ["coupling", "emergence"]
 
+  @type t :: %__MODULE__{}
+
   defstruct store: nil,
             transitions: %{},
             seqs: %{},

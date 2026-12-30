@@ -31,7 +31,7 @@ defmodule CosmoHost.Cognitiveos do
   """
 
   alias CosmoHost.Continuum.Driver
-  alias CosmoHost.Cognitiveos.{Kernel, Runtime, Store, Tables}
+  alias CosmoHost.Cognitiveos.{Kernel, Runtime, RuntimeServer, Store, Tables}
 
   defdelegate normalise(scores), to: Kernel
   defdelegate apply_batch(weights, batch), to: Kernel
@@ -66,6 +66,24 @@ defmodule CosmoHost.Cognitiveos do
   @doc "Drive one kernel event through the runtime seam, attaching the §4.3 CognitiveOS effect."
   def runtime_transition(rt, node_id, event, opts \\ []),
     do: Runtime.transition(rt, node_id, event, opts)
+
+  @doc """
+  Route one kernel event (L-19 readiness): through the held
+  runtime seam (`RuntimeServer`) when `Runtime.enabled?/0` is
+  on, straight to the Driver when it is off — the off path is
+  the pre-L-19 behaviour exactly. Replies in the
+  `Driver.transition/2` shape either way. The `:runtime_server`
+  option names the server (tests); production callers take the
+  supervised default.
+  """
+  def route_transition(node_id, event, opts \\ []) do
+    if Runtime.enabled?() do
+      server = Keyword.get(opts, :runtime_server, RuntimeServer)
+      RuntimeServer.transition(server, node_id, event, opts)
+    else
+      Driver.transition(node_id, event)
+    end
+  end
 
   @doc "The §6 level report for a node's superposition, derived from the record alone (W5)."
   def runtime_readout(rt, node_id), do: Runtime.readout(rt, node_id)
