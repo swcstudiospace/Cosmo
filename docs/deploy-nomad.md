@@ -296,6 +296,22 @@ ensure no host `cosmo-vm0` (`net/revert.sh` if apply.sh was used); confirm the
 cosmo-nomad node has the `cosmo-vm` CNI network file installed and CNI plugins
 present. Add the VM to the tailnet with hostname `cosmo-vm` via the key file.
 
+Before the job can pass `/ready`, also:
+- Confirm the provider routes `69.30.247.196` to this host (the conflist pins
+  it as the VM CNI address; without routing it is an unconfirmed ARP claim).
+- The VM reads host secrets from `~/.omega-bridge` (`cosmo_bridge` host volume,
+  mounted read-only) and needs `capabilities { add = ["NET_ADMIN"] }` so the
+  entrypoint can bring `lo` up (the conflist omits the loopback plugin).
+- `PHX_BIND=0.0.0.0` is set in the job so the service check/tailnet reach the
+  VM address; the host env file's loopback endpoints are not reachable inside
+  the VM. Decide how the VM reaches Databend and NATS (bind them on the host's
+  tailnet address, run them inside the VM, or expose on the LAN), then set
+  `COSMO_VM_OMEGA_DATABEND_URL`, `COSMO_NATS_HOST` and `COSMO_NATS_PORT` in the
+  job env (`COSMO_NATS_*` are read by config/runtime.exs).
+- Rebuild `cosmo-kata-ubuntu:0.1` with `vm/build.sh` after a release change
+  (base is Ubuntu 26.04 to match the host glibc 2.43 toolchain; the image
+  mirrors `releases/<name>/cosmo_host` and copies repo-root `SOUL.md`).
+
 ```sh
 nomad job run -address=http://127.0.0.1:5646 cosmo_host/deploy/nomad/jobs/cosmo.nomad.hcl
 ```

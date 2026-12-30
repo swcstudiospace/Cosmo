@@ -130,6 +130,16 @@ if config_env() != :test do
       buffer_chunks: 256
   end
 
+  # Event-plane override for a host whose NATS JetStream is not on loopback
+  # (e.g. the Kata VM reaching the host's NATS over the tailnet).
+  if nats_host = System.get_env("COSMO_NATS_HOST") do
+    config :cosmo_host, CosmoHost.Continuum.Flow, host: nats_host
+  end
+
+  if nats_port = System.get_env("COSMO_NATS_PORT") do
+    config :cosmo_host, CosmoHost.Continuum.Flow, port: String.to_integer(nats_port)
+  end
+
   # Per-jail limits of the shell and job tools (config/config.exs).
   if memory = System.get_env("COSMO_JOB_MEMORY_MAX") do
     config :cosmo_host, :agent_job_limits, memory_max: memory

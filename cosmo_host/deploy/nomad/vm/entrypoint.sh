@@ -41,6 +41,10 @@ mountpoint -q "$cosmo_dev" || die "$cosmo_dev is not a mountpoint; mount host vo
 	die "release copy $release_dir is incomplete (mix.exs or _build/prod missing); rebuild the image with vm/build.sh"
 [[ -d $state_dir ]] || die "$state_dir is missing; mount host volume cosmo_state at $state_dir"
 
+# A CNI conflist that omits the loopback plugin (or --network none) leaves lo
+# DOWN inside the guest; Phoenix and local probes bind 127.0.0.1.
+ip link set lo up 2>/dev/null || log "WARN: could not bring lo up"
+
 # DNS fallback: the cosmo-vm CNI network sets 1.1.1.1, but Docker/Kata may
 # leave a stale resolv.conf. The VM is rootfs-writable; never fail here.
 if ! grep -qs '^nameserver 1\.1\.1\.1$' /etc/resolv.conf; then
@@ -103,9 +107,18 @@ exec setpriv --reuid=administrator --regid=administrator --init-groups -- \
 			source "$1"
 			set +a
 		fi
+		# VM-specific override for the ledger URL (the host env file points it
+		# at loopback, which is the VM itself; the job names a reachable host).
+		if [[ -n "${COSMO_VM_OMEGA_DATABEND_URL:-}" ]]; then
+			export OMEGA_DATABEND_URL="$COSMO_VM_OMEGA_DATABEND_URL"
+		fi
 		# shellcheck disable=SC1091
 		source /data/dev/env.sh
 		export MIX_ENV=prod
+		# setpriv keeps HOME=/root; every ~/.omega-bridge path (ledger password,
+		# NATS token) must resolve for the administrator user.
+		export HOME=/home/administrator
+		export USER=administrator
 		export XDG_RUNTIME_DIR=/run/user/1000
 		export COSMO_APP_ROOT=/home/administrator/src/repos/Cosmo/cosmo_host
 		# Mirrors deploy/cosmo-host.service; sockets may be absent in the VM.
