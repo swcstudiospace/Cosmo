@@ -122,7 +122,7 @@ fn run(
     refuse_p3_path(series_dir, "series dir")?;
     refuse_p3_path(out_dir, "out dir")?;
     if trading_core::shadow_session::resolved(out_dir)
-        .starts_with(&trading_core::shadow_session::resolved(series_dir))
+        .starts_with(trading_core::shadow_session::resolved(series_dir))
     {
         return Err(
             "refusing out dir: inside or equal to the series dir (re-check before write)"
@@ -138,7 +138,7 @@ fn run(
     // following the A1 driver's O_NOFOLLOW posture within std).
     refuse_p3_path(out_dir, "out dir")?;
     if trading_core::shadow_session::resolved(out_dir)
-        .starts_with(&trading_core::shadow_session::resolved(series_dir))
+        .starts_with(trading_core::shadow_session::resolved(series_dir))
     {
         return Err(
             "refusing out dir: inside or equal to the series dir (re-check after creation)"
