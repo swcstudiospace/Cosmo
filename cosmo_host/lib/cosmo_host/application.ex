@@ -59,7 +59,13 @@ defmodule CosmoHost.ContinuumSupervisor do
       # The lease/reaper sweep (edge-case fixes W1): lapsed leases
       # orphan their nodes and TTL-stale records are reaped, on a
       # supervised tick — no human census required.
-      CosmoHost.Continuum.Sweeper
+      CosmoHost.Continuum.Sweeper,
+      # The inert-layer activation (50 logic upgrades, L-15): the
+      # currents worker ensures the layer's registry tables, defines
+      # the host lifecycle stream and activates the host subscription
+      # on boot. Fail-soft by design — a plane fault holds the pass,
+      # never the tree.
+      CosmoHost.EventCurrents.Activation
     ]
 
     opts = [strategy: :rest_for_one, name: CosmoHost.Continuum.Supervisor]
