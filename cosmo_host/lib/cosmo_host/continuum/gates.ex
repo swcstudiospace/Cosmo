@@ -128,15 +128,24 @@ defmodule CosmoHost.Continuum.Gates do
   def subject_fate(machine, opts \\ []) do
     case Machine.context(machine)["gateSubject"] do
       subject when is_binary(subject) and subject != "" ->
-        case subject_state(subject, opts) do
-          {:ok, "landed"} ->
-            {:landed, subject}
-
-          {:ok, _other} ->
-            :alive
-
-          :none ->
-            retired_fate(subject, opts)
+        # Retirement is judged before the snapshot (review F-2 on
+        # PR #431): a retired graph's subject can still carry a
+        # standing snapshot — retirement is a fact about the graph,
+        # not about the row — and the gate is dead either way. An
+        # unreadable retirement journal is an error, never a
+        # verdict of alive.
+        case retired_graphs(opts) do
+          {:ok, graph_ids} ->
+            if Continuum.graph_of(subject) in graph_ids do
+              {:retired, subject}
+            else
+              case subject_state(subject, opts) do
+                {:ok, "landed"} -> {:landed, subject}
+                {:ok, _other} -> :alive
+                :none -> :alive
+                {:error, _} = error -> error
+              end
+            end
 
           {:error, _} = error ->
             error
@@ -144,18 +153,6 @@ defmodule CosmoHost.Continuum.Gates do
 
       _ ->
         :no_subject
-    end
-  end
-
-  defp retired_fate(subject, opts) do
-    case retired_graphs(opts) do
-      {:ok, graph_ids} ->
-        if Continuum.graph_of(subject) in graph_ids,
-          do: {:retired, subject},
-          else: :alive
-
-      {:error, _} = error ->
-        error
     end
   end
 
@@ -189,7 +186,9 @@ defmodule CosmoHost.Continuum.Gates do
 
   defp retired_graphs(opts) do
     case Keyword.get(opts, :retired_graphs) do
-      nil -> Ledger.retired_graph_ids()
+      # With the ledger disabled there is no journal to read: no
+      # retirements (the subject_state seam's own convention).
+      nil -> if Ledger.enabled?(), do: Ledger.retired_graph_ids(), else: {:ok, []}
       seam -> seam.()
     end
   end
@@ -331,6 +330,12 @@ defmodule CosmoHost.Continuum.Gates do
   defp hold_subject_gone(node_id, subject, fate, opts) do
     transition = Keyword.get(opts, :transition, &Driver.transition/3)
 
+    # The STOP names `reparentTo ""` because the Driver's close rule
+    # refuses a STOP over live children that names no reparent
+    # target (the close precheck in driver.ex): "" is the explicit
+    # no-parent, the same shape the closure leg's own STOP carries.
+    # Dropping the key would leave a gate with live children
+    # unkillable (review F-4 on PR #431).
     event = %{
       "type" => "STOP",
       "reason" => "#{@subject_gone_reason}: subject #{subject} #{fate}",
@@ -345,7 +350,23 @@ defmodule CosmoHost.Continuum.Gates do
   end
 
   defp resurface(node_id, machine, opts) do
+    # A machine whose history carries no GATE record to gated has no
+    # deterministic id to seed under; seeding under a nil id would
+    # re-surface on every tick instead of exactly once, so the leg
+    # fails loudly and retries (review F-3 on PR #431). Persisted
+    # snapshots carry the full history in context, so the sweep's
+    # snapshot-built machines derive the same id as live ones —
+    # pinned by the round-trip test in gates_test.exs.
     receipt_id = resurface_id(machine)
+
+    if is_nil(receipt_id) do
+      {:error, :gate_history_missing}
+    else
+      resurface_seeded(node_id, machine, receipt_id, opts)
+    end
+  end
+
+  defp resurface_seeded(node_id, machine, receipt_id, opts) do
     gate = record(machine)
 
     detail =

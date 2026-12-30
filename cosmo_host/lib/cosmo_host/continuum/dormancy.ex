@@ -207,6 +207,14 @@ defmodule CosmoHost.Continuum.Dormancy do
   now). Returns `{:ok, record}` when the node orphaned,
   `{:not_due, status}` when its cadence is live (or it is not
   dormant), and the Driver's refusal/error otherwise.
+
+  The supplied `now` is this surface's judgement; the Driver
+  re-judges due at the host clock when it drives the EXPIRE, and
+  the Driver's verdict stands — under a simulated or skewed `now`
+  the drive can therefore refuse where the surface judged due
+  (review F-5 on PR #431). The same two-clock shape as
+  `Lease.expire/2`; the sweeper passes no `now`, so the two clocks
+  agree there.
   """
   @spec expire(String.t(), keyword()) ::
           {:ok, map()} | {:not_due, map()} | {:refused, String.t()} | {:error, term()}

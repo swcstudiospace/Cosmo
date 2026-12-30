@@ -328,3 +328,24 @@ gate leg holds the gate with reason "gate subject gone"; a second
 gate past its declared expiry re-surfaces as a receipt on the
 first sweep and seeds nothing on the second (exactly once).
 Receipts are filed in the wave record on the VM programme folder.
+
+## W3 review round 1 (PR #431, score as achieved 3/5)
+
+Six findings, dispositioned on the PR; the fixes landed in the
+fix-up commit: F-1 — CHECKIN/REPARENT out of dormancy are now
+judged on the dormancy origin in `Machine.send`, matching the
+twins' carry-through (WAKE already was); F-2 — `Gates.subject_fate`
+judges graph retirement before the subject snapshot (a retired
+graph's subject can still carry a standing snapshot), with a
+regression test; F-3 — the re-surface leg fails loudly
+(`:gate_history_missing`) instead of seeding under a nil id when a
+machine's history carries no GATE record, plus a round-trip test
+pinning that persisted snapshots preserve the re-surface id; F-4 —
+the gate-killing STOP's `reparentTo ""` justified in place (the
+Driver's close rule requires the key over live children); F-5 —
+`Dormancy.expire/2`'s two-clock shape documented (the Driver's
+verdict stands; same shape as `Lease.expire/2`); F-6 — not
+applicable at head: the Rattle kernel port parses no incoming
+state/origin (it is stateful, driven by RESET + the event stream);
+the dormant arms it needed — event parsing and reply
+serialisation — are present, and the Bazel leg passes.

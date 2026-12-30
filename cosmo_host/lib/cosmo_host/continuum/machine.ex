@@ -188,10 +188,14 @@ defmodule CosmoHost.Continuum.Machine do
   def send(%{"state" => from, "context" => context}, %{"type" => type} = event)
       when type in @events and is_binary(from) do
     # The origin a step is judged on is the recorded origin relevant
-    # to that step: RESUME is judged on the hold origin, WAKE on the
-    # dormancy origin (1.3.0) — a node remembers both, separately.
+    # to that step: RESUME is judged on the hold origin; steps out
+    # of dormancy are judged on the dormancy origin (1.3.0) — WAKE,
+    # which returns on it, and CHECKIN / REPARENT, which the twins
+    # judge carrying it through (review F-1 on PR #431: judging
+    # those two on the hold origin made this machine's step result
+    # diverge from the twins'). A node remembers both, separately.
     judged_origin =
-      if type == "WAKE",
+      if from == "dormant" and type in ["WAKE", "CHECKIN", "REPARENT"],
         do: context["dormantOrigin"] || "none",
         else: context["holdOrigin"] || "none"
 

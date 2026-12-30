@@ -63,6 +63,15 @@ defmodule CosmoHost.Continuum.GatesTest do
                retired_graphs: fn -> {:ok, ["g"]} end
              )
 
+    # Retirement is judged before the snapshot (review F-2 on PR
+    # #431): a retired graph's subject can still carry a standing,
+    # unlanded snapshot — the gate is dead either way.
+    assert {:retired, "g/subject"} =
+             Gates.subject_fate(m,
+               subject_state: fn _ -> {:ok, "active"} end,
+               retired_graphs: fn -> {:ok, ["g"]} end
+             )
+
     assert :alive = Gates.subject_fate(m, subject_state: fn _ -> {:ok, "active"} end)
 
     assert :alive =
@@ -91,6 +100,21 @@ defmodule CosmoHost.Continuum.GatesTest do
     {m, _} = send!(m, %{"type" => "GATE_APPROVE"})
     {m, _} = send!(m, %{"type" => "GATE", "question" => "again?"})
     assert Gates.resurface_id(m) != id
+  end
+
+  test "the re-surface id survives the persisted-snapshot round trip the sweep reads" do
+    # The gate leg builds its machines from persisted snapshots
+    # (review F-3 on PR #431): the snapshot carries the full history
+    # in context, so the id derived there is the id derived live.
+    m = gated_machine(%{"gateExpiresAt" => "2026-12-23T01:00:00.000Z"})
+
+    snapshot =
+      %{"value" => Machine.state(m), "context" => Machine.context(m)}
+      |> Jason.encode!()
+      |> Jason.decode!()
+
+    rebuilt = Machine.from_persisted_snapshot(snapshot)
+    assert Gates.resurface_id(rebuilt) == Gates.resurface_id(m)
   end
 
   # ----------------------------------------------------------------
