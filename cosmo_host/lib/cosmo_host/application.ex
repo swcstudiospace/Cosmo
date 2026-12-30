@@ -65,7 +65,13 @@ defmodule CosmoHost.ContinuumSupervisor do
       # the host lifecycle stream and activates the host subscription
       # on boot. Fail-soft by design — a plane fault holds the pass,
       # never the tree.
-      CosmoHost.EventCurrents.Activation
+      CosmoHost.EventCurrents.Activation,
+      # The inert-layer activation (50 logic upgrades, L-16): the
+      # mesh worker ensures the layer's registry tables and, once an
+      # operator registrar token is provisioned, registers the host's
+      # own first product (the continuum ledger itself). Fail-soft,
+      # like the currents worker above.
+      CosmoHost.DataMesh.Activation
     ]
 
     opts = [strategy: :rest_for_one, name: CosmoHost.Continuum.Supervisor]
