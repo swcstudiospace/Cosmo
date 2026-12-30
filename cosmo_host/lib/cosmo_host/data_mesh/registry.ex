@@ -37,7 +37,7 @@ defmodule CosmoHost.DataMesh.Registry do
   @ddl [
     """
     CREATE TABLE IF NOT EXISTS continuum_data_products (
-        product_id    VARCHAR NOT NULL PRIMARY KEY,
+        product_id    VARCHAR NOT NULL,
         owner         VARCHAR,
         domain        VARCHAR,
         description   VARCHAR,
