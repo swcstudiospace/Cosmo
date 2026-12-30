@@ -42,6 +42,11 @@ config :cosmo_host, CosmoHost.Connections, enabled: false
 
 # The agent engine's hold-and-retry backoff, {first, longest} in milliseconds.
 config :cosmo_host, agent_backoff_ms: {5, 20}, agent_revive_ms: {5, 20}, agent_learning: false
+# Between-turn records stay in memory, and a refused submit is retried at once.
+config :cosmo_host,
+  agent_store: CosmoHost.Agent.Scheduler.Store.Memory,
+  agent_schedule_retry_ms: {5, 20}
+
 # Sessions keep their journal in memory unless a test names the disk one, which
 # never gets the live root.
 config :cosmo_host,

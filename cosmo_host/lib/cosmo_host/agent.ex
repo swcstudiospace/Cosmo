@@ -254,8 +254,8 @@ defmodule CosmoHost.Agent do
   end
 
   @doc """
-  A link names the work a session serves: `"system"` (`"github"` or `"plane"`)
-  and `"key"` (`"owner/repo#12"`, `"CORE-12"`), and optionally `"url"` (https),
+  A link names the work a session serves: `"system"` (`"github"`, `"plane"` or
+  `"board"`) and `"key"` (`"owner/repo#12"`, `"CORE-12"`), and optionally `"url"` (https),
   `"repo"`, `"branch"`, `"project"`, `"issue"` and `"pr"`. Without a key it is
   made of the issue, or of the repository with the PR, issue or branch. Atom
   keys and integer numbers are taken too.
@@ -268,7 +268,7 @@ defmodule CosmoHost.Agent do
       end
 
     with true <- Enum.all?(link, fn {key, value} -> key in @link_fields and text?(value) end),
-         %{"system" => system} when system in ["github", "plane"] <- link,
+         %{"system" => system} when system in ["github", "plane", "board"] <- link,
          true <- String.starts_with?(link["url"] || "https://", "https://"),
          key when is_binary(key) <- link["key"] || derived_key(link),
          true <- text?(key) do
@@ -290,12 +290,18 @@ defmodule CosmoHost.Agent do
     with {:ok, link} <- normalize_link(link), do: call(session_id, {:add_link, link})
   end
 
-  @doc "The sessions linked to the work, the last active first. Child sessions are left out."
+  @doc """
+  The sessions linked to the work, the last active first. Child sessions are left
+  out. GitHub repositories and Plane keys are matched whatever their case.
+  """
   @spec find_by_link(String.t() | map()) :: [String.t()]
   def find_by_link(key) when is_binary(key) do
+    key = fold_key(key)
+
     list()
     |> Enum.filter(fn status ->
-      status["kind"] != "child" and Enum.any?(status["links"] || [], &(link_key(&1) == key))
+      status["kind"] != "child" and
+        Enum.any?(status["links"] || [], &(fold_key(link_key(&1)) == key))
     end)
     |> Enum.sort_by(&(&1["updated_at"] || ""), :desc)
     |> Enum.map(& &1["id"])
@@ -316,7 +322,7 @@ defmodule CosmoHost.Agent do
   @spec open_or_resume(map(), keyword()) :: {:ok, String.t()} | {:error, term()}
   def open_or_resume(link, opts \\ []) do
     with {:ok, link} <- normalize_link(link) do
-      key = link_key(link)
+      key = fold_key(link_key(link))
 
       # One at a time for the same work, so that two callers get one session.
       :global.trans(
@@ -331,6 +337,17 @@ defmodule CosmoHost.Agent do
       )
     end
   end
+
+  # Trackers ignore case in these; a branch name after `@` does not.
+  defp fold_key("github:" <> key) do
+    case String.split(key, "@", parts: 2) do
+      [repo, branch] -> "github:" <> String.downcase(repo) <> "@" <> branch
+      [key] -> "github:" <> String.downcase(key)
+    end
+  end
+
+  defp fold_key("plane:" <> key), do: "plane:" <> String.downcase(key)
+  defp fold_key(key), do: key
 
   defp open_linked(link, opts) do
     {seed, opts} = Keyword.pop(opts, :seed)

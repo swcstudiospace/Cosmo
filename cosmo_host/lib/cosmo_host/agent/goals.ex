@@ -5,8 +5,12 @@ defmodule CosmoHost.Agent.Goals do
   reminder, `wait` schedules one, `done`, `blocked` and `needs_user` stop.
 
   The turn budget is the backstop: a judge that fails lets the work go on, and
-  three unreadable verdicts in a row pause the goal. Goals are persisted in
-  `CosmoHost.Agent.Scheduler.Store`.
+  three unreadable verdicts in a row pause the goal. A turn that fails is tried
+  again after a delay (`:agent_goal_retry_ms`, times the failures in a row);
+  three in a row pause the goal, and an interrupted turn pauses it at once. A
+  sweep (`:agent_goal_sweep_ms`) reminds an active goal whose session was idle
+  with nothing scheduled twice running, so a lost turn or a refused reminder is
+  made good. Goals are persisted in `CosmoHost.Agent.Scheduler.Store`.
   """
 
   use GenServer
@@ -29,6 +33,8 @@ defmodule CosmoHost.Agent.Goals do
   @max_wait_s 86_400
   @judge_window_ms 35 * 60 * 1_000
   @retry_ms 5_000
+  @sweep_ms 60_000
+  @failed_turn_ms 60_000
 
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
@@ -45,26 +51,31 @@ defmodule CosmoHost.Agent.Goals do
       not text?(text) -> {:error, :invalid_goal}
       max_turns not in 1..@max_turns -> {:error, :invalid_max_turns}
       not known?(Agent.status(session_id)) -> {:error, :unknown_session}
-      true -> GenServer.call(__MODULE__, {:set, session_id, text, max_turns})
+      true -> call({:set, session_id, text, max_turns})
     end
   end
 
   @spec get(String.t()) :: {:ok, map()} | {:error, term()}
-  def get(session_id), do: GenServer.call(__MODULE__, {:get, session_id})
+  def get(session_id), do: call({:get, session_id})
 
   @doc "The goals that stopped for the operator; none when the process cannot say."
   @spec needs_user() :: [map()]
   def needs_user do
-    case GenServer.call(__MODULE__, :needs_user) do
+    case call(:needs_user) do
       {:ok, goals} -> goals
       {:error, _} -> []
     end
-  catch
-    :exit, _ -> []
   end
 
   @spec clear(String.t()) :: :ok | {:error, term()}
-  def clear(session_id), do: GenServer.call(__MODULE__, {:clear, session_id})
+  def clear(session_id), do: call({:clear, session_id})
+
+  # A process that is down or busy is an error tuple for the caller, not an exit.
+  defp call(request) do
+    GenServer.call(__MODULE__, request)
+  catch
+    :exit, _reason -> {:error, :unavailable}
+  end
 
   defp known?({:ok, %{"state" => state}}), do: state != "unreadable"
   defp known?({:error, _}), do: false
@@ -80,7 +91,20 @@ defmodule CosmoHost.Agent.Goals do
   @impl true
   def init(_opts) do
     Agent.subscribe_turns()
-    state = %{store: Store.default(), goals: %{}, loaded: false, judges: %{}}
+
+    state = %{
+      store: Store.default(),
+      goals: %{},
+      loaded: false,
+      judges: %{},
+      # What runs apart from this process: task ref => {:prompt, judge ref},
+      # {:remind, session id}, {:wait, session id, epoch} or :sweep.
+      tasks: %{},
+      # The sessions the last sweep found idle with nothing to move them.
+      idle: MapSet.new(),
+      sweep: nil
+    }
+
     {:ok, state, {:continue, :load}}
   end
 
@@ -100,6 +124,7 @@ defmodule CosmoHost.Agent.Goals do
       "turns" => 0,
       "max_turns" => max_turns,
       "unreadable" => 0,
+      "failures" => 0,
       "verdict" => nil,
       "reason" => nil,
       "judging" => false
@@ -144,11 +169,61 @@ defmodule CosmoHost.Agent.Goals do
       %{^session_id => %{"status" => "active", "judging" => false} = goal} ->
         goal = %{goal | "turns" => goal["turns"] + 1, "judging" => true}
         # Kept with the goal: a judge asked again after a restart uses it too.
-        goal = Map.put(goal, "provider", summary["provider"])
+        goal = Map.merge(goal, %{"provider" => summary["provider"], "failures" => 0})
         {:noreply, state |> keep(goal) |> judge(goal, 1)}
 
       _ ->
         {:noreply, state}
+    end
+  end
+
+  def handle_info({:agent_turn, session_id, %{"completed" => false, "reason" => reason}}, state) do
+    case state.goals do
+      %{^session_id => %{"status" => "active"} = goal} ->
+        cond do
+          reason == "interrupted" -> {:noreply, stop(state, goal, "paused", reason)}
+          goal["judging"] -> {:noreply, state}
+          true -> {:noreply, failed(state, goal, reason)}
+        end
+
+      _ ->
+        {:noreply, state}
+    end
+  end
+
+  def handle_info(:sweep, state) do
+    if state.sweep, do: Process.cancel_timer(state.sweep)
+    state = %{state | sweep: arm_sweep()}
+
+    if Enum.any?(state.tasks, &match?({_ref, :sweep}, &1)) do
+      {:noreply, state}
+    else
+      busy = for {_ref, {kind, id}} <- state.tasks, kind == :remind, into: MapSet.new(), do: id
+
+      candidates =
+        for {id, %{"status" => "active", "judging" => false} = goal} <- state.goals,
+            goal["turns"] > 0 or Map.get(goal, "failures", 0) > 0,
+            not MapSet.member?(busy, id),
+            do: id
+
+      {:noreply, start_task(state, :sweep, fn -> Enum.flat_map(candidates, &stalled/1) end)}
+    end
+  end
+
+  def handle_info({ref, result}, %{tasks: tasks} = state) when is_map_key(tasks, ref) do
+    Process.demonitor(ref, [:flush])
+    {task, tasks} = Map.pop(tasks, ref)
+    {:noreply, finished(%{state | tasks: tasks}, task, result)}
+  end
+
+  def handle_info({:DOWN, ref, :process, _pid, reason}, %{tasks: tasks} = state)
+      when is_map_key(tasks, ref) do
+    case Map.pop(tasks, ref) do
+      {{:prompt, judge_ref}, tasks} ->
+        {:noreply, judged(%{state | tasks: tasks}, judge_ref, {:error, {:prompt, reason}})}
+
+      {_task, tasks} ->
+        {:noreply, %{state | tasks: tasks}}
     end
   end
 
@@ -181,7 +256,13 @@ defmodule CosmoHost.Agent.Goals do
           Process.send_after(self(), {:judge_retry, goal["session_id"], goal["epoch"], 1}, 1_000)
         end
 
-        %{state | loaded: true, goals: Map.new(records, &{&1["session_id"], &1})}
+        # The first sweep is a whole period away: the scheduler starts after this.
+        %{
+          state
+          | loaded: true,
+            goals: Map.new(records, &{&1["session_id"], &1}),
+            sweep: arm_sweep()
+        }
 
       {:error, reason} ->
         Logger.warning("agent goals: store unavailable: #{inspect(reason)}")
@@ -190,19 +271,9 @@ defmodule CosmoHost.Agent.Goals do
     end
   end
 
+  # The prompt reads the session's transcript, so a task builds it.
   defp judge(state, %{"session_id" => session_id} = goal, attempt) do
     ref = make_ref()
-
-    request = %{
-      session_id: "goal-" <> session_id,
-      turn: goal["turns"],
-      messages: [%{role: "user", content: prompt(goal)}],
-      tools: [],
-      nudge: false,
-      attempt: attempt,
-      # A restart asks again, and finds the dispatch by its key.
-      resumable: true
-    }
 
     info = %{
       session_id: session_id,
@@ -212,16 +283,36 @@ defmodule CosmoHost.Agent.Goals do
     }
 
     state = put_in(state.judges[ref], info)
+    start_task(state, {:prompt, ref}, fn -> prompt(goal) end)
+  end
 
-    # The session's own model judges it, never another's.
-    accepted =
-      with {:ok, provider} <- Provider.resolve(goal["provider"]),
-           do: provider.request(request, self(), ref)
+  defp ask(state, ref, prompt) do
+    with %{^ref => info} <- state.judges,
+         %{session_id: session_id, epoch: epoch, attempt: attempt} = info,
+         %{^session_id => %{"epoch" => ^epoch, "status" => "active"} = goal} <- state.goals do
+      request = %{
+        session_id: "goal-" <> session_id,
+        turn: goal["turns"],
+        messages: [%{role: "user", content: prompt}],
+        tools: [],
+        nudge: false,
+        attempt: attempt,
+        # A restart asks again, and finds the dispatch by its key.
+        resumable: true
+      }
 
-    case accepted do
-      {:error, reason} -> judged(state, ref, {:error, reason})
-      :ok -> state
-      {:started, _pid} -> state
+      # The session's own model judges it, never another's.
+      accepted =
+        with {:ok, provider} <- Provider.resolve(goal["provider"]),
+             do: provider.request(request, self(), ref)
+
+      case accepted do
+        {:error, reason} -> judged(state, ref, {:error, reason})
+        :ok -> state
+        {:started, _pid} -> state
+      end
+    else
+      _ -> judged(state, ref, {:error, :stale})
     end
   end
 
@@ -288,8 +379,25 @@ defmodule CosmoHost.Agent.Goals do
       true ->
         state = keep(state, goal)
         unschedule(goal["session_id"])
-        if verdict == "wait", do: wait(goal, parsed.wait), else: remind(goal)
-        state
+
+        if verdict == "wait",
+          do: wait(state, goal, parsed.wait * 1_000),
+          else: remind(state, goal)
+    end
+  end
+
+  defp failed(state, goal, reason) do
+    # Goals stored before failures were counted have no such key.
+    failures = Map.get(goal, "failures", 0) + 1
+    goal = Map.merge(goal, %{"failures" => failures, "reason" => reason})
+
+    if failures >= @max_bad do
+      stop(state, goal, "paused", reason)
+    else
+      state = keep(state, goal)
+      unschedule(goal["session_id"])
+      delay = Application.get_env(:cosmo_host, :agent_goal_retry_ms, @failed_turn_ms)
+      wait(state, goal, delay * failures)
     end
   end
 
@@ -298,7 +406,11 @@ defmodule CosmoHost.Agent.Goals do
     keep(state, %{goal | "status" => status, "reason" => reason, "judging" => false})
   end
 
-  defp remind(%{"session_id" => session_id} = goal) do
+  defp remind(state, %{"session_id" => session_id} = goal) do
+    start_task(state, {:remind, session_id}, fn -> submit_reminder(goal) end)
+  end
+
+  defp submit_reminder(%{"session_id" => session_id} = goal) do
     case Agent.submit(session_id, reminder(goal), lane: "continuation", source: "runtime") do
       {:ok, _input} -> :ok
       {:error, error} -> Logger.warning("agent goals: #{session_id}: #{inspect(error)}")
@@ -307,28 +419,96 @@ defmodule CosmoHost.Agent.Goals do
     :exit, _reason -> Logger.warning("agent goals: #{goal["session_id"]} did not answer")
   end
 
-  defp wait(%{"session_id" => session_id} = goal, seconds) do
-    at = DateTime.add(DateTime.utc_now(), seconds, :second)
+  # Scheduler.add asks the session for its status, so it runs apart too.
+  defp wait(state, %{"session_id" => session_id} = goal, delay_ms) do
+    at = DateTime.add(DateTime.utc_now(), delay_ms, :millisecond)
+    text = reminder(goal)
 
-    case Scheduler.add(session_id, {:at, at}, reminder(goal), tag: @tag) do
+    start_task(state, {:wait, session_id, goal["epoch"]}, fn ->
+      Scheduler.add(session_id, {:at, at}, text, tag: @tag)
+    end)
+  end
+
+  defp finished(state, {:prompt, ref}, prompt), do: ask(state, ref, prompt)
+  defp finished(state, {:remind, _session_id}, _result), do: state
+
+  defp finished(state, {:wait, session_id, epoch}, result) do
+    goal =
+      case state.goals do
+        %{^session_id => %{"epoch" => ^epoch, "status" => "active"} = goal} -> goal
+        _ -> nil
+      end
+
+    case result do
+      # The goal stopped or was replaced while the schedule was being added.
+      {:ok, %{"id" => id}} when goal == nil ->
+        Scheduler.remove(id)
+        state
+
       {:ok, _schedule} ->
-        :ok
+        state
 
       {:error, error} ->
         Logger.warning("agent goals: #{session_id}: cannot wait: #{inspect(error)}")
-        remind(goal)
+        if goal, do: remind(state, goal), else: state
     end
-  catch
-    :exit, _reason ->
-      Logger.warning("agent goals: #{goal["session_id"]}: the scheduler did not answer")
-      remind(goal)
   end
 
-  defp unschedule(session_id) do
-    Scheduler.remove_tagged(session_id, @tag)
-  catch
-    :exit, _reason -> :ok
+  # Reminded once two sweeps running found it so: a turn end still on its way
+  # is not taken for a lost one. A cancelled turn whose end was never seen here
+  # pauses the goal, as a seen one does.
+  defp finished(state, :sweep, stalled) do
+    {cancelled, stalled} = Enum.split_with(stalled, &match?({_id, "interrupted"}, &1))
+    ids = Enum.map(stalled, &elem(&1, 0))
+    {due, idle} = Enum.split_with(ids, &MapSet.member?(state.idle, &1))
+    state = %{state | idle: MapSet.new(idle)}
+
+    state =
+      Enum.reduce(cancelled, state, fn {id, reason}, state ->
+        case state.goals do
+          %{^id => %{"status" => "active", "judging" => false} = goal} ->
+            stop(state, goal, "paused", reason)
+
+          _ ->
+            state
+        end
+      end)
+
+    Enum.reduce(due, state, fn id, state ->
+      case state.goals do
+        %{^id => %{"status" => "active", "judging" => false} = goal} -> remind(state, goal)
+        _ -> state
+      end
+    end)
   end
+
+  # `[{session_id, last turn's end reason}]` for an idle session with nothing to
+  # move its goal. The schedule is looked at first, so a waiting goal does not
+  # revive its session.
+  defp stalled(session_id) do
+    with {:ok, schedules} <- Scheduler.list(session_id),
+         false <-
+           Enum.any?(schedules, &(&1["tag"] == @tag and &1["state"] in ["active", "firing"])),
+         {:ok, %{"state" => "idle", "queued" => 0} = status} <- Agent.status(session_id) do
+      [{session_id, status["last_reason"]}]
+    else
+      _ -> []
+    end
+  catch
+    :exit, _reason -> []
+  end
+
+  defp arm_sweep do
+    interval = Application.get_env(:cosmo_host, :agent_goal_sweep_ms, @sweep_ms)
+    Process.send_after(self(), :sweep, interval)
+  end
+
+  defp start_task(state, task, fun) do
+    %Task{ref: ref} = Task.Supervisor.async_nolink(CosmoHost.Agent.TaskSupervisor, fun)
+    put_in(state.tasks[ref], task)
+  end
+
+  defp unschedule(session_id), do: Scheduler.remove_tagged(session_id, @tag)
 
   defp reminder(goal) do
     """

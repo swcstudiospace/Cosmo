@@ -16,7 +16,7 @@ defmodule CosmoHostWeb.BoardController do
   use CosmoHostWeb, :controller
 
   alias CosmoHost.Board
-  alias CosmoHost.Board.{Flow, Write}
+  alias CosmoHost.Board.{Bridge, Flow, Write}
   alias CosmoHost.SafeText
 
   @max_mirror_bytes 64 * 1024 * 1024
@@ -43,8 +43,13 @@ defmodule CosmoHostWeb.BoardController do
     with_id(conn, id, &Write.log_update(&1, body_param(conn, "body"), idempotency_key(conn)))
   end
 
+  # `delivered_to` is the session `Board.Bridge` carries the reply to.
   def reply(conn, %{"id" => id}) do
-    with_id(conn, id, &Write.post_reply(&1, body_param(conn, "body"), idempotency_key(conn)))
+    with_id(conn, id, fn id ->
+      with {:ok, result} <-
+             Write.post_reply(id, body_param(conn, "body"), idempotency_key(conn)),
+           do: {:ok, Map.put(result, :delivered_to, Bridge.linked(id))}
+    end)
   end
 
   def start_call(conn, %{"id" => id}),

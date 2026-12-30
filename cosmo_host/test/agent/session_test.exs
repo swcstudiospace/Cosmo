@@ -519,4 +519,20 @@ defmodule CosmoHost.Agent.SessionTest do
     assert %{"completed" => true} = turn_end(id)
     assert [%{attempt: 1}] = Scripted.requests()
   end
+
+  test "an unreadable reply is asked again, told why" do
+    id = start([{:error, :unparseable_reply}, reply("back")])
+
+    assert %{"completed" => true} = turn_end(id)
+    assert [first, %{correction: true, attempt: 1}] = Scripted.requests()
+    refute Map.has_key?(first, :correction)
+  end
+
+  test "three unreadable replies end the turn" do
+    bad = {:error, :unparseable_reply}
+    id = start([bad, bad, bad, reply("never")])
+
+    assert %{"reason" => "provider_failed"} = turn_end(id)
+    assert [%{attempt: 0}, %{attempt: 1}, %{attempt: 2}] = Scripted.requests()
+  end
 end

@@ -12,7 +12,7 @@ defmodule CosmoHost.Agent.Warden do
   """
 
   alias CosmoHost.Agent
-  alias CosmoHost.Agent.{Journal, Reviver}
+  alias CosmoHost.Agent.{Journal, Provider, Reviver, Session}
 
   @doc "Whether the session was given up and not revived since."
   @spec gave_up?([map()]) :: boolean()
@@ -72,6 +72,7 @@ defmodule CosmoHost.Agent.Warden do
   def halt(id, drop?) do
     append(Journal.default(), id, fn records ->
       turn = Reviver.open_turn(records)
+      if turn, do: cancel_dispatch(records)
 
       cancel =
         if turn && not Enum.any?(records, &(&1["kind"] == "cancel" and &1["turn"] == turn)),
@@ -124,9 +125,25 @@ defmodule CosmoHost.Agent.Warden do
     else
       append(journal, id, fn records ->
         case Reviver.open_turn(records) do
-          nil -> {:error, :not_running}
-          turn -> [%{"kind" => "cancel", "turn" => turn}]
+          nil ->
+            {:error, :not_running}
+
+          turn ->
+            cancel_dispatch(records)
+            [%{"kind" => "cancel", "turn" => turn}]
         end
+      end)
+    end
+  end
+
+  # A turn ended here has no waiter to cancel its dispatch: left alone it holds
+  # a bridge slot. Not waited for, the bridge may be slow.
+  defp cancel_dispatch(records) do
+    with %{"id" => id, "provider" => name} when is_binary(name) <-
+           Session.unsettled_dispatch(Enum.reverse(records)),
+         {:ok, provider} <- Provider.resolve(name) do
+      Task.Supervisor.start_child(CosmoHost.Agent.TaskSupervisor, fn ->
+        provider.cancel_dispatch(id, "cancelled by the host")
       end)
     end
   end

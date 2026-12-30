@@ -79,6 +79,14 @@ defmodule CosmoHost.Application do
        strategy: :one_for_one,
        label: "agent tree",
        children: [CosmoHost.Agent.Supervisor]},
+      # Board replies to the sessions linked to their tasks. A tree of its own:
+      # its crash loop stops no one else.
+      {CosmoHost.TreeKeeper,
+       name: CosmoHost.BoardBridgeKeeper,
+       tree_name: CosmoHost.BoardBridgeTree,
+       strategy: :one_for_one,
+       label: "board bridge tree",
+       children: [CosmoHost.Board.Bridge]},
       # Start to serve requests, typically the last entry
       CosmoHostWeb.Endpoint
     ]

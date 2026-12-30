@@ -25,6 +25,29 @@ defmodule CosmoHost.Agent.RecoveryTest do
     end
   end
 
+  # A Muse bridge whose dispatch ends once `:bridge_done` is set.
+  defmodule Bridge do
+    @moduledoc false
+
+    def submit(_prompt, _opts) do
+      send(Application.fetch_env!(:cosmo_host, :bridge_test), :submitted)
+      {:ok, "dsp-1"}
+    end
+
+    def fetch("dsp-1") do
+      if Application.get_env(:cosmo_host, :bridge_done),
+        do: {:ok, %{"status" => "completed", "result" => %{"text" => "done"}}},
+        else: {:ok, %{"status" => "queued"}}
+    end
+
+    def fetch_events(_id), do: []
+
+    def cancel(id, _opts) do
+      send(Application.fetch_env!(:cosmo_host, :bridge_test), {:cancelled, id})
+      :ok
+    end
+  end
+
   # The disk journal; kills the writing process once, right after append `kill_at`.
   defmodule KillingJournal do
     @moduledoc false
@@ -266,6 +289,106 @@ defmodule CosmoHost.Agent.RecoveryTest do
 
   defp of_kind(id, kind), do: Enum.filter(records(id), &(&1["kind"] == kind))
 
+  defp fake_bridge do
+    keys = [:agent_muse_session, :agent_muse_poll_ms, :bridge_test, :bridge_done]
+    on_exit(fn -> Enum.each(keys, &Application.delete_env(:cosmo_host, &1)) end)
+    Application.put_env(:cosmo_host, :agent_muse_session, Bridge)
+    Application.put_env(:cosmo_host, :agent_muse_poll_ms, 10)
+    Application.put_env(:cosmo_host, :bridge_test, self())
+  end
+
+  test "steering queued while a dispatch is awaited is admitted after its reply" do
+    fake_bridge()
+
+    {:ok, id} =
+      Agent.open_session(
+        provider: CosmoHost.Agent.Provider.Muse,
+        tools: [],
+        journal: Journal.File,
+        graph: Graph.Memory
+      )
+
+    {:ok, _input} = Agent.submit(id, "go")
+    eventually(fn -> of_kind(id, "dispatch") != [] end)
+    {:ok, steer} = Agent.submit(id, "stop", lane: "steering")
+    Process.exit(Agent.whereis(id), :kill)
+    Application.put_env(:cosmo_host, :bridge_done, true)
+
+    eventually(fn -> Enum.any?(of_kind(id, "turn_end"), & &1["completed"]) end)
+    [reply | _] = of_kind(id, "usage")
+    assert [admitted] = Enum.filter(of_kind(id, "input"), &(&1["id"] == steer))
+    assert admitted["seq"] > reply["seq"]
+  end
+
+  test "a child's dispatch is cancelled with it, not left to be taken up" do
+    fake_bridge()
+
+    {:ok, id} =
+      Agent.open_session(
+        kind: "child",
+        provider: CosmoHost.Agent.Provider.Muse,
+        tools: [],
+        journal: Journal.File,
+        graph: Graph.Memory
+      )
+
+    {:ok, _input} = Agent.submit(id, "go")
+    assert_receive :submitted, 2_000
+    Process.exit(Agent.whereis(id), :kill)
+
+    assert_receive {:cancelled, "dsp-1"}, 2_000
+    assert of_kind(id, "dispatch") == []
+
+    # The revived child asks again.
+    Application.put_env(:cosmo_host, :bridge_done, true)
+    eventually(fn -> Enum.any?(of_kind(id, "turn_end"), & &1["completed"]) end)
+    assert_received :submitted
+  end
+
+  test "halting or cancelling a stopped session cancels its journalled dispatch" do
+    fake_bridge()
+
+    for {id, extra, stop} <- [
+          {"agt-halt-dsp", [], &Agent.halt/1},
+          {"agt-cancel-dsp", [%{"kind" => "gave_up", "turn" => 1}], &Agent.cancel/1}
+        ] do
+      records =
+        [
+          session(),
+          queued(),
+          %{"kind" => "turn_start", "turn" => 1, "node_id" => "n"},
+          Map.merge(queued(), %{"kind" => "input", "turn" => 1}),
+          %{"kind" => "dispatch", "turn" => 1, "id" => id, "provider" => "muse"}
+        ] ++ extra
+
+      seed(id, records, DateTime.utc_now())
+      assert :ok = stop.(id)
+      assert_receive {:cancelled, ^id}, 2_000
+    end
+  end
+
+  test "a killed and revived session waits for the dispatch it had made" do
+    fake_bridge()
+
+    {:ok, id} =
+      Agent.open_session(
+        provider: CosmoHost.Agent.Provider.Muse,
+        tools: [],
+        journal: Journal.File,
+        graph: Graph.Memory
+      )
+
+    {:ok, _input} = Agent.submit(id, "go")
+    eventually(fn -> of_kind(id, "dispatch") != [] end)
+    Process.exit(Agent.whereis(id), :kill)
+    Application.put_env(:cosmo_host, :bridge_done, true)
+
+    eventually(fn -> Enum.any?(of_kind(id, "turn_end"), & &1["completed"]) end)
+    assert [%{"id" => "dsp-1", "provider" => "muse"}] = of_kind(id, "dispatch")
+    assert_received :submitted
+    refute_received :submitted
+  end
+
   test "boot takes up only the sessions with recent pending work" do
     now = DateTime.utc_now()
     old = DateTime.add(now, -25 * 3600, :second)
@@ -405,14 +528,15 @@ defmodule CosmoHost.Agent.RecoveryTest do
   end
 
   test "a crash loop that outlasts the window is given up once" do
-    Application.put_env(:cosmo_host, :agent_give_up_after_ms, 300)
+    # Long enough for more than five quick failures, also on a loaded host.
+    Application.put_env(:cosmo_host, :agent_give_up_after_ms, 2_000)
     opts = [provider: Model, journal: Journal.File, graph: DyingGraph]
     Application.put_env(:cosmo_host, :dying_graph, self())
 
     {:ok, id} = Agent.open_session([tools: [counting_tool(:atomics.new(1, []))]] ++ opts)
     {:ok, _input} = Agent.submit(id, "go")
 
-    eventually(fn -> of_kind(id, "gave_up") != [] end)
+    eventually(fn -> of_kind(id, "gave_up") != [] end, 1_500)
     # More than the five that would have given it up at once.
     for _ <- 1..6, do: assert_received(:died)
     assert [_] = of_kind(id, "gave_up")

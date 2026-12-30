@@ -12,6 +12,9 @@ defmodule CosmoHost.Agent.Provider.Muse do
 
   A dispatch that is abandoned (`:agent_cancel`, the window closing or the
   caller dying) is cancelled on the bridge, so that it holds no bridge slot.
+  When the caller of a `:resumable` request dies it is left running: the request
+  made again waits for it by its id (`:resume_dispatch_id`), or finds it by its
+  key.
 
   A `purpose: :planning` request is passed raw: its system and user text
   are the prompt, and the reply is returned as it is, never parsed.
@@ -32,7 +35,22 @@ defmodule CosmoHost.Agent.Provider.Muse do
   @poll_ms 5_000
 
   @impl true
+  defdelegate transcript_budget(request), to: Prompt
+
+  @impl true
+  def cancel_dispatch(id, reason) do
+    session = Application.get_env(:cosmo_host, :agent_muse_session, SessionProvider)
+    session.cancel(id, reason: reason)
+  end
+
+  @impl true
   def request(request, reply_to, ref) do
+    resumable = request[:resumable] == true
+
+    # Only a request made again as it was may find an earlier dispatch: any
+    # other asked twice, a refused plan answer say, wants a new reply.
+    digest = if resumable, do: Provider.request_digest(request)
+
     job = %{
       prompt: Prompt.render(request),
       raw: request[:purpose] == :planning,
@@ -46,7 +64,11 @@ defmodule CosmoHost.Agent.Provider.Muse do
       # Reads of a finished dispatch's reply before it counts as having none.
       empty_reads: 3,
       bad_reads: 0,
-      read_logged: false
+      read_logged: false,
+      resumable: resumable,
+      resume_id: request[:resume_dispatch_id],
+      idempotency_key: digest && "idem-muse-" <> digest,
+      correlation_id: digest && "corr-muse-" <> digest
     }
 
     caller = self()
@@ -118,6 +140,9 @@ defmodule CosmoHost.Agent.Provider.Muse do
     finish(job, {:error, :timeout})
   end
 
+  # The dispatch is left for the request made again.
+  defp finish(_job, :reattach), do: :ok
+
   defp finish(job, result), do: send(job.reply_to, {:agent_model, job.ref, result})
 
   defp cancel(job, id, reason), do: job.session.cancel(id, reason: reason)
@@ -128,13 +153,31 @@ defmodule CosmoHost.Agent.Provider.Muse do
     ArgumentError -> false
   end
 
-  defp attempt(job, owner) do
-    case job.session.submit(job.prompt, reason: "Cosmo agent turn", title: job.title) do
-      {:ok, id} -> wait(job, id, now() + job.window_ms, owner)
-      {:error, reason} -> {:error, submit_error(reason)}
+  defp attempt(%{resume_id: nil} = job, owner) do
+    case job.session.submit(job.prompt,
+           reason: "Cosmo agent turn",
+           title: job.title,
+           idempotency_key: job.idempotency_key,
+           correlation_id: job.correlation_id
+         ) do
+      {:ok, id} ->
+        if job.resumable, do: send(job.reply_to, {:agent_dispatch, job.ref, id})
+        wait(job, id, now() + job.window_ms, owner)
+
+      {:error, reason} ->
+        {:error, submit_error(reason)}
     end
   catch
     kind, _reason -> {:error, {:provider_crash, kind}}
+  end
+
+  # A dispatch taken up again: one that is over without a reply is asked anew.
+  defp attempt(%{resume_id: id} = job, owner) do
+    case wait(job, id, now() + job.window_ms, owner) do
+      {:error, {:dispatch_failed, _id, _status}} -> {:error, :unavailable}
+      {:error, {:http_error, 404}} -> {:error, :unavailable}
+      result -> result
+    end
   end
 
   defp wait(job, id, deadline, owner) do
@@ -170,7 +213,7 @@ defmodule CosmoHost.Agent.Provider.Muse do
             {:abandon, id, "cancelled by the host"}
 
           {:DOWN, ^owner, :process, _pid, _reason} ->
-            {:abandon, id, "the caller stopped"}
+            if job.resumable, do: :reattach, else: {:abandon, id, "the caller stopped"}
         end
     end
   end

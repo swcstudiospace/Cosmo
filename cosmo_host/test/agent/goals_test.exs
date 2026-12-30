@@ -46,6 +46,34 @@ defmodule CosmoHost.Agent.GoalsTest do
     def all(collection), do: Memory.all(collection)
   end
 
+  # The memory journal; recording a reminder waits to be released.
+  defmodule StuckReminder do
+    @moduledoc false
+    @behaviour CosmoHost.Agent.Journal
+
+    alias CosmoHost.Agent.Journal
+
+    @impl true
+    def append(id, entries) do
+      if Enum.any?(entries, &(&1["kind"] == "queued")) do
+        send(Application.fetch_env!(:cosmo_host, :stuck_reminder), {:stuck, self()})
+
+        receive do
+          :release -> :ok
+        end
+      end
+
+      Journal.Memory.append(id, entries)
+    end
+
+    @impl true
+    defdelegate load(id), to: Journal.Memory
+    @impl true
+    defdelegate sessions(), to: Journal.Memory
+    @impl true
+    defdelegate search(query, limit), to: Journal.Memory
+  end
+
   setup do
     previous = Application.get_env(:cosmo_host, :agent_provider)
     Application.put_env(:cosmo_host, :agent_provider, Scripted)
@@ -185,5 +213,124 @@ defmodule CosmoHost.Agent.GoalsTest do
     {:ok, _} = Agent.submit(id, "go")
 
     assert %{"turns" => 1, "reason" => "met"} = await_goal(id, "done")
+  end
+
+  defp eventually(fun, attempts \\ 500) do
+    cond do
+      result = fun.() ->
+        result
+
+      attempts == 0 ->
+        flunk("condition never held")
+
+      true ->
+        Process.sleep(10)
+        eventually(fun, attempts - 1)
+    end
+  end
+
+  # One sweep, seen through.
+  defp sweep do
+    send(Goals, :sweep)
+    eventually(fn -> :sweep not in Map.values(:sys.get_state(Goals).tasks) end)
+  end
+
+  # An active goal with a judged turn and nothing scheduled, as a lost turn
+  # event or a refused reminder leaves it, loaded by a restarted Goals.
+  defp stranded(journal, before \\ fn _id -> :ok end) do
+    {:ok, id} =
+      Agent.open_session(provider: Scripted, tools: [], journal: journal, graph: Graph.Memory)
+
+    before.(id)
+
+    :ok = Supervisor.terminate_child(CosmoHost.Agent.BetweenTurns, Goals)
+
+    :ok =
+      Scheduler.Store.default().put("goals", id, %{
+        "session_id" => id,
+        "goal" => "ship it",
+        "epoch" => "e1",
+        "status" => "active",
+        "turns" => 1,
+        "max_turns" => 20,
+        "unreadable" => 0,
+        "verdict" => "continue",
+        "reason" => "because",
+        "judging" => false
+      })
+
+    {:ok, _} = Supervisor.restart_child(CosmoHost.Agent.BetweenTurns, Goals)
+    on_exit(fn -> Goals.clear(id) end)
+    id
+  end
+
+  test "a failed turn is retried, and three in a row pause the goal" do
+    Application.put_env(:cosmo_host, :agent_goal_retry_ms, 1)
+    on_exit(fn -> Application.delete_env(:cosmo_host, :agent_goal_retry_ms) end)
+
+    id = start(List.duplicate({:error, :boom}, 3))
+
+    assert %{"reason" => reason, "turns" => 0} = await_goal(id, "paused")
+    assert is_binary(reason)
+    assert length(Scripted.requests()) == 3
+    assert {:ok, []} = Scheduler.list(id)
+  end
+
+  test "a cancelled turn pauses the goal without a reminder" do
+    id = start([:hang])
+    eventually(fn -> Scripted.requests() != [] end)
+    :ok = Agent.cancel(id)
+
+    assert %{"reason" => "interrupted"} = await_goal(id, "paused")
+    assert {:ok, []} = Scheduler.list(id)
+  end
+
+  test "an idle active goal is reminded once after a restart" do
+    start_supervised!({Scripted, [reply("finished"), verdict("done")]})
+    id = stranded(Journal.Memory)
+
+    sweep()
+    assert Scripted.requests() == []
+    sweep()
+
+    assert %{"turns" => 2} = await_goal(id, "done")
+    sweep()
+    sweep()
+    assert [work, _judge] = Scripted.requests()
+    assert List.last(work.messages).content =~ "Goal reminder"
+  end
+
+  test "a goal whose last turn was cancelled unseen is paused, not reminded" do
+    start_supervised!({Scripted, [:hang]})
+
+    id =
+      stranded(Journal.Memory, fn id ->
+        {:ok, _} = Agent.submit(id, "go")
+        eventually(fn -> Scripted.requests() != [] end)
+        :ok = Agent.cancel(id)
+        eventually(fn -> match?({:ok, %{"state" => "idle"}}, Agent.status(id)) end)
+      end)
+
+    sweep()
+    sweep()
+
+    assert %{"reason" => "interrupted"} = await_goal(id, "paused")
+    assert length(Scripted.requests()) == 1
+  end
+
+  test "get and clear answer while a reminder is stuck" do
+    Application.put_env(:cosmo_host, :stuck_reminder, self())
+    on_exit(fn -> Application.delete_env(:cosmo_host, :stuck_reminder) end)
+    start_supervised!({Scripted, [:hang]})
+    id = stranded(StuckReminder)
+    on_exit(fn -> Agent.cancel(id) end)
+
+    sweep()
+    sweep()
+    assert_receive {:stuck, session}, 3_000
+
+    assert {:ok, %{"status" => "active"}} = Goals.get(id)
+    assert :ok = Goals.clear(id)
+    send(session, :release)
   end
 end

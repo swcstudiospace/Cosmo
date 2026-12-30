@@ -199,6 +199,13 @@ if config_env() != :test do
       ]
   end
 
+  # Who is heard on the tracker webhooks (/hooks/github, /hooks/plane), with
+  # operator authority: GitHub logins and Plane user ids, comma separated.
+  # Unset, nobody is.
+  config :cosmo_host, :hooks,
+    github_actors: listed.("COSMO_HOOK_GITHUB_ACTORS"),
+    plane_actors: listed.("COSMO_HOOK_PLANE_ACTORS")
+
   # Where the agent's alerts are posted. Unset, none are.
   config :cosmo_host, :agent_alerts, url: System.get_env("COSMO_ALERT_WEBHOOK_URL")
 

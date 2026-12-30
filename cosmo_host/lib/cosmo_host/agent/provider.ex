@@ -9,7 +9,15 @@ defmodule CosmoHost.Agent.Provider do
   the engine sends it `:agent_cancel`: it cancels its dispatch and exits
   without replying. A `:resumable` request is one the engine makes again after
   its owner dies, so a provider that can find the same dispatch again leaves it
-  running then.
+  running then. Once such a request has its dispatch, the provider sends
+  `{:agent_dispatch, ref, id}` to `reply_to`; the same request carrying
+  `:resume_dispatch_id` waits for that dispatch instead of making one, and
+  answers `{:error, :unavailable}` when it is over without a reply.
+
+  A `:correction` request follows a reply that could not be read.
+  `transcript_budget/1` gives the bytes the provider's prompt has for the
+  transcript of a request with these `tools` and `mode`; the engine compacts
+  before a transcript passes it.
 
   A `{:capacity, message}` reason means "try later": the engine holds the turn
   and retries with backoff, for at most `:agent_capacity_max_ms`. `message` may
@@ -34,7 +42,9 @@ defmodule CosmoHost.Agent.Provider do
           optional(:calls) => [call()],
           optional(:call_id) => String.t(),
           optional(:name) => String.t(),
-          optional(:ok) => boolean()
+          optional(:ok) => boolean(),
+          # Who sent an input: "runtime" is the host itself.
+          optional(:source) => String.t()
         }
 
   @type request :: %{
@@ -48,7 +58,9 @@ defmodule CosmoHost.Agent.Provider do
           optional(:system) => String.t(),
           optional(:user) => String.t(),
           optional(:attempt) => non_neg_integer(),
-          optional(:resumable) => boolean()
+          optional(:resumable) => boolean(),
+          optional(:resume_dispatch_id) => String.t(),
+          optional(:correction) => boolean()
         }
 
   @type response :: %{
@@ -60,6 +72,14 @@ defmodule CosmoHost.Agent.Provider do
 
   @callback request(request(), reply_to :: pid(), ref :: reference()) ::
               :ok | {:started, pid()} | {:error, term()}
+
+  @callback transcript_budget(%{tools: [CosmoHost.Agent.Tools.tool()], mode: String.t()}) ::
+              non_neg_integer()
+
+  @doc "Cancel a dispatch that no process is waiting for."
+  @callback cancel_dispatch(id :: String.t(), reason :: String.t()) :: term()
+
+  @optional_callbacks transcript_budget: 1, cancel_dispatch: 2
 
   @doc "The configured provider module."
   @spec default() :: module()
@@ -87,6 +107,34 @@ defmodule CosmoHost.Agent.Provider do
   def name(CosmoHost.Agent.Provider.Muse), do: "muse"
   def name(CosmoHost.Agent.Provider.GrokBot), do: "grokbot"
   def name(_other), do: nil
+
+  @doc false
+  # Stable across retries of the same session turn, request and attempt, so a
+  # lost submit response cannot mint a second work order. `:attempt` counts the
+  # dispatches that are over, whose key the bridge would answer with them.
+  # Tools count by name: their `run` closures differ between host starts.
+  @spec request_digest(request()) :: String.t()
+  def request_digest(request) do
+    material =
+      Map.take(request, [
+        :session_id,
+        :turn,
+        :messages,
+        :tools,
+        :nudge,
+        :mode,
+        :purpose,
+        :system,
+        :user,
+        :attempt,
+        :correction
+      ])
+
+    material = Map.replace(material, :tools, Enum.map(request[:tools] || [], & &1.name))
+
+    :crypto.hash(:sha256, :erlang.term_to_binary(material, [:deterministic]))
+    |> Base.encode16(case: :lower)
+  end
 
   # Status reads refused in a row before a waiter gives its dispatch up.
   @max_bad_reads 6

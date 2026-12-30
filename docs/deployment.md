@@ -144,6 +144,30 @@ transcripts are never sent. Each tracker stays off until its settings are in
 | `COSMO_PLANE_WORKSPACE` | the workspace slug |
 | `COSMO_PLANE_URL` | the API origin of a self-hosted Plane (default `https://api.plane.so`) |
 
+## Unblocking a session from GitHub or Plane
+
+The host takes signed webhooks at `/hooks/github` and `/hooks/plane`. A comment
+on an issue or pull request a session is linked to reaches it: `/cosmo approve
+<call_id>`, `/cosmo deny <call_id>`, `/cosmo answer <question_id> <text>`,
+`/cosmo resume`, or any other text as an input. A GitHub issue labelled `cosmo`
+becomes an intake work order, and acknowledging it comments on the issue (with
+`COSMO_GITHUB_TOKEN`).
+
+| Setting | Value |
+| --- | --- |
+| `~/.omega-host/github-webhook-secret` | the webhook's secret, mode 600; without it the route answers 404 |
+| `~/.omega-host/plane-webhook-secret` | the same for Plane |
+| `COSMO_HOOK_GITHUB_ACTORS` | GitHub logins that are heard, comma separated; unset, nobody |
+| `COSMO_HOOK_PLANE_ACTORS` | Plane user ids that are heard, comma separated |
+
+A listed account has the operator's authority, including approving tool calls.
+On GitHub choose content type `application/json` and the events "Issue comments"
+and "Issues"; on Plane, "Issue comments". Plane webhooks also need the Plane
+tracker settings, to turn an issue's id into its key.
+
+The host listens on loopback, so GitHub and Plane reach it only through an
+ingress (a tunnel or reverse proxy). Forward `/hooks/*` and nothing else.
+
 ## The health watchdog
 
 A BEAM that answers with errors is still "up" to systemd, so the host has a
