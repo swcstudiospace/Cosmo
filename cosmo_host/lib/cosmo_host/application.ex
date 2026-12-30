@@ -108,6 +108,11 @@ defmodule CosmoHost.Application do
       # that proves ledger == flow == machine history. Its own tree, so
       # its failures stay its own.
       CosmoHost.ContinuumSupervisor,
+      # The CognitiveOS runtime holder (L-19 readiness): keeps the
+      # one live %Runtime{} the facade's route_transition/3 serves
+      # when the seam's flag is on. The flag defaults off, so the
+      # server idles until activation is gated on.
+      CosmoHost.Cognitiveos.RuntimeServer,
       # The five connections (Wave 4): one supervised client process
       # per estate system, reaching its existing surface at its
       # admitted scope.
