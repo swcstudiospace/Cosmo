@@ -371,4 +371,21 @@ W9: 4 — **total 39 of the commissioned 50**. The shortfall is the
 record's, not a rounding: 11 further upgrades do not exist in the
 evidenced sources.
 
-**Classification counts (Plan Wave 4 recomputation, 2026-12-30, from the per-unit markings above — coordinator's wave adjudication plus the Seat A continuation):** landed-with-evidence **27** (L-03…L-19, L-21, L-24, L-26, L-27, L-30, L-32, L-33, L-34, L-36, L-38) · partial **2** (L-02, L-25) · superseded **4** (L-01, L-22, L-23, L-37) · absent **5** (L-20, L-28, L-29, L-31, L-35) · closed-unverifiable **1** (L-39 — the register's sanctioned honest closure for that unit, not a landing) — total 39. (Plan Wave 4 first pass, same day, before the Seat A continuation: 23 landed / 2 partial / 3 superseded / 11 absent.) (Plan Wave 3 recomputation, same day: 17 landed / 3 partial / 2 superseded / 17 absent. Plan Wave 2 recomputation, same day: 11 landed / 3 partial / 2 superseded / 23 absent.) **Discrepancy flagged, not smoothed:** the Plan Wave 1 reconciliation's headline stated 12 landed / 22 absent, but its own §A per-unit table sums to 11 landed / 23 absent; this register carries the per-unit recomputation. The 11-unit shortfall vs the commissioned 50 stands, never padded.
+**Classification counts (Plan Wave 3 recomputation, 2026-12-30, from the per-unit markings above):** landed-with-evidence **17** (L-03…L-19) · partial **3** (L-01, L-02, L-21) · superseded **2** (L-22, L-23) · absent **17** — total 39. (Plan Wave 2 recomputation, same day: 11 landed / 3 partial / 2 superseded / 23 absent.) **Discrepancy flagged, not smoothed:** the Plan Wave 1 reconciliation's headline stated 12 landed / 22 absent, but its own §A per-unit table sums to 11 landed / 23 absent; this register carries the per-unit recomputation. The 11-unit shortfall vs the commissioned 50 stands, never padded.
+
+**Classification counts (Plan Wave 4 recomputation, 2026-12-30, from the
+per-unit markings above):** landed-with-evidence **23** (L-03…L-19,
+L-24, L-27, L-30, L-32, L-33, L-34 — L-32 landed-with-limitation and
+L-33 landed on the owning waves' filed evidence, each with a named
+clone-side confirmation owed post-unblock) · partial **2** (L-02 —
+remainder narrowed by the research verdict; L-21 — verification blocked
+on an owner stamp) · superseded **3** (L-01, L-22, L-23) · absent
+**11** (L-20 verified-deferred with patch plan; L-25, L-26, L-36…L-39
+verification stamp-blocked; L-28, L-29 externally blocked, re-verified;
+L-31 residue confirmed, build stamp-blocked; L-35 undiagnosed,
+stamp-blocked) — total 39. Shortfall vs 50 = 11, never padded. Two
+lanes of this wave are held on owner unblock stamps (named in the
+markings); their units' final verdicts land with the continuation's
+markings update.
+
+**Classification counts (Plan Wave 4 recomputation, 2026-12-30, from the per-unit markings above — coordinator's wave adjudication plus the Seat A continuation):** landed-with-evidence **27** (L-03…L-19, L-21, L-24, L-26, L-27, L-30, L-32, L-33, L-34, L-36, L-38) · partial **2** (L-02, L-25) · superseded **4** (L-01, L-22, L-23, L-37) · absent **5** (L-20, L-28, L-29, L-31, L-35) · closed-unverifiable **1** (L-39 — the register's sanctioned honest closure for that unit, not a landing) — total 39. (Plan Wave 3 recomputation, same day: 17 landed / 3 partial / 2 superseded / 17 absent. Plan Wave 2 recomputation, same day: 11 landed / 3 partial / 2 superseded / 23 absent.) **Discrepancy flagged, not smoothed:** the Plan Wave 1 reconciliation's headline stated 12 landed / 22 absent, but its own §A per-unit table sums to 11 landed / 23 absent; this register carries the per-unit recomputation. The 11-unit shortfall vs the commissioned 50 stands, never padded.
