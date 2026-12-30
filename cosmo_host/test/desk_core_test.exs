@@ -36,6 +36,7 @@ defmodule CosmoHost.DeskCoreTest do
                            ~w(book_fulfil_submit) ++
                            ~w(store_listing_submit) ++
                            ~w(agentos_fs_write agentos_fs_move agentos_fs_remove agentos_exec) ++
+                           ~w(actor_state_put actor_state_delete) ++
                            ~w(mcp_call dap_stop) ++
                            ~w(web_vercel_promote web_vercel_rollback infra_railway_redeploy) ++
                            ~w(skill_manage manage_skill harness_upsert harness_delete
@@ -108,7 +109,7 @@ defmodule CosmoHost.DeskCoreTest do
       assert tool in KeptTools.tools(), "#{tool} missing from the served roster"
     end
 
-    assert length(KeptTools.tools()) == 130
+    assert length(KeptTools.tools()) == 134
 
     assert Enum.sort(KeptTools.approval_required_tools()) ==
              Enum.sort(@approval_required_all)

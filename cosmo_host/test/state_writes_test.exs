@@ -45,7 +45,7 @@ defmodule CosmoHost.StateWritesTest do
       assert tool in KeptTools.tools(), "#{tool} missing from the served roster"
     end
 
-    assert length(KeptTools.tools()) == 130
+    assert length(KeptTools.tools()) == 134
 
     for tool <- @approval_required do
       assert tool in KeptTools.approval_required_tools(), "#{tool} must be approval-required"

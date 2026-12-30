@@ -131,6 +131,9 @@ jobs:
       - name: cargo test (agentOS port)
         working-directory: cosmo_host/native/cosmo_agentos_port
         run: cargo test --locked
+      - name: cargo test (Rivet Actors)
+        working-directory: cosmo_host/native/cosmo_actors
+        run: cargo test --locked
       - name: cargo test (storefront crates)
         run: |
           for crate in storefront_compliance storefront_margin storefront_match storefront_tags storefront_upsell; do
@@ -152,6 +155,6 @@ jobs:
         run: |
           export PATH="$HOME/.cargo/bin:$PATH"
           rustup component add clippy
-          for crate in cosmo_native cosmo_kernel trading_core cosmo_executor cosmo_redact cosmo_agentos_port storefront_compliance storefront_margin storefront_match storefront_tags storefront_upsell; do
+          for crate in cosmo_native cosmo_kernel trading_core cosmo_executor cosmo_redact cosmo_agentos_port cosmo_actors storefront_compliance storefront_margin storefront_match storefront_tags storefront_upsell; do
             (cd "native/$crate" && cargo clippy --all-targets -- -D warnings)
           done
