@@ -114,7 +114,6 @@ defmodule CosmoHost.EventCurrents.Activation do
       :ok
     else
       {:error, _} = error -> error
-      other -> {:error, other}
     end
   rescue
     e -> {:error, {:raised, e.__struct__}}
@@ -166,7 +165,6 @@ defmodule CosmoHost.EventCurrents.Activation do
       {:ok, _record} -> :ok
       {:refused, _why} -> {:error, {:subscription_not_activated, node_id}}
       {:error, _} = error -> error
-      other -> {:error, other}
     end
   end
 
