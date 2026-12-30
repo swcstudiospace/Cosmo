@@ -138,7 +138,7 @@ defmodule CosmoHost.Agent.Session do
     {:reply, {:error, :journal_unavailable}, state}
   end
 
-  def handle_call({:submit, content, lane, source, key}, _from, state) do
+  def handle_call({:submit, content, lane, source, key, original}, _from, state) do
     cond do
       # A repeat of an input already recorded is answered even when a new one
       # would be refused.
@@ -159,7 +159,12 @@ defmodule CosmoHost.Agent.Session do
         entry = if key, do: Map.put(entry, "key", key), else: entry
 
         entry =
-          if source == "operator" and state.preparation.needed?(content),
+          if original,
+            do: Map.put(entry, "original", Frame.cap_input(original)),
+            else: entry
+
+        entry =
+          if source == "operator" and state.preparation.needed?(original || content),
             do: Map.put(entry, "prepare", true),
             else: entry
 

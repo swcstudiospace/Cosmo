@@ -54,6 +54,11 @@ config :cosmo_host,
   agent_journal_dir: Path.join(System.tmp_dir!(), "cosmo-host-test-journal-#{System.pid()}"),
   agent_recover_every_ms: 0
 
+# Chats never go to the operator's home, and no installed plugin leaks into a test.
+config :cosmo_host,
+  chat_dir: Path.join(System.tmp_dir!(), "cosmo-host-test-chats-#{System.pid()}"),
+  chat_plugin_dirs: []
+
 # CI has no user systemd to make scopes in, and the suite leaves jobs running
 # across tests: the tests of those limits turn them on.
 config :cosmo_host, :agent_job_limits, memory_max: nil, tasks_max: nil, max_running_total: nil

@@ -200,6 +200,14 @@ defmodule CosmoHostWeb.Router do
       live "/console/board", BoardLive
       live "/console/board/:id", BoardDetailLive
     end
+
+    live_session :chat,
+      layout: {CosmoHostWeb.ChatLayouts, :chat},
+      on_mount: {CosmoHostWeb.Plugs.OperatorAuth, :require_operator} do
+      live "/console/chat", ChatLive, :new
+      live "/console/chat/plugins", ChatLive, :plugins
+      live "/console/chat/:id", ChatLive, :show
+    end
   end
 
   scope "/", CosmoHostWeb do
