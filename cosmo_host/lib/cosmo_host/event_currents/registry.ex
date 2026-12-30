@@ -40,7 +40,7 @@ defmodule CosmoHost.EventCurrents.Registry do
   @ddl [
     """
     CREATE TABLE IF NOT EXISTS continuum_current_streams (
-        stream_id       VARCHAR NOT NULL UNIQUE,
+        stream_id       VARCHAR NOT NULL,
         subject_pattern VARCHAR,
         schema_ref      VARCHAR,
         retention       VARCHAR,
@@ -51,18 +51,17 @@ defmodule CosmoHost.EventCurrents.Registry do
     """,
     """
     CREATE TABLE IF NOT EXISTS continuum_current_checkpoints (
-        epoch_node_id VARCHAR NOT NULL UNIQUE,
+        epoch_node_id VARCHAR NOT NULL,
         subscription  VARCHAR,
         stream_seq    BIGINT,
         consumer_seq  BIGINT,
         checkpoint_at VARCHAR,
-        receipt_id    VARCHAR,
-        UNIQUE (subscription, consumer_seq)
+        receipt_id    VARCHAR
     )
     """,
     """
     CREATE TABLE IF NOT EXISTS continuum_current_seed_caps (
-        receipt_id VARCHAR NOT NULL PRIMARY KEY,
+        receipt_id VARCHAR NOT NULL,
         node_id    VARCHAR,
         cap_hash   VARCHAR
     )
@@ -424,7 +423,11 @@ defmodule CosmoHost.EventCurrents.Registry do
   # only when no proven row for this (stream-scoped) subscription
   # already has consumer_seq >= candidate, so concurrent seeders
   # cannot both pass against the same predecessor. The
-  # UNIQUE(subscription, consumer_seq) constraint is the backstop.
+  # (The host's Databend dialect is constraint-free — no UNIQUE or
+  # PRIMARY KEY clauses, cf. the kernel schema rule in the Ledger —
+  # so this single statement's own guard is the backstop, by design.
+  # Wave 3's production proof caught the original DDL claiming a
+  # constraint Databend's parser rejects outright.)
   defp atomic_insert_checkpoint(row, stream_seq, consumer_seq) do
     # F-43: fail closed when the epoch carries no stream to scope by.
     if is_nil(stream_hint(row["epoch_node_id"]) || stream_hint(row["subscription"])) do

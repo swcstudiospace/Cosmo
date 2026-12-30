@@ -347,7 +347,7 @@ defmodule CosmoHost.EventCurrentsTest do
 
     assert Enum.at(ddl, 0) =~ "continuum_current_streams"
     assert Enum.at(ddl, 1) =~ "continuum_current_checkpoints"
-    assert Enum.at(ddl, 1) =~ "UNIQUE (subscription, consumer_seq)"
+    refute Enum.at(ddl, 1) =~ "UNIQUE"
     assert Enum.at(ddl, 2) =~ "continuum_current_seed_caps"
   end
 
