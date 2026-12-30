@@ -98,4 +98,4 @@ Four findings raised on this wave's own changes; all fixed by hand
 - Branch `w3/iceberg-findings` from origin/main 1bead028, scratch clone
   `/data/administrator/scratch/iceberg-w3` (reconcile law applies:
   canonical fetched to merged main and verified after merge).
-- PR: (filled at landing)
+- PR #449 — https://github.com/swcstudiospace/Cosmo/pull/449 — MERGED 2026-12-30T20:02:19Z, merge commit 9a3a07cb8cd2c79d48c112a192df15d56e13b662. Review rounds: 3/5 (driver 3.5/5), 3/5 (driver 2/5), 3/5 (driver 2/5), 5/5 reviewer score (round 4; driver 2/5 computed from ledger-carried findings evidenced stale at head or accepted with rationale on the PR — F-5 the recorded breaking change). CI at merge: Bazel PASS, host PASS. Canonical reconcile: ~/src/repos/Cosmo fast-forwarded to 9a3a07cb, HEAD == origin/main verified; pre-existing uncommitted changes from other lanes (runtime.exs, agent/session/tool files) accounted for and untouched.
