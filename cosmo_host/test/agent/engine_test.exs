@@ -802,11 +802,13 @@ defmodule CosmoHost.Agent.EngineTest do
 
   test "a follow-up the turn has not admitted is withdrawn without ending the turn" do
     {id, session, ref} = manual()
-    {:ok, _} = Agent.submit(id, "steer", lane: "steering")
+    {:ok, steer} = Agent.submit(id, "steer", lane: "steering")
     {:ok, later} = Agent.submit(id, "later")
 
     send(session, {:agent_model, ref, reply("one")})
     assert_receive {:asked, ^session, again}, 2_000
+    # What the turn has admitted can no longer be withdrawn.
+    assert {:error, :not_queued} = Agent.withdraw(id, steer)
     assert :ok = Agent.withdraw(id, later)
     send(session, {:agent_model, again, reply("two")})
 

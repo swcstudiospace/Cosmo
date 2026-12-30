@@ -62,7 +62,7 @@ Every agent session died and could only be restarted through Plane; runs on GitH
 | AGB-27 | 244 | D | P1 | Move a session to another provider and resume after provider_failed |
 | AGB-29 | 244 | D | P1 | Cancel planning and queued inputs |
 | AGB-34 | 244 | D | P1 | Graceful drain on shutdown: finish or checkpoint turns, start nothing new, no false failures |
-| AGB-38 | 244 | D | P1 | Fair admission and circuit breaking for model slots |
+| AGB-38 | 244 | D | P1 | Fair admission for model slots (no circuit breaker: the verified design dropped it) |
 | AGB-46 | 244 | D | P1 | Redact secrets before they reach the journal, ledger, operator views and crash logs |
 
 ## Waves

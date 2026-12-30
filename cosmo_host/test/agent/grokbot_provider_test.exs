@@ -262,6 +262,22 @@ defmodule CosmoHost.Agent.GrokBotProviderTest do
     refute key(request) == key(%{request | attempt: 1})
   end
 
+  test "a resumed dispatch is waited for, not submitted; a failed one is unavailable" do
+    Application.put_env(:cosmo_host, :fake_gb_observer, self())
+
+    mode(:complete)
+    ref = make_ref()
+    assert {:started, _} = GrokBot.request(request, self(), ref)
+    assert_receive {:agent_model, ^ref, {:ok, %{text: "grokbot done"}}}, 1_000
+    assert_received {:fetched, "gb-old", _}
+    refute_received {:submitted, _, _}
+
+    mode(:fail)
+    ref = make_ref()
+    assert {:started, _} = GrokBot.request(request, self(), ref)
+    assert_receive {:agent_model, ^ref, {:error, :unavailable}}, 1_000
+  end
+
   test "a resumable request is left running when its caller dies, another is cancelled" do
     mode(:hang)
     Application.put_env(:cosmo_host, :fake_gb_observer, self())

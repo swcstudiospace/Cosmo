@@ -22,10 +22,11 @@ last_activity_desc: v27 audit, requirements and phase plans written
 
 ## Current Position — v27 (2026-12-30)
 
-v27 Agent basics is planned and in progress (Phases 231–245): session durability, unblocking and 50
-verified agent-basics gaps (`milestones/v27-REQUIREMENTS.md`, phase plans in `phases/231-*` … `244-*`).
-Wave 0 (green main conformance tests, reconciliation) is PR #440. GitHub Actions is billing-locked, so
-merges wait for checks (HTIL htil-bd3262a06fb5). Deploys stay owner-gated.
+v27 Agent basics is implemented and not merged (Phases 231–245): session durability, unblocking and 50
+verified agent-basics gaps are on PRs #441–#444, stacked on #440 (green main conformance tests,
+reconciliation). GitHub Actions is billing-locked, so no check has run and merges wait
+(HTIL htil-bd3262a06fb5). Nothing is deployed; deploys stay owner-gated.
+Audit: `milestones/v27-MILESTONE-AUDIT.md`.
 
 ## Previous Position — v26 (2026-12-29)
 
