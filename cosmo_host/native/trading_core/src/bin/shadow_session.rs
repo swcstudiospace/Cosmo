@@ -28,6 +28,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use trading_core::backtest::BacktestSpec;
+use trading_core::host::{provision_keyring, KeySource};
 use trading_core::learning::LessonKeyring;
 use trading_core::money::Decimal;
 use trading_core::shadow_session::{load_series, refuse_p3_path, run_shadow_session, SeriesKind};
@@ -48,6 +49,32 @@ fn vehicle_spec() -> BacktestSpec {
         slippage_tolerance_bps: 5,
         legacy_slippage_tolerance_defaulted: false,
         latency_events: 1,
+    }
+}
+
+/// The prepared production lesson-key secret path — the same
+/// owner-installed file the live runner consumes (D1 preparation).
+const LESSON_KEY_SECRET_PATH: &str = "/data/administrator/cosmo-trading/lesson-key.secret";
+
+/// The shadow runner's keyring, under the live runner's posture
+/// (PR #426 F-9): when the prepared secret file is present the
+/// session provisions from it through the W5 seam; when absent it
+/// runs under the labelled dev default, exactly as pre-provisioning
+/// live sessions do — and the posture is surfaced in every
+/// per-step session report the engine produces. The runner never
+/// creates the secret.
+fn shadow_keyring() -> Result<LessonKeyring, String> {
+    match std::fs::symlink_metadata(LESSON_KEY_SECRET_PATH) {
+        Ok(_) => Ok(
+            *provision_keyring(&KeySource::SecretFile(std::path::PathBuf::from(
+                LESSON_KEY_SECRET_PATH,
+            )))?
+            .keyring(),
+        ),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(LessonKeyring::dev_default()),
+        Err(e) => Err(format!(
+            "lesson key provisioning: cannot stat {LESSON_KEY_SECRET_PATH}: {e}"
+        )),
     }
 }
 
@@ -74,16 +101,13 @@ fn run(
     }
     let spec = vehicle_spec();
     let (identity, events) = load_series(series_dir, kind, &spec.instrument)?;
-    let keyring = LessonKeyring::dev_default();
+    let keyring = shadow_keyring()?;
     let report = run_shadow_session(run_id, &identity, &events, &spec, &keyring)?;
-    std::fs::create_dir_all(out_dir)
-        .map_err(|e| format!("cannot create out dir {}: {e}", out_dir.display()))?;
-    let report_path = out_dir.join("shadow-report.json");
-    let ledger_path = out_dir.join("evaluation-ledger.jsonl");
+    // Serialise BOTH artefacts before writing either (PR #426
+    // F-10): a serialisation failure must not leave a fresh report
+    // pointing at a missing or stale ledger.
     let report_json = serde_json::to_string_pretty(&report)
         .map_err(|e| format!("shadow report serialisation failed: {e}"))?;
-    std::fs::write(&report_path, format!("{report_json}\n"))
-        .map_err(|e| format!("cannot write {}: {e}", report_path.display()))?;
     let mut ledger_text = String::new();
     for evaluation in &report.evaluations {
         ledger_text.push_str(
@@ -92,6 +116,25 @@ fn run(
         );
         ledger_text.push('\n');
     }
+    // Re-run every path guard immediately before the write
+    // (PR #426 F-5): the checks above ran before a full shadow
+    // run; a path swapped in between must not redirect the write.
+    refuse_p3_path(series_dir, "series dir")?;
+    refuse_p3_path(out_dir, "out dir")?;
+    if trading_core::shadow_session::resolved(out_dir)
+        .starts_with(&trading_core::shadow_session::resolved(series_dir))
+    {
+        return Err(
+            "refusing out dir: inside or equal to the series dir (re-check before write)"
+                .to_string(),
+        );
+    }
+    std::fs::create_dir_all(out_dir)
+        .map_err(|e| format!("cannot create out dir {}: {e}", out_dir.display()))?;
+    let report_path = out_dir.join("shadow-report.json");
+    let ledger_path = out_dir.join("evaluation-ledger.jsonl");
+    std::fs::write(&report_path, format!("{report_json}\n"))
+        .map_err(|e| format!("cannot write {}: {e}", report_path.display()))?;
     std::fs::write(&ledger_path, ledger_text)
         .map_err(|e| format!("cannot write {}: {e}", ledger_path.display()))?;
     Ok(format!(
