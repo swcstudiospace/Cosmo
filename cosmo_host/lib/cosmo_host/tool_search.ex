@@ -163,8 +163,7 @@ defmodule CosmoHost.ToolSearch do
   end
 
   defp call_named(name, _arguments) when name in @meta_tools do
-    {:error,
-     "tool_call: #{name} is a meta-tool and is not a deferred target — call it directly"}
+    {:error, "tool_call: #{name} is a meta-tool and is not a deferred target — call it directly"}
   end
 
   defp call_named(name, arguments) do

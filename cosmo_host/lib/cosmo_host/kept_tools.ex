@@ -446,7 +446,9 @@ defmodule CosmoHost.KeptTools do
                        ~w(agentos_fs_write agentos_fs_move agentos_fs_remove agentos_exec) ++
                        @actor_writes ++
                        ~w(mcp_call mcp_tools dap_stop a2a_send) ++
-                       @ops_writes ++ @authoring_writes ++ ~w(app_tools_load) ++
+                       @ops_writes ++
+                       @authoring_writes ++
+                       ~w(app_tools_load) ++
                        ~w(tool_call)
 
   @doc "The restored desk-core tools that require approval before they run."
