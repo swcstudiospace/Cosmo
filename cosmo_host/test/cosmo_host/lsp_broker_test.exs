@@ -33,6 +33,7 @@ defmodule CosmoHost.LspBrokerTest do
 
     previous_servers = Application.get_env(:cosmo_host, :lsp_servers)
     previous_debounce = Application.get_env(:cosmo_host, :lsp_debounce_ms)
+    Application.put_env(:cosmo_host, :lsp_roots, [workspace])
 
     Application.put_env(:cosmo_host, :lsp_servers, [
       %{
@@ -53,6 +54,7 @@ defmodule CosmoHost.LspBrokerTest do
       Cache.clear_server(@server_id)
       restore_env(:lsp_servers, previous_servers)
       restore_env(:lsp_debounce_ms, previous_debounce)
+      Application.delete_env(:cosmo_host, :lsp_roots)
       File.rm_rf!(workspace)
     end)
 
@@ -575,6 +577,186 @@ defmodule CosmoHost.LspBrokerTest do
   end
 
   # ---------------------------------------------------------------
+  # Confinement
+
+  test "a server does not get the host's secrets", %{workspace: workspace} do
+    put_host_secret()
+    server = shell_server("env > seen.tmp; mv seen.tmp seen; exec cat > /dev/null")
+    {:ok, _} = Broker.ensure_session(workspace, server)
+
+    seen = Path.join(workspace, "seen")
+    assert eventually(fn -> File.exists?(seen) end)
+    refute File.read!(seen) =~ "SECRET_KEY_BASE"
+    assert File.read!(seen) =~ "FIXTURE_ROW=1"
+  end
+
+  test "a jailed server gets no secrets and cannot write outside its workspace", %{
+    workspace: workspace
+  } do
+    put_host_secret()
+    Application.put_env(:cosmo_host, :lsp_sandbox, true)
+    on_exit(fn -> Application.put_env(:cosmo_host, :lsp_sandbox, false) end)
+
+    escape = workspace <> "-escape"
+    on_exit(fn -> File.rm(escape) end)
+
+    server =
+      shell_server("echo x > '#{escape}'; env > seen.tmp; mv seen.tmp seen; exec cat > /dev/null")
+
+    {:ok, _} = Broker.ensure_session(workspace, server)
+
+    seen = Path.join(workspace, "seen")
+    assert eventually(fn -> File.exists?(seen) end, 30_000)
+    refute File.read!(seen) =~ "SECRET_KEY_BASE"
+    refute File.exists?(escape)
+  end
+
+  test "a file outside the allowed roots is refused and no server starts", %{
+    workspace: workspace
+  } do
+    outside = workspace <> "-outside"
+    File.mkdir_p!(outside)
+    on_exit(fn -> File.rm_rf!(outside) end)
+    secret = Path.join(outside, "secret.rs")
+    File.write!(secret, "fn main() {}\n")
+    link = Path.join(workspace, "link.rs")
+    File.ln_s!(secret, link)
+
+    for args <- [%{"path" => secret}, %{"path" => link}] do
+      assert {:error, why} = CosmoHost.Lsp.hover(args)
+      assert why =~ "not inside an allowed root"
+    end
+
+    assert {:error, why} = CosmoHost.Lsp.hover(%{"path" => secret, "workspace" => outside})
+    assert why =~ "not inside an allowed root"
+
+    assert DynamicSupervisor.which_children(CosmoHost.Lsp.ServerSupervisor) == []
+  end
+
+  test "a link chain longer than the hop budget is refused", %{workspace: workspace} do
+    outside = workspace <> "-chain"
+    File.mkdir_p!(outside)
+    on_exit(fn -> File.rm_rf!(outside) end)
+    secret = Path.join(outside, "secret.rs")
+    File.write!(secret, "fn main() {}\n")
+
+    head =
+      Enum.reduce(12..1//-1, secret, fn i, target ->
+        link = Path.join(workspace, "l#{i}.rs")
+        File.ln_s!(target, link)
+        link
+      end)
+
+    assert {:error, why} = CosmoHost.Lsp.hover(%{"path" => head})
+    assert why =~ "too many symbolic links"
+    assert DynamicSupervisor.which_children(CosmoHost.Lsp.ServerSupervisor) == []
+  end
+
+  test "a jailed server reads its root and its linked launcher, writes only its workspace", %{
+    workspace: workspace
+  } do
+    Application.put_env(:cosmo_host, :lsp_sandbox, true)
+    on_exit(fn -> Application.put_env(:cosmo_host, :lsp_sandbox, false) end)
+
+    # A sibling dependency inside the root, and a launcher install outside it.
+    app = Path.join(workspace, "app")
+    dep = Path.join(workspace, "dep")
+    install = workspace <> "-install"
+    on_exit(fn -> File.rm_rf!(install) end)
+    Enum.each([app, dep, "#{install}/bin", "#{install}/lib"], &File.mkdir_p!/1)
+    File.write!(Path.join(dep, "data"), "sibling\n")
+    File.write!(Path.join(install, "lib/data"), "library\n")
+    real = Path.join(install, "bin/launcher")
+
+    File.write!(real, """
+    #!/bin/sh
+    lib="$(dirname "$(dirname "$(readlink -f "$0")")")/lib"
+    { cat ../dep/data "$lib/data"; echo x > ../dep/new || echo read-only; } > seen.tmp 2>/dev/null
+    mv seen.tmp seen
+    exec cat > /dev/null
+    """)
+
+    File.chmod!(real, 0o755)
+    link = Path.join(app, "launcher")
+    File.ln_s!(real, link)
+
+    shell_server("true")
+    [row] = Application.get_env(:cosmo_host, :lsp_servers)
+    Application.put_env(:cosmo_host, :lsp_servers, [%{row | command: link, args: []}])
+
+    {:ok, _} = Broker.ensure_session(app, Servers.get(@server_id))
+
+    seen = Path.join(app, "seen")
+    assert eventually(fn -> File.exists?(seen) end, 30_000)
+    assert File.read!(seen) == "sibling\nlibrary\nread-only\n"
+  end
+
+  test "ElixirLS gets its Mix.install cache in the jail", %{workspace: workspace} do
+    Application.put_env(:cosmo_host, :lsp_sandbox, true)
+    on_exit(fn -> Application.put_env(:cosmo_host, :lsp_sandbox, false) end)
+
+    installs = workspace <> "-installs"
+    File.mkdir_p!(installs)
+    on_exit(fn -> File.rm_rf!(installs) end)
+    File.write!(Path.join(installs, "cached"), "build\n")
+
+    shell_server(
+      ~S(cat "$MIX_INSTALL_DIR/cached" > seen.tmp; mv seen.tmp seen; exec cat >/dev/null)
+    )
+
+    [row] = Application.get_env(:cosmo_host, :lsp_servers)
+
+    Application.put_env(:cosmo_host, :lsp_servers, [
+      %{row | id: "elixirls", env: %{"MIX_INSTALL_DIR" => installs}}
+    ])
+
+    {:ok, _} = Broker.ensure_session(workspace, Servers.get("elixirls"))
+
+    seen = Path.join(workspace, "seen")
+    assert eventually(fn -> File.exists?(seen) end, 30_000)
+    assert File.read!(seen) == "build\n"
+  end
+
+  test "a derived workspace does not climb above its ceiling", %{workspace: workspace} do
+    root = Path.join(workspace, "root")
+    File.mkdir_p!(Path.join(root, "src"))
+    File.write!(Path.join(workspace, "Cargo.toml"), "[package]\n")
+    file = Path.join(root, "src/x.rs")
+    File.write!(file, "fn main() {}\n")
+
+    server = %{root_markers: ["Cargo.toml"]}
+    src = Path.dirname(file)
+    assert {:ok, ^src} = Broker.resolve_workspace(file, nil, server, root)
+  end
+
+  # ---------------------------------------------------------------
+
+  defp put_host_secret do
+    previous = System.get_env("SECRET_KEY_BASE")
+    System.put_env("SECRET_KEY_BASE", "host-only")
+
+    on_exit(fn ->
+      if previous,
+        do: System.put_env("SECRET_KEY_BASE", previous),
+        else: System.delete_env("SECRET_KEY_BASE")
+    end)
+  end
+
+  defp shell_server(script) do
+    Application.put_env(:cosmo_host, :lsp_servers, [
+      %{
+        id: @server_id,
+        command: "sh",
+        args: ["-c", script],
+        file_types: [".rs"],
+        root_markers: ["Cargo.toml"],
+        env: %{"FIXTURE_ROW" => "1"},
+        enabled: true
+      }
+    ])
+
+    Servers.get(@server_id)
+  end
 
   # The fixture runs as a bare `elixir` script over a Port, outside
   # the test VM: prepend the test build's ebin paths so the script

@@ -20,7 +20,8 @@ defmodule CosmoHost.Connections.Realm do
   """
   def read do
     case Exec.cmd("node", ["dist/src/cli/main.js", "status"], 30,
-           cd: Connections.repo(:realm_repo)
+           cd: Connections.repo(:realm_repo),
+           keep: ["REALM_"]
          ) do
       {:ok, out} -> parse_status(out)
       {:error, e} -> {:error, "realm_status exec exit #{e.exit}: #{e.output}"}

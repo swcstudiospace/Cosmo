@@ -19,6 +19,7 @@ defmodule CosmoHost.Agent.Learning do
   use GenServer
 
   alias CosmoHost.Agent
+  alias CosmoHost.Agent.Provider
   alias CosmoHost.Agent.Provider.Prompt
   alias CosmoHost.Agent.Tools
   alias CosmoHost.Continuum.Ledger
@@ -251,12 +252,16 @@ defmodule CosmoHost.Agent.Learning do
   # The review session
 
   defp review(id, summary, transcript, session_opts) do
+    # The reviewed session's model reads its digest.
+    {:ok, provider} = Provider.resolve(summary["provider"])
+
     opts =
       Keyword.merge(
         [
           kind: "review",
           depth: (summary["depth"] || 0) + 1,
           parent: id,
+          provider: provider,
           title: "review of " <> id,
           tools: Tools.Memory.tools(),
           max_model_calls: @review_calls

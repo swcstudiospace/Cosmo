@@ -1,7 +1,7 @@
 defmodule CosmoHost.Agent.Scheduler.Store do
   @moduledoc """
   Keyed records of the engine's between-turn processes (schedules, goals):
-  receipts in the continuum ledger when it is enabled, else memory. A put
+  receipts in the continuum ledger when it is enabled, else files. A put
   replaces the record under its key.
   """
 
@@ -10,11 +10,11 @@ defmodule CosmoHost.Agent.Scheduler.Store do
   @callback put(collection :: String.t(), key :: String.t(), map()) :: :ok | {:error, term()}
   @callback all(collection :: String.t()) :: {:ok, [map()]} | {:error, term()}
 
-  @doc "The configured store, else the ledger when it is enabled, else memory."
+  @doc "The configured store, else the ledger when it is enabled, else files."
   @spec default() :: module()
   def default do
     Application.get_env(:cosmo_host, :agent_store) ||
-      if(Ledger.enabled?(), do: __MODULE__.Ledger, else: __MODULE__.Memory)
+      if(Ledger.enabled?(), do: __MODULE__.Ledger, else: __MODULE__.File)
   end
 
   @doc "Remove the record under `key`."
@@ -43,6 +43,89 @@ defmodule CosmoHost.Agent.Scheduler.Store.Memory do
       end)
 
     {:ok, records}
+  end
+end
+
+defmodule CosmoHost.Agent.Scheduler.Store.File do
+  @moduledoc """
+  One JSON file per record under `config :cosmo_host, :agent_store_dir`
+  (default `~/.omega-host/store`), replaced by rename once it is on disk.
+  """
+
+  @behaviour CosmoHost.Agent.Scheduler.Store
+
+  require Logger
+
+  @impl true
+  def put(collection, key, %{"deleted" => true}) do
+    case File.rm(path(collection, key)) do
+      {:error, :enoent} -> :ok
+      result -> result
+    end
+  end
+
+  def put(collection, key, value) do
+    path = path(collection, key)
+    draft = path <> ".tmp"
+
+    with :ok <- File.mkdir_p(Path.dirname(path)),
+         :ok <- File.chmod(Path.dirname(path), 0o700),
+         :ok <- write(draft, Jason.encode!(value)),
+         :ok <- File.chmod(draft, 0o600) do
+      File.rename(draft, path)
+    end
+  end
+
+  @impl true
+  def all(collection) do
+    dir = Path.join(root(), collection)
+
+    case File.ls(dir) do
+      {:ok, names} ->
+        read_all(for(name <- names, String.ends_with?(name, ".json"), do: Path.join(dir, name)))
+
+      {:error, :enoent} ->
+        {:ok, []}
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  # A damaged record is left where it is: it must not hold back the others.
+  defp read_all(paths) do
+    Enum.reduce_while(paths, {:ok, []}, fn path, {:ok, records} ->
+      case File.read(path) do
+        {:ok, bytes} ->
+          case Jason.decode(bytes) do
+            {:ok, record} ->
+              {:cont, {:ok, [record | records]}}
+
+            {:error, _} ->
+              Logger.warning("agent store: #{path} is damaged and was skipped")
+              {:cont, {:ok, records}}
+          end
+
+        {:error, _} = error ->
+          {:halt, error}
+      end
+    end)
+  end
+
+  defp write(path, bytes) do
+    case File.open(path, [:write, :raw, :binary], fn io ->
+           with :ok <- :file.write(io, bytes), do: :file.sync(io)
+         end) do
+      {:ok, result} -> result
+      {:error, _} = error -> error
+    end
+  end
+
+  defp path(collection, key),
+    do: Path.join([root(), collection, URI.encode_www_form(key) <> ".json"])
+
+  defp root do
+    Application.get_env(:cosmo_host, :agent_store_dir) || Path.expand("~/.omega-host/store")
   end
 end
 
@@ -89,9 +172,16 @@ defmodule CosmoHost.Agent.Scheduler do
 
   An occurrence is identified by its scheduled instant. The schedule is
   persisted as past that instant before the prompt is submitted, so an instant
-  fires at most once across restarts (a crash in between loses that one).
-  Instants missed while the scheduler was down or busy collapse into one
-  catch-up for the latest of them.
+  fires at most once across restarts. One persisted without a result was cut off
+  in between: it is submitted again at load, under the same input key, so the
+  session records it once. Instants missed while the scheduler was down or busy
+  collapse into one catch-up for the latest of them.
+
+  Prompts are submitted from tasks, one at a time per session, so a session that
+  does not answer holds back only its own schedules. A one-shot that could not be
+  submitted is `firing` while it is out, then tried again with backoff; after 5
+  tries it is `failed` and can be resumed. A heartbeat that fails 5 times in a
+  row is paused.
 
   A fired prompt is submitted in lane `continuation`, source `runtime`.
   """
@@ -112,6 +202,8 @@ defmodule CosmoHost.Agent.Scheduler do
   @history 20
   @max_sleep_ms 3_600_000
   @retry_ms 5_000
+  @max_failures 5
+  @submit_retry_ms {30_000, 3_600_000}
 
   @type spec :: {:every, pos_integer()} | {:at, DateTime.t()}
 
@@ -127,35 +219,49 @@ defmodule CosmoHost.Agent.Scheduler do
     with :ok <- check_prompt(prompt),
          :ok <- check_spec(spec),
          {:ok, _status} <- session(session_id) do
-      GenServer.call(__MODULE__, {:add, session_id, spec, prompt, opts[:tag]})
+      call({:add, session_id, spec, prompt, opts[:tag]})
     end
   end
 
   @doc "The schedules of one session, or of all with `nil`, oldest first."
   @spec list(String.t() | nil) :: {:ok, [map()]} | {:error, term()}
-  def list(session_id \\ nil), do: GenServer.call(__MODULE__, {:list, session_id})
+  def list(session_id \\ nil), do: call({:list, session_id})
 
   @spec pause(String.t()) :: {:ok, map()} | {:error, term()}
-  def pause(id), do: GenServer.call(__MODULE__, {:pause, id})
+  def pause(id), do: call({:pause, id})
 
-  @doc "A resumed heartbeat continues at its next future instant."
+  @doc "A resumed heartbeat continues at its next future instant; a failed one-shot fires now."
   @spec resume(String.t()) :: {:ok, map()} | {:error, term()}
-  def resume(id), do: GenServer.call(__MODULE__, {:resume, id})
+  def resume(id), do: call({:resume, id})
 
   @spec remove(String.t()) :: :ok | {:error, term()}
-  def remove(id), do: GenServer.call(__MODULE__, {:remove, id})
+  def remove(id), do: call({:remove, id})
 
   @doc "Remove a session's schedules carrying `tag`."
   @spec remove_tagged(String.t(), String.t()) :: :ok | {:error, term()}
-  def remove_tagged(session_id, tag),
-    do: GenServer.call(__MODULE__, {:remove_tagged, session_id, tag})
+  def remove_tagged(session_id, tag), do: call({:remove_tagged, session_id, tag})
+
+  # A scheduler that is down or busy is an error tuple for the caller, not an exit.
+  defp call(request) do
+    GenServer.call(__MODULE__, request)
+  catch
+    :exit, _reason -> {:error, :unavailable}
+  end
 
   # ------------------------------------------------------------------
   # Callbacks
 
   @impl true
   def init(_opts) do
-    state = %{store: Store.default(), schedules: %{}, loaded: false, timer: nil}
+    state = %{
+      store: Store.default(),
+      schedules: %{},
+      loaded: false,
+      timer: nil,
+      # The submits that are out: task ref => {schedule id, instant, session id, task pid}.
+      in_flight: %{}
+    }
+
     {:ok, state, {:continue, :load}}
   end
 
@@ -169,7 +275,7 @@ defmodule CosmoHost.Agent.Scheduler do
   def handle_call({:add, session_id, spec, prompt, tag}, _from, state) do
     live =
       Enum.count(state.schedules, fn {_id, s} ->
-        s["session_id"] == session_id and s["state"] != "done"
+        s["session_id"] == session_id and s["state"] not in ["done", "failed"]
       end)
 
     if live >= @max_per_session do
@@ -196,11 +302,13 @@ defmodule CosmoHost.Agent.Scheduler do
   end
 
   def handle_call({:pause, id}, _from, state),
-    do: change(state, id, "active", &%{&1 | "state" => "paused"})
+    do: change(state, id, ["active"], &%{&1 | "state" => "paused"})
 
   def handle_call({:resume, id}, _from, state) do
-    change(state, id, "paused", fn schedule ->
-      %{schedule | "state" => "active", "next_at" => future(schedule, now())}
+    change(state, id, ["paused", "failed"], fn schedule ->
+      schedule
+      |> Map.merge(%{"state" => "active", "next_at" => future(schedule, now())})
+      |> Map.put("failures", 0)
     end)
   end
 
@@ -240,18 +348,36 @@ defmodule CosmoHost.Agent.Scheduler do
           at <= now,
           do: s
 
-    {state, failed?} =
+    {state, _busy, failed?} =
       due
       |> Enum.sort_by(& &1["next_at"])
-      |> Enum.reduce({%{state | timer: nil}, false}, fn schedule, {acc, failed?} ->
-        case fire(acc, schedule, now) do
-          {:ok, acc} -> {acc, failed?}
-          {:error, acc} -> {acc, true}
+      |> Enum.reduce({%{state | timer: nil}, busy(state), false}, fn schedule, acc ->
+        {state, busy, failed?} = acc
+        session_id = schedule["session_id"]
+
+        # Behind a submit of its session: it fires when that one has answered.
+        if MapSet.member?(busy, session_id) do
+          acc
+        else
+          case claim(state, schedule, now) do
+            {:ok, state} -> {state, MapSet.put(busy, session_id), failed?}
+            {:error, state} -> {state, busy, true}
+          end
         end
       end)
 
-    {:noreply, arm(state, if(failed?, do: @retry_ms, else: 0))}
+    {:noreply, state |> dispatch() |> arm(if(failed?, do: @retry_ms, else: 0))}
   end
+
+  def handle_info({ref, result}, %{in_flight: in_flight} = state)
+      when is_map_key(in_flight, ref) do
+    Process.demonitor(ref, [:flush])
+    {:noreply, answered(state, ref, result)}
+  end
+
+  def handle_info({:DOWN, ref, :process, _pid, _reason}, %{in_flight: in_flight} = state)
+      when is_map_key(in_flight, ref),
+      do: {:noreply, answered(state, ref, {:error, :session_unavailable})}
 
   def handle_info(_stale, state), do: {:noreply, state}
 
@@ -260,7 +386,8 @@ defmodule CosmoHost.Agent.Scheduler do
   defp load(state) do
     case state.store.all(@collection) do
       {:ok, records} ->
-        arm(%{state | loaded: true, schedules: Map.new(records, &{&1["id"], &1})})
+        schedules = Map.new(records, &{&1["id"], &1})
+        %{state | loaded: true, schedules: schedules} |> dispatch() |> arm()
 
       {:error, reason} ->
         Logger.warning("agent scheduler: store unavailable: #{inspect(reason)}")
@@ -270,7 +397,7 @@ defmodule CosmoHost.Agent.Scheduler do
   end
 
   # The claim is durable before the prompt goes out.
-  defp fire(state, %{"next_at" => at} = schedule, now) do
+  defp claim(state, %{"next_at" => at} = schedule, now) do
     {instant, missed, next, status} =
       case schedule do
         %{"every_ms" => every} when is_integer(every) ->
@@ -278,27 +405,85 @@ defmodule CosmoHost.Agent.Scheduler do
           instant = at + missed * every
           {instant, missed, instant + every, "active"}
 
+        # A retried one-shot keeps its first instant, and so its input key.
         _once ->
-          {at, 0, nil, "done"}
+          {schedule["retry_of"] || at, 0, nil, "firing"}
       end
 
     occurrence = %{"instant" => instant, "fired_at" => now, "missed" => missed}
+    earlier = Enum.reject(schedule["occurrences"], &(&1["instant"] == instant))
 
     claimed = %{
       schedule
       | "next_at" => next,
         "state" => status,
-        "occurrences" => Enum.take([occurrence | schedule["occurrences"]], @history)
+        "occurrences" => Enum.take([occurrence | earlier], @history)
     }
 
     case save(state, claimed) do
       {:ok, state} ->
-        {:ok, state |> record_result(claimed, submit(schedule)) |> prune(schedule["session_id"])}
+        {:ok, state}
 
       {:error, reason} ->
         Logger.warning("agent scheduler: cannot claim #{schedule["id"]}: #{inspect(reason)}")
         {:error, state}
     end
+  end
+
+  # An occurrence without a result has still to be submitted.
+  defp unsent?(%{"occurrences" => [latest | _]}), do: not is_map_key(latest, "result")
+  defp unsent?(_schedule), do: false
+
+  # The sessions with a submit out or waiting.
+  defp busy(state) do
+    out = for {_ref, {_id, _instant, session_id, _pid}} <- state.in_flight, do: session_id
+    waiting = for {_id, s} <- state.schedules, unsent?(s), do: s["session_id"]
+    MapSet.new(out ++ waiting)
+  end
+
+  # Start the waiting submits, one per session at a time.
+  defp dispatch(state) do
+    out = MapSet.new(state.in_flight, fn {_ref, {_id, _instant, session_id, _}} -> session_id end)
+
+    {state, _out} =
+      state.schedules
+      |> Map.values()
+      |> Enum.filter(&unsent?/1)
+      |> Enum.sort_by(&hd(&1["occurrences"])["instant"])
+      |> Enum.reduce({state, out}, fn schedule, {state, out} ->
+        %{"id" => id, "session_id" => session_id, "occurrences" => [latest | _]} = schedule
+
+        if MapSet.member?(out, session_id) do
+          {state, out}
+        else
+          task =
+            Task.Supervisor.async_nolink(CosmoHost.Agent.TaskSupervisor, fn ->
+              submit(schedule)
+            end)
+
+          entry = {id, latest["instant"], session_id, task.pid}
+          {put_in(state.in_flight[task.ref], entry), MapSet.put(out, session_id)}
+        end
+      end)
+
+    state
+  end
+
+  # The answer is noted on the schedule as it is now; a removed one is forgotten.
+  defp answered(state, ref, result) do
+    {{id, instant, _session_id, _pid}, in_flight} = Map.pop(state.in_flight, ref)
+    state = %{state | in_flight: in_flight}
+
+    state =
+      case state.schedules do
+        %{^id => %{"occurrences" => [%{"instant" => ^instant} | _]} = schedule} ->
+          state |> record_result(schedule, result) |> prune(schedule["session_id"])
+
+        _ ->
+          state
+      end
+
+    state |> dispatch() |> arm()
   end
 
   # A heartbeat does not pile up behind an input still queued.
@@ -314,8 +499,11 @@ defmodule CosmoHost.Agent.Scheduler do
 
   defp submit(schedule), do: send_prompt(schedule)
 
-  defp send_prompt(%{"session_id" => session_id, "prompt" => prompt}) do
-    case Agent.submit(session_id, prompt, lane: "continuation", source: "runtime") do
+  defp send_prompt(%{"session_id" => session_id, "prompt" => prompt} = schedule) do
+    %{"id" => id, "occurrences" => [%{"instant" => instant} | _]} = schedule
+    opts = [lane: "continuation", source: "runtime", key: "#{id}@#{instant}"]
+
+    case Agent.submit(session_id, prompt, opts) do
       {:ok, _input} -> :ok
       {:error, reason} -> {:error, reason}
     end
@@ -324,22 +512,7 @@ defmodule CosmoHost.Agent.Scheduler do
   end
 
   defp record_result(state, %{"occurrences" => [latest | rest]} = schedule, result) do
-    {text, schedule} =
-      case result do
-        :ok ->
-          {"submitted", schedule}
-
-        # A spent one-shot has no next time to resume to: it stays done.
-        {:error, :not_found} when is_integer(:erlang.map_get("next_at", schedule)) ->
-          {"failed: not_found", %{schedule | "state" => "paused"}}
-
-        {:error, :input_queued} ->
-          {"skipped: input already queued", schedule}
-
-        {:error, reason} ->
-          {"failed: " <> inspect(reason), schedule}
-      end
-
+    {text, schedule} = outcome(schedule, latest["instant"], result)
     schedule = %{schedule | "occurrences" => [Map.put(latest, "result", text) | rest]}
 
     case save(state, schedule) do
@@ -355,12 +528,66 @@ defmodule CosmoHost.Agent.Scheduler do
     end
   end
 
-  # Fired one-shots are kept for reading, a few per session.
+  defp outcome(schedule, _instant, :ok), do: {"submitted", succeeded(schedule)}
+
+  defp outcome(schedule, _instant, {:error, :input_queued}),
+    do: {"skipped: input already queued", schedule}
+
+  defp outcome(%{"every_ms" => every} = schedule, _instant, {:error, reason})
+       when is_integer(every) do
+    failures = Map.get(schedule, "failures", 0) + 1
+    note_failure(schedule, reason, failures)
+    schedule = Map.put(schedule, "failures", failures)
+
+    schedule =
+      if schedule["state"] == "active" and (reason == :not_found or failures >= @max_failures),
+        do: %{schedule | "state" => "paused"},
+        else: schedule
+
+    {"failed: " <> describe(reason), schedule}
+  end
+
+  # A session that is gone will not answer a retry either.
+  defp outcome(schedule, instant, {:error, reason}) do
+    failures = Map.get(schedule, "failures", 0) + 1
+    note_failure(schedule, reason, failures)
+    schedule = Map.merge(schedule, %{"failures" => failures, "retry_of" => instant})
+
+    schedule =
+      if reason == :not_found or failures >= @max_failures,
+        do: %{schedule | "state" => "failed", "next_at" => nil},
+        else: %{schedule | "state" => "active", "next_at" => now() + retry_delay(failures)}
+
+    {"failed: " <> describe(reason), schedule}
+  end
+
+  defp succeeded(%{"every_ms" => every} = schedule) when is_integer(every),
+    do: Map.put(schedule, "failures", 0)
+
+  defp succeeded(schedule), do: %{schedule | "state" => "done", "next_at" => nil}
+
+  defp describe(:not_found), do: "not_found"
+  defp describe(reason), do: inspect(reason)
+
+  defp note_failure(schedule, reason, failures) do
+    detail = "#{schedule["id"]} failed (#{failures} in a row): #{inspect(reason)}"
+    Telemetry.record_later("agent.schedule", "failed", detail, "agent/" <> schedule["session_id"])
+  end
+
+  defp retry_delay(failures) do
+    {first, longest} =
+      Application.get_env(:cosmo_host, :agent_schedule_retry_ms, @submit_retry_ms)
+
+    min(first * Integer.pow(4, failures - 1), longest)
+  end
+
+  # Fired and failed one-shots are kept for reading, a few per session: failed
+  # ones first, as they can be resumed, then the most recently fired.
   defp prune(state, session_id) do
     state.schedules
     |> Map.values()
-    |> Enum.filter(&(&1["session_id"] == session_id and &1["state"] == "done"))
-    |> Enum.sort_by(& &1["created_at"], :desc)
+    |> Enum.filter(&(&1["session_id"] == session_id and &1["state"] in ["done", "failed"]))
+    |> Enum.sort_by(&{&1["state"] == "failed", last_fired(&1)}, :desc)
     |> Enum.drop(@max_done)
     |> Enum.reduce(state, fn schedule, acc ->
       case drop(acc, schedule["id"]) do
@@ -370,18 +597,22 @@ defmodule CosmoHost.Agent.Scheduler do
     end)
   end
 
+  defp last_fired(%{"occurrences" => [%{"fired_at" => at} | _]}), do: at
+  defp last_fired(%{"created_at" => at}), do: at
+
   defp change(state, id, from, fun) do
     case state.schedules do
-      %{^id => %{"state" => ^from} = schedule} ->
-        schedule = fun.(schedule)
+      %{^id => %{"state" => current} = schedule} ->
+        if current in from do
+          schedule = fun.(schedule)
 
-        case save(state, schedule) do
-          {:ok, state} -> {:reply, {:ok, view(schedule)}, arm(state)}
-          {:error, reason} -> {:reply, {:error, {:store, reason}}, state}
+          case save(state, schedule) do
+            {:ok, state} -> {:reply, {:ok, view(schedule)}, arm(state)}
+            {:error, reason} -> {:reply, {:error, {:store, reason}}, state}
+          end
+        else
+          {:reply, {:error, :invalid_state}, state}
         end
-
-      %{^id => _} ->
-        {:reply, {:error, :invalid_state}, state}
 
       _ ->
         {:reply, {:error, :not_found}, state}
@@ -401,7 +632,12 @@ defmodule CosmoHost.Agent.Scheduler do
   defp arm(state, at_least \\ 0) do
     if state.timer, do: :erlang.cancel_timer(state.timer)
 
-    instants = for {_id, %{"state" => "active", "next_at" => at}} <- state.schedules, do: at
+    busy = busy(state)
+
+    instants =
+      for {_id, %{"state" => "active", "next_at" => at} = s} <- state.schedules,
+          not MapSet.member?(busy, s["session_id"]),
+          do: at
 
     case instants do
       [] ->
@@ -435,11 +671,13 @@ defmodule CosmoHost.Agent.Scheduler do
     }
   end
 
-  # The first instant of the heartbeat's grid after `now`; a one-shot keeps its time.
+  # The first instant of the heartbeat's grid after `now`; a one-shot keeps its
+  # time, and a failed one has none left.
   defp future(%{"every_ms" => every, "next_at" => at}, now)
        when is_integer(every) and at <= now,
        do: at + (div(now - at, every) + 1) * every
 
+  defp future(%{"next_at" => nil}, now), do: now
   defp future(%{"next_at" => at}, _now), do: at
 
   defp view(schedule) do
@@ -466,8 +704,8 @@ defmodule CosmoHost.Agent.Scheduler do
 
   defp session(session_id) do
     case Agent.status(session_id) do
-      {:ok, status} -> {:ok, status}
-      {:error, _} -> {:error, :unknown_session}
+      {:ok, %{"state" => state} = status} when state != "unreadable" -> {:ok, status}
+      _ -> {:error, :unknown_session}
     end
   end
 

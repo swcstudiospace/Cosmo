@@ -42,12 +42,14 @@ defmodule CosmoHost.SysLspDiagnosticsAliasTest do
     ])
 
     Application.put_env(:cosmo_host, :lsp_debounce_ms, 10)
+    Application.put_env(:cosmo_host, :lsp_roots, [workspace])
 
     on_exit(fn ->
       stop_all_sessions()
       Cache.clear_server(@server_id)
       restore_env(:lsp_servers, previous_servers)
       restore_env(:lsp_debounce_ms, previous_debounce)
+      Application.delete_env(:cosmo_host, :lsp_roots)
       File.rm_rf!(workspace)
     end)
 

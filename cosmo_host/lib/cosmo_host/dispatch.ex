@@ -51,6 +51,13 @@ defmodule CosmoHost.Dispatch do
   A row the ledger would not let us mark is remembered on this node
   and marked before the next origination.
 
+  An in-flight work order with no activity (its row or its events)
+  for its status's time to live is closed as FAILED with stage
+  `expired` when it holds the bound against a new origination;
+  `cancel/2` closes one at the operator's word, and `list/0` names
+  those in flight. Both closes ask the bridge to cancel it first. The time to live, in seconds, is
+  `config :cosmo_host, CosmoHost.Dispatch, ttl_s: %{status => s}`.
+
   Every origination outcome — success, duplicate, bounded refusal —
   writes a telemetry record through `CosmoHost.Telemetry` (the
   host's Ledger/Telemetry path), in addition to the kept-tool
@@ -73,6 +80,7 @@ defmodule CosmoHost.Dispatch do
 
   alias CosmoHost.Continuum.{Flow, Ledger}
   alias CosmoHost.SafeText
+  alias CosmoHost.SessionProvider
   alias CosmoHost.Telemetry
 
   require Logger
@@ -89,6 +97,9 @@ defmodule CosmoHost.Dispatch do
   @roster_seats ["ember", "wonder", "haiku", "spark"]
   @caller "operator"
   @contract_version "1.0.0"
+  @expired "expired"
+  @ttl_s %{"QUEUED" => 86_400, "CLAIMED" => 7_200, "RUNNING" => 21_600, "WAITING_HITL" => 86_400}
+  @bridge_cancel_ms 5_000
 
   def max_in_flight, do: @max_in_flight
   def max_per_hour, do: @max_per_hour
@@ -144,13 +155,53 @@ defmodule CosmoHost.Dispatch do
   # one at a time on this node, so concurrent callers cannot both pass them.
   # A `:global` lock id is {resource, requester}: each caller requests the one
   # resource as itself, so callers queue for it rather than share it.
-  defp do_originate(seat, task, idem) do
-    :global.trans(
-      {__MODULE__, self()},
-      fn -> originate_exclusively(seat, task, idem) end,
-      [node()]
-    )
+  defp do_originate(seat, task, idem),
+    do: exclusively(fn -> originate_exclusively(seat, task, idem) end)
+
+  defp exclusively(fun), do: :global.trans({__MODULE__, self()}, fun, [node()])
+
+  # ------------------------------------------------------------------
+  # The operator's view and cancel
+
+  @doc "The work orders in flight."
+  @spec list() :: {:ok, [map()]} | {:error, term()}
+  def list do
+    if Ledger.enabled?() do
+      with {:ok, rows} <- in_flight_rows(), do: {:ok, Enum.map(rows, &summary_of/1)}
+    else
+      {:error, :ledger_disabled}
+    end
   end
+
+  @doc "Cancel one in-flight work order: `:not_found` and `:terminal` refuse."
+  @spec cancel(String.t(), String.t()) :: {:ok, map()} | {:error, term()}
+  def cancel(dispatch_id, reason) do
+    if Ledger.enabled?() do
+      exclusively(fn ->
+        case latest_row(dispatch_id) do
+          {:ok, nil} ->
+            {:error, :not_found}
+
+          {:ok, %{"status" => status} = row} when status in @in_flight_states ->
+            with :ok <- close(row, "CANCELLED", "cancelled", reason),
+                 {:ok, closed} <- latest_row(dispatch_id) do
+              {:ok, summary_of(closed)}
+            end
+
+          {:ok, _terminal} ->
+            {:error, :terminal}
+
+          {:error, _} = error ->
+            error
+        end
+      end)
+    else
+      {:error, :ledger_disabled}
+    end
+  end
+
+  defp summary_of(row),
+    do: Map.take(row, ["dispatch_id", "status", "stage", "correlation_id", "updated_at"])
 
   defp originate_exclusively(seat, task, idem) do
     unsettled = settle()
@@ -205,8 +256,8 @@ defmodule CosmoHost.Dispatch do
   end
 
   defp originate_fresh(seat, task, idem, ids) do
-    with {:ok, in_flight} <- count_in_flight(),
-         :ok <- check_in_flight_bound(in_flight),
+    with {:ok, in_flight} <- in_flight_within_bound(),
+         :ok <- check_in_flight_bound(length(in_flight)),
          {:ok, hourly} <- count_last_hour(),
          :ok <- check_hourly_bound(hourly) do
       persist_and_publish(seat, task, idem, ids)
@@ -617,7 +668,7 @@ defmodule CosmoHost.Dispatch do
   defp find_by_idempotency_key(idem) do
     sql =
       "SELECT dispatch_id, correlation_id, status, stage_name FROM dispatches " <>
-        "WHERE idempotency_key = '#{sql_escape(idem)}'"
+        "WHERE idempotency_key = '#{sql_escape(idem)}' ORDER BY version DESC"
 
     case Ledger.query(sql) do
       {:ok, [[id, correlation, status, stage] | _]} ->
@@ -637,24 +688,163 @@ defmodule CosmoHost.Dispatch do
     end
   end
 
-  # Counted by status: a never-sent origination is FAILED and holds no slot (its
-  # retry reuses the dispatch_id, so one key never has two rows); an unconfirmed
-  # one stays QUEUED and counts.
-  defp count_in_flight do
-    states = Enum.map_join(@in_flight_states, ",", &"'#{&1}'")
-
-    case Ledger.query("SELECT count() FROM dispatches WHERE status IN (#{states})") do
-      {:ok, [[n] | _]} -> {:ok, to_int(n)}
-      {:ok, []} -> {:ok, 0}
-      {:error, _} = error -> error
+  # Stale rows are only closed when they stand in the way of a new one.
+  defp in_flight_within_bound do
+    case in_flight_rows() do
+      {:ok, rows} when length(rows) >= @max_in_flight -> expire_stale(rows)
+      result -> result
     end
   end
 
+  # One row per dispatch, its latest: a stale lower version left behind by the
+  # bridge holds no slot. A never-sent origination is FAILED (its retry reuses
+  # the dispatch_id); an unconfirmed one stays QUEUED and counts.
+  defp in_flight_rows do
+    states = Enum.map_join(@in_flight_states, ",", &lit/1)
+
+    where =
+      "dispatch_id IN (SELECT dispatch_id FROM dispatches WHERE status IN (#{states}))"
+
+    with {:ok, rows} <- latest_rows(where) do
+      {:ok, Enum.filter(rows, &(&1["status"] in @in_flight_states))}
+    end
+  end
+
+  defp latest_row(dispatch_id) do
+    with {:ok, rows} <- latest_rows("dispatch_id = #{lit(dispatch_id)}") do
+      {:ok, List.first(rows)}
+    end
+  end
+
+  # At a version tie the terminal row wins.
+  defp latest_rows(where) do
+    sql =
+      "SELECT dispatch_id, version, status, stage_name, correlation_id, updated_at " <>
+        "FROM dispatches WHERE #{where}"
+
+    with {:ok, rows} <- Ledger.query(sql) do
+      latest =
+        rows
+        |> Enum.map(fn [id, version, status, stage, correlation, updated_at] ->
+          %{
+            "dispatch_id" => id,
+            "version" => to_int(version),
+            "status" => status,
+            "stage" => stage,
+            "correlation_id" => correlation,
+            "updated_at" => updated_at
+          }
+        end)
+        |> Enum.group_by(& &1["dispatch_id"])
+        |> Enum.map(fn {_id, versions} ->
+          Enum.max_by(versions, &{&1["version"], &1["status"] not in @in_flight_states})
+        end)
+
+      {:ok, latest}
+    end
+  end
+
+  # Returns the rows still in flight.
+  defp expire_stale(rows) do
+    ids = Enum.map_join(rows, ",", &lit(&1["dispatch_id"]))
+
+    sql =
+      "SELECT dispatch_id, max(ts) FROM events WHERE dispatch_id IN (#{ids}) GROUP BY dispatch_id"
+
+    with {:ok, events} <- Ledger.query(sql) do
+      active = Map.new(events, fn [id, ts] -> {id, ts} end)
+
+      case Enum.filter(rows, &stale?(&1, active)) do
+        [] ->
+          {:ok, rows}
+
+        stale ->
+          with :ok <- close_all(stale), do: in_flight_rows()
+      end
+    end
+  end
+
+  # `updated_at` moves on a status change only, so the events count too.
+  defp stale?(%{"dispatch_id" => id, "status" => status, "updated_at" => updated}, events) do
+    ttl =
+      :cosmo_host
+      |> Application.get_env(__MODULE__, [])
+      |> Keyword.get(:ttl_s, %{})
+      |> Map.get(status, @ttl_s[status])
+
+    cutoff = aedt_ago(ttl)
+    Enum.max([to_string(updated), to_string(events[id])]) < cutoff
+  end
+
+  defp close_all(rows) do
+    Enum.reduce_while(rows, :ok, fn row, :ok ->
+      case close(row, "FAILED", @expired, "expired: no activity within its time to live") do
+        :ok -> {:cont, :ok}
+        error -> {:halt, error}
+      end
+    end)
+  end
+
+  # The bridge is asked first, so one that holds the order does not revive it.
+  # The update only takes the row as it was read: a change in between wins.
+  defp close(%{"dispatch_id" => id} = row, status, stage, summary) do
+    bridge_cancel(id, summary)
+
+    with {:ok, held} <- latest_row(id),
+         %{"version" => version, "status" => from} = closing_from(row, held, status),
+         ts = now_iso(),
+         update =
+           "UPDATE dispatches SET status = #{lit(status)}, stage_name = #{lit(stage)}, " <>
+             "version = #{version + 1}, updated_at = #{lit(ts)}, completed_at = #{lit(ts)}, " <>
+             "summary = #{lit(summary)} WHERE dispatch_id = #{lit(id)} " <>
+             "AND version = #{version} AND status = #{lit(from)}",
+         :ok <- guarded(fn -> Ledger.exec(update) end),
+         {:ok, now} <- latest_row(id) do
+      forget(id)
+
+      if now["version"] == version + 1 and now["stage"] == stage do
+        payload = %{"status" => status, "stage" => stage, "version" => version + 1}
+        _ = emit_event(id, "job.stage", "bridge", payload)
+        note(stage, "#{id} closed as #{status}", row["correlation_id"])
+      end
+
+      :ok
+    end
+  end
+
+  # A bridge that takes the cancel writes its own CANCELLED row one version up;
+  # a close as anything else goes on top of that one.
+  defp closing_from(
+         %{"version" => version},
+         %{"status" => "CANCELLED", "version" => next} = held,
+         status
+       )
+       when next == version + 1 and status != "CANCELLED",
+       do: held
+
+  defp closing_from(row, _held, _status), do: row
+
+  # No answer changes nothing here: the row is closed either way.
+  defp bridge_cancel(dispatch_id, reason) do
+    bridge =
+      :cosmo_host
+      |> Application.get_env(__MODULE__, [])
+      |> Keyword.get(:bridge, SessionProvider)
+
+    case bridge.cancel(dispatch_id, reason: reason, timeout_ms: @bridge_cancel_ms) do
+      :ok -> :ok
+      {:error, why} -> log_uncancelled(dispatch_id, why)
+    end
+  end
+
+  defp log_uncancelled(dispatch_id, why) do
+    Logger.warning(
+      "dispatch #{dispatch_id}: the bridge did not take the cancel: #{SafeText.reason(why)}"
+    )
+  end
+
   defp count_last_hour do
-    cutoff =
-      DateTime.utc_now()
-      |> DateTime.add(11 * 3600 - 3600)
-      |> format_aedt()
+    cutoff = aedt_ago(3600)
 
     case Ledger.query("SELECT count() FROM dispatches WHERE created_at >= '#{cutoff}'") do
       {:ok, [[n] | _]} -> {:ok, to_int(n)}
@@ -692,9 +882,11 @@ defmodule CosmoHost.Dispatch do
   The provider's `now_iso` (runtime.py): AEDT (fixed UTC+11, per
   config.py) ISO-8601 at second precision.
   """
-  def now_iso do
+  def now_iso, do: aedt_ago(0)
+
+  defp aedt_ago(seconds) do
     DateTime.utc_now()
-    |> DateTime.add(11 * 3600)
+    |> DateTime.add(11 * 3600 - seconds)
     |> format_aedt()
   end
 

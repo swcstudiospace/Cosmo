@@ -51,4 +51,67 @@ defmodule CosmoHost.Connections.ExecTest do
 
     assert String.trim(out) == hard
   end
+
+  test "the child sees no host secret, only what it is given or asks to keep" do
+    n = System.unique_integer([:positive])
+    secret = "COSMO_TEST_SECRET_#{n}"
+    kept = "COSMO_KEPT#{n}_A"
+    System.put_env(%{secret => "hunter2", kept => "kept-value"})
+    on_exit(fn -> Enum.each([secret, kept], &System.delete_env/1) end)
+
+    assert {:ok, out} = Exec.cmd("env", [], 10, env: [{"MIX_ENV", "test"}])
+    refute out =~ secret
+    refute out =~ kept
+    assert out =~ ~r/^MIX_ENV=test$/m
+    assert out =~ ~r/^PATH=/m
+
+    assert {:ok, out} = Exec.cmd("env", [], 10, keep: ["COSMO_KEPT#{n}_"])
+    assert out =~ "#{kept}=kept-value"
+    refute out =~ secret
+  end
+
+  @tag :tmp_dir
+  test "killing the caller kills the command's process group", %{tmp_dir: dir} do
+    script = "sleep 60 & echo $! > grandchild; echo $$ > child; wait"
+    {caller, ref} = spawn_monitor(fn -> Exec.cmd("sh", ["-c", script], 60, cd: dir) end)
+
+    pids =
+      for name <- ["child", "grandchild"] do
+        path = Path.join(dir, name)
+        assert await(fn -> match?({:ok, <<_, _::binary>>}, File.read(path)) end)
+        path |> File.read!() |> String.trim()
+      end
+
+    Process.exit(caller, :kill)
+    assert_receive {:DOWN, ^ref, :process, ^caller, :killed}, 5_000
+
+    for pid <- pids, do: assert(await(fn -> not alive?(pid) end))
+  end
+
+  test "a child that traps TERM is killed after the cap" do
+    assert {:error, %{exit: 137}} = Exec.cmd("sh", ["-c", "trap '' TERM; sleep 30"], 1)
+  end
+
+  # A file or an OS process sends no message; wait up to ten seconds.
+  defp await(fun, tries \\ 500) do
+    cond do
+      fun.() ->
+        true
+
+      tries == 0 ->
+        false
+
+      true ->
+        Process.sleep(20)
+        await(fun, tries - 1)
+    end
+  end
+
+  # A killed process may linger as a zombie until it is reaped.
+  defp alive?(pid) do
+    case File.read("/proc/#{pid}/stat") do
+      {:ok, stat} -> not String.contains?(stat, ") Z ")
+      {:error, _} -> false
+    end
+  end
 end

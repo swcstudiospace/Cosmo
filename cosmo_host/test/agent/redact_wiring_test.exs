@@ -62,13 +62,16 @@ defmodule CosmoHost.Agent.RedactWiringTest do
       assert Jason.decode!(content)["content"] == file
     end
 
-    test "what a skill tool returns is not masked" do
+    test "the model gets what a skill tool returns byte for byte; the transcript masks it" do
       put_env(:agent_verify_calls, :record)
       output = "Authorization: Bearer #{@body}\n"
       skill = Map.put(tool("echo", output), :verify, "skill")
       id = open([skill], "echo", %{"id" => "commands/audit"})
 
-      assert %{"content" => ^output} = run(id)
+      assert %{"content" => shown} = run(id)
+      refute shown =~ @body
+      assert [_, request] = Scripted.requests()
+      assert Enum.any?(request.messages, &(Map.get(&1, :content) == output))
     end
   end
 

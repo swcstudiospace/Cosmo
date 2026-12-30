@@ -46,6 +46,28 @@ defmodule CosmoHostWeb.Router do
     plug CosmoHostWeb.Plugs.ConnectorAuth
   end
 
+  # Tracker webhooks: signed by the sender, no bearer token. The only paths an
+  # ingress may forward (docs/deployment.md).
+  pipeline :github_hook do
+    plug CosmoHostWeb.Plugs.WebhookAuth, :github
+  end
+
+  pipeline :plane_hook do
+    plug CosmoHostWeb.Plugs.WebhookAuth, :plane
+  end
+
+  scope "/hooks", CosmoHostWeb do
+    pipe_through :github_hook
+
+    post "/github", HookController, :github
+  end
+
+  scope "/hooks", CosmoHostWeb do
+    pipe_through :plane_hook
+
+    post "/plane", HookController, :plane
+  end
+
   scope "/", CosmoHostWeb do
     pipe_through :api
 
@@ -96,6 +118,9 @@ defmodule CosmoHostWeb.Router do
     post "/workpool/complete", HarnessController, :workpool_complete
     post "/dispatch-wait", HarnessController, :dispatch_wait
     get "/dispatch-wait", HarnessController, :dispatch_wait_status
+    # The work orders in flight, and the operator's cancel of one.
+    get "/dispatches", HarnessController, :dispatches
+    post "/dispatches/:id/cancel", HarnessController, :cancel_dispatch
 
     get "/connections", ConnectionController, :index
     post "/connections/probe", ConnectionController, :probe
@@ -108,7 +133,16 @@ defmodule CosmoHostWeb.Router do
     get "/agent/sessions/:id", AgentController, :show
     get "/agent/sessions/:id/transcript", AgentController, :transcript
     get "/agent/approvals", AgentController, :approvals
+    get "/agent/attention", AgentController, :attention
+    post "/agent/sessions/revive", AgentController, :revive_all
+    post "/agent/sessions/:id/repair", AgentController, :repair
+    post "/agent/sessions/:id/links", AgentController, :add_link
+    post "/agent/sessions/:id/retry", AgentController, :retry
+    post "/agent/sessions/:id/halt", AgentController, :halt_session
+    post "/agent/sessions/:id/resume", AgentController, :resume
     post "/agent/sessions/:id/input", AgentController, :input
+    delete "/agent/sessions/:id/inputs/:input_id", AgentController, :withdraw
+    post "/agent/sessions/:id/provider", AgentController, :provider
     post "/agent/sessions/:id/approvals/:call_id", AgentController, :approval
     post "/agent/sessions/:id/cancel", AgentController, :cancel
     post "/agent/sessions/:id/revive", AgentController, :revive

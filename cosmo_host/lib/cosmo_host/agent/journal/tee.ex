@@ -15,7 +15,7 @@ defmodule CosmoHost.Agent.Journal.Tee do
 
   @behaviour CosmoHost.Agent.Journal
 
-  alias CosmoHost.Agent.Journal
+  alias CosmoHost.Agent.{Journal, Redact}
   alias CosmoHost.Agent.Journal.Audit
   alias CosmoHost.Continuum.Ledger
 
@@ -41,6 +41,29 @@ defmodule CosmoHost.Agent.Journal.Tee do
     end
   end
 
+  @doc """
+  `CosmoHost.Agent.Journal.File.repair/2`, restoring what the ledger holds past
+  the damage. A ledger that is on and does not answer refuses with `{:error,
+  {:ledger_unavailable, reason}}`, and nothing is cut.
+  """
+  @spec repair(String.t()) :: {:ok, %{String.t() => term()}} | {:error, term()}
+  def repair(session_id) do
+    with {:ok, report} <- Journal.File.repair(session_id, &from_ledger(session_id, &1)) do
+      _ = Audit.dirty(session_id)
+      {:ok, report}
+    end
+  end
+
+  defp from_ledger(session_id, seq) do
+    if Ledger.enabled?() do
+      with {:error, reason} <-
+             read_ledger(fn -> Journal.Ledger.load_after(session_id, seq) end),
+           do: {:error, {:ledger_unavailable, reason}}
+    else
+      {:ok, []}
+    end
+  end
+
   @doc "The sessions the ledger knows, within `:agent_ledger_read_ms`."
   @spec ledger_sessions() :: {:ok, [String.t()]} | {:error, term()}
   def ledger_sessions, do: read_ledger(&Journal.Ledger.sessions/0)
@@ -62,7 +85,7 @@ defmodule CosmoHost.Agent.Journal.Tee do
         |> Enum.sort_by(&{&1["at"], &1["seq"]}, :desc)
         |> Enum.take(limit)
 
-      {:ok, hits}
+      {:ok, Redact.deep(hits)}
     end
   end
 

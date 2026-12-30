@@ -114,7 +114,7 @@ defmodule CosmoHostWeb.ApprovalsTest do
     end
 
     give_up.()
-    assert {:error, :gave_up} = Agent.status(id)
+    assert {:ok, %{"state" => "gave_up"}} = Agent.status(id)
     assert mine(api, id) == []
 
     assert %{"ok" => true} =
@@ -124,7 +124,7 @@ defmodule CosmoHostWeb.ApprovalsTest do
 
     give_up.()
     {:ok, view, _html} = live(browser, ~p"/console/approvals")
-    view |> element("#gave-up-#{id} button") |> render_click()
+    view |> element("#gave-up-#{id} button:not([phx-value-abandon])") |> render_click()
     refute render(view) =~ "gave-up-#{id}"
     assert {:ok, _status} = Agent.status(id)
 

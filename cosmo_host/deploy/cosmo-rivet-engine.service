@@ -5,6 +5,9 @@ Description=Cosmo rivet engine (actor state)
 After=network-online.target
 Wants=network-online.target
 RequiresMountsFor=/data
+StartLimitIntervalSec=600
+StartLimitBurst=20
+OnFailure=cosmo-host-alert@%n.service
 
 [Service]
 Type=simple
@@ -13,6 +16,7 @@ EnvironmentFile=/data/administrator/rivet/rivet.env
 ExecStart=/data/administrator/rivet/rivet-engine --config /data/administrator/rivet/config.json
 Restart=always
 RestartSec=5
+RestartMode=direct
 KillSignal=SIGTERM
 TimeoutStopSec=30
 LimitNOFILE=1048576

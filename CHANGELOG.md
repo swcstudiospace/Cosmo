@@ -1,4 +1,19 @@
 ## Unreleased
+- v27 Agent basics, sessions survive failures:
+  - A session keeps its model provider across restarts, and turns no longer hang on a silent or finished model request. Capacity errors are retried with backoff; permanent errors stop.
+  - Failed revivals and recoveries are retried, and a fault in the agent engine no longer takes the host down. A restart drains running tool calls first and reports lost background jobs.
+  - A slow or corrupt journal affects only its own session and can be repaired. Goals and schedules survive restarts and failed turns, and abandoned work orders expire.
+- v27, operators can see and unblock stuck sessions:
+  - `GET /agent/attention` lists everything waiting on a person. New routes revive (one or in bulk), retry, halt, resume, repair, withdraw a queued input and switch provider. See `docs/operations.md`.
+  - Sessions can be linked to GitHub, Plane or board work; opening a session with one link resumes the one already serving it.
+  - Alerts to `COSMO_ALERT_WEBHOOK_URL`, stuck-session metrics, and a `/ready` that covers the agent engine and journal.
+- v27, unblock from GitHub, Plane and the board:
+  - Linked sessions report their state on the GitHub issue or PR and the Plane issue, naming the comment that unblocks them.
+  - Signed webhooks (`/hooks/github`, `/hooks/plane`) let listed accounts approve, deny, answer, resume or send input by comment; a board reply reaches its session.
+- v27, security and service hardening; operators must reinstall the units in `cosmo_host/deploy/`, enable linger and add any new secrets (`docs/deployment.md`):
+  - The service runs as a prod build, restarts and alerts when systemd gives up, and runs shell, job and language-server commands in limited jails without host secrets.
+  - Secrets are masked in the ledger copy and in operator views. Operator deny rules apply to bridged tools, and a workspace holding host secrets is refused.
+  - Retried board writes with the same `Idempotency-Key` no longer create duplicates.
 - Cosmo in Claude Duet (`duet-connector/`): a remote MCP server over the host's scoped `/connector` tool surface and carried skills, with a work-order queue that speaks the Session Provider client's dispatch contract. Install: `duet-connector/README.md`.
 - The host runs a release copy under systemd: `cosmo_host/deploy/release.sh` builds `/data/opt/cosmo-host/releases/<sha>` and rolls back on a failed health check, `cosmo-host-health.timer` restarts a host that answers with errors, and the `qua_*` gate and scan tools read the checkout named by `COSMO_APP_ROOT`. Install: `docs/operations.md`.
 - Host security hardening; operators will notice:

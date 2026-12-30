@@ -21,13 +21,20 @@ defmodule CosmoHost.Agent.Workspace do
   With `CosmoHost.Agent.Guests` configured, the files are those of the session's
   guest (`CosmoHost.Agent.Guests.Files`) instead of the configured directory;
   paths, hashes and shown lines work the same.
+
+  A directory that holds, or lies in, the host's secrets or the session journal
+  is refused: there is then no workspace.
   """
 
   alias CosmoHost.Agent.Guests
   alias CosmoHost.Agent.Redact
   alias CosmoHost.Agent.Shown
   alias CosmoHost.Agent.Verifier
+  alias CosmoHost.Connections
+  alias CosmoHost.Continuum.Ledger
   alias CosmoHost.Native
+  alias CosmoHost.SessionProvider
+  alias CosmoHostWeb.Plugs.OperatorAuth
 
   require Logger
 
@@ -53,9 +60,33 @@ defmodule CosmoHost.Agent.Workspace do
 
   @type result :: {:ok, String.t()} | {:error, String.t()}
 
-  @doc "The configured root, or nil when it is unset, missing or `/`."
+  @doc "The configured root, or nil when it is unset, missing, `/` or refused."
   @spec root() :: String.t() | nil
   def root do
+    with root when is_binary(root) <- configured() do
+      case secret_at(root) do
+        nil -> root
+        secret -> refuse(root, secret)
+      end
+    end
+  end
+
+  @doc "Why the configured directory is refused, or nil when it is not."
+  @spec refusal() :: String.t() | nil
+  def refusal do
+    with root when is_binary(root) <- configured(),
+         secret when is_binary(secret) <- secret_at(root),
+         do: refusal(root, secret)
+  end
+
+  @doc """
+  Whether either path is, or is reached through, something in the other: the
+  paths as written and every step on the way to them, links followed.
+  """
+  @spec overlaps?(Path.t(), Path.t()) :: boolean()
+  def overlaps?(one, other), do: meet?(route(one), route(other))
+
+  defp configured do
     case Application.get_env(:cosmo_host, :agent_workspace) do
       path when is_binary(path) and path != "" ->
         root = Path.expand(path)
@@ -63,6 +94,86 @@ defmodule CosmoHost.Agent.Workspace do
 
       _ ->
         nil
+    end
+  end
+
+  defp refusal(root, secret) do
+    "the agent workspace #{root} is refused, so there are no workspace or shell tools: " <>
+      "it contains or lies in #{secret}"
+  end
+
+  # Said once for each directory: `root/0` is asked on every file operation.
+  defp refuse(root, secret) do
+    key = {__MODULE__, :refused, root}
+
+    if not :persistent_term.get(key, false) do
+      :persistent_term.put(key, true)
+      Logger.error(refusal(root, secret))
+    end
+
+    nil
+  end
+
+  defp secret_at(root) do
+    route = route(root)
+    Enum.find(secrets(), &meet?(route, route(&1)))
+  end
+
+  # What no tool may read or rewrite. A default left out here lies in one of the
+  # first three.
+  defp secrets do
+    [
+      "~/.omega-host",
+      "~/.omega-bridge",
+      "~/.ssh",
+      OperatorAuth.token_path(),
+      Application.get_env(:cosmo_host, CosmoHost.ConnectorSurface, [])[:token_path],
+      Application.get_env(:cosmo_host, :agent_journal_dir),
+      Application.get_env(:cosmo_host, :harness_state_dir),
+      Application.get_env(:cosmo_host, :agent_guests)[:env_file],
+      Ledger.password_path(),
+      SessionProvider.token_path(:muse),
+      SessionProvider.token_path(:grokbot),
+      Connections.cfg(:substrate_env_file, "/etc/substrate/substrate.env"),
+      Connections.cfg(:ultrathink_env_file, "/etc/ultrathink/ultrathink.env")
+    ]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.map(&Path.expand/1)
+  end
+
+  # The steps on the way to a path, and the two places that are the path itself.
+  defp route(path) do
+    expanded = Path.expand(path)
+    walked = follow(path)
+    {[expanded | walked], [expanded, hd(walked)]}
+  end
+
+  defp meet?({steps, ends}, {other_steps, other_ends}),
+    do: reaches?(steps, other_ends) or reaches?(other_steps, ends)
+
+  defp reaches?(steps, dirs),
+    do: Enum.any?(steps, fn step -> Enum.any?(dirs, &within?(step, &1)) end)
+
+  defp within?(path, dir), do: path == dir or String.starts_with?(path, dir <> "/")
+
+  # Every path passed on the way to `path`, links followed, the last one first.
+  # Past 40 links, where opening fails too, they are no longer followed.
+  defp follow(path), do: follow(Path.split(path), ["/"], 0)
+
+  defp follow([], steps, _links), do: steps
+  defp follow(["/" | rest], steps, links), do: follow(rest, ["/" | steps], links)
+  defp follow(["." | rest], steps, links), do: follow(rest, steps, links)
+
+  defp follow([".." | rest], [at | _] = steps, links),
+    do: follow(rest, [Path.dirname(at) | steps], links)
+
+  defp follow([part | rest], [at | _] = steps, links) do
+    next = Path.join(at, part)
+
+    case links < 40 && File.read_link(next) do
+      # The link is passed through; what it names is relative to where it is.
+      {:ok, target} -> follow(Path.split(target) ++ rest, [at, next | steps], links + 1)
+      _not_a_link -> follow(rest, [next | steps], links)
     end
   end
 

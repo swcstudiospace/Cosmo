@@ -8,6 +8,38 @@ defmodule CosmoHost.Agent.JobsTest do
   alias CosmoHost.Agent.Provider.Scripted
   alias CosmoHost.Agent.Tools
 
+  # A scope needs the user's systemd, which not every test host has.
+  @user_systemd System.find_executable("systemd-run") != nil and
+                  match?(
+                    {_, 0},
+                    System.cmd("systemd-run", ~w(--user --scope --quiet --collect true),
+                      stderr_to_stdout: true
+                    )
+                  )
+
+  # The memory journal, taking no job's end while `:refused_job_end` is set.
+  defmodule RefusingEnd do
+    @moduledoc false
+    @behaviour CosmoHost.Agent.Journal
+
+    alias CosmoHost.Agent.Journal.Memory
+
+    @impl true
+    def append(id, entries) do
+      if Application.get_env(:cosmo_host, :refused_job_end) &&
+           Enum.any?(entries, &(&1["kind"] == "job_end")),
+         do: {:error, :unavailable},
+         else: Memory.append(id, entries)
+    end
+
+    @impl true
+    defdelegate load(id), to: Memory
+    @impl true
+    defdelegate sessions(), to: Memory
+    @impl true
+    defdelegate search(query, limit), to: Memory
+  end
+
   setup do
     root = Path.join(System.tmp_dir!(), "cosmo-jobs-test-#{System.unique_integer([:positive])}")
     File.mkdir_p!(root)
@@ -262,6 +294,85 @@ defmodule CosmoHost.Agent.JobsTest do
     assert output =~ "finished-work"
   end
 
+  test "a job the runner no longer holds is told to its session exactly once", %{root: root} do
+    put_env(:agent_journal, Journal.Memory)
+    put_env(:agent_graph, Graph.Memory)
+    reply = {:ok, %{stop: "end", text: "noted", calls: [], usage: nil}}
+    start_supervised!({Scripted, [reply]})
+    {:ok, session} = Agent.open_session(provider: Scripted, tools: [])
+    :ok = Agent.subscribe_turns()
+
+    # One still running, and one the runner never heard of, as after a restart.
+    assert {:ok, running} = Jobs.start(session, root, "sleep 30", 60_000)
+    :ok = Agent.job_started(session, running, "sleep 30")
+    :ok = Agent.job_started(session, "job-lost", "sleep 30")
+
+    :ok = Agent.reconcile_jobs(session)
+    :ok = Agent.reconcile_jobs(session)
+    assert_receive {:agent_turn, ^session, %{"completed" => true}}, 20_000
+
+    assert [%{"content" => content}] = records_of(session, "queued")
+    assert content =~ "job-lost"
+    assert :ok = Jobs.kill(session, running)
+  end
+
+  test "a job whose end is journalled is not reported after a restart" do
+    put_env(:agent_journal, Journal.Memory)
+    put_env(:agent_graph, Graph.Memory)
+    {:ok, session} = Agent.open_session(provider: Scripted, tools: [])
+
+    :ok = Agent.job_started(session, "job-done", "true")
+    :ok = Agent.job_ended(session, "job-done", nil)
+    :ok = GenServer.stop(Agent.whereis(session))
+    assert {:ok, _} = Agent.revive(session, provider: Scripted)
+    :ok = Agent.reconcile_jobs(session)
+
+    assert records_of(session, "queued") == []
+  end
+
+  # Its five tries take some six seconds of backoff.
+  @tag :capture_log
+  test "an end that could not be delivered is told once when the session is next recovered", %{
+    root: root
+  } do
+    put_env(:agent_graph, Graph.Memory)
+    put_env(:refused_job_end, true)
+    reply = {:ok, %{stop: "end", text: "noted", calls: [], usage: nil}}
+    start_supervised!({Scripted, [reply]})
+    opts = [provider: Scripted, journal: RefusingEnd, tools: []]
+    {:ok, session} = Agent.open_session(opts)
+
+    assert {:ok, id} = Jobs.start(session, root, "true", 20_000)
+    :ok = Agent.job_started(session, id, "true")
+    await_undelivered(id, 300)
+    assert records_of(session, "queued") == []
+
+    Application.delete_env(:cosmo_host, :refused_job_end)
+    :ok = GenServer.stop(Agent.whereis(session))
+    :ok = Agent.subscribe_turns()
+    assert {:ok, _} = Agent.revive(session, opts)
+    assert_receive {:agent_turn, ^session, %{"completed" => true}}, 20_000
+    :ok = Agent.reconcile_jobs(session)
+
+    assert [%{"content" => content}] = records_of(session, "queued")
+    assert content =~ id
+    assert content =~ "was lost"
+  end
+
+  defp await_undelivered(id, tries) when tries > 0 do
+    unless match?(%{undelivered: true}, :sys.get_state(Jobs).jobs[id]) do
+      Process.sleep(50)
+      await_undelivered(id, tries - 1)
+    end
+  end
+
+  defp await_undelivered(id, 0), do: flunk("#{id} was never given up as undelivered")
+
+  defp records_of(session, kind) do
+    {:ok, records} = Journal.Memory.load(session)
+    Enum.filter(records, &(&1["kind"] == kind))
+  end
+
   defp receipts(tmp_dir) do
     test = self()
 
@@ -299,6 +410,95 @@ defmodule CosmoHost.Agent.JobsTest do
 
     assert_receive {:receipt, sql}, 20_000
     assert sql =~ "result of #{id} not delivered"
+  end
+
+  test "a command cannot write past the tmpfs limit", %{root: root, session: session} do
+    put_env(:agent_job_limits, tmpfs_bytes: 1_048_576)
+
+    assert {:ok, result} =
+             Jobs.run(session, root, "head -c 4000000 /dev/zero > /tmp/big", 20_000)
+
+    assert result.status != {:exit, 0}
+    assert result.stderr.data =~ "No space"
+  end
+
+  test "a command cannot write a file past the size limit", %{root: root, session: session} do
+    put_env(:agent_job_limits, file_size_bytes: 1_048_576)
+
+    assert {:ok, result} = Jobs.run(session, root, "head -c 4000000 /dev/zero > big", 20_000)
+
+    assert result.status != {:exit, 0}
+    assert File.stat!(Path.join(root, "big")).size == 1_048_576
+  end
+
+  @tag skip: if(@user_systemd, do: false, else: "needs a user systemd")
+  test "a command over its memory limit is killed alone", %{root: root, session: session} do
+    put_env(:agent_job_limits, memory_max: "64M", tasks_max: 64)
+
+    # `tail` holds a line until it ends, and /dev/zero never ends one.
+    assert {:ok, result} =
+             Jobs.run(session, root, "head -c 400000000 /dev/zero | tail | wc -c", 60_000)
+
+    assert result.status != {:exit, 0}
+    refute result.stdout.data =~ "400000000"
+    assert {:ok, %{status: {:exit, 0}}} = Jobs.run(session, root, "true", 20_000)
+  end
+
+  @tag skip: if(@user_systemd, do: false, else: "needs a user systemd")
+  test "a command past its process limit cannot fork, alone", %{root: root, session: session} do
+    put_env(:agent_job_limits, tasks_max: 64)
+
+    command = "i=0; while [ $i -lt 500 ]; do sleep 10 & i=$((i+1)); done"
+
+    assert {:ok, result} = Jobs.run(session, root, command, 60_000)
+    assert result.status != {:exit, 0}
+    assert result.stderr.data =~ "fork"
+    assert {:ok, %{status: {:exit, 0}}} = Jobs.run(session, root, "true", 20_000)
+  end
+
+  @tag skip: if(@user_systemd, do: false, else: "needs a user systemd")
+  test "a command in a scope keeps its dollar signs", %{root: root, session: session} do
+    put_env(:agent_job_limits, memory_max: "256M", tasks_max: 64)
+
+    # Quoted from the shell, so only the wrapper could change them.
+    command = ~S(printf '%s\n' '$var ${f%.txt} $$')
+
+    assert {:ok, result} = Jobs.run(session, root, command, 20_000)
+    assert result.status == {:exit, 0}
+    assert result.stdout.data == ~S($var ${f%.txt} $$) <> "\n"
+  end
+
+  test "a failed probe is not remembered", %{root: root, session: session} do
+    up = Path.join(root, "up")
+    bwrap = Path.join(root, "bwrap")
+    real = System.find_executable("bwrap")
+    File.write!(bwrap, "#!/bin/sh\n[ -e '#{up}' ] && exec '#{real}' \"$@\"\nexit 1\n")
+    File.chmod!(bwrap, 0o755)
+    put_env(:agent_bwrap, bwrap)
+
+    assert {:error, _} = Jobs.run(session, root, "true", 1_000)
+    File.write!(up, "")
+    assert {:ok, %{status: {:exit, 0}}} = Jobs.run(session, root, "true", 20_000)
+  end
+
+  test "a limiter that does not work means no shell tools", %{root: root, session: session} do
+    put_env(:agent_job_limits, memory_max: "not-a-size")
+
+    assert Tools.Shell.tools() == []
+    assert {:error, message} = Jobs.run(session, root, "touch ran", 1_000)
+    assert message =~ "sandbox"
+    refute File.exists?(Path.join(root, "ran"))
+  end
+
+  test "the host's cap on running jobs refuses the next one", %{root: root, session: session} do
+    # Earlier tests may have left jobs running.
+    running = Enum.count(:sys.get_state(Jobs).jobs, fn {_, job} -> job.status == :running end)
+    put_env(:agent_job_limits, max_running_total: running + 1)
+
+    assert {:ok, id} = Jobs.start(session, root, "sleep 30", 60_000)
+    assert {:error, message} = Jobs.start("agt-job-other", root, "true", 20_000)
+    assert message =~ "on this host"
+    assert :ok = Jobs.kill(session, id)
   end
 
   defp job_dirs, do: Path.wildcard(Path.join(System.tmp_dir!(), "cosmo-job-*"))

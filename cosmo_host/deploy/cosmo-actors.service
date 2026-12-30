@@ -5,6 +5,9 @@ Description=Cosmo actor host
 After=cosmo-rivet-engine.service
 Wants=cosmo-rivet-engine.service
 RequiresMountsFor=/data
+StartLimitIntervalSec=600
+StartLimitBurst=20
+OnFailure=cosmo-host-alert@%n.service
 
 [Service]
 Type=simple
@@ -13,6 +16,7 @@ EnvironmentFile=/data/administrator/rivet/rivet.env
 ExecStart=/data/opt/cosmo-host/current/cosmo_host/priv/native/cosmo_actors serve
 Restart=always
 RestartSec=5
+RestartMode=direct
 KillSignal=SIGTERM
 TimeoutStopSec=30
 NoNewPrivileges=true

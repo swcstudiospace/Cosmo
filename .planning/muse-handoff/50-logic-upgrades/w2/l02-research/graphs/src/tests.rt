@@ -1,0 +1,29 @@
+//! Case tests for the graphs decisions (research fragment, W4 seat C):
+//! total_mass sums, largest_share picks the max against the total,
+//! current returns its window unchanged.
+
+use crate::{current, largest_share, total_mass};
+
+#[test]
+fn total_mass_sums_counts()
+    panics_only_if { ⊤ }
+{
+    assert!(total_mass(&[]) == 0);
+    assert!(total_mass(&[7]) == 7);
+    assert!(total_mass(&[1, 2, 3, 4]) == 10);
+}
+
+#[test]
+fn largest_share_pairs_max_with_total()
+    panics_only_if { ⊤ }
+{
+    assert!(largest_share(&[]) == (0, 0));
+    assert!(largest_share(&[1, 9, 3]) == (9, 13));
+}
+
+#[test]
+fn current_keeps_the_window()
+    panics_only_if { ⊤ }
+{
+    assert!(current(5, 12) == (5, 12));
+}

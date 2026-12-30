@@ -253,7 +253,7 @@ defmodule CosmoHost.BoardWriteTest do
     # Processes in the agent tree subscribe to PubSub. With it gone they are
     # killed and cannot start again, which can take the application down before
     # it is back, so that tree is stopped first.
-    agents = CosmoHost.Agent.Supervisor
+    agents = CosmoHost.AgentKeeper
     :ok = Supervisor.terminate_child(CosmoHost.Supervisor, agents)
     :ok = Supervisor.terminate_child(CosmoHost.Supervisor, child)
 
@@ -358,7 +358,130 @@ defmodule CosmoHost.BoardWriteTest do
     assert {:error, :not_found} = Write.log_update(9, "b")
   end
 
-  defp new_task do
-    Write.create_task(%{"title" => "t", "prompt" => "p", "waves" => [%{"title" => "w"}]})
+  # The memory store cannot fail a put, so a failed write is the state it
+  # leaves: the rows it never got to are removed.
+  defp lose(kind, rows), do: :ok = Ledger.delete(kind, Enum.map(rows, & &1.id))
+
+  test "a create whose waves were lost is finished by a retry under its key" do
+    host()
+    {:ok, %{id: task}} = new_task("k")
+    lose(:waves, detail(task).waves)
+    Flow.subscribe()
+
+    assert {:ok, %{id: ^task}} = new_task("k")
+    assert_receive {:board, :task, :created, ^task}
+
+    assert [%{title: "w", position: 1}] = detail(task).waves
+    assert [%{kind: "prompt"}] = detail(task).entries
+    assert {:ok, [_]} = Ledger.all(:tasks)
+
+    before = rows()
+    assert {:ok, %{id: ^task}} = new_task("k")
+    assert rows() == before
+  end
+
+  test "ids reserved by a key are not handed to another write" do
+    host()
+    {:ok, %{id: first}} = new_task("k")
+    lose(:entries, detail(first).entries)
+    lose(:waves, detail(first).waves)
+    {:ok, tasks} = Ledger.all(:tasks)
+    lose(:tasks, tasks)
+
+    {:ok, %{id: other}} = new_task()
+    assert other != first
+    untouched = detail(other)
+
+    assert {:ok, %{id: retried}} = new_task("k")
+    assert retried != other
+    assert detail(other).waves == untouched.waves
+    assert length(detail(retried).waves) == 1
+  end
+
+  test "a repeated key answers the same wave, entry and call" do
+    host()
+    {:ok, %{id: task}} = new_task()
+
+    for write <- [
+          &Write.add_wave(task, %{"title" => "w2"}, &1),
+          &Write.log_update(task, "halfway", &1),
+          &Write.post_reply(task, "thanks", &1),
+          &Write.start_call(task, %{"toolName" => "bash", "summary" => "s"}, &1)
+        ] do
+      assert {:ok, %{id: id}} = write.("k")
+      before = rows()
+      assert {:ok, %{id: ^id}} = write.("k")
+      assert rows() == before
+    end
+  end
+
+  test "a key is scoped to its task and the first payload wins" do
+    host()
+    {:ok, %{id: task}} = new_task()
+    {:ok, %{id: other}} = new_task()
+
+    {:ok, %{id: id}} = Write.log_update(task, "first", "k")
+    assert {:ok, %{id: ^id}} = Write.log_update(task, "second", "k")
+    assert entry_of(task, id).body == "first"
+
+    assert {:ok, %{id: elsewhere}} = Write.log_update(other, "first", "k")
+    assert elsewhere != id
+  end
+
+  test "a retried append whose entry was lost keeps the chain intact" do
+    import_then_host()
+    {:ok, [before]} = Ledger.where(:tasks, :id, 1)
+    {:ok, %{id: lost}} = Write.log_update(1, "lost", "k")
+    lose(:entries, [%{id: lost}])
+    :ok = Ledger.put(:tasks, [before])
+    {:ok, %{id: between}} = Write.log_update(1, "between")
+    assert between > lost
+
+    assert {:ok, %{id: retried}} = Write.log_update(1, "lost", "k")
+    assert retried > between
+    assert entry_of(1, retried).body == "lost"
+    assert_chain_ok(1)
+  end
+
+  test "a replayed append adopts its entry when the head write was lost" do
+    import_then_host()
+    {:ok, [before]} = Ledger.where(:tasks, :id, 1)
+    {:ok, %{id: id}} = Write.log_update(1, "written, head lost", "k")
+    :ok = Ledger.put(:tasks, [before])
+
+    assert {:ok, %{id: ^id}} = Write.log_update(1, "written, head lost", "k")
+    assert assert_chain_ok(1).task.chain_head_entry_id == id
+  end
+
+  test "an empty or oversized key is refused and writes nothing" do
+    host()
+
+    for key <- ["", String.duplicate("k", 201)] do
+      assert {:error, {:invalid, ["Idempotency-Key " <> _]}} = new_task(key)
+    end
+
+    assert rows() == [{:ok, []}, {:ok, []}, {:ok, []}]
+  end
+
+  test "/metrics shows an old or unfinished mirror only while the Space is canonical" do
+    refute metrics() =~ ~r/^cosmo_board_mirror_age_seconds \d/m
+
+    {:ok, _} = Board.import_payload(payload())
+    assert metrics() =~ ~r/^cosmo_board_mirror_age_seconds \d+$/m
+    assert metrics() =~ ~r/^cosmo_board_mirror_incomplete 0$/m
+
+    {:ok, [stamp]} = Ledger.all(:mirror)
+    :ok = Ledger.put(:mirror, [%{stamp | pending_exported_at: stamp.exported_at}])
+    assert metrics() =~ ~r/^cosmo_board_mirror_incomplete 1$/m
+
+    host()
+    refute metrics() =~ ~r/^cosmo_board_mirror_\w+ \d/m
+  end
+
+  defp metrics, do: IO.iodata_to_binary(CosmoHost.Metrics.render())
+
+  defp new_task(key \\ nil) do
+    attrs = %{"title" => "t", "prompt" => "p", "waves" => [%{"title" => "w"}]}
+    Write.create_task(attrs, key)
   end
 end

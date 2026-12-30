@@ -10,9 +10,12 @@ defmodule CosmoHost.Readiness do
 
   use GenServer
 
+  alias CosmoHost.Agent.{Core, Journal, Provider}
+  alias CosmoHost.BootCheck
   alias CosmoHost.Connections
   alias CosmoHost.Connections.Client
   alias CosmoHost.Continuum.{Flow, Ledger}
+  alias CosmoHost.SessionProvider
 
   @timeout_ms 2_000
   @ttl_ms 1_000
@@ -20,7 +23,8 @@ defmodule CosmoHost.Readiness do
     CosmoHost.Agent.Supervisor,
     CosmoHost.Agent.Registry,
     CosmoHost.Agent.TaskSupervisor,
-    CosmoHost.Agent.SessionSupervisor
+    CosmoHost.Agent.SessionSupervisor,
+    CosmoHost.Agent.Reviver
   ]
 
   @spec start_link(term()) :: GenServer.on_start()
@@ -56,6 +60,10 @@ defmodule CosmoHost.Readiness do
     checks =
       [
         {"agent_supervisor", &agent/0},
+        {"agent_between_turns", &between_turns/0},
+        {"journal", &journal/0},
+        {"turn_core", &turn_core/0},
+        {"provider", &provider/0},
         {"ledger", &ledger/0},
         {"nats_flow", &flow/0},
         {"connections", &connections/0}
@@ -92,6 +100,48 @@ defmodule CosmoHost.Readiness do
   end
 
   defp agent, do: word(Enum.all?(@agent_processes, &Process.whereis/1))
+
+  defp between_turns, do: word(is_pid(Process.whereis(CosmoHost.Agent.BetweenTurns)))
+
+  defp journal do
+    if Journal.default() in [Journal.File, Journal.Tee],
+      do: word(journal_writable?()),
+      else: "disabled"
+  end
+
+  # A full or read-only disk shows only on a synced write to the journal's root.
+  defp journal_writable? do
+    root =
+      Application.get_env(:cosmo_host, :agent_journal_dir) ||
+        Path.expand("~/.omega-host/journal")
+
+    probe = Path.join(root, ".ready-probe")
+
+    with :ok <- File.mkdir_p(root),
+         :ok <- File.write(probe, :binary.copy(<<0>>, 4096), [:sync]) do
+      File.rm(probe) == :ok
+    else
+      _ -> false
+    end
+  end
+
+  # Opening starts the port, or the fallback when the port cannot be started.
+  defp turn_core do
+    case Core.open("ready") do
+      {:ok, core} -> word(Core.close(core) == :ok)
+      {:error, _reason} -> "down"
+    end
+  end
+
+  defp provider do
+    case Provider.default() do
+      Provider.Muse -> token(:muse)
+      Provider.GrokBot -> token(:grokbot)
+      _other -> "disabled"
+    end
+  end
+
+  defp token(provider), do: word(BootCheck.readable?(SessionProvider.token_path(provider)))
 
   defp ledger do
     if Ledger.enabled?(),

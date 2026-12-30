@@ -36,7 +36,8 @@ defmodule CosmoHostWeb.Plugs.OperatorAuthTest do
   defp operator_api_routes do
     for %{verb: verb, path: path} <- Phoenix.Router.routes(CosmoHostWeb.Router),
         path not in @open_paths,
-        not String.starts_with?(path, ["/connector", "/console"]) do
+        # Webhooks have their own signature check.
+        not String.starts_with?(path, ["/connector", "/console", "/hooks"]) do
       {verb, String.replace(path, ~r/[:*]\w+/, "x")}
     end
   end

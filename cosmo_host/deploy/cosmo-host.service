@@ -1,19 +1,26 @@
 # The Cosmo host under systemd, served from a release copy (deploy/release.sh) so that branch work in the
-# checkout never reaches the live server. Install: docs/operations.md.
+# checkout never reaches the live server. Install: docs/deployment.md.
 [Unit]
 Description=Cosmo host (cosmo_host), run from the release copy in /data/opt/cosmo-host/current
-After=network-online.target
-Wants=network-online.target
+# The job and language-server jails need User='s systemd (`systemd-run --user`).
+After=network-online.target user@1000.service
+Wants=network-online.target user@1000.service
 # The toolchain (/data/dev) and the release copies live on /data.
 RequiresMountsFor=/data
 StartLimitIntervalSec=600
 StartLimitBurst=20
+# Once, when systemd gives up (RestartMode=direct): not on each auto-restart.
+OnFailure=cosmo-host-alert@%n.service
 
 [Service]
 Type=simple
 User=administrator
 WorkingDirectory=/data/opt/cosmo-host/current/cosmo_host
 EnvironmentFile=-/home/administrator/.omega-host/env
+# Without it this is a dev server: code reloading, stack traces on errors, a new
+# cookie secret per boot and a VM that outlives its application. SECRET_KEY_BASE
+# is in the EnvironmentFile (deploy/release.sh writes it once).
+Environment=MIX_ENV=prod
 # The realm_status tool runs a child that needs the realm gateway settings.
 Environment=XDG_RUNTIME_DIR=/run/user/1000
 Environment=REALM_ALLOW_ROOTFUL_PODMAN=1
@@ -27,7 +34,14 @@ Environment=COSMO_APP_ROOT=/home/administrator/src/repos/Cosmo/cosmo_host
 ExecStart=/bin/bash -c 'source /data/dev/env.sh && exec mix phx.server'
 Restart=always
 RestartSec=5
+RestartMode=direct
+# A command that runs out of memory is its own scope's affair; should the kernel
+# ever pick one of this unit's processes, the rest keep serving.
+OOMPolicy=continue
 KillSignal=SIGTERM
+# SIGTERM to the BEAM alone: it drains (COSMO_DRAIN_MS, 45 s) while the running
+# commands and cosmo_turn_port go on. What is left after it gets SIGKILL.
+KillMode=mixed
 TimeoutStopSec=60
 # Logs go to the journal (journalctl -u cosmo-host): appending to a file in /tmp fails under
 # fs.protected_regular when systemd opens it as root.

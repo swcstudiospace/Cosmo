@@ -1,26 +1,34 @@
 ---
 gsd_state_version: "1.0"
-milestone: v26
-milestone_name: Open remainders
-current_phase: 230
-current_phase_name: Close-out
-status: v26 shipped (#338-#341 merged); owner-gated items open
-stopped_at: v26 close-out records written
-last_updated: "2026-12-29T00:30:00Z"
-state_head: 4b6dd21e
+milestone: v27
+milestone_name: Agent basics
+current_phase: 231
+current_phase_name: Model dispatch reliability
+status: v27 planned; wave A in progress; merges wait on billing-locked CI
+stopped_at: v27 phase plans written
+last_updated: "2026-12-30T09:00:00Z"
+state_head: eef03afc
 progress:
-  total_phases: 7
-  completed_phases: 3
-  total_plans: 12
-  completed_plans: 8
-  percent: 43
-last_activity: 2026-12-29
-last_activity_desc: v26 close-out records updated to the merged state
+  total_phases: 15
+  completed_phases: 0
+  total_plans: 14
+  completed_plans: 0
+  percent: 0
+last_activity: 2026-12-30
+last_activity_desc: v27 audit, requirements and phase plans written
 ---
 
 # Project State
 
-## Current Position — v26 (2026-12-29)
+## Current Position — v27 (2026-12-30)
+
+v27 Agent basics is implemented and not merged (Phases 231–245): session durability, unblocking and 50
+verified agent-basics gaps are on PRs #441–#444, stacked on #440 (green main conformance tests,
+reconciliation). GitHub Actions is billing-locked, so no check has run and merges wait
+(HTIL htil-bd3262a06fb5). Nothing is deployed; deploys stay owner-gated.
+Audit: `milestones/v27-MILESTONE-AUDIT.md`.
+
+## Previous Position — v26 (2026-12-29)
 
 v26 Open remainders is shipped: PRs #338 (224), #339 (228), #340 (226) and #341 (225) are merged
 (`main` `4b6dd21e`); nothing is deployed. Phases 224, 225 and 227 are complete; 226, 228, 229 and 230

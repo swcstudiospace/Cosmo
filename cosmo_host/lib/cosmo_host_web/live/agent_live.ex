@@ -3,7 +3,8 @@ defmodule CosmoHostWeb.AgentLive do
   The Agents page of the console face: the agent engine's sessions,
   the open session's transcript (inputs, replies, tool calls and
   results), input submission, approval and question answers, the
-  execute/plan mode, the session's plan and cancel.
+  execute/plan mode, the session's plan, cancel, retry, pause and resume.
+  Reading a stopped session starts nothing.
 
   Everything goes through `CosmoHost.Agent`; the page holds no agent
   state of its own. The open session's `{:agent_event, ...}` messages
@@ -28,6 +29,7 @@ defmodule CosmoHostWeb.AgentLive do
     if connected?(socket) do
       Process.send_after(self(), :refresh, @refresh_ms)
       Agent.subscribe_turns()
+      Agent.subscribe_writes()
     end
 
     {:ok,
@@ -64,6 +66,10 @@ defmodule CosmoHostWeb.AgentLive do
   # handled after it and drops the entry it cached.
   def handle_info({:agent_turn, id, _summary}, socket),
     do: {:noreply, update(socket, :stopped, &Map.delete(&1, id))}
+
+  # Written while stopped: no turn follows that would show it.
+  def handle_info({:agent_written, id}, socket),
+    do: {:noreply, socket |> update(:stopped, &Map.delete(&1, id)) |> load()}
 
   def handle_info(_other, socket), do: {:noreply, socket}
 
@@ -125,14 +131,36 @@ defmodule CosmoHostWeb.AgentLive do
     end
   end
 
-  def handle_event("cancel", _params, socket) do
-    case Agent.cancel(socket.assigns.selected) do
-      :ok -> {:noreply, socket |> clear_flash() |> load()}
-      {:error, reason} -> {:noreply, failed(socket, "cancel", reason)}
-    end
+  def handle_event("cancel", _params, socket),
+    do: done(socket, "cancel", Agent.cancel(socket.assigns.selected))
+
+  def handle_event("retry", _params, socket),
+    do: done(socket, "retry", Agent.retry(socket.assigns.selected))
+
+  def handle_event("provider", %{"provider" => name}, socket) do
+    result = Agent.set_provider(socket.assigns.selected, name, principal: @principal)
+    done(socket, "switch provider", result)
+  end
+
+  def handle_event("halt", _params, socket),
+    do: done(socket, "pause", Agent.halt(socket.assigns.selected))
+
+  def handle_event("unhalt", _params, socket),
+    do: done(socket, "unpause", Agent.resume(socket.assigns.selected))
+
+  # Takes up a stopped session's work: reading it does not.
+  def handle_event("revive", _params, socket) do
+    id = socket.assigns.selected
+    socket = update(socket, :stopped, &Map.delete(&1, id))
+    done(socket, "resume", CosmoHost.Agent.Warden.revive(id))
   end
 
   # ------------------------------------------------------------------
+
+  defp done(socket, what, {:error, reason}),
+    do: {:noreply, socket |> failed(what, reason) |> load()}
+
+  defp done(socket, _what, _ok), do: {:noreply, socket |> clear_flash() |> load()}
 
   defp select(socket, id) do
     id = if is_binary(id) and Regex.match?(~r/\Aagt-[0-9a-f]{16}\z/, id), do: id
@@ -148,12 +176,17 @@ defmodule CosmoHostWeb.AgentLive do
 
   defp load(socket) do
     socket = load_selected(socket)
-    {sessions, stopped} = Agent.list_cached(socket.assigns.stopped)
+    {sessions, stopped, listing_error} = Agent.list_cached(socket.assigns.stopped)
 
     socket
     |> assign(:sessions, sessions)
     |> assign(:stopped, stopped)
+    |> assign(:listing_error, listing_error)
   end
+
+  # A held or given-up session that is not running waits for the operator.
+  defp stopped?(%{"state" => state, "id" => id}),
+    do: state in ["held", "gave_up"] and Agent.whereis(id) == nil
 
   defp refresh_row(sessions, nil), do: sessions
 
@@ -199,6 +232,9 @@ defmodule CosmoHostWeb.AgentLive do
   defp state_class("awaiting_approval"), do: "cx-badge-gated"
   defp state_class("held"), do: "cx-badge-held"
   defp state_class("planning"), do: "cx-badge-active"
+  defp state_class("halted"), do: "cx-badge-held"
+  defp state_class("gave_up"), do: "cx-badge-held"
+  defp state_class("unreadable"), do: "cx-badge-held"
   defp state_class(_idle), do: "cx-badge-proposed"
 
   defp encode_args(args) do
@@ -227,7 +263,8 @@ defmodule CosmoHostWeb.AgentLive do
       </form>
 
       <h2>Sessions</h2>
-      <p :if={@sessions == []} class="cx-empty">No sessions yet.</p>
+      <.error_panel :if={@listing_error} title="Journal unavailable" reason={@listing_error} />
+      <p :if={@sessions == [] && !@listing_error} class="cx-empty">No sessions yet.</p>
       <nav class="cx-graphs" aria-label="Sessions">
         <.link
           :for={session <- @sessions}
@@ -256,7 +293,49 @@ defmodule CosmoHostWeb.AgentLive do
           </span>
         </p>
         <p :if={@status["held_reason"]} class="cx-node-detail">{@status["held_reason"]}</p>
+        <p :if={@status["give_up_reason"]} class="cx-node-detail">{@status["give_up_reason"]}</p>
+        <p :if={@status["error"]} class="cx-node-detail">{@status["error"]}</p>
+        <p :if={@status["last_error"]} class="cx-node-detail">{@status["last_error"]}</p>
         <button type="button" phx-click="cancel" class="cx-btn cx-btn-danger">Cancel</button>
+        <button type="button" id="agent-retry" phx-click="retry" class="cx-btn">Retry</button>
+        <button
+          :for={{name, label} <- [{"muse", "Muse"}, {"grokbot", "GrokBot"}]}
+          :if={@status["provider"] != name}
+          type="button"
+          id={"agent-provider-" <> name}
+          phx-click="provider"
+          phx-value-provider={name}
+          class="cx-btn"
+        >
+          Use {label}
+        </button>
+        <button
+          :if={!@status["halted"]}
+          type="button"
+          id="agent-halt"
+          phx-click="halt"
+          class="cx-btn"
+        >
+          Pause
+        </button>
+        <button
+          :if={@status["halted"]}
+          type="button"
+          id="agent-unhalt"
+          phx-click="unhalt"
+          class="cx-btn cx-btn-primary"
+        >
+          Unpause
+        </button>
+        <button
+          :if={stopped?(@status)}
+          type="button"
+          id="agent-revive"
+          phx-click="revive"
+          class="cx-btn cx-btn-primary"
+        >
+          Resume
+        </button>
         <button
           :if={@status["mode"]}
           type="button"
@@ -306,7 +385,7 @@ defmodule CosmoHostWeb.AgentLive do
           </ol>
         </div>
 
-        <div :if={@status["pending_approvals"] != []} class="cx-gates">
+        <div :if={@status["pending_approvals"] not in [nil, []]} class="cx-gates">
           <h3>Pending approvals</h3>
           <div :for={{call, idx} <- Enum.with_index(@status["pending_approvals"])} class="cx-gate">
             <div class="cx-gate-node">{call["name"]}</div>

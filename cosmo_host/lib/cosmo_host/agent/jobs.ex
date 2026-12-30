@@ -5,6 +5,11 @@ defmodule CosmoHost.Agent.Jobs do
   is none), `/usr` read-only, an empty `/tmp`, no network, a cleared environment,
   and nothing that outlives its jail. There is no unsandboxed fallback.
 
+  `:agent_job_limits` bounds each jail (`false` turns every limit off):
+  `memory_max` and `tasks_max` put it in a transient user scope of its own, so
+  running out ends that command and not this service; `file_size_bytes` and
+  `tmpfs_bytes` bound what it writes; `max_running_total` bounds the host.
+
   With `CosmoHost.Agent.Guests` configured, a command runs instead as an executor
   job in the session's own guest, under the same limits and with the same
   answers; there is no fallback to the jail on the host.
@@ -15,7 +20,8 @@ defmodule CosmoHost.Agent.Jobs do
   the end of a child's turn. (An idle session that merely stopped keeps its
   jobs, and is revived when one ends.) When a background job ends on its own the
   session gets a runtime continuation input with its exit status and last
-  output.
+  output. The session journals its jobs, and tells itself of one that this
+  runner no longer holds (`known/1`): lost with a restart, or its end undelivered.
   """
 
   use GenServer
@@ -60,22 +66,26 @@ defmodule CosmoHost.Agent.Jobs do
   def start_link(arg), do: GenServer.start_link(__MODULE__, arg, name: __MODULE__)
 
   @doc """
-  The `bwrap` that can set up the jail around `root`, or `:error`. Probed once
-  for each executable and root. With guests configured there is no jail to
-  probe: it is `"guest"`.
+  The `bwrap` that can set up the jail around `root`, or `:error`. A success is
+  probed once for each executable and root; a failure is probed again next
+  time (the user manager may not be up yet). With guests configured there is no
+  jail to probe: it is `"guest"`.
   """
   @spec sandbox(String.t()) :: {:ok, String.t()} | :error
-  def sandbox(root), do: if(Guests.enabled?(), do: {:ok, "guest"}, else: jail_for(root))
+  def sandbox(root), do: if(Guests.enabled?(), do: {:ok, "guest"}, else: host_jail(root))
 
-  defp jail_for(root) do
+  @doc "As `sandbox/1`, for the jail on this host whatever guests are configured."
+  @spec host_jail(String.t()) :: {:ok, String.t()} | :error
+  def host_jail(root) do
     bwrap = Application.get_env(:cosmo_host, :agent_bwrap) || System.find_executable("bwrap")
-    key = {__MODULE__, bwrap, root}
+    key = {__MODULE__, bwrap, root, limits()}
 
     case :persistent_term.get(key, nil) do
       nil ->
-        result = probe(bwrap, root)
-        :persistent_term.put(key, result)
-        result
+        with {:ok, _} = result <- probe(bwrap, root) do
+          :persistent_term.put(key, result)
+          result
+        end
 
       result ->
         result
@@ -112,6 +122,13 @@ defmodule CosmoHost.Agent.Jobs do
   @doc "Kill a running job of the session."
   @spec kill(String.t(), String.t()) :: :ok | {:error, String.t()}
   def kill(session_id, id), do: call({:kill, session_id, id}, 30_000)
+
+  @doc """
+  The session's background jobs whose end is still to be told: running, or ended
+  with the input on its way or not needed.
+  """
+  @spec known(String.t()) :: {:ok, [String.t()]} | {:error, String.t()}
+  def known(session_id), do: call({:known, session_id}, 5_000)
 
   @doc """
   Tie a session's jobs to its process. Every new one says so, or the crash of a
@@ -166,12 +183,12 @@ defmodule CosmoHost.Agent.Jobs do
   defp probe(nil, _root), do: :error
 
   defp probe(bwrap, root) do
-    argv = jail(root) ++ ["--", "/usr/bin/true"]
+    argv = wrap([bwrap | jail(root, [], []) ++ ["--", "/usr/bin/true"]])
 
     # A job's error fifo is made in the temp directory. A command that could
     # reach it there could point the host's redirect at any file.
     with false <- holds_tmp?(root),
-         {:ok, _} <- Exec.cmd("/usr/bin/env", ["-i", bwrap | argv], @probe_timeout_s) do
+         {:ok, _} <- Exec.cmd("/usr/bin/env", ["-i" | argv], @probe_timeout_s) do
       {:ok, bwrap}
     else
       _ -> :error
@@ -195,8 +212,66 @@ defmodule CosmoHost.Agent.Jobs do
   defp under?(path, dir),
     do: String.starts_with?(path <> "/", String.trim_trailing(dir, "/") <> "/")
 
-  # The tmpfs mounts come before the bind, so a workspace under them stays visible.
-  defp jail(root) do
+  @doc """
+  The arguments for `/usr/bin/env -i` that run `argv` in the jail around `root`
+  under the job limits. `ro_binds` are more host paths it may read, `env` more of
+  its environment.
+  """
+  @spec jailed(String.t(), String.t(), [String.t()], [String.t()], Enumerable.t()) :: [String.t()]
+  def jailed(bwrap, root, argv, ro_binds \\ [], env \\ []) do
+    wrap([bwrap | jail(root, ro_binds, env) ++ git_args(root) ++ ["--" | argv]])
+  end
+
+  defp limits, do: Application.get_env(:cosmo_host, :agent_job_limits) || []
+
+  # `systemd-run --scope` and the rest exec in place: the pid, its process group
+  # and `--die-with-parent` stay those of the command.
+  defp wrap(argv) do
+    limits = limits()
+
+    argv =
+      case limits[:file_size_bytes] do
+        nil -> argv
+        bytes -> ["/usr/bin/prlimit", "--fsize=#{bytes}", "--" | argv]
+      end
+
+    scope =
+      for {key, property} <- [memory_max: "MemoryMax", tasks_max: "TasksMax"],
+          value = limits[key],
+          arg <- ["-p", "#{property}=#{value}"],
+          do: arg
+
+    if scope == [], do: argv, else: scoped(scope, limits[:memory_max], argv)
+  end
+
+  defp scoped(properties, memory_max, argv) do
+    # Where the user manager listens; without it the probe fails and nothing runs.
+    runtime =
+      case System.get_env("XDG_RUNTIME_DIR") do
+        nil -> []
+        dir -> ["XDG_RUNTIME_DIR=" <> dir]
+      end
+
+    swap = if memory_max, do: ["-p", "MemorySwapMax=0"], else: []
+
+    # Without the flag systemd-run rewrites `$` in the command's arguments.
+    runtime ++
+      ["/usr/bin/systemd-run", "--user", "--scope", "--quiet", "--collect"] ++
+      ["--expand-environment=no"] ++
+      properties ++
+      swap ++
+      ["-p", "OOMPolicy=kill", "--", "/usr/bin/env", "-i"] ++
+      ["/usr/bin/choom", "-n", "1000", "--" | argv]
+  end
+
+  # The tmpfs mounts come before the binds, so a workspace under them stays visible.
+  defp jail(root, ro_binds, env) do
+    size =
+      case limits()[:tmpfs_bytes] do
+        nil -> []
+        bytes -> ["--size", Integer.to_string(bytes)]
+      end
+
     List.flatten([
       ["--unshare-all", "--die-with-parent", "--new-session", "--clearenv"],
       ["--unshare-user", "--disable-userns"],
@@ -206,10 +281,12 @@ defmodule CosmoHost.Agent.Jobs do
         ["/etc/ld.so.cache", "/etc/ld.so.conf.d", "/etc/alternatives"],
         &["--ro-bind-try", &1, &1]
       ),
-      ["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", "/home"],
+      ["--proc", "/proc", "--dev", "/dev", size, "--tmpfs", "/tmp", size, "--tmpfs", "/home"],
+      Enum.map(ro_binds, &["--ro-bind-try", &1, &1]),
       ["--bind", root, root, "--chdir", root],
       ["--setenv", "PATH", "/usr/bin:/bin", "--setenv", "HOME", "/tmp"],
-      ["--setenv", "LANG", "C.UTF-8"]
+      ["--setenv", "LANG", "C.UTF-8"],
+      Enum.map(env, fn {key, value} -> ["--setenv", key, value] end)
     ])
   end
 
@@ -276,9 +353,9 @@ defmodule CosmoHost.Agent.Jobs do
     err_pid = os_pid(err)
 
     try do
-      argv = jail(spec.root) ++ git_args(spec.root) ++ ["--", "/bin/sh", "-c", spec.command]
+      argv = jailed(spec.bwrap, spec.root, ["/bin/sh", "-c", spec.command])
       script = ~S(f="$1"; shift; exec /usr/bin/env -i "$@" </dev/null 2>"$f")
-      out = open("/bin/sh", ["-c", script, "sh", fifo, spec.bwrap | argv])
+      out = open("/bin/sh", ["-c", script, "sh", fifo | argv])
 
       {:ok,
        %{
@@ -394,6 +471,18 @@ defmodule CosmoHost.Agent.Jobs do
 
   def handle_call({:watch, session_id, pid}, _from, state),
     do: {:reply, :ok, monitor_pid(state, session_id, pid)}
+
+  def handle_call({:known, session_id}, _from, state) do
+    ids =
+      for {id, %{session_id: ^session_id, kind: :job, undelivered: false}} <- state.jobs,
+          do: id
+
+    {:reply, {:ok, ids}, state}
+  end
+
+  @impl true
+  def handle_cast({:undelivered, id}, state),
+    do: {:noreply, update_job(state, id, &%{&1 | undelivered: true})}
 
   @impl true
   def handle_info({port, {:data, data}}, %{ports: ports} = state) when is_map_key(ports, port) do
@@ -533,6 +622,23 @@ defmodule CosmoHost.Agent.Jobs do
 
   def handle_info(_other, state), do: {:noreply, state}
 
+  # What a crash report shows: no commands or output, and no secrets.
+  @impl true
+  def format_status(status) do
+    Map.new(status, fn
+      {:state, state} ->
+        jobs =
+          Map.new(state.jobs, fn {id, job} ->
+            {id, Map.take(job, [:session_id, :kind, :status])}
+          end)
+
+        {:state, %{jobs: jobs, sessions: map_size(state.sessions)}}
+
+      {key, value} ->
+        {key, Redact.deep(value)}
+    end)
+  end
+
   @impl true
   def terminate(_reason, state) do
     running = for {_id, %{status: :running} = job} <- state.jobs, do: job
@@ -569,6 +675,7 @@ defmodule CosmoHost.Agent.Jobs do
     id = "job-" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
 
     with true <- running < @max_running,
+         :ok <- under_total(state),
          {:ok, process} <- launch(spec, id) do
       Process.send_after(self(), {:job_timeout, id}, spec.timeout_ms)
 
@@ -581,6 +688,8 @@ defmodule CosmoHost.Agent.Jobs do
           status: :running,
           reason: nil,
           notify: kind == :job,
+          # The session was not told of its end and is not going to be.
+          undelivered: false,
           code: nil,
           err_done: false,
           stdout: ring(),
@@ -607,6 +716,14 @@ defmodule CosmoHost.Agent.Jobs do
       false -> {:error, "#{@max_running} jobs are already running; wait for one or kill one"}
       {:error, _} = error -> error
     end
+  end
+
+  defp under_total(state) do
+    max = limits()[:max_running_total]
+
+    if max && Enum.count(state.jobs, fn {_, job} -> job.status == :running end) >= max,
+      do: {:error, "#{max} jobs are already running on this host; wait for one to end"},
+      else: :ok
   end
 
   defp owned(state, session_id, id) do
@@ -717,7 +834,7 @@ defmodule CosmoHost.Agent.Jobs do
       {id, %{session_id: ^session_id, status: :running} = job}, acc ->
         detail = "#{id} killed with its session"
         Telemetry.record_later("agent.job", "killed", detail, "agent/" <> session_id)
-        put_in(acc.jobs[id], stop(%{job | notify: false}, :killed, false))
+        put_in(acc.jobs[id], stop(%{job | notify: false, undelivered: true}, :killed, false))
 
       {id, %{session_id: ^session_id}}, acc ->
         drop(acc, id)
@@ -802,8 +919,8 @@ defmodule CosmoHost.Agent.Jobs do
   end
 
   defp submit(session_id, id, content, attempt) do
-    case Agent.submit(session_id, content, lane: "continuation", source: "runtime") do
-      {:ok, _} ->
+    case Agent.job_ended(session_id, id, content) do
+      :ok ->
         :ok
 
       {:error, reason} when attempt < @submit_attempts and reason != :not_found ->
@@ -814,6 +931,7 @@ defmodule CosmoHost.Agent.Jobs do
         Logger.warning("agent #{session_id}: job result not delivered: #{inspect(reason)}")
         detail = "result of #{id} not delivered: #{inspect(reason)}"
         Telemetry.record("agent.job", "undelivered", detail, "agent/" <> session_id)
+        GenServer.cast(__MODULE__, {:undelivered, id})
     end
   end
 

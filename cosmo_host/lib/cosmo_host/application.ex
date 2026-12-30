@@ -1,93 +1,3 @@
-defmodule CosmoHost.ContinuumSupervisor do
-  @moduledoc """
-  Keeps the continuum tree (`Registry`, `NodeSupervisor`, `Flow`,
-  `Reconciler`; `rest_for_one`) isolated from the rest of the host.
-
-  A crash loop exhausts the tree's restart intensity and ends the
-  tree. This process then starts it again after a backoff, so the
-  failure never counts against the application supervisor and cannot
-  take down the Endpoint or the connections.
-  """
-
-  use GenServer, shutdown: :infinity
-
-  require Logger
-
-  @min_backoff_ms 1_000
-  @max_backoff_ms 30_000
-  @stable_ms 60_000
-
-  @doc "Start the keeper and, under it, the continuum tree."
-  @spec start_link(term()) :: GenServer.on_start()
-  def start_link(arg), do: GenServer.start_link(__MODULE__, arg, name: __MODULE__)
-
-  @impl true
-  def init(_arg) do
-    Process.flag(:trap_exit, true)
-    {:ok, start_tree(%{tree: nil, backoff_ms: @min_backoff_ms, started_at: 0})}
-  end
-
-  @impl true
-  # A deliberate stop stays stopped. A tree that gave up exits `:shutdown`.
-  def handle_info({:EXIT, pid, :normal}, %{tree: pid} = state),
-    do: {:noreply, %{state | tree: nil}}
-
-  def handle_info({:EXIT, pid, reason}, %{tree: pid} = state) do
-    stable? = System.monotonic_time(:millisecond) - state.started_at > @stable_ms
-    backoff_ms = if stable?, do: @min_backoff_ms, else: state.backoff_ms
-
-    Logger.error("continuum tree stopped (#{inspect(reason)}); restarting in #{backoff_ms}ms")
-    Process.send_after(self(), :start, backoff_ms)
-
-    {:noreply, %{state | tree: nil, backoff_ms: min(backoff_ms * 2, @max_backoff_ms)}}
-  end
-
-  def handle_info(:start, %{tree: nil} = state), do: {:noreply, start_tree(state)}
-  def handle_info(_other, state), do: {:noreply, state}
-
-  @impl true
-  def terminate(_reason, %{tree: tree}) do
-    if tree, do: Supervisor.stop(tree, :shutdown)
-  end
-
-  defp start_tree(state) do
-    children = [
-      {Registry, keys: :unique, name: CosmoHost.Continuum.Registry},
-      {DynamicSupervisor, name: CosmoHost.Continuum.NodeSupervisor, strategy: :one_for_one},
-      CosmoHost.Continuum.Flow,
-      CosmoHost.Continuum.Reconciler,
-      # The lease/reaper sweep (edge-case fixes W1): lapsed leases
-      # orphan their nodes and TTL-stale records are reaped, on a
-      # supervised tick — no human census required.
-      CosmoHost.Continuum.Sweeper,
-      # The inert-layer activation (50 logic upgrades, L-15): the
-      # currents worker ensures the layer's registry tables, defines
-      # the host lifecycle stream and activates the host subscription
-      # on boot. Fail-soft by design — a plane fault holds the pass,
-      # never the tree.
-      CosmoHost.EventCurrents.Activation,
-      # The inert-layer activation (50 logic upgrades, L-16): the
-      # mesh worker ensures the layer's registry tables and, once an
-      # operator registrar token is provisioned, registers the host's
-      # own first product (the continuum ledger itself). Fail-soft,
-      # like the currents worker above.
-      CosmoHost.DataMesh.Activation
-    ]
-
-    opts = [strategy: :rest_for_one, name: CosmoHost.Continuum.Supervisor]
-
-    case Supervisor.start_link(children, opts) do
-      {:ok, tree} ->
-        %{state | tree: tree, started_at: System.monotonic_time(:millisecond)}
-
-      {:error, reason} ->
-        Logger.error("continuum tree failed to start: #{inspect(reason)}")
-        Process.send_after(self(), :start, state.backoff_ms)
-        %{state | backoff_ms: min(state.backoff_ms * 2, @max_backoff_ms)}
-    end
-  end
-end
-
 defmodule CosmoHost.Application do
   # See https://elixir.hexdocs.pm/Application.html
   # for more information on OTP Applications
@@ -98,6 +8,7 @@ defmodule CosmoHost.Application do
   @impl true
   def start(_type, _args) do
     if Application.get_env(:cosmo_host, :boot_check, true), do: CosmoHost.BootCheck.run()
+    CosmoHost.Agent.Drain.reset()
 
     children = [
       CosmoHostWeb.Telemetry,
@@ -107,7 +18,12 @@ defmodule CosmoHost.Application do
       # supervisor, the JetStream flow connection, and the reconciler
       # that proves ledger == flow == machine history. Its own tree, so
       # its failures stay its own.
-      CosmoHost.ContinuumSupervisor,
+      {CosmoHost.TreeKeeper,
+       name: CosmoHost.ContinuumSupervisor,
+       tree_name: CosmoHost.Continuum.Supervisor,
+       strategy: :rest_for_one,
+       label: "continuum tree",
+       children: continuum_children()},
       # The CognitiveOS runtime holder (L-19 readiness): keeps the
       # one live %Runtime{} the facade's route_transition/3 serves
       # when the seam's flag is on. The flag defaults off, so the
@@ -155,8 +71,23 @@ defmodule CosmoHost.Application do
       CosmoHost.Metrics,
       # The one, cached, set of readiness checks behind `GET /ready`.
       CosmoHost.Readiness,
-      # The agent engine: one supervised process per agent session.
-      CosmoHost.Agent.Supervisor,
+      # The agent engine: one supervised process per agent session. Kept
+      # apart for the same reason: its crash loop must leave the Endpoint up,
+      # so that the operator can still act.
+      {CosmoHost.TreeKeeper,
+       name: CosmoHost.AgentKeeper,
+       tree_name: CosmoHost.AgentTree,
+       strategy: :one_for_one,
+       label: "agent tree",
+       children: [CosmoHost.Agent.Supervisor]},
+      # Board replies to the sessions linked to their tasks. A tree of its own:
+      # its crash loop stops no one else.
+      {CosmoHost.TreeKeeper,
+       name: CosmoHost.BoardBridgeKeeper,
+       tree_name: CosmoHost.BoardBridgeTree,
+       strategy: :one_for_one,
+       label: "board bridge tree",
+       children: [CosmoHost.Board.Bridge]},
       # Start to serve requests, typically the last entry
       CosmoHostWeb.Endpoint
     ]
@@ -165,6 +96,39 @@ defmodule CosmoHost.Application do
     # for other strategies and supported options
     opts = [strategy: :one_for_one, name: CosmoHost.Supervisor]
     Supervisor.start_link(children, opts)
+  end
+
+  defp continuum_children do
+    [
+      {Registry, keys: :unique, name: CosmoHost.Continuum.Registry},
+      {DynamicSupervisor, name: CosmoHost.Continuum.NodeSupervisor, strategy: :one_for_one},
+      CosmoHost.Continuum.Flow,
+      CosmoHost.Continuum.Reconciler,
+      # The lease/reaper sweep (edge-case fixes W1): lapsed leases
+      # orphan their nodes and TTL-stale records are reaped, on a
+      # supervised tick — no human census required.
+      CosmoHost.Continuum.Sweeper,
+      # The inert-layer activation (50 logic upgrades, L-15): the
+      # currents worker ensures the layer's registry tables, defines
+      # the host lifecycle stream and activates the host subscription
+      # on boot. Fail-soft by design — a plane fault holds the pass,
+      # never the tree.
+      CosmoHost.EventCurrents.Activation,
+      # The inert-layer activation (50 logic upgrades, L-16): the
+      # mesh worker ensures the layer's registry tables and, once an
+      # operator registrar token is provisioned, registers the host's
+      # own first product (the continuum ledger itself). Fail-soft,
+      # like the currents worker above.
+      CosmoHost.DataMesh.Activation
+    ]
+  end
+
+  # Stopping: running tool calls get to journal their results before the tree
+  # goes down (deploy/cosmo-host.service sends SIGTERM to this process alone).
+  @impl true
+  def prep_stop(state) do
+    CosmoHost.Agent.Drain.run()
+    state
   end
 
   # Tell Phoenix to update the endpoint configuration

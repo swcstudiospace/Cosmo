@@ -2,12 +2,17 @@ defmodule CosmoHost.Agent do
   @moduledoc """
   The agent engine's API. A session is a process driven by the proved turn
   kernel; its turns are continuum graph nodes and its history is journalled, so
-  a session that is not running is started again from the journal on first use.
+  a session that is not running is started again from the journal by the first
+  write to it. Reading one starts nothing.
   """
 
-  alias CosmoHost.Agent.{Graph, Journal, Provider, Session, Tools}
+  alias CosmoHost.Agent.{Goals, Graph, Journal, Provider, Redact, Session, Tools, Warden}
 
   @type status :: %{String.t() => term()}
+  @type link :: %{String.t() => String.t()}
+
+  @link_fields ~w(system key url repo branch project issue pr)
+  @max_links 10
 
   @lanes ["steering", "aside", "follow_up", "continuation"]
   @sources ["operator", "runtime"]
@@ -20,7 +25,7 @@ defmodule CosmoHost.Agent do
   `:max_model_calls` (without it the turn's budget follows the request's
   effort), the `:max_turn_tokens`, `:max_session_tokens` and `:max_turn_ms`
   budgets, `:hooks` (guard modules), the `:provider`, `:journal` and `:graph`
-  modules, and `:backoff_ms` (`{first, longest}`).
+  modules, `:backoff_ms` (`{first, longest}`) and `:links` (`normalize_link/1`).
   """
   @spec open_session(keyword()) :: {:ok, String.t()} | {:error, term()}
   def open_session(opts \\ []) do
@@ -29,28 +34,36 @@ defmodule CosmoHost.Agent do
 
     with :ok <- check_limit(Keyword.get(opts, :max_model_calls, 32)),
          :ok <- check_title(opts[:title]),
+         {:ok, links} <- normalize_links(Keyword.get(opts, :links, [])),
          {:ok, tools} <- Tools.validate(tools),
-         {:ok, _pid} <- start(id, Keyword.merge(defaults(opts), tools: tools, new: true)) do
+         opts = Keyword.merge(defaults(opts), tools: tools, links: links, new: true),
+         {:ok, _pid} <- start(id, opts) do
       {:ok, id}
     end
   end
 
   @doc """
-  Queue an input. Options: `:lane` (`"follow_up"` by default) and `:source`
-  (`"operator"` by default).
+  Queue an input. Options: `:lane` (`"follow_up"` by default), `:source`
+  (`"operator"` by default) and `:key` (1..200 bytes): an input already recorded
+  under the key is not recorded again, and its id is returned.
   """
   @spec submit(String.t(), String.t(), keyword()) :: {:ok, String.t()} | {:error, term()}
   def submit(session_id, content, opts \\ []) do
     lane = Keyword.get(opts, :lane, "follow_up")
     source = Keyword.get(opts, :source, "operator")
+    key = opts[:key]
 
     cond do
       not is_binary(content) or content == "" -> {:error, :invalid_content}
       lane not in @lanes -> {:error, :invalid_lane}
       source not in @sources -> {:error, :invalid_source}
-      true -> call(session_id, {:submit, content, lane, source})
+      not key?(key) -> {:error, :invalid_key}
+      true -> call(session_id, {:submit, content, lane, source, key})
     end
   end
+
+  defp key?(nil), do: true
+  defp key?(key), do: is_binary(key) and byte_size(key) in 1..200
 
   @doc "Answer a pending approval. Only the operator may (`:principal`)."
   @spec answer_approval(String.t(), String.t(), boolean(), keyword()) :: :ok | {:error, term()}
@@ -92,17 +105,85 @@ defmodule CosmoHost.Agent do
   # For the `plan_write` tool.
   def write_plan(session_id, items), do: call(session_id, {:write_plan, items})
 
-  @doc "End the running turn. Queued inputs stay queued."
+  @doc """
+  End the running turn. Queued inputs stay queued. A given-up session's turn is
+  ended in its journal, and the session stays down.
+  """
   @spec cancel(String.t()) :: :ok | {:error, term()}
-  def cancel(session_id), do: call(session_id, :cancel)
+  def cancel(session_id) do
+    case call(session_id, :cancel) do
+      {:error, :gave_up} -> Warden.cancel(session_id)
+      result -> result
+    end
+  end
 
+  @doc """
+  Take up again what did not complete: queued inputs that did not start, else
+  a turn that ended without completing. `"input_id"` is the runtime's new input,
+  nil when only queued ones were started.
+  """
+  @spec retry(String.t()) :: {:ok, %{String.t() => String.t() | nil}} | {:error, term()}
+  def retry(session_id), do: call(session_id, {:retry_turn})
+
+  @doc """
+  Move a session to the provider named `"muse"` or `"grokbot"`, across
+  restarts. A parked turn asks it at once; a request in flight finishes on the
+  old one. Operator only.
+  """
+  @spec set_provider(String.t(), String.t(), keyword()) :: :ok | {:error, term()}
+  def set_provider(session_id, name, opts \\ []) do
+    cond do
+      opts[:principal] != "operator" -> {:error, :operator_only}
+      not is_binary(name) -> {:error, :invalid_provider}
+      true -> switch_provider(session_id, Provider.resolve(name))
+    end
+  end
+
+  # A name resolves only to a built-in module, which has a canonical name.
+  defp switch_provider(session_id, {:ok, module}),
+    do: call(session_id, {:set_provider, Provider.name(module), module})
+
+  defp switch_provider(_session_id, error), do: error
+
+  @doc """
+  Take back a queued input, the one being planned included. When the running
+  turn already holds it, the turn is cancelled with it.
+  """
+  @spec withdraw(String.t(), String.t()) :: :ok | {:error, term()}
+  def withdraw(session_id, input_id), do: call(session_id, {:withdraw, input_id})
+
+  @doc """
+  End the running turn and start nothing until `resume/1`, across restarts.
+  Option `:drop_queued` withdraws the queued inputs.
+  """
+  @spec halt(String.t(), keyword()) :: :ok | {:error, term()}
+  def halt(session_id, opts \\ []) do
+    drop? = opts[:drop_queued] == true
+
+    Warden.locked(session_id, fn ->
+      case whereis(session_id) do
+        nil -> Warden.halt(session_id, drop?)
+        pid -> call_pid(pid, {:halt, drop?})
+      end
+    end)
+  end
+
+  @doc "Let a halted session start its queued inputs again."
+  @spec resume(String.t()) :: :ok | {:error, term()}
+  def resume(session_id), do: call(session_id, {:resume})
+
+  @doc "The session's state. A stopped session is read from its journal, not started."
   @spec status(String.t()) :: {:ok, status()} | {:error, term()}
-  def status(session_id), do: call(session_id, :status)
+  def status(session_id) do
+    read(session_id, :status, &{:ok, Session.summary(session_id, &1)}, fn reason ->
+      {:ok, unreadable(session_id, reason)}
+    end)
+  end
 
   @doc """
   Every session that is running or in the default journal. Listing is a
   read side: a stopped session is reported from its journal and is not
-  revived (revival happens on first direct use instead).
+  revived. One whose journal cannot be read has the state `"unreadable"`.
   """
   @spec list() :: [status()]
   def list, do: %{} |> list_cached() |> elem(0)
@@ -110,23 +191,26 @@ defmodule CosmoHost.Agent do
   @doc """
   `list/0` for a caller that lists repeatedly: also returns the statuses of
   the stopped sessions, to pass to the next call so that their journals are
-  not loaded again. A stopped session's journal only changes once it runs
-  again, so drop its entry when one of its turns ends (`subscribe_turns/0`).
+  not loaded again, and why the journal could not be listed, if it could not
+  (then only the running sessions are there). Drop a session's entry when one
+  of its turns ends (`subscribe_turns/0`) and when its journal is written while
+  it is stopped (`subscribe_writes/0`).
   """
-  @spec list_cached(%{String.t() => status()}) :: {[status()], %{String.t() => status()}}
+  @spec list_cached(%{String.t() => status()}) ::
+          {[status()], %{String.t() => status()}, String.t() | nil}
   def list_cached(cache) do
     journal = Journal.default()
 
-    journalled =
+    {journalled, listing_error} =
       try do
         case journal.sessions() do
-          {:ok, ids} -> ids
-          {:error, _} -> []
+          {:ok, ids} -> {ids, nil}
+          {:error, reason} -> {[], describe(reason)}
         end
       rescue
-        _ -> []
+        error -> {[], describe(error)}
       catch
-        _, _ -> []
+        kind, reason -> {[], describe({kind, reason})}
       end
 
     running = Registry.select(CosmoHost.Agent.Registry, [{{:"$1", :_, :_}, [], [:"$1"]}])
@@ -137,8 +221,220 @@ defmodule CosmoHost.Agent do
       |> Enum.sort()
       |> Enum.map_reduce(%{}, &current(&1, &2, journal, cache))
 
-    {Enum.reject(statuses, &is_nil/1), stopped}
+    {Enum.reject(statuses, &is_nil/1), stopped, listing_error}
   end
+
+  @doc """
+  The sessions that wait for something, one entry each. `statuses` is what
+  `list/0` gave. Child sessions are their parents' concern.
+  """
+  @spec attention([status()]) :: [
+          %{
+            id: String.t(),
+            kind: atom(),
+            reason: String.t() | nil,
+            since: String.t() | nil,
+            links: [link()]
+          }
+        ]
+  def attention(statuses \\ list()) do
+    needs = Map.new(Goals.needs_user(), &{&1["session_id"], &1["reason"]})
+
+    for %{"id" => id} = status <- statuses,
+        status["kind"] != "child",
+        {kind, reason} <- [waits_for(status, needs)] do
+      %{
+        id: id,
+        kind: kind,
+        reason: reason,
+        since: status["held_since"] || status["updated_at"],
+        links: status["links"] || []
+      }
+    end
+  end
+
+  defp waits_for(%{"state" => "unreadable", "error" => error}, _needs), do: {:unreadable, error}
+
+  defp waits_for(%{"state" => "gave_up"} = status, _needs),
+    do: {:given_up, status["give_up_reason"]}
+
+  defp waits_for(%{"pending_approvals" => [_ | _] = pending}, _needs),
+    do: {:waiting_approval, Enum.map_join(pending, ", ", & &1["name"])}
+
+  defp waits_for(%{"questions" => [question | _]}, _needs),
+    do: {:waiting_question, question["question"]}
+
+  defp waits_for(%{"id" => id} = status, needs) do
+    cond do
+      is_map_key(needs, id) ->
+        {:needs_user, needs[id]}
+
+      status["state"] == "held" ->
+        {:held, status["held_reason"]}
+
+      status["state"] == "idle" ->
+        failed_turn(status["last_reason"], status["last_error"])
+
+      true ->
+        nil
+    end
+  end
+
+  # `last_error` is set by a turn that did not complete; a cancel was asked for.
+  defp failed_turn(reason, error) when error == nil or reason == "cancelled", do: nil
+  defp failed_turn("provider_failed", error), do: {:provider_failed, error}
+  defp failed_turn(reason, reason), do: {:turn_failed, reason}
+  defp failed_turn(reason, error), do: {:turn_failed, "#{reason}: #{error}"}
+
+  @doc """
+  A link names the work a session serves: `"system"` (`"github"`, `"plane"` or
+  `"board"`) and `"key"` (`"owner/repo#12"`, `"CORE-12"`), and optionally `"url"` (https),
+  `"repo"`, `"branch"`, `"project"`, `"issue"` and `"pr"`. Without a key it is
+  made of the issue, or of the repository with the PR, issue or branch. Atom
+  keys and integer numbers are taken too.
+  """
+  @spec normalize_link(term()) :: {:ok, link()} | {:error, :invalid_link}
+  def normalize_link(%{} = link) do
+    link =
+      for {key, value} <- link, value != nil, into: %{} do
+        {to_string(key), if(is_integer(value), do: Integer.to_string(value), else: value)}
+      end
+
+    with true <- Enum.all?(link, fn {key, value} -> key in @link_fields and text?(value) end),
+         %{"system" => system} when system in ["github", "plane", "board"] <- link,
+         true <- String.starts_with?(link["url"] || "https://", "https://"),
+         key when is_binary(key) <- link["key"] || derived_key(link),
+         true <- text?(key) do
+      {:ok, Map.put(link, "key", key)}
+    else
+      _ -> {:error, :invalid_link}
+    end
+  end
+
+  def normalize_link(_link), do: {:error, :invalid_link}
+
+  @doc "What two links to the same work have in common: `\"<system>:<key>\"`."
+  @spec link_key(link()) :: String.t()
+  def link_key(%{"system" => system, "key" => key}), do: system <> ":" <> key
+
+  @doc "Link a session to the work it serves."
+  @spec add_link(String.t(), map()) :: :ok | {:error, term()}
+  def add_link(session_id, link) do
+    with {:ok, link} <- normalize_link(link), do: call(session_id, {:add_link, link})
+  end
+
+  @doc """
+  The sessions linked to the work, the last active first. Child sessions are left
+  out. GitHub repositories and Plane keys are matched whatever their case.
+  """
+  @spec find_by_link(String.t() | map()) :: [String.t()]
+  def find_by_link(key) when is_binary(key) do
+    key = fold_key(key)
+
+    list()
+    |> Enum.filter(fn status ->
+      status["kind"] != "child" and
+        Enum.any?(status["links"] || [], &(fold_key(link_key(&1)) == key))
+    end)
+    |> Enum.sort_by(&(&1["updated_at"] || ""), :desc)
+    |> Enum.map(& &1["id"])
+  end
+
+  def find_by_link(link) do
+    case normalize_link(link) do
+      {:ok, link} -> find_by_link(link_key(link))
+      {:error, _} -> []
+    end
+  end
+
+  @doc """
+  The session that serves the linked work, revived; else a new one linked to it.
+  Takes the options of `open_session/1` and `:seed`, the first input of a new
+  session.
+  """
+  @spec open_or_resume(map(), keyword()) :: {:ok, String.t()} | {:error, term()}
+  def open_or_resume(link, opts \\ []) do
+    with {:ok, link} <- normalize_link(link) do
+      key = fold_key(link_key(link))
+
+      # One at a time for the same work, so that two callers get one session.
+      :global.trans(
+        {{__MODULE__, key}, self()},
+        fn ->
+          case find_by_link(key) do
+            [id | _] -> with {:ok, _pid} <- Warden.revive(id), do: {:ok, id}
+            [] -> open_linked(link, opts)
+          end
+        end,
+        [node()]
+      )
+    end
+  end
+
+  # Trackers ignore case in these; a branch name after `@` does not.
+  defp fold_key("github:" <> key) do
+    case String.split(key, "@", parts: 2) do
+      [repo, branch] -> "github:" <> String.downcase(repo) <> "@" <> branch
+      [key] -> "github:" <> String.downcase(key)
+    end
+  end
+
+  defp fold_key("plane:" <> key), do: "plane:" <> String.downcase(key)
+  defp fold_key(key), do: key
+
+  defp open_linked(link, opts) do
+    {seed, opts} = Keyword.pop(opts, :seed)
+    opts = Keyword.update(opts, :links, [link], &[link | &1])
+
+    with {:ok, id} <- open_session(opts),
+         {:ok, _input} <- if(seed, do: submit(id, seed), else: {:ok, nil}) do
+      {:ok, id}
+    end
+  end
+
+  defp normalize_links(links) when is_list(links) and length(links) <= @max_links do
+    Enum.reduce_while(links, {:ok, []}, fn link, {:ok, done} ->
+      case normalize_link(link) do
+        {:ok, link} -> {:cont, {:ok, done ++ [link]}}
+        error -> {:halt, error}
+      end
+    end)
+  end
+
+  defp normalize_links(_links), do: {:error, :invalid_link}
+
+  defp text?(value) do
+    is_binary(value) and byte_size(value) in 1..200 and String.valid?(value) and
+      not String.match?(value, ~r/[\x00-\x1F\x7F]/)
+  end
+
+  defp derived_key(%{"system" => "plane"} = link), do: link["issue"]
+
+  defp derived_key(%{"repo" => repo} = link) do
+    cond do
+      number = link["pr"] || link["issue"] -> repo <> "#" <> number
+      branch = link["branch"] -> repo <> "@" <> branch
+      true -> nil
+    end
+  end
+
+  defp derived_key(_link), do: nil
+
+  @doc false
+  # For the `job_start` tool.
+  def job_started(session_id, job_id, command) do
+    command = command |> Redact.scrub() |> String.slice(0, 500)
+    call(session_id, {:job_started, job_id, command})
+  end
+
+  @doc false
+  # A job's end, told to the session once; `content` is its input, nil for none.
+  def job_ended(session_id, job_id, content),
+    do: call(session_id, {:job_ended, job_id, content})
+
+  @doc false
+  # Tell the session of the jobs its journal holds that the runner does not.
+  def reconcile_jobs(session_id), do: call(session_id, {:reconcile_jobs})
 
   # A running session answers for itself; a stopped one is reported from its
   # journal, so that listing never starts a process.
@@ -147,6 +443,8 @@ defmodule CosmoHost.Agent do
       nil ->
         case Map.get(cache, id) || stopped_status(journal, id) do
           nil -> {nil, stopped}
+          # Asked again next time: the journal may answer then.
+          %{"state" => "unreadable"} = status -> {status, stopped}
           status -> {status, Map.put(stopped, id, status)}
         end
 
@@ -155,12 +453,24 @@ defmodule CosmoHost.Agent do
     end
   end
 
+  @doc "The session's transcript. A stopped session's is read from its journal."
   @spec transcript(String.t()) :: {:ok, [map()]} | {:error, term()}
-  def transcript(session_id), do: call(session_id, :transcript)
+  def transcript(session_id),
+    do: read(session_id, :transcript, &{:ok, Session.public(&1)}, &{:error, cause(&1)})
 
   @doc "Receive `{:agent_turn, session_id, summary}` whenever any session's turn ends."
   @spec subscribe_turns() :: :ok
   def subscribe_turns, do: :ok = Phoenix.PubSub.subscribe(CosmoHost.PubSub, "agent:turns")
+
+  @doc "Receive `{:agent_written, session_id}` when a stopped session's journal is written."
+  @spec subscribe_writes() :: :ok
+  def subscribe_writes, do: :ok = Phoenix.PubSub.subscribe(CosmoHost.PubSub, "agent:writes")
+
+  @doc false
+  def written(session_id) do
+    message = {:agent_written, session_id}
+    Phoenix.PubSub.broadcast(CosmoHost.PubSub, "agent:writes", message)
+  end
 
   @doc """
   Receive `{:agent_event, session_id, entry}` for each new transcript entry and
@@ -202,8 +512,62 @@ defmodule CosmoHost.Agent do
   defp call_pid(pid, message) do
     GenServer.call(pid, message, @timeout)
   catch
+    :exit, {{:shutdown, :gave_up}, _} -> {:error, :gave_up}
     :exit, _reason -> {:error, :unavailable}
   end
+
+  # A running session answers; a stopped one is read and stays stopped.
+  defp read(id, message, from_records, unreadable) do
+    case whereis(id) do
+      nil ->
+        read_journal(id, from_records, unreadable)
+
+      pid ->
+        case call_pid(pid, message) do
+          {:error, reason} = error ->
+            if reason == :gave_up or not Process.alive?(pid),
+              do: read_journal(id, from_records, unreadable),
+              else: error
+
+          ok ->
+            ok
+        end
+    end
+  end
+
+  defp read_journal(id, from_records, unreadable) do
+    case load(Journal.default(), id) do
+      {:ok, []} -> {:error, :not_found}
+      {:ok, records} -> from_records.(records)
+      {:error, :invalid_session} -> {:error, :not_found}
+      {:error, reason} -> unreadable.(reason)
+    end
+  end
+
+  # What a journal raises says where it is damaged: kept for the operator.
+  defp load(journal, id) do
+    journal.load(id)
+  rescue
+    error -> {:error, {:corrupt_journal, Exception.message(error)}}
+  catch
+    kind, reason -> {:error, {:corrupt_journal, describe({kind, reason})}}
+  end
+
+  defp cause({:corrupt_journal, _message}), do: :corrupt_journal
+  defp cause(reason), do: reason
+
+  defp unreadable(id, reason) do
+    error =
+      case reason do
+        {:corrupt_journal, message} -> Redact.scrub(message)
+        reason -> describe(reason)
+      end
+
+    %{"id" => id, "state" => "unreadable", "error" => error, "held_reason" => error}
+  end
+
+  defp describe(reason),
+    do: reason |> inspect(limit: 20, printable_limit: 500) |> Redact.scrub()
 
   defp live_status(journal, id, pid) do
     result =
@@ -220,56 +584,71 @@ defmodule CosmoHost.Agent do
   end
 
   defp stopped_status(journal, id) do
-    loaded =
-      try do
-        journal.load(id)
-      rescue
-        _ -> {:error, :corrupt_journal}
-      catch
-        _, _ -> {:error, :corrupt_journal}
-      end
-
-    case loaded do
+    case load(journal, id) do
       {:ok, [_ | _] = records} -> Session.summary(id, records)
-      _other -> nil
+      {:error, reason} when reason != :invalid_session -> unreadable(id, reason)
+      _none -> nil
     end
   end
 
   @doc false
   # Start a stopped session from its journal. `opts` are the modules and tools it
   # was opened with when they are still known (crash revival); at boot they are
-  # the defaults, with the tools limited to those the session was granted.
+  # the defaults, with the provider the session was opened with and the tools
+  # limited to those it was granted.
   @spec revive(String.t(), keyword()) :: {:ok, pid()} | {:error, term()}
   def revive(session_id, opts \\ []) do
     case whereis(session_id) do
-      nil -> start_from_journal(session_id, defaults(opts))
+      # Not beside a write to the stopped session: the started one would number
+      # its records over it.
+      nil -> Warden.locked(session_id, fn -> start_stopped(session_id, opts) end)
+      pid -> {:ok, pid}
+    end
+  end
+
+  @doc false
+  # `revive/2` for a caller that holds `Warden.locked/2`: taken again by the same
+  # process, the lock would be given up early.
+  def start_stopped(session_id, opts) do
+    case whereis(session_id) do
+      nil -> start_from_journal(session_id, opts)
       pid -> {:ok, pid}
     end
   end
 
   defp start_from_journal(session_id, opts) do
-    loaded =
-      try do
-        Keyword.fetch!(opts, :journal).load(session_id)
-      rescue
-        _ -> {:error, :corrupt_journal}
-      catch
-        _, _ -> {:error, :corrupt_journal}
-      end
+    journal = Keyword.get_lazy(opts, :journal, &Journal.default/0)
 
-    case loaded do
+    case load(journal, session_id) do
       {:ok, []} ->
         {:error, :not_found}
 
       {:ok, records} ->
         tools = Keyword.get_lazy(opts, :tools, fn -> granted(records) end)
 
-        with {:ok, tools} <- Tools.validate(tools) do
-          start(session_id, opts |> Keyword.delete(:new) |> Keyword.put(:tools, tools))
+        with {:ok, opts} <- journalled_provider(opts, records),
+             {:ok, tools} <- Tools.validate(tools) do
+          opts = opts |> defaults() |> Keyword.delete(:new) |> Keyword.put(:tools, tools)
+          start(session_id, opts)
         end
 
-      {:error, _} = error ->
-        error
+      {:error, reason} ->
+        {:error, cause(reason)}
+    end
+  end
+
+  # The provider the caller still knows, else the journalled one: the last
+  # switched to, or the session's. A name this host does not know starts
+  # nothing: the transcript goes to no other model.
+  defp journalled_provider(opts, records) do
+    if Keyword.has_key?(opts, :provider) do
+      {:ok, opts}
+    else
+      session =
+        records |> Enum.reverse() |> Enum.find(%{}, &(&1["kind"] in ["session", "provider"]))
+
+      with {:ok, provider} <- Provider.resolve(session["provider"]),
+           do: {:ok, Keyword.put(opts, :provider, provider)}
     end
   end
 
@@ -297,17 +676,54 @@ defmodule CosmoHost.Agent do
     |> Keyword.put_new_lazy(:graph, &Graph.default/0)
   end
 
+  # The supervisor only spawns: the journal is loaded by the session, which says
+  # how that went, so that a slow one holds up no other start.
   defp start(session_id, opts) do
+    ref = make_ref()
+
     spec = %{
       id: Session,
-      start: {Session, :start_link, [{session_id, opts}]},
+      start: {Session, :start_link, [{session_id, Keyword.put(opts, :ready, {self(), ref})}]},
       restart: :temporary
     }
 
     case DynamicSupervisor.start_child(CosmoHost.Agent.SessionSupervisor, spec) do
-      {:ok, pid} -> {:ok, pid}
-      {:error, {:already_started, pid}} -> {:ok, pid}
+      {:ok, pid} -> await_ready(pid, ref)
+      # Another caller's start: this waits for its load.
+      {:error, {:already_started, pid}} -> ready(pid)
       {:error, _} = error -> error
     end
+  end
+
+  defp await_ready(pid, ref) do
+    monitor = Process.monitor(pid)
+
+    receive do
+      {^ref, :ok} ->
+        Process.demonitor(monitor, [:flush])
+        {:ok, pid}
+
+      {^ref, {:error, _} = error} ->
+        # Gone before the answer, so that a next start does not find it.
+        receive do
+          {:DOWN, ^monitor, :process, _, _} -> error
+        end
+
+      {:DOWN, ^monitor, :process, _, reason} ->
+        {:error, reason}
+    after
+      @timeout ->
+        Process.demonitor(monitor, [:flush])
+        {:error, :unavailable}
+    end
+  end
+
+  defp ready(pid) do
+    :ok = GenServer.call(pid, :ready, @timeout)
+    {:ok, pid}
+  catch
+    :exit, {{:shutdown, reason}, _} -> {:error, reason}
+    :exit, {reason, _} when reason not in [:noproc, :timeout, :normal] -> {:error, reason}
+    :exit, _ -> {:error, :unavailable}
   end
 end

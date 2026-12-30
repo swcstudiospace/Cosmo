@@ -15,7 +15,7 @@ defmodule CosmoHost.Agent.SessionTest do
       {:ok, pid} =
         Task.Supervisor.start_child(CosmoHost.Agent.TaskSupervisor, fn ->
           receive do
-            :never -> :ok
+            :agent_cancel -> :ok
           end
         end)
 
@@ -55,6 +55,13 @@ defmodule CosmoHost.Agent.SessionTest do
       tool("post", "external", "allow", fn _args, _ctx ->
         send(test, :posted)
         {:ok, "posted"}
+      end),
+      tool("wait", "execute", "allow", fn _args, _ctx ->
+        send(test, {:waiting, self()})
+
+        receive do
+          :go -> {:ok, "went"}
+        end
       end),
       tool("block", "execute", "allow", fn _args, _ctx ->
         send(test, {:blocking, self()})
@@ -265,6 +272,94 @@ defmodule CosmoHost.Agent.SessionTest do
     assert {:ok, %{"state" => "idle", "last_reason" => "provider_failed"}} = Agent.status(id)
     assert Agent.whereis(id) == pid
     assert graph_ops(id) == [:open_turn, :hold]
+  end
+
+  test "after provider_failed queued inputs wait for a retry" do
+    id = start([use_tool("wait"), {:error, :boom}, reply("more done")])
+    assert_receive {:waiting, tool}, 2_000
+    {:ok, later} = Agent.submit(id, "later")
+    send(tool, :go)
+
+    assert %{"reason" => "provider_failed"} = turn_end(id)
+    assert {:ok, %{"state" => "held", "queued" => 1} = status} = Agent.status(id)
+    assert status["held_reason"] =~ "provider_failed"
+    assert length(Scripted.requests()) == 2
+
+    assert {:ok, %{"input_id" => nil}} = Agent.retry(id)
+    assert %{"completed" => true} = turn_end(id)
+    assert Enum.any?(entries(id, "input"), &(&1["id"] == later))
+  end
+
+  test "a withdrawn follow-up never reaches the running turn" do
+    id = start([use_tool("wait"), reply("done"), reply("never")])
+    assert_receive {:waiting, tool}, 2_000
+    {:ok, oops} = Agent.submit(id, "oops")
+
+    assert :ok = Agent.withdraw(id, oops)
+    send(tool, :go)
+
+    assert %{"completed" => true, "reason" => "text_response"} = turn_end(id)
+    assert [%{"content" => "go"}] = entries(id, "input")
+    assert length(Scripted.requests()) == 2
+    assert {:error, :not_queued} = Agent.withdraw(id, oops)
+    [%{"id" => admitted}] = entries(id, "input")
+    assert {:error, :not_queued} = Agent.withdraw(id, admitted)
+  end
+
+  test "withdrawing steering the kernel holds cancels the turn with it" do
+    id = start([use_tool("wait"), reply("never")])
+    assert_receive {:waiting, _tool}, 2_000
+    {:ok, steer} = Agent.submit(id, "stop that", lane: "steering")
+
+    assert :ok = Agent.withdraw(id, steer)
+
+    assert %{"reason" => "interrupted"} = turn_end(id)
+    assert [%{"content" => "go"}] = entries(id, "input")
+    assert {:ok, %{"state" => "idle", "queued" => 0}} = Agent.status(id)
+  end
+
+  test "secrets are masked in pending approvals and the transcript, not in the journal" do
+    token = "ghp_" <> String.duplicate("a1B2", 9)
+    id = start([use_tool("deploy", %{"command" => "push " <> token}), reply("done")])
+    await_approval(id)
+
+    {:ok, %{"pending_approvals" => pending}} = Agent.status(id)
+    assert [%{"args" => %{"command" => command}}] = pending
+    refute command =~ token
+    assert command =~ "****"
+    refute inspect(Agent.transcript(id)) =~ token
+
+    {:ok, records} = Journal.Memory.load(id)
+    assert inspect(records, limit: :infinity, printable_limit: :infinity) =~ token
+  end
+
+  test "a crash report names the session and not its secrets" do
+    token = "ghp_" <> String.duplicate("z9Y8", 9)
+    start_supervised!({Scripted, [:hang]})
+
+    {:ok, id} =
+      Agent.open_session(
+        provider: Scripted,
+        tools: [],
+        journal: Journal.Memory,
+        graph: Graph.Memory
+      )
+
+    {:ok, _} = Agent.submit(id, "use " <> token)
+    pid = Agent.whereis(id)
+    monitor = Process.monitor(pid)
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        GenServer.cast(pid, {:boom, token})
+        assert_receive {:DOWN, ^monitor, :process, ^pid, _}, 2_000
+        Logger.flush()
+      end)
+
+    assert log =~ id
+    refute log =~ token
+    # Not revived into the next test.
+    :ok = CosmoHost.Agent.Reviver.forget(id)
   end
 
   test "cancel stops the running tool and ends the turn" do
@@ -480,5 +575,59 @@ defmodule CosmoHost.Agent.SessionTest do
     refute Reviver.unfinished?(turn ++ [%{"kind" => "turn_end", "turn" => 1}])
     assert Reviver.unfinished?([%{"kind" => "queued", "id" => "in-2", "turn" => 0}])
     refute Reviver.unfinished?([%{"kind" => "session", "turn" => 0}])
+  end
+
+  test "a failed dispatch is asked again once, under a new attempt" do
+    failed = {:error, {:dispatch_failed, "dsp-1", "FAILED"}}
+    id = start([failed, reply("back")])
+
+    assert %{"completed" => true} = turn_end(id)
+    assert [%{attempt: 0}, %{attempt: 1}] = Scripted.requests()
+  end
+
+  test "a dispatch that fails twice ends the turn" do
+    failed = {:error, {:dispatch_failed, "dsp-1", "failed"}}
+    id = start([failed, failed, reply("never")])
+
+    assert %{"reason" => "provider_failed"} = turn_end(id)
+    assert length(Scripted.requests()) == 2
+  end
+
+  test "a cancelled dispatch is not asked again" do
+    id = start([{:error, {:dispatch_failed, "dsp-1", "CANCELLED"}}, reply("never")])
+
+    assert %{"reason" => "provider_failed"} = turn_end(id)
+    assert length(Scripted.requests()) == 1
+  end
+
+  test "a lost submit is retried as the same attempt, a dead dispatch is not" do
+    lost = {:error, {:submit_failed, :transport}}
+    id = start([lost, {:error, :unavailable}, reply("back")])
+
+    assert %{"completed" => true} = turn_end(id)
+    assert [%{attempt: 0}, %{attempt: 0}, %{attempt: 1}] = Scripted.requests()
+  end
+
+  test "a restart does not reuse the attempt of a failed dispatch" do
+    id = seed(unfinished_turn([%{"kind" => "dispatch_failed", "turn" => 1}]))
+
+    assert %{"completed" => true} = turn_end(id)
+    assert [%{attempt: 1}] = Scripted.requests()
+  end
+
+  test "an unreadable reply is asked again, told why" do
+    id = start([{:error, :unparseable_reply}, reply("back")])
+
+    assert %{"completed" => true} = turn_end(id)
+    assert [first, %{correction: true, attempt: 1}] = Scripted.requests()
+    refute Map.has_key?(first, :correction)
+  end
+
+  test "three unreadable replies end the turn" do
+    bad = {:error, :unparseable_reply}
+    id = start([bad, bad, bad, reply("never")])
+
+    assert %{"reason" => "provider_failed"} = turn_end(id)
+    assert [%{attempt: 0}, %{attempt: 1}, %{attempt: 2}] = Scripted.requests()
   end
 end

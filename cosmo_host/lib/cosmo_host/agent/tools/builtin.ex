@@ -116,7 +116,8 @@ defmodule CosmoHost.Agent.Tools.Builtin do
         "Run the host gates: mix test and cargo test.",
         %{},
         [],
-        700_000
+        # More than the legs' own limits together.
+        1_500_000
       ),
       tool(
         "forge_run",

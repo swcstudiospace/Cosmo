@@ -2,8 +2,8 @@ defmodule CosmoHost.Agent.Policy do
   @moduledoc """
   The argument-aware policy of tool calls.
 
-  Built in: shell and job commands that delete the filesystem root, format
-  disks, write raw devices or fork-bomb are denied; workspace writes under
+  Built in: shell, job and `agentos_exec` commands that delete the filesystem
+  root, format disks, write raw devices or fork-bomb are denied; workspace writes under
   `.git/` or to `.env*` files are denied, and under `.github/` asked.
 
   `config :cosmo_host, :agent_policy` adds rules:
@@ -11,14 +11,19 @@ defmodule CosmoHost.Agent.Policy do
       %{tool: "shell" | :any, arg: "command", match: ~r/.../, action: :deny | :ask, reason: "..."}
 
   A malformed rule list denies every call that is not a read.
+
+  A `tool_call` is also judged as the tool it names, with its `arguments`: by
+  the built-in checks, these rules and the operator's `Policy.Rules`.
   """
+
+  alias CosmoHost.Agent.Policy.Rules
 
   # Plan mode runs only reads. Writing the plan is what the mode is for, and it
   # touches only the session's own journal, so the core is told it is a read.
   @plan_tool "plan_write"
   @declared [:name, :class, :decision, :interruptible, :ends_turn, :required]
 
-  @shell ["shell", "job_start"]
+  @shell ["shell", "job_start", "agentos_exec"]
   @writes ["workspace_edit", "workspace_write"]
 
   @device ~S"/dev/(?:sd[a-z]|hd[a-z]|vd[a-z]|xvd[a-z]|nvme\d|mmcblk\d|md\d|dm-\d|mapper/|disk/)"
@@ -38,7 +43,28 @@ defmodule CosmoHost.Agent.Policy do
     do: class == "read" or (class == "write" and name == @plan_tool)
 
   @spec decide(CosmoHost.Agent.Hook.call(), String.t()) :: verdict()
-  def decide(call, _mode), do: strongest([builtin(call) | configured(call)])
+  def decide(call, _mode), do: strongest([builtin(call) | configured(call)] ++ bridged(call))
+
+  # What `tool_call` runs, judged before anyone is asked. An `allow` here never
+  # lifts the ask of `tool_call` itself.
+  defp bridged(%{name: "tool_call", args: %{"name" => name} = args} = call)
+       when is_binary(name) do
+    arguments = if is_map(args["arguments"]), do: args["arguments"], else: %{}
+    inner = %{call | name: name, args: arguments}
+
+    [builtin(inner), operator_rule(name) | configured(inner)]
+  end
+
+  defp bridged(_call), do: []
+
+  defp operator_rule(name) do
+    case Rules.read(Application.get_env(:cosmo_host, :agent_rules)) do
+      {:ok, %{^name => "deny"}} -> {:deny, "the agent rules deny #{name}"}
+      {:ok, %{^name => "ask"}} -> {:ask, "the agent rules ask before #{name}"}
+      {:ok, _rules} -> :allow
+      {:error, _reason} -> {:deny, "the agent rules cannot be read"}
+    end
+  end
 
   defp strongest(verdicts) do
     Enum.find(verdicts, &match?({:deny, _}, &1)) ||

@@ -1,0 +1,5 @@
+from RattleGenerated.Prelude use ThisTarget, ◌≤◌, ◌*◌, length
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.cosmo_graphs.crate.given use total_mass-given
+abbrev pub total_mass {𝓁} : total_mass-given {𝓁, _}
+total_mass = record { loop-i = λ now. now.total ≤ 4294967295 * now.i; }

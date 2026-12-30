@@ -25,6 +25,70 @@ defmodule CosmoHost.Agent.RecoveryTest do
     end
   end
 
+  # A Muse bridge whose dispatch ends once `:bridge_done` is set.
+  defmodule Bridge do
+    @moduledoc false
+
+    def submit(_prompt, _opts) do
+      send(Application.fetch_env!(:cosmo_host, :bridge_test), :submitted)
+      {:ok, "dsp-1"}
+    end
+
+    def fetch("dsp-1") do
+      if Application.get_env(:cosmo_host, :bridge_done),
+        do: {:ok, %{"status" => "completed", "result" => %{"text" => "done"}}},
+        else: {:ok, %{"status" => "queued"}}
+    end
+
+    def fetch_events(_id), do: []
+
+    def cancel(id, _opts) do
+      send(Application.fetch_env!(:cosmo_host, :bridge_test), {:cancelled, id})
+      :ok
+    end
+  end
+
+  # A Grok Bot bridge that answers a key it has seen with that dispatch,
+  # cancelled or not.
+  defmodule DedupingGrokBot do
+    @moduledoc false
+
+    def submit(_prompt, opts) do
+      id = "gb-" <> opts[:idempotency_key]
+      send(Application.fetch_env!(:cosmo_host, :bridge_test), {:submitted, id})
+      {:ok, id}
+    end
+
+    def fetch(id, _opts) do
+      cond do
+        id in Application.get_env(:cosmo_host, :gb_cancelled, []) ->
+          {:ok, %{"status" => "cancelled"}}
+
+        Application.get_env(:cosmo_host, :bridge_done) ->
+          {:ok, %{"status" => "completed", "result" => %{"text" => "done"}}}
+
+        true ->
+          {:ok, %{"status" => "queued"}}
+      end
+    end
+
+    def fetch_events(_id, _opts), do: []
+
+    def cancel(id, _opts) do
+      cancelled = Application.get_env(:cosmo_host, :gb_cancelled, [])
+      Application.put_env(:cosmo_host, :gb_cancelled, [id | cancelled])
+      send(Application.fetch_env!(:cosmo_host, :bridge_test), {:cancelled, id})
+      :ok
+    end
+  end
+
+  # One session whose journal cannot be read.
+  defmodule UnreadableJournal do
+    @moduledoc false
+    def sessions, do: {:ok, ["agt-unreadable"]}
+    def load(_id), do: {:error, :corrupt_journal}
+  end
+
   # The disk journal; kills the writing process once, right after append `kill_at`.
   defmodule KillingJournal do
     @moduledoc false
@@ -130,7 +194,41 @@ defmodule CosmoHost.Agent.RecoveryTest do
     defdelegate search(query, limit), to: Journal.File
   end
 
+  # The disk journal; the loads whose number is in `failing` do not answer.
+  defmodule FlakyJournal do
+    @moduledoc false
+    @behaviour CosmoHost.Agent.Journal
+
+    alias CosmoHost.Agent.Journal
+
+    @impl true
+    def load(id) do
+      {test, counter, failing} = Application.fetch_env!(:cosmo_host, :flaky_journal)
+      send(test, {:load, id})
+
+      if :atomics.add_get(counter, 1, 1) in failing,
+        do: {:error, :unavailable},
+        else: Journal.File.load(id)
+    end
+
+    @impl true
+    def sessions, do: {:ok, ["agt-boot-flaky"]}
+    @impl true
+    defdelegate append(id, entries), to: Journal.File
+    @impl true
+    defdelegate search(query, limit), to: Journal.File
+  end
+
+  defp flaky(failing) do
+    env = {self(), :atomics.new(1, []), failing}
+    Application.put_env(:cosmo_host, :flaky_journal, env)
+  end
+
   setup do
+    # A crash loop is given up at the fifth failure unless a test widens this.
+    window = Application.get_env(:cosmo_host, :agent_give_up_after_ms)
+    Application.put_env(:cosmo_host, :agent_give_up_after_ms, 0)
+
     # Unique to this run: `:tmp_dir` is the same path for every run of the suite on
     # this checkout, so two of them at once would delete each other's journals.
     name = "cosmo-recovery-#{System.pid()}-#{System.unique_integer([:positive])}"
@@ -153,6 +251,12 @@ defmodule CosmoHost.Agent.RecoveryTest do
       Application.delete_env(:cosmo_host, :killed_after)
       Application.delete_env(:cosmo_host, :dying_graph)
       Application.delete_env(:cosmo_host, :refused)
+      Application.delete_env(:cosmo_host, :flaky_journal)
+
+      if window,
+        do: Application.put_env(:cosmo_host, :agent_give_up_after_ms, window),
+        else: Application.delete_env(:cosmo_host, :agent_give_up_after_ms)
+
       File.rm_rf!(tmp)
     end)
   end
@@ -187,6 +291,21 @@ defmodule CosmoHost.Agent.RecoveryTest do
   defp session(extra \\ %{}),
     do: Map.merge(%{"kind" => "session", "title" => "t", "tools" => []}, extra)
 
+  # Given up in the middle of the call of its first turn.
+  defp given_up_mid_turn do
+    call = %{"id" => "c1", "name" => "count", "args" => %{}}
+
+    [
+      session(%{"tools" => ["count"]}),
+      queued(),
+      %{"kind" => "turn_start", "turn" => 1, "node_id" => "n"},
+      Map.merge(queued(), %{"kind" => "input", "turn" => 1}),
+      %{"kind" => "assistant", "turn" => 1, "text" => "", "calls" => [call]},
+      %{"kind" => "started", "turn" => 1, "id" => "c1"},
+      %{"kind" => "gave_up", "turn" => 1}
+    ]
+  end
+
   defp queued,
     do: %{
       "kind" => "queued",
@@ -210,6 +329,155 @@ defmodule CosmoHost.Agent.RecoveryTest do
   end
 
   defp of_kind(id, kind), do: Enum.filter(records(id), &(&1["kind"] == kind))
+
+  defp fake_bridge do
+    keys = [:agent_muse_session, :agent_muse_poll_ms, :bridge_test, :bridge_done]
+    on_exit(fn -> Enum.each(keys, &Application.delete_env(:cosmo_host, &1)) end)
+    Application.put_env(:cosmo_host, :agent_muse_session, Bridge)
+    Application.put_env(:cosmo_host, :agent_muse_poll_ms, 10)
+    Application.put_env(:cosmo_host, :bridge_test, self())
+  end
+
+  test "steering queued while a dispatch is awaited is admitted after its reply" do
+    fake_bridge()
+
+    {:ok, id} =
+      Agent.open_session(
+        provider: CosmoHost.Agent.Provider.Muse,
+        tools: [],
+        journal: Journal.File,
+        graph: Graph.Memory
+      )
+
+    {:ok, _input} = Agent.submit(id, "go")
+    eventually(fn -> of_kind(id, "dispatch") != [] end)
+    {:ok, steer} = Agent.submit(id, "stop", lane: "steering")
+    Process.exit(Agent.whereis(id), :kill)
+    Application.put_env(:cosmo_host, :bridge_done, true)
+
+    eventually(fn -> Enum.any?(of_kind(id, "turn_end"), & &1["completed"]) end)
+    [reply | _] = of_kind(id, "usage")
+    assert [admitted] = Enum.filter(of_kind(id, "input"), &(&1["id"] == steer))
+    assert admitted["seq"] > reply["seq"]
+  end
+
+  test "a child's dispatch is cancelled with it, not left to be taken up" do
+    fake_bridge()
+
+    {:ok, id} =
+      Agent.open_session(
+        kind: "child",
+        provider: CosmoHost.Agent.Provider.Muse,
+        tools: [],
+        journal: Journal.File,
+        graph: Graph.Memory
+      )
+
+    {:ok, _input} = Agent.submit(id, "go")
+    assert_receive :submitted, 2_000
+    Process.exit(Agent.whereis(id), :kill)
+
+    assert_receive {:cancelled, "dsp-1"}, 2_000
+    assert of_kind(id, "dispatch") == []
+
+    # The revived child asks again.
+    Application.put_env(:cosmo_host, :bridge_done, true)
+    eventually(fn -> Enum.any?(of_kind(id, "turn_end"), & &1["completed"]) end)
+    assert_received :submitted
+  end
+
+  test "a revived Grok Bot child does not get its cancelled dispatch back" do
+    keys = [
+      :agent_grokbot_session,
+      :agent_grokbot_poll_ms,
+      :bridge_test,
+      :bridge_done,
+      :gb_cancelled
+    ]
+
+    on_exit(fn -> Enum.each(keys, &Application.delete_env(:cosmo_host, &1)) end)
+    Application.put_env(:cosmo_host, :agent_grokbot_session, DedupingGrokBot)
+    Application.put_env(:cosmo_host, :agent_grokbot_poll_ms, 10)
+    Application.put_env(:cosmo_host, :bridge_test, self())
+
+    {:ok, id} =
+      Agent.open_session(
+        kind: "child",
+        provider: CosmoHost.Agent.Provider.GrokBot,
+        tools: [],
+        journal: Journal.File,
+        graph: Graph.Memory
+      )
+
+    {:ok, _input} = Agent.submit(id, "go")
+    assert_receive {:submitted, first}, 2_000
+    Process.exit(Agent.whereis(id), :kill)
+    assert_receive {:cancelled, ^first}, 2_000
+
+    Application.put_env(:cosmo_host, :bridge_done, true)
+    eventually(fn -> Enum.any?(of_kind(id, "turn_end"), & &1["completed"]) end)
+    assert_received {:submitted, second}
+    assert second != first
+  end
+
+  @tag :tmp_dir
+  test "a journal found unreadable at boot leaves a receipt", %{tmp_dir: tmp_dir} do
+    test = self()
+
+    CosmoHost.TestDatabend.start!(tmp_dir, fn sql ->
+      if sql =~ "'agent.unreadable'", do: send(test, {:receipt, sql})
+      []
+    end)
+
+    assert :ok = Recovery.run(journal: UnreadableJournal)
+
+    assert_receive {:receipt, sql}, 2_000
+    assert sql =~ "agent/agt-unreadable"
+  end
+
+  test "halting or cancelling a stopped session cancels its journalled dispatch" do
+    fake_bridge()
+
+    for {id, extra, stop} <- [
+          {"agt-halt-dsp", [], &Agent.halt/1},
+          {"agt-cancel-dsp", [%{"kind" => "gave_up", "turn" => 1}], &Agent.cancel/1}
+        ] do
+      records =
+        [
+          session(),
+          queued(),
+          %{"kind" => "turn_start", "turn" => 1, "node_id" => "n"},
+          Map.merge(queued(), %{"kind" => "input", "turn" => 1}),
+          %{"kind" => "dispatch", "turn" => 1, "id" => id, "provider" => "muse"}
+        ] ++ extra
+
+      seed(id, records, DateTime.utc_now())
+      assert :ok = stop.(id)
+      assert_receive {:cancelled, ^id}, 2_000
+    end
+  end
+
+  test "a killed and revived session waits for the dispatch it had made" do
+    fake_bridge()
+
+    {:ok, id} =
+      Agent.open_session(
+        provider: CosmoHost.Agent.Provider.Muse,
+        tools: [],
+        journal: Journal.File,
+        graph: Graph.Memory
+      )
+
+    {:ok, _input} = Agent.submit(id, "go")
+    eventually(fn -> of_kind(id, "dispatch") != [] end)
+    Process.exit(Agent.whereis(id), :kill)
+    Application.put_env(:cosmo_host, :bridge_done, true)
+
+    eventually(fn -> Enum.any?(of_kind(id, "turn_end"), & &1["completed"]) end)
+    assert [%{"id" => "dsp-1", "provider" => "muse"}] = of_kind(id, "dispatch")
+    assert_received :submitted
+    refute_received :submitted
+  end
 
   test "boot takes up only the sessions with recent pending work" do
     now = DateTime.utc_now()
@@ -267,6 +535,103 @@ defmodule CosmoHost.Agent.RecoveryTest do
     assert :atomics.get(executions, 1) == 1
   end
 
+  test "a crash revival whose journal load fails is retried until the session runs" do
+    test = self()
+
+    tool =
+      counting_tool(:atomics.new(1, []), fn ->
+        send(test, :running)
+
+        receive do
+          :never -> {:ok, "never"}
+        end
+      end)
+
+    flaky(1..7)
+
+    {:ok, id} =
+      Agent.open_session(
+        provider: Model,
+        tools: [tool],
+        journal: FlakyJournal,
+        graph: Graph.Memory
+      )
+
+    {:ok, _input} = Agent.submit(id, "go")
+    assert_receive :running, 2_000
+    Process.exit(Agent.whereis(id), :kill)
+
+    eventually(fn -> Enum.any?(of_kind(id, "turn_end"), & &1["completed"]) end)
+    assert of_kind(id, "gave_up") == []
+  end
+
+  test "a boot revival that fails for a moment is taken up in a later round" do
+    seed("agt-boot-flaky", [session(), queued()], DateTime.utc_now())
+    # The first load is recovery's own; the second is the start's.
+    flaky([2])
+
+    :ok = Recovery.run(journal: FlakyJournal, provider: Model, graph: Graph.Memory, tools: [])
+
+    eventually(fn -> of_kind("agt-boot-flaky", "turn_end") != [] end)
+  end
+
+  test "a revival that would be refused again is not retried" do
+    flaky([])
+    opts = [journal: FlakyJournal, provider: Model, graph: Graph.Memory]
+    send(CosmoHost.Agent.Reviver, {:revive, "agt-nowhere", opts})
+
+    assert_receive {:load, "agt-nowhere"}, 2_000
+    refute_receive {:load, "agt-nowhere"}, 100
+  end
+
+  test "forgetting a session drops the retries of its revival" do
+    flaky(1..1_000_000)
+    opts = [journal: FlakyJournal, provider: Model, graph: Graph.Memory]
+    send(CosmoHost.Agent.Reviver, {:revive, "agt-forgotten", opts})
+    for _ <- 1..3, do: assert_receive({:load, "agt-forgotten"}, 2_000)
+
+    :ok = CosmoHost.Agent.Reviver.forget("agt-forgotten")
+    # One revival may have been under way; none follows it.
+    receive do
+      {:load, "agt-forgotten"} -> :ok
+    after
+      100 -> :ok
+    end
+
+    refute_receive {:load, "agt-forgotten"}, 100
+  end
+
+  test "quick failures within the window give nothing up, and the session runs afterwards" do
+    Application.put_env(:cosmo_host, :agent_give_up_after_ms, 60_000)
+    opts = [provider: Model, journal: Journal.File, graph: DyingGraph]
+    Application.put_env(:cosmo_host, :dying_graph, self())
+
+    {:ok, id} = Agent.open_session([tools: [counting_tool(:atomics.new(1, []))]] ++ opts)
+    {:ok, _input} = Agent.submit(id, "go")
+
+    for _ <- 1..8, do: assert_receive(:died, 2_000)
+    assert of_kind(id, "gave_up") == []
+
+    Application.delete_env(:cosmo_host, :dying_graph)
+    eventually(fn -> Enum.any?(of_kind(id, "turn_end"), & &1["completed"]) end)
+    assert of_kind(id, "gave_up") == []
+  end
+
+  test "a crash loop that outlasts the window is given up once" do
+    # Long enough for more than five quick failures, also on a loaded host.
+    Application.put_env(:cosmo_host, :agent_give_up_after_ms, 2_000)
+    opts = [provider: Model, journal: Journal.File, graph: DyingGraph]
+    Application.put_env(:cosmo_host, :dying_graph, self())
+
+    {:ok, id} = Agent.open_session([tools: [counting_tool(:atomics.new(1, []))]] ++ opts)
+    {:ok, _input} = Agent.submit(id, "go")
+
+    eventually(fn -> of_kind(id, "gave_up") != [] end, 1_500)
+    # More than the five that would have given it up at once.
+    for _ <- 1..6, do: assert_received(:died)
+    assert [_] = of_kind(id, "gave_up")
+  end
+
   test "a give-up that could not be written is dropped by a revival" do
     opts = [provider: Model, journal: RefusingJournal, graph: DyingGraph]
     Application.put_env(:cosmo_host, :dying_graph, self())
@@ -299,11 +664,65 @@ defmodule CosmoHost.Agent.RecoveryTest do
       []
     end)
 
-    send(CosmoHost.Agent.Reviver, {:give_up, "agt-corrupt", CorruptJournal, 1})
+    send(CosmoHost.Agent.Reviver, {:give_up, "agt-corrupt", CorruptJournal, 1, "boom"})
 
     assert_receive {:receipt, sql}, 2_000
     assert sql =~ "agent/agt-corrupt"
     assert sql =~ "corrupt_journal"
+  end
+
+  test "a given-up session reads status and transcript without a process" do
+    gave_up = %{"kind" => "gave_up", "reason" => "boom"}
+    seed("agt-read", [session(), queued(), gave_up], DateTime.utc_now())
+
+    assert {:ok, %{"state" => "gave_up", "give_up_reason" => "boom"}} = Agent.status("agt-read")
+    assert {:ok, []} = Agent.transcript("agt-read")
+    assert Agent.whereis("agt-read") == nil
+  end
+
+  test "cancel on a given-up session journals a cancel and leaves it down" do
+    seed("agt-gave-cancel", given_up_mid_turn(), DateTime.utc_now())
+
+    assert :ok = Agent.cancel("agt-gave-cancel")
+    assert [%{"turn" => 1}] = of_kind("agt-gave-cancel", "cancel")
+    assert {:error, :gave_up} = Agent.submit("agt-gave-cancel", "again")
+    assert Agent.whereis("agt-gave-cancel") == nil
+  end
+
+  test "revive with abandon_turn ends the turn without a model or tool call" do
+    executions = :atomics.new(1, [])
+    seed("agt-abandon", given_up_mid_turn(), DateTime.utc_now())
+
+    opts = [
+      abandon_turn: true,
+      provider: Model,
+      journal: Journal.File,
+      graph: Graph.Memory,
+      tools: [counting_tool(executions)]
+    ]
+
+    assert {:ok, _pid} = Warden.revive("agt-abandon", opts)
+    eventually(fn -> of_kind("agt-abandon", "turn_end") != [] end)
+
+    assert [%{"completed" => false}] = of_kind("agt-abandon", "turn_end")
+    assert [_] = of_kind("agt-abandon", "assistant")
+    assert of_kind("agt-abandon", "usage") == []
+    assert :atomics.get(executions, 1) == 0
+    assert {:ok, %{"state" => "idle"}} = Agent.status("agt-abandon")
+  end
+
+  test "an idle session with a job lost to a restart is taken up and told once" do
+    started = %{"kind" => "job_start", "id" => "job-gone", "command" => "sleep 1"}
+    seed("agt-lost-job", [session(), started], DateTime.utc_now())
+    opts = [journal: Journal.File, provider: Model, graph: Graph.Memory, tools: []]
+
+    assert :ok = Recovery.run(opts)
+    eventually(fn -> of_kind("agt-lost-job", "turn_end") != [] end)
+    assert :ok = Recovery.run(opts)
+
+    assert [%{"content" => content, "source" => "runtime"}] = of_kind("agt-lost-job", "queued")
+    assert content =~ "job-gone"
+    assert [_] = of_kind("agt-lost-job", "job_end")
   end
 
   test "revivals at the same time write one record" do
@@ -562,5 +981,64 @@ defmodule CosmoHost.Agent.RecoveryTest do
     assert {:error, :reviver_busy} = Warden.revive("agt-busy", opts)
     assert Warden.gave_up?(records("agt-busy"))
     assert Agent.whereis("agt-busy") == nil
+  end
+
+  defmodule FakeGrokBot do
+    def submit(_prompt, opts) do
+      send(Application.fetch_env!(:cosmo_host, :fake_grok_test), {:grok, opts[:provider]})
+      {:ok, "dsp-grok"}
+    end
+
+    def fetch(_id, _opts \\ []),
+      do: {:ok, %{"status" => "completed", "result" => %{"text" => "from grok"}}}
+
+    def fetch_events(_id, _opts \\ []), do: []
+    def cancel(_id, _opts), do: :ok
+  end
+
+  test "a revived session keeps the provider it was opened with" do
+    keys = [:agent_grokbot_session, :agent_grokbot_poll_ms, :fake_grok_test]
+
+    on_exit(fn -> Enum.each(keys, &Application.delete_env(:cosmo_host, &1)) end)
+
+    Application.put_env(:cosmo_host, :agent_grokbot_session, FakeGrokBot)
+    Application.put_env(:cosmo_host, :agent_grokbot_poll_ms, 10)
+    Application.put_env(:cosmo_host, :fake_grok_test, self())
+
+    {:ok, id} = Agent.open_session(provider: CosmoHost.Agent.Provider.GrokBot, tools: [])
+
+    :ok = Agent.subscribe(id)
+    {:ok, _} = Agent.submit(id, "go")
+    assert_receive {:grok, :grokbot}, 2_000
+    assert_receive {:agent_event, ^id, %{"kind" => "turn_end"}}, 2_000
+    :ok = GenServer.stop(Agent.whereis(id))
+
+    {:ok, _} = Agent.submit(id, "again")
+    assert_receive {:grok, :grokbot}, 2_000
+    assert_receive {:agent_event, ^id, %{"kind" => "turn_end", "completed" => true}}, 2_000
+    assert {:ok, %{"provider" => "grokbot"}} = Agent.status(id)
+  end
+
+  defp journalled(session) do
+    id = "agt-" <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
+
+    record =
+      Map.merge(
+        %{"kind" => "session", "seq" => 1, "at" => "2026-01-01T00:00:00Z", "turn" => 0},
+        session
+      )
+
+    :ok = Journal.File.append(id, [record])
+    id
+  end
+
+  test "a journal without a provider revives on the default, an unknown one not at all" do
+    default = CosmoHost.Agent.Provider.name(CosmoHost.Agent.Provider.default())
+    assert {:ok, _pid} = Agent.revive(without = journalled(%{}))
+    assert {:ok, %{"provider" => ^default}} = Agent.status(without)
+
+    unknown = journalled(%{"provider" => "nobody"})
+    assert {:error, :invalid_provider} = Agent.submit(unknown, "go")
+    assert Agent.whereis(unknown) == nil
   end
 end

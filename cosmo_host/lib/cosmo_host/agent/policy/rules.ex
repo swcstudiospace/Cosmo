@@ -14,6 +14,9 @@ defmodule CosmoHost.Agent.Policy.Rules do
   through it: the agent's own tools could rewrite its rules.
   """
 
+  alias CosmoHost.Agent.Tools.Bridge
+  alias CosmoHost.Agent.Workspace
+
   require Logger
 
   @type rules :: %{optional(String.t()) => String.t()}
@@ -36,7 +39,9 @@ defmodule CosmoHost.Agent.Policy.Rules do
     case read(source) do
       {:ok, rules} ->
         # A rule that names no tool is most likely a slip.
-        for name <- Map.keys(rules) -- Enum.map(tools, & &1.name) do
+        # What `tool_call` runs is held to the rules by `Policy.decide/2`.
+        for name <- Map.keys(rules) -- Enum.map(tools, & &1.name),
+            name not in Bridge.callable() do
           Logger.debug("the agent rules name #{inspect(name)}, which is no tool of this session")
         end
 
@@ -91,41 +96,8 @@ defmodule CosmoHost.Agent.Policy.Rules do
   # on the way to the file may be in it, the file included: a link there can be
   # pointed elsewhere, also between this look and the read.
   defp place(path) do
-    case CosmoHost.Agent.Workspace.root() do
-      nil ->
-        :outside
-
-      root ->
-        roots = [root, root |> walk() |> hd()]
-        steps = [Path.expand(path) | walk(path)]
-
-        if Enum.any?(steps, fn step -> Enum.any?(roots, &within?(step, &1)) end),
-          do: :inside,
-          else: :outside
-    end
-  end
-
-  defp within?(path, root), do: path == root or String.starts_with?(path, root <> "/")
-
-  # Every path passed on the way to `path`, links followed, the last one first.
-  # Past 40 links, where opening fails too, they are no longer followed.
-  defp walk(path), do: walk(Path.split(path), ["/"], 0)
-
-  defp walk([], steps, _links), do: steps
-  defp walk(["/" | rest], steps, links), do: walk(rest, ["/" | steps], links)
-  defp walk(["." | rest], steps, links), do: walk(rest, steps, links)
-
-  defp walk([".." | rest], [at | _] = steps, links),
-    do: walk(rest, [Path.dirname(at) | steps], links)
-
-  defp walk([part | rest], [at | _] = steps, links) do
-    next = Path.join(at, part)
-
-    case links < 40 && File.read_link(next) do
-      # The link is passed through; what it names is relative to where it is.
-      {:ok, target} -> walk(Path.split(target) ++ rest, [at, next | steps], links + 1)
-      _not_a_link -> walk(rest, [next | steps], links)
-    end
+    root = Workspace.root()
+    if root && Workspace.overlaps?(root, path), do: :inside, else: :outside
   end
 
   # The cap holds for the bytes that are read: a file may grow after any look at its size.

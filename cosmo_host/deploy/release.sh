@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build a release copy of Cosmo under /data/opt/cosmo-host, point cosmo-host at it, restart, and roll back if it
-# does not answer /health. The copy is cloned from the project folder on this host, not from GitHub. Only
+# does not answer /health or its agent engine is down (/ready). The copy is cloned from the project folder on this host, not from GitHub. Only
 # committed history is copied, so uncommitted edits there cannot reach the live host.
 # Usage: deploy/release.sh [ref]   (default: the folder's main)
 set -euo pipefail
@@ -21,6 +21,8 @@ git -C "$dir" checkout --quiet --detach "$sha"
 	# shellcheck disable=SC1091
 	source /data/dev/env.sh
 	set -u
+	# What the unit runs (cosmo-host.service).
+	export MIX_ENV=prod
 	mix deps.get
 	mix compile
 	# The turn core and the verifiers run as processes of their own
@@ -43,10 +45,16 @@ git -C "$dir" checkout --quiet --detach "$sha"
 )
 
 healthy() {
-	local body
+	local body ready
 	for _ in $(seq 1 90); do
+		# /health stays ok with a dead agent engine. /ready answers 503 for any dependency, so no -f: only the
+		# agent tree, its between-turns part, the journal and the turn core decide here. An older release reports
+		# none of the last three.
 		if body=$(curl -fsS -m 5 "$health" 2>/dev/null) &&
-			grep -q '"status":"ok"' <<<"$body" && grep -q '"native":"loaded"' <<<"$body"; then
+			grep -q '"status":"ok"' <<<"$body" && grep -q '"native":"loaded"' <<<"$body" &&
+			ready=$(curl -sS -m 5 "${health%/health}/ready" 2>/dev/null) &&
+			grep -q '"agent_supervisor":"ok"' <<<"$ready" &&
+			! grep -qE '"(agent_between_turns|journal|turn_core)":"down"' <<<"$ready"; then
 			return 0
 		fi
 		sleep 2
@@ -64,6 +72,18 @@ rollback() {
 	sudo systemctl restart cosmo-host && healthy && echo "rolled back" >&2
 }
 
+# A prod host does not boot without SECRET_KEY_BASE: made once, kept across releases.
+env_file=${COSMO_HOST_ENV:-$HOME/.omega-host/env}
+if ! grep -q '^SECRET_KEY_BASE=.' "$env_file" 2>/dev/null; then
+	mkdir -p "$(dirname "$env_file")"
+	(
+		umask 077
+		printf '\nSECRET_KEY_BASE=%s\n' "$(head -c 48 /dev/urandom | base64 -w0)" >>"$env_file"
+	)
+	chmod 600 "$env_file"
+	echo "wrote a new SECRET_KEY_BASE to $env_file"
+fi
+
 ln -sfn "$dir" "$root/current"
 # A failed restart can leave the old process serving, so its health answer must not count as success.
 if ! sudo systemctl restart cosmo-host; then
@@ -79,6 +99,6 @@ if healthy; then
 	fi
 	exit 0
 fi
-echo "cosmo-host ${sha:0:12} did not answer $health" >&2
+echo "cosmo-host ${sha:0:12} is not healthy at $health (or /ready reports the agent engine down)" >&2
 rollback || true
 exit 1
