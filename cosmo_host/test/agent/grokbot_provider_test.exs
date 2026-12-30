@@ -265,6 +265,14 @@ defmodule CosmoHost.Agent.GrokBotProviderTest do
   test "a resumed dispatch is waited for, not submitted; a failed one is unavailable" do
     Application.put_env(:cosmo_host, :fake_gb_observer, self())
 
+    request = %{
+      session_id: "agt-1",
+      turn: 1,
+      messages: [],
+      tools: [],
+      resume_dispatch_id: "gb-old"
+    }
+
     mode(:complete)
     ref = make_ref()
     assert {:started, _} = GrokBot.request(request, self(), ref)
