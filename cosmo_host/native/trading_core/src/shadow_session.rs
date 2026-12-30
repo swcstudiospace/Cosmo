@@ -159,14 +159,101 @@ pub const SHADOW_LIMITATIONS: [&str; 2] = [
     "evaluation outcomes are contract evidence (the consumption path works end to end), not strategy performance: no return, PnL or APY claim is made from a shadow run",
 ];
 
-/// Refuse a path inside the P3 artefact tree (lexical check on the
-/// path as given, matching the A1 driver's guard posture).
+/// Lexically normalise a path (resolving `.`/`..` against the
+/// process working directory for relative paths) without touching
+/// the filesystem — ported from the A1 driver's guard (PR #424
+/// F-3/F-6/F-12), so the shadow guard behaves identically.
+fn normalise(path: &Path) -> std::path::PathBuf {
+    use std::path::Component;
+    let mut out = if path.is_absolute() {
+        std::path::PathBuf::new()
+    } else {
+        std::env::current_dir().unwrap_or_default()
+    };
+    for component in path.components() {
+        match component {
+            Component::RootDir => out.push("/"),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::Normal(part) => out.push(part),
+            Component::Prefix(_) => {}
+        }
+    }
+    out
+}
+
+/// Resolve symlinks in the existing part of a path: canonicalise
+/// the nearest existing ancestor and re-append the not-yet-existing
+/// remainder lexically; dangling symlinks are followed explicitly;
+/// depth-bounded at the kernel's 40-hop limit (PR #424 F-12).
+fn resolve_existing(path: &Path) -> std::path::PathBuf {
+    resolve_existing_bounded(path, 0)
+}
+
+fn resolve_existing_bounded(path: &Path, depth: u32) -> std::path::PathBuf {
+    if depth > 40 {
+        return path.to_path_buf();
+    }
+    let mut rest: Vec<std::ffi::OsString> = Vec::new();
+    let mut cur = path.to_path_buf();
+    loop {
+        if let Ok(meta) = std::fs::symlink_metadata(&cur) {
+            if meta.file_type().is_symlink() {
+                if let Ok(target) = std::fs::read_link(&cur) {
+                    let joined = if target.is_absolute() {
+                        target
+                    } else {
+                        cur.parent().map(|p| p.join(&target)).unwrap_or(target)
+                    };
+                    let mut resolved = resolve_existing_bounded(&normalise(&joined), depth + 1);
+                    for part in rest.iter().rev() {
+                        resolved.push(part);
+                    }
+                    return resolved;
+                }
+            }
+        }
+        match cur.canonicalize() {
+            Ok(mut canon) => {
+                for part in rest.iter().rev() {
+                    canon.push(part);
+                }
+                return canon;
+            }
+            Err(_) => match cur.file_name() {
+                Some(name) => {
+                    rest.push(name.to_os_string());
+                    match cur.parent() {
+                        Some(parent) if !parent.as_os_str().is_empty() => {
+                            cur = parent.to_path_buf();
+                        }
+                        _ => return path.to_path_buf(),
+                    }
+                }
+                None => return path.to_path_buf(),
+            },
+        }
+    }
+}
+
+/// The fully resolved form of a path for guard comparisons.
+pub fn resolved(path: &Path) -> std::path::PathBuf {
+    resolve_existing(&normalise(path))
+}
+
+/// Refuse a path inside the P3 artefact tree. The check runs on
+/// the normalised, symlink-resolved path, so relative paths, `..`
+/// routes and symlinked routes into the tree are refused exactly
+/// like the literal prefix (PR #426 F-1/F-4, following PR #424).
 pub fn refuse_p3_path(path: &Path, what: &str) -> Result<(), String> {
-    let text = path.to_string_lossy().replace('\\', "/");
-    let tree = P3_ARTEFACT_TREE;
-    if text == tree || text.starts_with(&format!("{tree}/")) {
+    let resolved_path = resolved(path);
+    let p3 = resolved(Path::new(P3_ARTEFACT_TREE));
+    if resolved_path.starts_with(&p3) {
         return Err(format!(
-            "refusing {what} {text}: inside the P3 artefact tree ({tree}); shadow work stays out of the live window's artefacts"
+            "refusing {what} {}: inside the P3 artefact tree ({P3_ARTEFACT_TREE}); shadow work stays out of the live window's artefacts",
+            path.display()
         ));
     }
     Ok(())
@@ -424,9 +511,7 @@ pub fn run_shadow_session(
                     }
                 }
                 crate::backtest::OrderStatus::Expired => {
-                    if prev_status.is_none() {
-                        expired_here = true;
-                    }
+                    expired_here = true;
                 }
             }
         }
@@ -444,7 +529,7 @@ pub fn run_shadow_session(
             "filled"
         } else if rejected_here || !rejection_codes.is_empty() {
             "rejected"
-        } else if signal_here && expired_here && is_last_step {
+        } else if expired_here && is_last_step {
             "expired"
         } else if signal_here {
             "signal"
@@ -663,6 +748,25 @@ mod tests {
             "series dir"
         )
         .is_ok());
+    }
+
+    #[test]
+    fn p3_guard_resolves_dotdot_and_symlink_routes() {
+        // `..` route that lands inside the tree (PR #426 F-1/F-4).
+        assert!(refuse_p3_path(
+            Path::new("/data/administrator/trading-archive/../paper-run-2026-12-29/x"),
+            "out dir"
+        )
+        .is_err());
+        // Symlinked route into the tree.
+        let link = std::env::temp_dir().join(format!("shadow-p3-link-{}", std::process::id()));
+        let _ = std::fs::remove_file(&link);
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(P3_ARTEFACT_TREE, &link).unwrap();
+            assert!(refuse_p3_path(&link.join("x"), "out dir").is_err());
+            std::fs::remove_file(&link).unwrap();
+        }
     }
 
     #[test]

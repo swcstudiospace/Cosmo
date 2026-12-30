@@ -59,6 +59,19 @@ fn run(
 ) -> Result<String, String> {
     refuse_p3_path(series_dir, "series dir")?;
     refuse_p3_path(out_dir, "out dir")?;
+    // The output must not land in (or on) the series being read:
+    // the run writes its report + ledger into the out dir, and
+    // writing into the archive would corrupt the evidence it
+    // claims to consume (PR #426 F-3).
+    let resolved_series = trading_core::shadow_session::resolved(series_dir);
+    let resolved_out = trading_core::shadow_session::resolved(out_dir);
+    if resolved_out.starts_with(&resolved_series) {
+        return Err(format!(
+            "refusing out dir {}: inside or equal to the series dir {} (shadow outputs never write into the archive they consume)",
+            out_dir.display(),
+            series_dir.display()
+        ));
+    }
     let spec = vehicle_spec();
     let (identity, events) = load_series(series_dir, kind, &spec.instrument)?;
     let keyring = LessonKeyring::dev_default();
