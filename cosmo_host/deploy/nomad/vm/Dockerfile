@@ -28,6 +28,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
 # util-linux for mountpoint/setpriv, procps for ps/pgrep.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
+      bubblewrap \
       ca-certificates \
       curl \
       git \

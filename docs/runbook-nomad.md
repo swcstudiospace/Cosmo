@@ -304,12 +304,13 @@ The job env sets `COSMO_VM_OMEGA_DATABEND_URL=http://100.93.222.46:8000`,
 `PHX_BIND=0.0.0.0`, `COSMO_TAILSCALE_REQUIRED=0`; host volumes include
 `cosmo_bridge` (`~/.omega-bridge`, read-only). Host endpoints tcp/8000 and
 tcp/14222 are restricted to `lo`, `tailscale0` and `cosmo-br0` by
-`net/tailnet-only.nft`:
+`net/tailnet-only.nft` plus the iptables FORWARD accepts for `cosmo-br0` egress
+(provider API, DNS):
 
 ```sh
 sudo nft -c -f cosmo_host/deploy/nomad/net/tailnet-only.nft
-sudo nft -f cosmo_host/deploy/nomad/net/tailnet-only.nft
-# revert: sudo nft delete table inet cosmo_tailnet
+sudo cosmo_host/deploy/nomad/net/tailnet-only.sh
+# revert: sudo cosmo_host/deploy/nomad/net/tailnet-only-revert.sh
 ```
 
 `net/deny-inbound.nft` was written for a tailscale0-in-VM design; it is
@@ -372,8 +373,8 @@ network is the private CNI bridge `cosmo-br0` (`10.99.0.10/24`) plus the host
 `tailscale serve --bg --https=8444 http://10.99.0.10:4000` route (tailnet
 only). `net/tailnet-only.nft` restricts host tcp/8000 and tcp/14222 to `lo`,
 `tailscale0` and `cosmo-br0`; apply with
-`sudo nft -f cosmo_host/deploy/nomad/net/tailnet-only.nft`, revert with
-`sudo nft delete table inet cosmo_tailnet`.
+`sudo cosmo_host/deploy/nomad/net/tailnet-only.sh`, revert with
+`sudo cosmo_host/deploy/nomad/net/tailnet-only-revert.sh`.
 
 If an old `cosmo-vm0` link is still present, the historical
 `sudo cosmo_host/deploy/nomad/net/revert.sh` removes it and verifies the `eno1`

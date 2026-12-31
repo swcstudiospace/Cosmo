@@ -1,0 +1,12 @@
+[Unit]
+Description=Cosmo tailnet-only firewall bindings (nft table + cosmo-vm egress FORWARD accepts)
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/home/administrator/src/repos/Cosmo/cosmo_host/deploy/nomad/net/tailnet-only.sh
+
+[Install]
+WantedBy=multi-user.target
