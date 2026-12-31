@@ -331,7 +331,7 @@ defmodule CosmoHost.Agent.SessionRegistry do
       end)
 
     nested = Enum.map(roots, &nest(&1, children, by_id, MapSet.new([&1["id"]])))
-    reached = collect_ids(nested, MapSet.new())
+    reached = MapSet.new(collect_ids(nested))
 
     # Records trapped in a parent cycle reach no root above; each
     # unreached one becomes a root of its own, with the cycle cut
@@ -344,10 +344,8 @@ defmodule CosmoHost.Agent.SessionRegistry do
     Enum.sort_by(nested ++ trapped, & &1["id"])
   end
 
-  defp collect_ids(nodes, acc) do
-    Enum.reduce(nodes, acc, fn node, acc ->
-      node["children"] |> collect_ids(MapSet.put(acc, node["id"]))
-    end)
+  defp collect_ids(nodes) do
+    Enum.flat_map(nodes, fn node -> [node["id"] | collect_ids(node["children"])] end)
   end
 
   defp nest(record, children, by_id, seen) do
