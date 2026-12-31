@@ -32,7 +32,7 @@ primary`, light at the top or left, deepening toward the bottom or right.
 
 The Avatar is the brand. Three patterns govern its use:
 
-**The Badge** (icon). A circle crop of the Avatar — face and hood — centred on
+**The Badge** (icon). A circle crop of the Avatar — face and cap — centred on
 a `mist` disc with a `deep` ring, over the palette gradient. Used wherever a
 square icon is required. The crop is a crop of the master, never a redraw.
 
