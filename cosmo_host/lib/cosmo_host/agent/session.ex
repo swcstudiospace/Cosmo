@@ -57,9 +57,11 @@ defmodule CosmoHost.Agent.Session do
     Core,
     Drain,
     EffectFence,
+    Guardian,
     Policy,
     Redact,
     Scheduler,
+    SecretVault,
     Shown,
     ToolPlanner,
     Verifier,
@@ -482,12 +484,27 @@ defmodule CosmoHost.Agent.Session do
         decision = if approved, do: "approve", else: "reject"
         on_node(state, :answer_gate, [decision])
         answered = %{"kind" => "approval_answer", "id" => call_id, "approved" => approved}
+        state = %{state | turn: %{state.turn | pending: rest, gated: false}}
 
         state =
-          %{state | turn: %{state.turn | pending: rest, gated: false}}
-          |> gate_next()
-          |> push({:persist, [answered]})
-          |> answer_kernel(call, approved)
+          if approved do
+            state
+            |> reset_denials()
+            |> gate_next()
+            |> push({:persist, [answered]})
+            |> answer_kernel(call, true)
+          else
+            state =
+              state
+              |> gate_next()
+              |> push({:persist, [answered]})
+              |> answer_kernel(call, false)
+
+            case count_denial(state, call_id) do
+              {:cont, state} -> state
+              {:trip, state} -> hard_stop(state, "the operator rejected it")
+            end
+          end
 
         {:reply, :ok, state, {:continue, :drain}}
 
@@ -763,9 +780,11 @@ defmodule CosmoHost.Agent.Session do
   # What a crash report shows: no transcript, queue or output, and no secrets.
   @impl true
   def format_status(status) do
+    vault = SecretVault.configured()
+
     Map.new(status, fn
       {:state, state} -> {:state, format_state(state)}
-      {key, value} -> {key, Redact.deep(value)}
+      {key, value} -> {key, value |> Redact.deep() |> then(&SecretVault.protect(vault, &1))}
     end)
   end
 
@@ -894,6 +913,9 @@ defmodule CosmoHost.Agent.Session do
       "held_since" => summary_held_since(name, facts),
       "last_error" => last_error(ended),
       "give_up_reason" => given_up && given_up["reason"],
+      "consecutive_denials" => 0,
+      "denial_breaker_threshold" => denial_threshold([]),
+      "hard_stopped" => (ended && ended["reason"] == "denial_breaker") || false,
       "updated_at" => List.last(records)["at"],
       "planning" => false
     }
@@ -992,6 +1014,9 @@ defmodule CosmoHost.Agent.Session do
       halted: false,
       moved_to: nil,
       provider: Keyword.fetch!(opts, :provider),
+      guardian: Guardian.configured(opts[:guardian]),
+      denial_breaker: denial_threshold(opts),
+      secret_vault: SecretVault.new(secret_values(opts)),
       tools: grant_filter(stored, Keyword.fetch!(opts, :tools)),
       journal: Keyword.fetch!(opts, :journal),
       graph: Keyword.fetch!(opts, :graph),
@@ -1018,11 +1043,50 @@ defmodule CosmoHost.Agent.Session do
       active_at: monotonic()
     }
 
-    records
-    |> Enum.reduce(state, &apply_meta(&2, &1))
-    |> apply_model_aliases()
-    |> moved_provider()
-    |> remember_workspace()
+    state =
+      records
+      |> Enum.reduce(state, &apply_meta(&2, &1))
+      |> apply_model_aliases()
+      |> moved_provider()
+      |> remember_workspace()
+
+    register_stream_vault(state)
+    state
+  end
+
+  defp register_stream_vault(%{secret_vault: %{pairs: []}}), do: :ok
+
+  defp register_stream_vault(state) do
+    CosmoHost.Agent.ToolStream.register_vault(state.id, state.secret_vault)
+    :ok
+  rescue
+    _error -> :ok
+  catch
+    _kind, _reason -> :ok
+  end
+
+  defp denial_threshold(opts) do
+    threshold =
+      case Keyword.fetch(opts, :denial_breaker) do
+        {:ok, value} -> value
+        :error -> Application.get_env(:cosmo_host, :agent_denial_breaker, 3)
+      end
+
+    if is_integer(threshold) and threshold > 0, do: threshold, else: 3
+  end
+
+  defp secret_values(opts) do
+    case Keyword.fetch(opts, :secrets) do
+      {:ok, values} ->
+        values
+
+      :error ->
+        Keyword.get(
+          opts,
+          :secret_values,
+          Application.get_env(:cosmo_host, :agent_secret_values, [])
+        )
+    end
   end
 
   # Per-model rule aliases belong to the tool surface: a call by alias resolves
@@ -1930,7 +1994,37 @@ defmodule CosmoHost.Agent.Session do
           _ -> call
         end
 
-      ask(state, call)
+      tool = Tools.lookup(state.turn.tools, call["name"])
+      guardian = guardian_check(state, id, call["name"], tool, call["args"], call["reason"])
+
+      case guardian do
+        {:deny, why} ->
+          reason = "guardian denied it: " <> why
+          state = denied(state, id, reason)
+          entry = %{"kind" => "approval_answer", "id" => id, "approved" => false}
+
+          state =
+            state
+            |> push({:persist, [entry]})
+            |> push({:event, "approval.answer", %{"id" => id, "approved" => false}})
+
+          case count_denial(state, id) do
+            {:cont, state} -> state
+            {:trip, state} -> hard_stop(state, reason)
+          end
+
+        {:ask, why} ->
+          reason =
+            case call["reason"] do
+              nil -> "guardian asks: " <> why
+              existing -> "guardian asks: " <> why <> " (" <> existing <> ")"
+            end
+
+          ask(state, Map.put(call, "reason", reason))
+
+        _allow_or_none ->
+          ask(state, call)
+      end
     end
   end
 
@@ -2006,6 +2100,31 @@ defmodule CosmoHost.Agent.Session do
           end
       end
 
+    guardian? = match?({:ask, _, _}, verdict) and state.guardian != nil
+
+    {verdict, state} =
+      case verdict do
+        {:ask, reason, new_args} when state.guardian != nil ->
+          case guardian_check(state, id, name, tool, new_args, reason) do
+            {:allow, _why} ->
+              if tool && tool.decision == "allow" && tool.class != "external" &&
+                   (state.mode != "plan" or Policy.runs_in_plan?(tool.class, name)) do
+                {{:allow, new_args}, state}
+              else
+                {{:ask, reason, new_args}, state}
+              end
+
+            {:ask, why} ->
+              {{:ask, "guardian asks: " <> why <> " (" <> reason <> ")", new_args}, state}
+
+            {:deny, why} ->
+              {{:deny, "guardian denied it: " <> why}, state}
+          end
+
+        other ->
+          {other, state}
+      end
+
     state =
       case verdict do
         {:deny, _reason} -> state
@@ -2015,10 +2134,24 @@ defmodule CosmoHost.Agent.Session do
 
     case verdict do
       {:allow, new_args} ->
+        state = if reset_after_allow?(tool), do: reset_denials(state), else: state
         hook_result(state, verdict(id, args, new_args))
 
       {:deny, reason} ->
-        state |> denied(id, reason) |> hook_result(%{"id" => id, "stop" => true})
+        state = denied(state, id, reason)
+
+        count? =
+          guardian? or MapSet.member?(state.turn.refused, id) or
+            policy_deny?(state, call, reason)
+
+        if count? do
+          case count_denial(state, id) do
+            {:cont, state} -> hook_result(state, %{"id" => id, "stop" => true})
+            {:trip, state} -> hard_stop(state, reason)
+          end
+        else
+          hook_result(state, %{"id" => id, "stop" => true})
+        end
 
       {:ask, reason, new_args} ->
         # The kernel never allows an external action outright: it asks for that one itself.
@@ -2269,6 +2402,106 @@ defmodule CosmoHost.Agent.Session do
 
   defp denied(state, id, reason),
     do: %{state | turn: %{state.turn | denials: Map.put(state.turn.denials, id, reason)}}
+
+  defp count_denial(
+         %{turn: %{denial_counted: counted, denials_streak: streak} = turn} = state,
+         id
+       ) do
+    if MapSet.member?(counted, id) do
+      {:cont, state}
+    else
+      streak = streak + 1
+
+      turn = %{
+        turn
+        | denials_streak: streak,
+          denial_counted: MapSet.put(counted, id)
+      }
+
+      state = %{state | turn: turn}
+
+      if streak >= state.denial_breaker,
+        do: {:trip, state},
+        else: {:cont, state}
+    end
+  end
+
+  defp count_denial(state, _id), do: {:cont, state}
+
+  defp reset_denials(%{turn: %{} = turn} = state),
+    do: %{state | turn: %{turn | denials_streak: 0}}
+
+  defp reset_denials(state), do: state
+
+  # A declared ask call or an external action still waits for the operator's
+  # answer; only a call that is really allowed resets the streak.
+  defp reset_after_allow?(%{decision: decision, class: class}) do
+    decision != "ask" and class != "external"
+  end
+
+  defp reset_after_allow?(_tool), do: false
+
+  defp hard_stop(state, reason) do
+    threshold = state.denial_breaker
+    count = state.turn.denials_streak
+
+    text =
+      "hard stop: #{count} consecutive tool denials reached the limit of #{threshold}; " <>
+        "the last denial: #{reason}"
+
+    unadmitted = Enum.map(state.queue, & &1["id"])
+
+    turn_end = %{
+      "kind" => "turn_end",
+      "reason" => "denial_breaker",
+      "completed" => false,
+      "unadmitted" => unadmitted,
+      "detail" => text
+    }
+
+    note = %{"kind" => "note", "reason" => text}
+
+    state = %{state | turn: %{state.turn | error: text, denial_tripped: true}}
+
+    notify(state, "hard_stopped", %{
+      "reason" => text,
+      "denials" => count,
+      "threshold" => threshold
+    })
+
+    emit(state.id, :hard_stopped, SecretVault.protect(state.secret_vault, text))
+
+    state
+    |> push({:persist, [note, turn_end]})
+    |> push({:close_turn, "denial_breaker", false})
+  end
+
+  defp policy_deny?(%{turn: %{}} = state, call, reason) do
+    case Policy.decide(call, state.mode) do
+      {:deny, same} -> same == reason
+      _other -> false
+    end
+  end
+
+  defp guardian_check(state, id, name, tool, args, reason) do
+    if state.guardian do
+      call = %{id: id, name: name, args: args, class: tool && tool.class, reason: reason}
+      context = %{session_id: state.id, turn: state.turn.n, mode: state.mode, reason: reason}
+      verdict = Guardian.check(state.guardian, call, context)
+      {kind, why} = verdict
+
+      notify(state, "guardian_verdict", %{
+        "id" => id,
+        "name" => name,
+        "verdict" => to_string(kind),
+        "reason" => why
+      })
+
+      verdict
+    else
+      nil
+    end
+  end
 
   # Durable before the operator sees it, so that a restart can say what was waiting.
   defp ask(state, call) do
@@ -3061,6 +3294,8 @@ defmodule CosmoHost.Agent.Session do
         id -> Map.put(request, :resume_dispatch_id, id)
       end
 
+    request = SecretVault.protect(state.secret_vault, request)
+
     turn = %{
       state.turn
       | model_ref: ref,
@@ -3206,6 +3441,7 @@ defmodule CosmoHost.Agent.Session do
         }
 
         request = put_model(request, state.model)
+        request = SecretVault.protect(state.secret_vault, request)
 
         case state.provider.request(request, self(), ref) do
           {:error, reason} ->
@@ -3250,6 +3486,8 @@ defmodule CosmoHost.Agent.Session do
       |> Map.put("bytes", byte_size(plan.prompt))
       |> put_provider(Provider.name(state.provider))
       |> put_usage_model(state.model)
+
+    text = SecretVault.protect(state.secret_vault, text)
 
     case record(state, [Compaction.record(plan, text), Map.put(usage, "off_turn", true)]) do
       {:ok, state} ->
@@ -3304,7 +3542,13 @@ defmodule CosmoHost.Agent.Session do
   end
 
   defp model_replied_ok(state, response) do
-    text = if is_binary(response.text), do: Frame.cap_input(response.text), else: ""
+    text =
+      if is_binary(response.text),
+        do:
+          response.text
+          |> Frame.cap_input()
+          |> then(&SecretVault.protect(state.secret_vault, &1)),
+        else: ""
 
     state = end_model_span(state, "ok")
 
@@ -3321,10 +3565,15 @@ defmodule CosmoHost.Agent.Session do
       |> Enum.map_reduce(used, fn {call, at}, used ->
         id = unique_id(Frame.name(call.id, "call-#{at}"), state.seq, used)
 
+        args =
+          call.args
+          |> Frame.cap_args()
+          |> then(&SecretVault.protect(state.secret_vault, &1))
+
         {%{
            "id" => id,
            "name" => Frame.name(call.name, "unknown"),
-           "args" => Frame.cap_args(call.args)
+           "args" => args
          }, MapSet.put(used, id)}
       end)
 
@@ -3897,12 +4146,16 @@ defmodule CosmoHost.Agent.Session do
         _ -> false
       end)
 
-    args = ToolPlanner.strip_intent(args)
+    vault = state.secret_vault
+    args = args |> ToolPlanner.strip_intent() |> then(&SecretVault.restore(vault, &1))
 
     decided =
       (asked && asked["args"]) || state.turn.decided[id] || replied_args(state, id)
 
-    decided = if is_map(decided), do: ToolPlanner.strip_intent(decided), else: args
+    decided =
+      if is_map(decided), do: ToolPlanner.strip_intent(decided), else: args
+
+    decided = SecretVault.restore(vault, decided)
 
     %{
       id: id,
@@ -4056,12 +4309,15 @@ defmodule CosmoHost.Agent.Session do
         )
       end
 
+    content = SecretVault.protect(state.secret_vault, content)
+
     clear = readback_clears(state, call, ok)
     intent = call[:intent] || state.turn.intents[id]
 
     case verdict do
       %{verdict: :failed, reason: reason} when mode == :enforce ->
         content = "verification failed (#{reason}): the call ran and may have had effects"
+        content = SecretVault.protect(state.secret_vault, content)
 
         queue_outcome_data(state, id, %{
           ok: false,
@@ -4114,6 +4370,16 @@ defmodule CosmoHost.Agent.Session do
   # The outcome is buffered until earlier call ids of the batch have theirs,
   # then persisted before the kernel hears of it, in call order.
   defp queue_outcome_only(state, id, data) do
+    vault = state.secret_vault
+
+    data =
+      data
+      |> Map.update(:content, "", &SecretVault.protect(vault, &1))
+      |> Map.update(:verdict, nil, fn verdict ->
+        if verdict, do: SecretVault.protect(vault, verdict), else: verdict
+      end)
+      |> Map.update(:intent, nil, &SecretVault.protect(vault, &1))
+
     %{
       state
       | turn: %{state.turn | pending_outcomes: Map.put(state.turn.pending_outcomes, id, data)}
@@ -4507,6 +4773,9 @@ defmodule CosmoHost.Agent.Session do
       rewritten: MapSet.new(),
       denials: %{},
       reasons: %{},
+      denials_streak: 0,
+      denial_counted: MapSet.new(),
+      denial_tripped: false,
       # The tools as the operator's rules have them this turn.
       tools: [],
       # Set while a restart puts waiting calls to the kernel again.
@@ -4540,6 +4809,8 @@ defmodule CosmoHost.Agent.Session do
   end
 
   defp stamp(state, entries) do
+    entries = SecretVault.protect(state.secret_vault, entries)
+
     Enum.map_reduce(entries, state, fn
       %{"seq" => seq} = entry, acc when is_integer(seq) ->
         {entry, %{acc | seq: max(acc.seq, seq + 1)}}
@@ -4735,6 +5006,11 @@ defmodule CosmoHost.Agent.Session do
       "held_reason" => held && held["reason"],
       "held_since" => held && held["since"],
       "last_error" => last_error(ended),
+      "consecutive_denials" => if(turn, do: Map.get(turn, :denials_streak, 0), else: 0),
+      "denial_breaker_threshold" => state.denial_breaker,
+      "hard_stopped" =>
+        (turn != nil and Map.get(turn, :denial_tripped, false)) or
+          state.last_reason == "denial_breaker",
       "updated_at" => List.first(state.records)["at"],
       "planning" => state.prep != nil
     }
@@ -4780,10 +5056,15 @@ defmodule CosmoHost.Agent.Session do
   end
 
   defp broadcast(state, entry) do
+    entry =
+      entry
+      |> Redact.deep()
+      |> then(&SecretVault.protect(state.secret_vault, &1))
+
     Phoenix.PubSub.broadcast(
       CosmoHost.PubSub,
       "agent:" <> state.id,
-      {:agent_event, state.id, Redact.deep(entry)}
+      {:agent_event, state.id, entry}
     )
   end
 
