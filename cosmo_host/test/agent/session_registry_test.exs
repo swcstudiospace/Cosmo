@@ -28,16 +28,29 @@ defmodule CosmoHost.Agent.SessionRegistryTest do
     end
   end
 
-  @parent "agt-0000000000000a01"
-  @child "agt-0000000000000a08"
+  # Per-test unique IDs: a session revived by one test must never
+  # be another test's seed.
+  defp parent, do: Process.get(:registry_parent_id)
+  defp child, do: Process.get(:registry_child_id)
+  defp deep, do: Process.get(:registry_deep_id)
+  defp other, do: Process.get(:registry_other_id)
+
+  defp fresh_id(prefix) do
+    prefix <> (:crypto.strong_rand_bytes(6) |> Base.encode16(case: :lower))
+  end
 
   setup do
+    Process.put(:registry_parent_id, fresh_id("agt-a01"))
+    Process.put(:registry_child_id, fresh_id("agt-a08"))
+    Process.put(:registry_deep_id, fresh_id("agt-dee"))
+    Process.put(:registry_other_id, fresh_id("agt-cyc"))
+
     previous = Application.get_env(:cosmo_host, :agent_provider)
     Application.put_env(:cosmo_host, :agent_provider, Model)
 
     on_exit(fn ->
-      for id <- [@parent, @child] do
-        if pid = Agent.whereis(id), do: Process.exit(pid, :kill)
+      for id <- [parent(), child()] do
+        if Agent.whereis(id), do: Agent.halt(id)
         Elixir.Agent.update(Journal.Memory, &Map.delete(&1, id))
       end
 
@@ -47,6 +60,25 @@ defmodule CosmoHost.Agent.SessionRegistryTest do
     end)
 
     :ok
+  end
+
+  # A session stopped by a previous test can take a moment to
+  # leave the registry (the reviver's watch ends with it); wait
+  # for that before seeding or asserting on liveness.
+  defp stop_and_wait(id) do
+    if Agent.whereis(id), do: Agent.halt(id)
+
+    Enum.reduce_while(1..100, :ok, fn _, _ ->
+      if Agent.whereis(id) == nil,
+        do: {:halt, :ok},
+        else:
+          (
+            Process.sleep(20)
+            {:cont, :ok}
+          )
+    end)
+
+    assert Agent.whereis(id) == nil
   end
 
   defp seed(id, records) do
@@ -59,24 +91,24 @@ defmodule CosmoHost.Agent.SessionRegistryTest do
   end
 
   defp seed_parent_and_fork do
-    seed(@parent, [
+    seed(parent(), [
       %{"kind" => "session", "title" => "parent session", "provider" => nil},
       %{"kind" => "turn_start", "turn" => 1, "node_id" => "node-1"},
       %{"kind" => "turn_end", "turn" => 1, "reason" => "end", "completed" => true}
     ])
 
-    seed(@child, [
+    seed(child(), [
       %{
         "kind" => "session",
         "title" => "parent session (fork)",
         "provider" => nil,
-        "parent" => @parent,
+        "parent" => parent(),
         "depth" => 1,
         "kind_of" => "child"
       },
       %{
         "kind" => "link",
-        "link" => %{"system" => "session-fork", "key" => @parent, "branch" => "3"}
+        "link" => %{"system" => "session-fork", "key" => parent(), "branch" => "3"}
       }
     ])
   end
@@ -89,19 +121,19 @@ defmodule CosmoHost.Agent.SessionRegistryTest do
                SessionRegistry.list_sessions(%{})
 
       assert count >= 2
-      parent = Enum.find(sessions, &(&1["id"] == @parent))
+      parent = Enum.find(sessions, &(&1["id"] == parent()))
       assert parent["title"] == "parent session"
       assert parent["live"] == false
-      assert Agent.whereis(@parent) == nil
+      assert Agent.whereis(parent()) == nil
     end
 
     test "get returns one session with its journal facts" do
       seed_parent_and_fork()
 
       assert {:ok, %{"session" => record}} =
-               SessionRegistry.get_session(%{"session_id" => @parent})
+               SessionRegistry.get_session(%{"session_id" => parent()})
 
-      assert record["id"] == @parent
+      assert record["id"] == parent()
       assert record["journal"]["records"] == 3
       assert record["journal"]["last_seq"] == 3
       assert record["journal"]["resumed"] == 0
@@ -123,20 +155,21 @@ defmodule CosmoHost.Agent.SessionRegistryTest do
       assert {:ok, %{"sessions" => sessions, "tree" => tree}} =
                SessionRegistry.list_sessions(%{})
 
-      child = Enum.find(sessions, &(&1["id"] == @child))
-      assert child["fork"] == %{"parent" => @parent, "fork_seq" => 3}
-      assert child["parent"] == @parent
+      child = Enum.find(sessions, &(&1["id"] == child()))
+      assert child["fork"] == %{"parent" => parent(), "fork_seq" => 3}
+      assert child["parent"] == parent()
 
-      parent = Enum.find(sessions, &(&1["id"] == @parent))
-      assert @child in parent["children"]
+      parent = Enum.find(sessions, &(&1["id"] == parent()))
+      assert child() in parent["children"]
 
-      root = Enum.find(tree, &(&1["id"] == @parent))
-      assert [%{"id" => @child}] = root["children"]
+      root = Enum.find(tree, &(&1["id"] == parent()))
+      assert [%{"id" => child_id}] = root["children"]
+      assert child_id == child()
     end
 
     test "fork opens a child at the parent's last seq and records the branch point" do
       assert {:ok, parent_id} = Agent.open_session(tools: [], title: "fork parent")
-      on_exit(fn -> if pid = Agent.whereis(parent_id), do: Process.exit(pid, :kill) end)
+      on_exit(fn -> if Agent.whereis(parent_id), do: Agent.halt(parent_id) end)
 
       assert {:ok, %{"session_id" => child_id, "fork" => fork, "session" => child}} =
                SessionRegistry.fork_session(%{"parent_session_id" => parent_id})
@@ -151,12 +184,12 @@ defmodule CosmoHost.Agent.SessionRegistryTest do
       parent = Enum.find(sessions, &(&1["id"] == parent_id))
       assert child_id in parent["children"]
 
-      on_exit(fn -> if pid = Agent.whereis(child_id), do: Process.exit(pid, :kill) end)
+      on_exit(fn -> if Agent.whereis(child_id), do: Agent.halt(child_id) end)
     end
 
     test "a fork point outside the parent's journal opens nothing" do
       assert {:ok, parent_id} = Agent.open_session(tools: [], title: "fork parent 2")
-      on_exit(fn -> if pid = Agent.whereis(parent_id), do: Process.exit(pid, :kill) end)
+      on_exit(fn -> if Agent.whereis(parent_id), do: Agent.halt(parent_id) end)
 
       assert {:ok, %{"count" => before}} = SessionRegistry.list_sessions(%{})
 
@@ -171,36 +204,75 @@ defmodule CosmoHost.Agent.SessionRegistryTest do
     end
 
     test "a parent at the fork depth limit refuses a fork" do
-      deep = "agt-0000000000000dee"
-
-      seed(deep, [
+      seed(deep(), [
         %{"kind" => "session", "title" => "deep", "provider" => nil, "depth" => 10}
       ])
 
-      on_exit(fn -> Elixir.Agent.update(Journal.Memory, &Map.delete(&1, deep)) end)
+      on_exit(fn -> Elixir.Agent.update(Journal.Memory, &Map.delete(&1, deep())) end)
 
       assert {:error, reason} =
-               SessionRegistry.fork_session(%{"parent_session_id" => deep})
+               SessionRegistry.fork_session(%{"parent_session_id" => deep()})
 
       assert reason =~ "fork depth limit"
     end
 
     test "a self-parent fork link is not trusted: the session roots its own tree" do
-      seed(@child, [
+      seed(child(), [
         %{"kind" => "session", "title" => "self fork", "provider" => nil},
         %{
           "kind" => "link",
-          "link" => %{"system" => "session-fork", "key" => @child, "branch" => "1"}
+          "link" => %{"system" => "session-fork", "key" => child(), "branch" => "1"}
         }
       ])
 
       assert {:ok, %{"sessions" => sessions, "tree" => tree}} =
                SessionRegistry.list_sessions(%{})
 
-      record = Enum.find(sessions, &(&1["id"] == @child))
+      record = Enum.find(sessions, &(&1["id"] == child()))
       assert record["fork"] == nil
-      refute @child in record["children"]
-      assert Enum.any?(tree, &(&1["id"] == @child))
+      refute child() in record["children"]
+      assert Enum.any?(tree, &(&1["id"] == child()))
+    end
+
+    test "a two-session parent cycle appears exactly once in the tree" do
+      seed(parent(), [
+        %{
+          "kind" => "session",
+          "title" => "cycle a",
+          "provider" => nil,
+          "parent" => other(),
+          "kind_of" => "child"
+        },
+        %{
+          "kind" => "link",
+          "link" => %{"system" => "session-fork", "key" => other(), "branch" => "1"}
+        }
+      ])
+
+      seed(other(), [
+        %{
+          "kind" => "session",
+          "title" => "cycle b",
+          "provider" => nil,
+          "parent" => parent(),
+          "kind_of" => "child"
+        },
+        %{
+          "kind" => "link",
+          "link" => %{"system" => "session-fork", "key" => parent(), "branch" => "1"}
+        }
+      ])
+
+      on_exit(fn -> Elixir.Agent.update(Journal.Memory, &Map.delete(&1, other())) end)
+
+      assert {:ok, %{"tree" => tree}} = SessionRegistry.list_sessions(%{})
+
+      ids =
+        tree
+        |> Enum.filter(&(&1["id"] in [parent(), other()]))
+        |> Enum.flat_map(fn root -> [root["id"] | Enum.map(root["children"], & &1["id"])] end)
+
+      assert Enum.sort(ids) == Enum.sort([parent(), other()])
     end
 
     test "fork of an unknown parent is a structured error" do
@@ -212,25 +284,25 @@ defmodule CosmoHost.Agent.SessionRegistryTest do
   describe "A-01 resume by ID" do
     test "a stopped journalled session is revived by ID" do
       seed_parent_and_fork()
-      assert Agent.whereis(@parent) == nil
+      assert Agent.whereis(parent()) == nil
 
       assert {:ok, %{"resumed" => true, "action" => "revived", "session" => record}} =
-               SessionRegistry.resume_session(%{"session_id" => @parent})
+               SessionRegistry.resume_session(%{"session_id" => parent()})
 
       assert record["live"] == true
-      assert Agent.whereis(@parent) != nil
+      assert Agent.whereis(parent()) != nil
 
       assert {:ok, %{"action" => "already_live"}} =
-               SessionRegistry.resume_session(%{"session_id" => @parent})
+               SessionRegistry.resume_session(%{"session_id" => parent()})
     end
 
     test "the resumed session's record names its fork children" do
       seed_parent_and_fork()
 
       assert {:ok, %{"session" => record}} =
-               SessionRegistry.resume_session(%{"session_id" => @parent})
+               SessionRegistry.resume_session(%{"session_id" => parent()})
 
-      assert @child in record["children"]
+      assert child() in record["children"]
       assert record["live"] == true
     end
 
@@ -265,13 +337,13 @@ defmodule CosmoHost.Agent.SessionRegistryTest do
       seed_parent_and_fork()
 
       assert {:error, %{"ok" => false, "error" => error}} =
-               KeptTools.run("agent_session_resume", %{"session_id" => @parent})
+               KeptTools.run("agent_session_resume", %{"session_id" => parent()})
 
       assert error =~ "approval_required"
-      assert Agent.whereis(@parent) == nil
+      assert Agent.whereis(parent()) == nil
 
       assert {:error, %{"ok" => false, "error" => error}} =
-               KeptTools.run("agent_session_fork", %{"parent_session_id" => @parent})
+               KeptTools.run("agent_session_fork", %{"parent_session_id" => parent()})
 
       assert error =~ "approval_required"
     end
@@ -282,7 +354,7 @@ defmodule CosmoHost.Agent.SessionRegistryTest do
       assert {:ok, %{"ok" => true, "result" => %{"sessions" => sessions}}} =
                KeptTools.run("agent_sessions_list", %{})
 
-      assert Enum.any?(sessions, &(&1["id"] == @parent))
+      assert Enum.any?(sessions, &(&1["id"] == parent()))
     end
   end
 end

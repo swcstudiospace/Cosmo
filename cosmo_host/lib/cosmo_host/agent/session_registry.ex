@@ -162,6 +162,23 @@ defmodule CosmoHost.Agent.SessionRegistry do
   def fork_session(args) do
     parent_id = args["parent_session_id"] || args["session_id"]
 
+    case check_id(parent_id) do
+      {:ok, parent_id} ->
+        # One fork per parent at a time (F-9, F-14): the bounds
+        # check and the opening must not interleave with another
+        # fork of the same parent, or both would pass the bound.
+        :global.trans(
+          {{__MODULE__, parent_id}, self()},
+          fn -> do_fork(args, parent_id) end,
+          [node()]
+        )
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  defp do_fork(args, parent_id) do
     with {:ok, parent_id} <- check_id(parent_id),
          {:ok, parent} <- Agent.status(parent_id),
          :ok <- check_fork_bounds(parent),
@@ -274,17 +291,19 @@ defmodule CosmoHost.Agent.SessionRegistry do
     end
   end
 
-  # A fork link is trusted only when it agrees with the session
-  # record: the recorded parent, when there is one, must be the
-  # link's key, and a session is never its own fork parent (F-3,
-  # F-6). A link that disagrees names no fork — the record's own
-  # parent field still places the session in the tree.
+  # A fork link is trusted only when the session record backs
+  # it: the record's own parent field must be the link's key —
+  # fork children always carry it, because fork/1 opens them with
+  # it — and a session is never its own fork parent (F-3, F-6,
+  # F-10, F-15). A link the record does not back (hand-added to a
+  # parentless session, or naming another parent) names no fork;
+  # the record's parent field still places the session in the
+  # tree by itself.
   defp fork_of(status) do
     link =
       Enum.find(status["links"] || [], fn link ->
         link["system"] == @fork_link_system and is_binary(link["key"]) and
-          link["key"] != status["id"] and
-          (status["parent"] == nil or status["parent"] == link["key"])
+          link["key"] != status["id"] and status["parent"] == link["key"]
       end)
 
     case link do
@@ -336,12 +355,19 @@ defmodule CosmoHost.Agent.SessionRegistry do
     # Records trapped in a parent cycle reach no root above; each
     # unreached one becomes a root of its own, with the cycle cut
     # where it closes, so no session vanishes from the tree (F-3).
-    trapped =
-      records
-      |> Enum.reject(&MapSet.member?(reached, &1["id"]))
-      |> Enum.map(&nest(&1, children, by_id, MapSet.new([&1["id"]])))
+    # The reached set grows as trapped records are nested, so two
+    # members of one cycle do not both root it (F-12).
+    {trapped, _reached} =
+      Enum.map_reduce(records, reached, fn record, reached ->
+        if MapSet.member?(reached, record["id"]) do
+          {nil, reached}
+        else
+          nested = nest(record, children, by_id, MapSet.new([record["id"]]))
+          {nested, MapSet.union(reached, MapSet.new(collect_ids([nested])))}
+        end
+      end)
 
-    Enum.sort_by(nested ++ trapped, & &1["id"])
+    Enum.sort_by(nested ++ Enum.reject(trapped, &is_nil/1), & &1["id"])
   end
 
   defp collect_ids(nodes) do
