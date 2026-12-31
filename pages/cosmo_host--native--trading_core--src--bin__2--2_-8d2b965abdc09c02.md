@@ -1,45 +1,51 @@
-<!-- openwiki:v1 {"module":"cosmo_host/native/trading_core/src/bin (2/2)","sourcesHash":"7bb72a3a196c624272b298c71ba2641ff1c7e4ed94355ee9efc2cfdfe4f05f15","sourceSha":"3f49ba15c3b6d86064d93c53468f7685dfdce37b","sources":["cosmo_host/native/trading_core/src/bin/witness_anchor.rs"]} -->
+<!-- openwiki:v1 {"module":"cosmo_host/native/trading_core/src/bin (2/2)","sourcesHash":"bdd198faf7833e0b805965c2177d79539b140b3d33a7258b78f52cbea0ede5a2","sourceSha":"19fd64842358aa93d474d9a53033a234ec19fe16","sources":["cosmo_host/native/trading_core/src/bin/witness_anchor.rs"]} -->
 # cosmo_host/native/trading_core/src/bin (2/2)
 
 > Written by a model from the files listed below. Whoever can change those files can influence this text: check a claim in the code before relying on it.
 
-The `cosmo_host/native/trading_core/src/bin/witness_anchor.rs` binary anchors a deterministic sample paper-ledger batch to an SVM JSON-RPC endpoint and verifies it by fetching the anchor transaction back from the chain.
+This binary anchors a deterministic paper-ledger witness batch to an SVM chain endpoint via JSON-RPC and verifies the anchor by re-fetching it.
 
 ## Interface
 
-This file defines a binary with `main` as the entry point; it exports no library items in the code shown. `main` calls `run` and maps its result to exit status and output: a successful verification exits with status 0, a failed verification receipt exits with status 1, and an `Err` prints one JSON object of the form `{"ok": false, "error": ...}` and exits with status 1.
+`cosmo_host/native/trading_core/src/bin/witness_anchor.rs` is a binary crate entry point with no library exports; the operating system invokes `main`, which calls `run` and maps its result to an exit code.
 
-The command-line interface parsed in `run` is:
+The CLI requires `--rpc-url <​url>` and `--keypair <​path>`. Optional flags are `--program-id <​id>` (defaults to `MEMO_PROGRAM_ID` from `trading_core::witness`), `--airdrop-lamports <​n>` (defaults to `0`), and `--expected-genesis <​base58 hash>`. Every value-taking flag errors if its value is missing, and any unknown argument is an error.
 
-- `--rpc-url <​url>` (required)
-- `--keypair <​path>` (required), read as a Solana JSON byte array and passed to `WitnessSigner::from_keypair_bytes`
-- `--program-id <​id>` (defaults to `MEMO_PROGRAM_ID` from `trading_core::witness`)
-- `--airdrop-lamports <​n>` (defaults to `0`; parse failure is an error)
-- `--expected-genesis <​hash>` (optional argument, subject to the pin-resolution rules below)
+Internal functions and their callers within the binary: `curl_args` and `rpc` (called by `run` for every JSON-RPC method), `base64_encode` (called by `run` to encode the signed transaction and to compare custom-program log data), `sample_batch` (called by `run` to build the leaf set), `resolve_genesis_pin` (called by `run` before any RPC), and `airdrop_needed` (called by `run` when `--airdrop-lamports > 0`).
 
-Every value-taking flag errors when its value is missing; an unrecognized argument is an error. On the verification path, `run` prints one pretty-printed JSON receipt containing the RPC origin, program id, genesis values, slots, payer, root, leaf counts, memo, signature, on-chain memo, and boolean match fields plus an inclusion-proof summary.
-
-Internal helpers are `curl_args`, `rpc`, `base64_encode`, `sample_batch`, `resolve_genesis_pin`, and `airdrop_needed`.
+On the verification path `run` prints one pretty-printed JSON receipt containing `ok`, `rpc_url` (the return value of `rpc_origin`), `anchor_program`, `genesis_hash`, `expected_genesis`, `genesis_matches`, `slot_before`, `payer`, `payer_matches`, `root_hex`, `leaf_count`, `ledger_leaves`, `memo`, `signature`, `anchor_slot`, `confirmation_status`, `on_chain_memo`, `memo_matches`, `root_matches`, and an `inclusion_proof` object with `leaf_index`, `leaf_count`, `path_len`, and `verified`.
 
 ## Contracts
 
-`run` resolves the genesis pin before any RPC call via `resolve_genesis_pin`: a recorded pin from `expected_genesis_for_rpc` governs its endpoint and a conflicting `--expected-genesis` is an error; an unknown endpoint uses the explicit pin; with neither, the run fails. `rpc` is then called for `getGenesisHash`, and a hash unequal to the pin aborts the run.
+`main` prints exactly the receipt from `run` on the verification path, or a single `{"ok": false, "error": ...}` object on a hard error; it exits `1` on `Ok(false)` and on `Err`, and returns normally only on `Ok(true)`. The receipt's `ok` is `AnchorChecks::all_pass()` over `memo_matches`, `root_matches`, `proof_ok`, `payer_matches`, and `genesis_matches`, as constructed in `run`.
 
-`rpc` rejects URLs not starting with `http:​//` or `https:​//` and reports the endpoint through `rpc_origin`. It invokes `curl` via `Command`, treats a non-success curl status, undecodable JSON, or a JSON-RPC `error` field as `Err`. `curl_args` builds `-s -m 30 -X POST` with a JSON content-type header, the body passed to `-d`, and the URL last after a `--` element.
+`resolve_genesis_pin` enforces pin precedence in code: if `expected_genesis_for_rpc` returns a recorded pin and an explicit `--expected-genesis` differs, it returns an error; if they agree or no explicit pin is given, the recorded pin governs; only an endpoint with no recorded pin uses the explicit argument; with neither, it returns an error before any RPC is made. After fetching `getGenesisHash`, `run` errors if the returned hash differs from the resolved pin.
 
-`airdrop_needed(balance, requested)` is true only when `requested > 0` and `balance <​ requested.div_ceil(2)`. When an airdrop fires, a `requestAirdrop` error aborts the run; the balance is then polled up to 30 times at 1-second intervals until it reaches `airdrop_lamports.div_ceil(2)`, otherwise the run errors.
+`rpc` rejects any URL not starting with `http:​//` or `https:​//` before spawning `curl`. `curl_args` places the URL last, preceded by `--`, with flags `-s -m 30 -X POST -H Content-Type: application/json -d <​body>`. `rpc` errors on a non-zero `curl` exit status, on undecodable stdout, and on a JSON-RPC `error` field.
 
-The decoded blockhash and program id must each decode with `base58_decode_32`; decoding failures are returned as errors. The signature returned by `sendTransaction` must equal the locally built signature. Confirmation polling calls `getSignatureStatuses` up to 90 times: an on-chain confirmation error aborts, only a finalized status breaks the loop, and timeout after 90 polls is an error.
+Argument parsing rejects a non-numeric `--airdrop-lamports` value rather than defaulting it. `airdrop_needed(balance, requested)` is `requested > 0 && balance <​ requested.div_ceil(2)`; the airdrop path polls the balance up to 30 times at one-second intervals for it to reach `airdrop_lamports.div_ceil(2)` and errors if it does not. A `requestAirdrop` RPC error is returned as an error at that point.
 
-The transaction is fetched with `getTransaction` for up to 10 attempts; a null result after that is an error. For the memo program it extracts the `spl-memo` instruction's parsed string; for any other program id it finds the instruction with that `programId`, base58-decodes its `data`, and — when `meta.logMessages` is an array — requires an entry `Program data: <​base64 of those bytes>` or errors. The receipt's `ok` is the conjunction of memo equality, parsed root and count equality with the local `Anchor`, `verify_inclusion` for `ledger_leaves / 2`, `anchor_tx_payer` matching the signer's pubkey, and genesis equality.
+A malformed `getLatestBlockhash` blockhash, a malformed `--program-id`, a `sendTransaction` signature that differs from the locally built signature, a `confirmation_error` on the transaction status, failure to reach finalized status within 90 one-second polls, or a `getTransaction` result still null after 10 attempts each produce a hard error. A fetched on-chain memo that fails `parse_memo` is also a hard error. By contrast, a memo mismatch, root or count mismatch, payer mismatch, genesis mismatch, or failed inclusion proof are recorded as false booleans in the receipt and yield `Ok(false)` and exit `1`, not an error object.
+
+For the default memo program, the on-chain memo is taken from the instruction whose `program` is `spl-memo`, using its `parsed` string. For any other `--program-id`, the memo is the base58-decoded `data` of the instruction whose `programId` equals that id, decoded as UTF-8; if `meta.logMessages` is an array, the code additionally errors unless some log line equals `Program data: <​base64 of those bytes>` — if `logMessages` is absent or not an array, that comparison does not run.
+
+The inclusion proof is built for leaf index `ledger_leaves / 2` and verified with `verify_inclusion` against `anchor.root`. `anchor_tx_payer(&​tx)` must equal the keypair's pubkey string for `payer_matches` to be true.
 
 ## Connections
 
-The binary depends on `trading_core::ledger` (`Ledger`, `Account`, `Posting`), `trading_core::money::Decimal`, and `trading_core::witness` (including `Anchor`, `WitnessSigner`, `ledger_leaf_hashes`, `attestation_leaf_hash`, `build_signed_anchor_tx_for_program`, `parse_memo`, `inclusion_proof`, `verify_inclusion`, `expected_genesis_for_rpc`, `rpc_origin`, `anchor_tx_payer`, `confirmation_error`, `confirmation_finalized`, `base58_decode`, `base58_decode_32`, `hash_hex`, `MEMO_PROGRAM_ID`). It uses `std::process::Command` for `curl`, `std::fs` for the keypair file, `std::thread`/`std::time` for polling and the anchor timestamp, and `serde_json` for argument-independent JSON handling. `sample_batch` builds three transactions in a local `Ledger` and appends two attestation leaf hashes.
+The binary depends on `std::env::args`, `std::fs::read_to_string` for the keypair file, `std::process::Command` to invoke `curl`, `std::thread::sleep`, `std::time::SystemTime`, and `serde_json` for argument, keypair, RPC, and receipt handling. The keypair file is parsed as a JSON array of bytes and passed to `WitnessSigner::from_keypair_bytes`; only `signer.pubkey()` is placed in the receipt.
+
+From `trading_core` it uses `ledger::{Account, Ledger, Posting}`, `money::Decimal`, and from `witness`: `anchor_tx_payer`, `attestation_leaf_hash`, `base58_decode`, `base58_decode_32`, `build_signed_anchor_tx_for_program`, `confirmation_error`, `confirmation_finalized`, `expected_genesis_for_rpc`, `inclusion_proof`, `ledger_leaf_hashes`, `parse_memo`, `rpc_origin`, `verify_inclusion`, `Anchor`, `AnchorChecks`, `WitnessSigner`, `MEMO_PROGRAM_ID`, and `hash_hex`. Their implementations are not in the source given here.
+
+`sample_batch` builds a `Ledger` with three transactions (`fill-0` to `fill-2`, each a negative `Cash` posting of `100 + i`, an `Inventory` posting of `90 + i` in `PLUME`, and a `FeeExpense` posting of `10`), takes `ledger_leaf_hashes` of it, then appends two `attestation_leaf_hash` leaves for fixed lesson byte strings.
+
+JSON-RPC methods called, in order: `getGenesisHash`, `getSlot`, optionally `getBalance` and `requestAirdrop`, `getLatestBlockhash`, `sendTransaction`, `getSignatureStatuses`, and `getTransaction`.
 
 ## Review notes
 
-Check that any change preserves: single-JSON stdout on both success and error paths; genesis pin precedence and mismatch refusal; the URL's position after `--` in `curl_args` and the http(s) gate in `rpc`; use of `rpc_origin` (not the raw URL) in errors and the receipt; the finalized-commitment polling bound and the 10-attempt fetch-back; the payer, memo, root, and inclusion checks feeding `ok`; the memo-program versus custom-program extraction branches; and the ceiling-half airdrop threshold. The in-file tests cover `curl_args` URL placement, `resolve_genesis_pin` precedence, and `airdrop_needed` rounding, so changes to those helpers should keep those cases meaningful.
+Check any change to flag parsing against the missing-value and unknown-argument errors, and to `--airdrop-lamports` parsing against the non-numeric error. Check changes to `resolve_genesis_pin` against all four arms of its match, including the recorded-pin-conflict error, and confirm pin resolution still happens before the first `rpc` call.
+
+Check changes to `curl_args` ordering (URL after `--`, body as the `-d` argument) and to the `http(s)` prefix test in `rpc`. Check changes to the polling bounds (90 status polls, 10 transaction fetches, 30 airdrop polls) and to the finalized-only break condition using `confirmation_finalized`. Check the two memo-extraction branches separately, including the conditional log-data comparison that only runs when `logMessages` is an array. Check that `payer_matches` still compares `anchor_tx_payer` output to the keypair pubkey, and that new receipt fields do not displace the single-JSON-object output shape on either the success or error path. The included tests cover `curl_args` URL placement, `resolve_genesis_pin` precedence, and `airdrop_needed` rounding; changes to those functions should keep those tests passing.
 
 <!-- openwiki:generated -->
 
