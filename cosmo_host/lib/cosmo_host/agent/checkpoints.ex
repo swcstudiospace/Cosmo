@@ -188,7 +188,7 @@ defmodule CosmoHost.Agent.Checkpoints do
       mark = Enum.reduce(records, 0, &max(&1["seq"] || 0, &2))
 
       id =
-        if is_binary(name) and name != "",
+        if is_binary(name) and name != "" and id_for(name) != "chk-",
           do: id_for(name),
           else: "chk-" <> (:crypto.strong_rand_bytes(6) |> Base.encode16(case: :lower))
 

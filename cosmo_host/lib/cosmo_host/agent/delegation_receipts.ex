@@ -137,16 +137,36 @@ defmodule CosmoHost.Agent.DelegationReceipts do
   @spec resumable([map()]) :: [receipt()]
   def resumable(records), do: Enum.filter(receipts(records), & &1["resumable"])
 
-  @doc "The recorded continuations of a session, oldest first."
+  @doc """
+  The recorded continuations of a session, oldest first, one per child:
+  a continuation is claimed with a record whose successor is not yet
+  known (`nil`) and completed by a second record under the same id naming
+  the successor; the latest record per id is the continuation's state.
+  """
   @spec continuations([map()]) :: [map()]
   def continuations(records) do
     records
     |> Enum.sort_by(& &1["seq"])
-    |> Enum.filter(&match?(%{"kind" => "delegation_continuation"}, &1))
+    |> Enum.reduce([], fn
+      %{"kind" => "delegation_continuation", "id" => id} = entry, acc ->
+        case Enum.find_index(acc, &(&1["id"] == id)) do
+          nil -> acc ++ [entry]
+          index -> List.replace_at(acc, index, entry)
+        end
+
+      _entry, acc ->
+        acc
+    end)
   end
 
+  # A child counts as continued once its continuation names a successor.
+  # A claim without one was a continuation that never opened its child;
+  # the receipt stays resumable so the work can be taken up again.
   defp continued_ids(records) do
-    MapSet.new(continuations(records), & &1["child_id"])
+    records
+    |> continuations()
+    |> Enum.filter(&is_binary(&1["successor_id"]))
+    |> MapSet.new(& &1["child_id"])
   end
 
   @doc """
@@ -188,10 +208,13 @@ defmodule CosmoHost.Agent.DelegationReceipts do
   end
 
   @doc """
-  Append the continuation record for `child_id` under its deterministic id.
-  A continuation already recorded under that id is not recorded again.
+  Append the continuation record for `child_id` under its deterministic
+  id. Called first with `successor_id` nil to claim the continuation
+  before the successor runs, and again with the successor's id once it
+  is known. Once a continuation names a successor, further calls record
+  nothing.
   """
-  @spec record_continuation(String.t(), String.t(), String.t(), module()) ::
+  @spec record_continuation(String.t(), String.t(), String.t() | nil, module()) ::
           :ok | {:error, term()}
   def record_continuation(parent_id, child_id, successor_id, journal \\ Journal.default()) do
     with {:ok, records} <- journal.load(parent_id) do

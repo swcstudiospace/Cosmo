@@ -156,16 +156,21 @@ defmodule CosmoHost.Agent.Tools.Delegate do
           Keyword.take(opts, [:timeout])
 
       case with_slot(parent, :refuse, fn ->
-             run_child_tracked(work_order, context, run_opts)
+             # The continuation is claimed in the journal before the successor
+             # runs, so a second continuation of the same child is refused
+             # from the record, not from timing.
+             _ = DelegationReceipts.record_continuation(parent, child_id, nil)
+             {result, successor_id} = run_child_tracked(work_order, context, run_opts)
+
+             if is_binary(successor_id),
+               do: DelegationReceipts.record_continuation(parent, child_id, successor_id)
+
+             result
            end) do
         :full ->
           {:error, "delegation refused: #{@max_children} children are already running"}
 
-        {result, successor_id} when is_binary(successor_id) ->
-          _ = DelegationReceipts.record_continuation(parent, child_id, successor_id)
-          result
-
-        {result, _no_child} ->
+        result ->
           result
       end
     else
@@ -204,43 +209,39 @@ defmodule CosmoHost.Agent.Tools.Delegate do
       # mid-work leaves a started, resumable receipt, not nothing.
       receipt(
         DelegationReceipts.record_started(parent, child, content,
-          title: Keyword.fetch!(opts, :title),
+          title: Keyword.get(opts, :title),
           continues: Keyword.get(opts, :continues)
         )
       )
 
-      result =
+      {result, status} =
         try do
           with {:ok, _input} <-
                  Agent.submit(child, content, lane: "follow_up", source: "runtime") do
-            await(child, Keyword.get(opts, :timeout, :infinity))
+            case await(child, Keyword.get(opts, :timeout, :infinity)) do
+              {:ok, _text} = ok -> {ok, "completed"}
+              {:error, status, message} -> {{:error, message}, status}
+            end
           else
-            {:error, reason} -> {:error, "the child did not accept the task: #{inspect(reason)}"}
+            {:error, reason} ->
+              {{:error, "the child did not accept the task: #{inspect(reason)}"}, "interrupted"}
           end
         after
           send(watcher, :done)
         end
 
-      receipt(record_settled(parent, child, result))
+      outcome =
+        case result do
+          {:ok, text} -> text
+          {:error, message} -> message
+        end
+
+      receipt(DelegationReceipts.record_settled(parent, child, status, outcome))
       {result, child}
     else
       {:error, reason} ->
         {{:error, "could not open a child session: #{inspect(reason, limit: 20)}"}, nil}
     end
-  end
-
-  defp record_settled(parent, child, {:ok, text}),
-    do: DelegationReceipts.record_settled(parent, child, "completed", text)
-
-  defp record_settled(parent, child, {:error, message}) do
-    status =
-      cond do
-        String.contains?(message, "did not finish in time") -> "timed_out"
-        String.contains?(message, "failed") -> "failed"
-        true -> "interrupted"
-      end
-
-    DelegationReceipts.record_settled(parent, child, status, message)
   end
 
   # A receipt that cannot be written (a live parent holding its file lease)
@@ -282,11 +283,11 @@ defmodule CosmoHost.Agent.Tools.Delegate do
         {:ok, final_text(child, turn) || "(the child returned no text)"}
 
       {:agent_turn, ^child, %{"reason" => reason}} ->
-        {:error, "the child session #{child} failed: #{reason}"}
+        {:error, "failed", "the child session #{child} failed: #{reason}"}
     after
       timeout ->
         _ = Agent.cancel(child)
-        {:error, "the child session #{child} did not finish in time"}
+        {:error, "timed_out", "the child session #{child} did not finish in time"}
     end
   end
 
