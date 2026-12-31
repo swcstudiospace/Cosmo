@@ -139,7 +139,8 @@ defmodule CosmoHost.Agent.Goals do
     case save(state, goal) do
       {:ok, state} ->
         unschedule(session_id)
-        drive_bound(session_id, goal["epoch"])
+        epoch = goal["epoch"]
+        state = drive_task(state, session_id, fn -> drive_bound(session_id, epoch) end)
         {:reply, {:ok, view(goal)}, state}
 
       {:error, reason} ->
@@ -160,14 +161,13 @@ defmodule CosmoHost.Agent.Goals do
   end
 
   def handle_call({:clear, session_id}, _from, state) do
-    if is_map_key(state.goals, session_id) do
-      drive_clear(session_id, state.goals[session_id]["epoch"])
-    end
-
     with true <- is_map_key(state.goals, session_id),
          :ok <- Store.delete(state.store, @collection, session_id) do
       unschedule(session_id)
-      {:reply, :ok, %{state | goals: Map.delete(state.goals, session_id)}}
+      epoch = state.goals[session_id]["epoch"]
+      state = %{state | goals: Map.delete(state.goals, session_id)}
+      state = drive_task(state, session_id, fn -> drive_clear(session_id, epoch) end)
+      {:reply, :ok, state}
     else
       false -> {:reply, {:error, :not_found}, state}
       {:error, reason} -> {:reply, {:error, {:store, reason}}, state}
@@ -419,14 +419,19 @@ defmodule CosmoHost.Agent.Goals do
 
   defp stop(state, goal, status, reason) do
     unschedule(goal["session_id"])
-    drive_stop(goal, status, reason)
+    state = drive_task(state, goal["session_id"], fn -> drive_stop(goal, status, reason) end)
     keep(state, %{goal | "status" => status, "reason" => reason, "judging" => false})
   end
 
   # ------------------------------------------------------------------
   # The continuum driver (A-05): lifecycle transitions are recorded in
-  # the session journal as goal_phase records. Best-effort throughout —
-  # a driver failure is logged and never reaches the goal itself.
+  # the session journal as goal_phase records. The journal work runs in
+  # a task, never in this process's loop — slow journal IO must not
+  # hold back goal operations — and it is best-effort throughout: a
+  # driver failure is logged and never reaches the goal itself.
+
+  defp drive_task(state, session_id, fun),
+    do: start_task(state, {:drive, session_id}, fun)
 
   defp drive_bound(session_id, epoch) do
     case GoalDriver.bound(session_id, epoch) do
@@ -523,6 +528,7 @@ defmodule CosmoHost.Agent.Goals do
 
   defp finished(state, {:prompt, ref}, prompt), do: ask(state, ref, prompt)
   defp finished(state, {:remind, _session_id}, _result), do: state
+  defp finished(state, {:drive, _session_id}, _result), do: state
 
   defp finished(state, {:wait, session_id, epoch}, result) do
     goal =

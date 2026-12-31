@@ -33,7 +33,11 @@ defmodule CosmoHost.Agent.Scheduler.Incidents do
 
   Recording is best-effort from the scheduler's side: an incident that
   cannot be stored is logged and dropped, never a reason to stop a
-  schedule.
+  schedule. `record/4` is a read-modify-write over the store's
+  collection API (which offers no keyed read) and is not internally
+  locked: callers must serialise it, as the one caller does — the
+  scheduler is a single GenServer, so its notes cannot race each
+  other.
   """
 
   require Logger

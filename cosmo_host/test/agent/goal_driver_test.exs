@@ -77,6 +77,19 @@ defmodule CosmoHost.Agent.GoalDriverTest do
       assert %{"phase" => "active", "epoch" => "e2"} = GoalDriver.phase_of(records)
       assert GoalDriver.phase_of([]) == nil
     end
+
+    test "a foreign record of a newer epoch does not reset the standing node" do
+      records = [
+        %{"kind" => "goal_phase", "epoch" => "e1", "event" => "propose"},
+        %{"kind" => "goal_phase", "epoch" => "e1", "event" => "activate"},
+        # Stale/foreign: a new epoch's non-propose record is skipped,
+        # not a fold reset that would lose the standing node.
+        %{"kind" => "goal_phase", "epoch" => "e2", "event" => "activate"},
+        %{"kind" => "goal_phase", "epoch" => "e1", "event" => "gate"}
+      ]
+
+      assert %{"phase" => "gated", "epoch" => "e1"} = GoalDriver.phase_of(records)
+    end
   end
 
   describe "recording in the journal" do
@@ -126,8 +139,25 @@ defmodule CosmoHost.Agent.GoalDriverTest do
       assert {:ok, _} = GoalDriver.record(session, "resume", [epoch: "epoch-1"], Journal.Memory)
       assert {:ok, %{"phase" => "gated"}} = GoalDriver.phase(session, Journal.Memory)
 
-      assert {:ok, _} =
+      # The gate stands until the operator answers it elsewhere: the
+      # driver cannot approve its own gate, and a gated node cannot
+      # land.
+      assert {:error, :gate_answers_are_the_operators} =
                GoalDriver.record(session, "gate_approve", [epoch: "epoch-1"], Journal.Memory)
+
+      assert {:error, :refused} =
+               GoalDriver.record(
+                 session,
+                 "land",
+                 [epoch: "epoch-1", evidence: "verdict at turn 4"],
+                 Journal.Memory
+               )
+
+      assert {:ok, %{"phase" => "gated"}} = GoalDriver.phase(session, Journal.Memory)
+    end
+
+    test "land from active carries its evidence and is terminal", %{session: session} do
+      :ok = GoalDriver.bound(session, "epoch-1", Journal.Memory)
 
       assert {:ok, _} =
                GoalDriver.record(
@@ -138,6 +168,32 @@ defmodule CosmoHost.Agent.GoalDriverTest do
                )
 
       assert {:ok, %{"phase" => "landed"}} = GoalDriver.phase(session, Journal.Memory)
+
+      assert {:error, :refused} =
+               GoalDriver.record(session, "hold", [epoch: "epoch-1"], Journal.Memory)
+    end
+
+    test "gate answers are the operator's: record refuses them", %{session: session} do
+      :ok = GoalDriver.bound(session, "epoch-1", Journal.Memory)
+
+      assert {:ok, _} =
+               GoalDriver.record(
+                 session,
+                 "gate",
+                 [epoch: "epoch-1", reason: "needs a key"],
+                 Journal.Memory
+               )
+
+      assert {:error, :gate_answers_are_the_operators} =
+               GoalDriver.record(session, "gate_approve", [epoch: "epoch-1"], Journal.Memory)
+
+      assert {:error, :gate_answers_are_the_operators} =
+               GoalDriver.record(session, "gate_reject", [epoch: "epoch-1"], Journal.Memory)
+
+      assert {:ok, %{"phase" => "gated"}} = GoalDriver.phase(session, Journal.Memory)
+
+      assert {:ok, history} = GoalDriver.history(session, Journal.Memory)
+      refute Enum.any?(history, &(&1["event"] in ["gate_approve", "gate_reject"]))
     end
 
     test "a refused transition appends nothing", %{session: session} do

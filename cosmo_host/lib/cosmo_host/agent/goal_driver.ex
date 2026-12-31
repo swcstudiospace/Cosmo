@@ -39,10 +39,12 @@ defmodule CosmoHost.Agent.GoalDriver do
 
   Gates stay owner questions, never self-approved: the `needs_user`
   verdict moves the goal to `gated` with the verdict's reason as the
-  gate question, and this module exposes no path that emits
-  `gate_approve` — answering a gate is the operator's act, taken up by
-  `Goals` when the operator sets or clears the goal, never by the
-  driver itself. `land` likewise refuses to fire without evidence: the
+  gate question, and `record/4` refuses the `gate_approve` and
+  `gate_reject` events outright — the transition table keeps them so a
+  gate answer recorded by an operator surface still folds, but this
+  driver never writes one. Answering a gate is the operator's act,
+  taken up outside the driver, never by the driver itself. `land`
+  likewise refuses to fire without evidence: the
   landing record carries the judge's verdict and turn as its evidence
   reference into the journal.
 
@@ -115,8 +117,11 @@ defmodule CosmoHost.Agent.GoalDriver do
   The goal's fold state derived from journal `records`: the latest
   epoch's transitions folded through the table. A record whose
   transition the table refuses is skipped (it cannot have been written
-  by `record/4`, and a foreign one must not move the node). Returns
-  `nil` when the journal carries no goal records.
+  by `record/4`, and a foreign one must not move the node). An epoch
+  change restarts the fold only at the new epoch's `propose` record;
+  a foreign record of another epoch is skipped, never a reset — the
+  standing node is kept. Returns `nil` when the journal carries no
+  goal records.
   """
   @spec phase_of([map()]) :: map() | nil
   def phase_of(records) do
@@ -127,11 +132,14 @@ defmodule CosmoHost.Agent.GoalDriver do
         state == nil ->
           fold(state, record)
 
-        record["epoch"] != state["epoch"] ->
+        record["epoch"] == state["epoch"] ->
+          fold(state, record)
+
+        record["event"] == "propose" ->
           fold(nil, record)
 
         true ->
-          fold(state, record)
+          state
       end
     end)
   end
@@ -165,11 +173,19 @@ defmodule CosmoHost.Agent.GoalDriver do
   @doc """
   Append one transition to the session's journal. The node's current
   fold is read from the journal first; a transition the table refuses
-  appends nothing and returns `{:error, :refused}`.
+  appends nothing and returns `{:error, :refused}`. The gate answers
+  (`gate_approve`, `gate_reject`) are the operator's alone and are
+  refused here with `{:error, :gate_answers_are_the_operators}`.
   """
   @spec record(String.t(), String.t(), keyword(), module()) ::
           {:ok, map()} | {:error, term()}
-  def record(session_id, event, opts \\ [], journal \\ Journal.default()) do
+  def record(session_id, event, opts \\ [], journal \\ Journal.default())
+
+  def record(_session_id, event, _opts, _journal)
+      when event in ["gate_approve", "gate_reject"],
+      do: {:error, :gate_answers_are_the_operators}
+
+  def record(session_id, event, opts, journal) do
     epoch = Keyword.get(opts, :epoch)
 
     with {:ok, existing} <- journal.load(session_id) do
