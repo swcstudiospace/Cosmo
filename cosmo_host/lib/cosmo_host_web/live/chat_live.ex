@@ -983,9 +983,14 @@ defmodule CosmoHostWeb.ChatLive do
         {nil, %{}}
       end
 
+    visible =
+      case ids do
+        nil -> chats
+        %MapSet{} -> Enum.filter(chats, &MapSet.member?(ids, &1.id))
+      end
+
     rows =
-      chats
-      |> Enum.filter(fn chat -> is_nil(ids) or MapSet.member?(ids, chat.id) end)
+      visible
       |> Enum.map(&row(&1, statuses[&1.id], snippets[&1.id]))
       |> Enum.sort_by(& &1.at, {:desc, DateTime})
 

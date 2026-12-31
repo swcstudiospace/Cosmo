@@ -9,6 +9,6 @@
   # that module; dialyzer cannot reconcile their inferred internal type
   # with the opaque type MapSet.member?/2 expects at the classify/lex
   # call sites. Runtime behaviour is covered by the highlight tests.
-  "chat/highlight[.]ex:[0-9]+:[0-9]+:call_without_opaque",
-  "chat/highlight[.]ex:[0-9]+:[0-9]+:call_with_opaque"
+  {"lib/cosmo_host/chat/highlight.ex", :call_without_opaque},
+  {"lib/cosmo_host/chat/highlight.ex", :call_with_opaque}
 ]
