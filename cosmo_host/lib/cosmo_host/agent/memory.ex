@@ -58,6 +58,23 @@ defmodule CosmoHost.Agent.Memory do
     :exit, _ -> ""
   end
 
+  @doc "The digest of a memory snapshot, as lowercase hex SHA-256."
+  @spec digest(String.t()) :: String.t()
+  def digest(text) when is_binary(text),
+    do: :crypto.hash(:sha256, text) |> Base.encode16(case: :lower)
+
+  @doc """
+  Freeze a session's memory snapshot: its prompt text and digest. A session
+  reads it once at start and renders that text for the rest of its life, so
+  mid-session writes never change its prompt bytes; writes still hit the store
+  and appear in the next snapshot.
+  """
+  @spec freeze() :: %{text: String.t(), digest: String.t()}
+  def freeze do
+    text = snapshot()
+    %{text: text, digest: digest(text)}
+  end
+
   @doc "Why `text` may not be kept or learnt from, or nil."
   @spec refusal(String.t()) :: String.t() | nil
   def refusal(text) do

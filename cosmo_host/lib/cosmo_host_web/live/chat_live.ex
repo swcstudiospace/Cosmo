@@ -16,7 +16,17 @@ defmodule CosmoHostWeb.ChatLive do
   alias CosmoHost.Agent
   alias CosmoHost.Agent.{Goals, Provider, Warden, Workspace}
   alias CosmoHost.Chat
-  alias CosmoHost.Chat.{Commands, Highlight, Import, MuseImport, Plugins, Search, Transcript}
+
+  alias CosmoHost.Chat.{
+    Commands,
+    Highlight,
+    Import,
+    MuseImport,
+    Plugins,
+    Search,
+    Tasks,
+    Transcript
+  }
 
   @principal "operator"
   @tick_ms 15_000
@@ -101,7 +111,19 @@ defmodule CosmoHostWeb.ChatLive do
        snippets: %{},
        match_ids: nil,
        reload_scheduled: false,
-       reload_open: false
+       reload_open: false,
+       task_seats: Tasks.seats(),
+       tasks: [],
+       tasks_error: nil,
+       task_error: nil,
+       task: nil,
+       task_prompt: nil,
+       task_events: [],
+       task_transitions: [],
+       task_hitl: [],
+       task_steering: [],
+       task_pending: false,
+       continuum: []
      )
      |> load_chats()}
   end
@@ -114,6 +136,12 @@ defmodule CosmoHostWeb.ChatLive do
 
       {:automations, _params} ->
         {:noreply, open(socket, nil, :automations)}
+
+      {:tasks, _params} ->
+        {:noreply, socket |> open(nil, :tasks) |> load_tasks()}
+
+      {:task, %{"task_id" => id}} ->
+        load_task(socket, id)
 
       {:show, %{"id" => id}} ->
         case Chat.get(id) do
@@ -162,6 +190,14 @@ defmodule CosmoHostWeb.ChatLive do
       |> refresh_statuses(ids)
 
     socket = if open?, do: load_open(socket, false), else: socket
+
+    socket =
+      if socket.assigns.view == :chat and socket.assigns.chat do
+        assign(socket, :continuum, continuum_for(socket.assigns.chat.id))
+      else
+        socket
+      end
+
     {:noreply, put_rows(socket)}
   end
 
@@ -221,7 +257,30 @@ defmodule CosmoHostWeb.ChatLive do
           do: id
 
     socket = assign(socket, :now, DateTime.utc_now())
-    {:noreply, socket |> refresh_statuses(ids) |> put_rows()}
+    socket = socket |> refresh_statuses(ids) |> put_rows()
+
+    socket =
+      case socket.assigns.view do
+        :tasks ->
+          load_tasks(socket)
+
+        :task ->
+          case socket.assigns.task do
+            %{"id" => id} ->
+              case Tasks.get(id) do
+                {:ok, detail} -> assign_task_detail(socket, detail)
+                {:error, _reason} -> socket
+              end
+
+            _other ->
+              socket
+          end
+
+        _other ->
+          socket
+      end
+
+    {:noreply, socket}
   end
 
   def handle_info(_other, socket), do: {:noreply, socket}
@@ -514,7 +573,47 @@ defmodule CosmoHostWeb.ChatLive do
     end
   end
 
+  def handle_event("originate_task", %{"task" => text, "seat" => seat}, socket)
+      when is_binary(text) and is_binary(seat) do
+    text = String.trim(text)
+
+    if text == "" do
+      {:noreply, assign(socket, :task_error, "Write what Muse should do first.")}
+    else
+      socket = assign(socket, task_error: nil, task_pending: true)
+      {:noreply, start_async(socket, :originate_task, fn -> Tasks.originate(seat, text) end)}
+    end
+  end
+
   def handle_event(_event, _params, socket), do: {:noreply, socket}
+
+  @impl true
+  def handle_async(:originate_task, {:ok, {:ok, receipt}}, socket) do
+    socket =
+      socket
+      |> assign(task_pending: false, task_error: nil)
+      |> put_flash(:info, "Task #{receipt["dispatch_id"]} → Muse (#{receipt["status"]})")
+      |> load_tasks()
+
+    {:noreply, socket}
+  end
+
+  def handle_async(:originate_task, {:ok, {:error, reason}}, socket) do
+    socket =
+      socket
+      |> assign(task_pending: false, task_error: "could not start task: " <> describe(reason))
+      |> load_tasks()
+
+    {:noreply, socket}
+  end
+
+  def handle_async(:originate_task, {:exit, _reason}, socket) do
+    if connected?(socket) do
+      {:noreply, assign(socket, task_pending: false, task_error: "task dispatch failed")}
+    else
+      {:noreply, socket}
+    end
+  end
 
   @impl true
   def render(assigns) do
@@ -547,7 +646,8 @@ defmodule CosmoHostWeb.ChatLive do
       "cc-main",
       @empty && @view == :chat && "cc-main-empty",
       @file_panel && "cc-has-file",
-      @view == :automations && "cc-main-plugins"
+      @view == :automations && "cc-main-plugins",
+      @view in [:tasks, :task] && "cc-main-tasks"
     ]}>
       <.topbar
         title={title(@view, @chat, @status)}
@@ -571,48 +671,72 @@ defmodule CosmoHostWeb.ChatLive do
             chats={@chats}
           />
         <% else %>
-          <div id="cc-transcript" class="cc-transcript" phx-hook="CcScroll">
-            <div id="cc-items" class="cc-items" phx-update="stream">
-              <.item
-                :for={{dom_id, item} <- @streams.items}
-                id={dom_id}
-                item={item}
-                live={Map.get(@streams, item.call_id)}
+          <%= if @view == :tasks do %>
+            <.tasks_index
+              tasks={@tasks}
+              tasks_error={@tasks_error}
+              seats={@task_seats}
+              task_error={@task_error}
+              task_pending={@task_pending}
+              now={@now}
+            />
+          <% else %>
+            <%= if @view == :task do %>
+              <.task_detail
+                task={@task}
+                prompt={@task_prompt}
+                events={@task_events}
+                transitions={@task_transitions}
+                hitl={@task_hitl}
+                steering={@task_steering}
+                now={@now}
               />
-            </div>
-            <.pending pending={@shown_pending} />
-            <.plan plan={@status && @status["plan"]} />
-            <.approvals approvals={@status && @status["pending_approvals"]} />
-            <.questions questions={@status && @status["questions"]} />
-            <.thinking activity={@activity} reason={@status && @status["held_reason"]} />
-          </div>
-          <h2 :if={@empty} class="cc-greeting">What should we build?</h2>
-          <div :if={@goal} class="cc-goal">
-            <span class="cc-goal-label">Goal</span>
-            <p class="cc-goal-text">{goal_text(@goal)}</p>
-            <button type="button" class="cc-btn" phx-click="clear_goal">Clear</button>
-          </div>
-          <div :if={@status && @status["state"] == "gave_up"} class="cc-composer-wrap cc-actions">
-            <button type="button" class="cc-btn cc-btn-primary" phx-click="resume">Resume</button>
-          </div>
-          <.composer
-            draft={@draft}
-            suggestions={@suggestions}
-            running={@running}
-            provider={@shown_provider}
-            providers={@providers}
-            effort={@effort}
-            mode={@shown_mode}
-            workspaces={@workspaces}
-            workspace={@workspace}
-            branch={@branch}
-            new_chat={@chat == nil}
-            attachments={@attachments}
-            attach_picker={@attach_picker}
-            plugins_path={@plugins_path}
-            disabled_reason={disabled_reason(@chat, @status)}
-          />
-          <.empty_pills :if={@empty} plugins_path={@plugins_path} />
+            <% else %>
+              <.continuum_panel :if={@continuum != []} transitions={@continuum} />
+              <div id="cc-transcript" class="cc-transcript" phx-hook="CcScroll">
+                <div id="cc-items" class="cc-items" phx-update="stream">
+                  <.item
+                    :for={{dom_id, item} <- @streams.items}
+                    id={dom_id}
+                    item={item}
+                    live={Map.get(@streams, item.call_id)}
+                  />
+                </div>
+                <.pending pending={@shown_pending} />
+                <.plan plan={@status && @status["plan"]} />
+                <.approvals approvals={@status && @status["pending_approvals"]} />
+                <.questions questions={@status && @status["questions"]} />
+                <.thinking activity={@activity} reason={@status && @status["held_reason"]} />
+              </div>
+              <h2 :if={@empty} class="cc-greeting">What should we build?</h2>
+              <div :if={@goal} class="cc-goal">
+                <span class="cc-goal-label">Goal</span>
+                <p class="cc-goal-text">{goal_text(@goal)}</p>
+                <button type="button" class="cc-btn" phx-click="clear_goal">Clear</button>
+              </div>
+              <div :if={@status && @status["state"] == "gave_up"} class="cc-composer-wrap cc-actions">
+                <button type="button" class="cc-btn cc-btn-primary" phx-click="resume">Resume</button>
+              </div>
+              <.composer
+                draft={@draft}
+                suggestions={@suggestions}
+                running={@running}
+                provider={@shown_provider}
+                providers={@providers}
+                effort={@effort}
+                mode={@shown_mode}
+                workspaces={@workspaces}
+                workspace={@workspace}
+                branch={@branch}
+                new_chat={@chat == nil}
+                attachments={@attachments}
+                attach_picker={@attach_picker}
+                plugins_path={@plugins_path}
+                disabled_reason={disabled_reason(@chat, @status)}
+              />
+              <.empty_pills :if={@empty} plugins_path={@plugins_path} />
+            <% end %>
+          <% end %>
         <% end %>
       <% end %>
       <.file_panel panel={@file_panel} />
@@ -621,6 +745,48 @@ defmodule CosmoHostWeb.ChatLive do
   end
 
   # -- loading --------------------------------------------------------------
+
+  defp load_tasks(socket) do
+    case Tasks.list() do
+      {:ok, tasks} ->
+        assign(socket, tasks: tasks, tasks_error: nil)
+
+      {:error, reason} ->
+        assign(socket, tasks: [], tasks_error: "tasks unavailable: " <> describe(reason))
+    end
+  end
+
+  defp load_task(socket, id) do
+    case Tasks.get(id) do
+      {:ok, detail} ->
+        {:noreply, socket |> open(nil, :task) |> assign_task_detail(detail)}
+
+      {:error, reason} ->
+        {:noreply,
+         socket
+         |> put_flash(:error, "task not found: " <> describe(reason))
+         |> push_patch(to: ~p"/console/chat/tasks")}
+    end
+  end
+
+  defp assign_task_detail(socket, detail) do
+    assign(socket,
+      task: detail["dispatch"],
+      task_prompt: detail["prompt"],
+      task_events: detail["events"],
+      task_transitions: detail["transitions"],
+      task_hitl: detail["hitl"],
+      task_steering: detail["steering"],
+      task_error: nil
+    )
+  end
+
+  defp continuum_for(id) do
+    case Tasks.chat_continuum(id) do
+      {:ok, list} when is_list(list) -> list
+      _other -> []
+    end
+  end
 
   defp open(socket, chat, view) do
     id = chat && chat.id
@@ -639,7 +805,8 @@ defmodule CosmoHostWeb.ChatLive do
         workspace: workspace,
         file_panel: nil,
         attach_picker: nil,
-        attachments: []
+        attachments: [],
+        continuum: if(chat && view == :chat, do: continuum_for(chat.id), else: [])
       )
       |> reset_streams(id)
       |> assign(:plugins, Plugins.list())
@@ -983,9 +1150,14 @@ defmodule CosmoHostWeb.ChatLive do
         {nil, %{}}
       end
 
+    visible =
+      case ids do
+        nil -> chats
+        %MapSet{} -> Enum.filter(chats, &MapSet.member?(ids, &1.id))
+      end
+
     rows =
-      chats
-      |> Enum.filter(fn chat -> is_nil(ids) or MapSet.member?(ids, chat.id) end)
+      visible
       |> Enum.map(&row(&1, statuses[&1.id], snippets[&1.id]))
       |> Enum.sort_by(& &1.at, {:desc, DateTime})
 
@@ -1683,6 +1855,8 @@ defmodule CosmoHostWeb.ChatLive do
 
   defp title(:plugins, _chat, _status), do: "Customize"
   defp title(:automations, _chat, _status), do: "Automations"
+  defp title(:tasks, _chat, _status), do: "Tasks"
+  defp title(:task, _chat, _status), do: "Task"
   defp title(:chat, nil, _status), do: "New chat"
   defp title(:chat, chat, status), do: chat.title || (status && status["title"]) || "New chat"
 

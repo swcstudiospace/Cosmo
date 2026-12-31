@@ -217,6 +217,10 @@ job "cosmo-host" {
         # published on the host tailnet address via socat and nft-tailnet-only.
         GROKBOT_BRIDGE_URL = "http://100.93.222.46:18744"
         COSMO_AGENT_PROVIDER = "grokbot"
+        # Muse AI application connector: the KanbanOS standby relay on host
+        # loopback 3458 is published on the host tailnet address by socat
+        # (cosmo-muse-space-proxy.service) and nft tailnet-only covers tcp/3458.
+        MUSE_SPACE_URL = "http://100.93.222.46:3458"
       }
 
       resources {

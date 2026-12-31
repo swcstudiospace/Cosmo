@@ -2,7 +2,7 @@ defmodule CosmoHost.Agent.EngineTest do
   use ExUnit.Case, async: false
 
   alias CosmoHost.Agent
-  alias CosmoHost.Agent.Graph
+  alias CosmoHost.Agent.{Frame, Graph}
   alias CosmoHost.Agent.Journal
   alias CosmoHost.Agent.Provider.{Scripted, Slots}
   alias CosmoHost.Agent.Tools
@@ -972,6 +972,58 @@ defmodule CosmoHost.Agent.EngineTest do
     assert :ok = Agent.cancel(second)
   end
 
+  test "a large tool output is shaped to the cap, spilled outside the workspace, and journalled" do
+    dir = Path.join(System.tmp_dir!(), "cosmo-tool-spill-#{System.unique_integer([:positive])}")
+    put_env(:agent_tool_spill_dir, dir)
+    on_exit(fn -> File.rm_rf(dir) end)
+
+    big =
+      "HEAD-" <>
+        String.duplicate("a", 40_000) <>
+        String.duplicate("b", 40_000) <> "-TAIL-END"
+
+    big_tool = %{tool("big", "read") | run: fn _args, _ctx -> {:ok, big} end}
+    id = start([use_tool("big"), reply("done")], tools: tools() ++ [big_tool])
+
+    assert %{"completed" => true} = turn_end(id)
+    assert [%{"status" => "ok", "content" => content}] = entries(id, "tool_result")
+
+    assert byte_size(content) <= Frame.result_cap()
+    assert String.ends_with?(content, Frame.result_marker())
+    assert content =~ "total #{byte_size(big)} bytes"
+    assert content =~ "full output saved at "
+
+    [path] = Regex.run(~r/full output saved at (.+?) \.\.\.\]/, content, capture: :all_but_first)
+    assert String.starts_with?(path, Path.expand(dir) <> "/")
+    assert File.read!(path) == big
+
+    stat = File.stat!(path)
+    assert Bitwise.band(stat.mode, 0o777) == 0o600
+  end
+
+  test "a large tool output is redacted before it is spilled" do
+    dir = Path.join(System.tmp_dir!(), "cosmo-tool-spill-#{System.unique_integer([:positive])}")
+    put_env(:agent_tool_spill_dir, dir)
+    on_exit(fn -> File.rm_rf(dir) end)
+
+    body = String.duplicate("a1B2c3D4", 5)
+    token = "ghp" <> "_" <> body
+    big = "start #{token}\n" <> String.duplicate("s", 70_000)
+    big_tool = %{tool("big", "read") | run: fn _args, _ctx -> {:ok, big} end}
+    id = start([use_tool("big"), reply("done")], tools: tools() ++ [big_tool])
+
+    assert %{"completed" => true} = turn_end(id)
+    assert [%{"content" => content}] = entries(id, "tool_result")
+    refute content =~ token
+    refute content =~ body
+
+    [path] = Regex.run(~r/full output saved at (.+?) \.\.\.\]/, content, capture: :all_but_first)
+    spilled = File.read!(path)
+    refute spilled =~ token
+    refute spilled =~ body
+    assert spilled =~ "ghp_" <> String.duplicate("*", byte_size(body))
+  end
+
   test "a delegated child asks its parent's model" do
     put_env(:agent_provider, OtherModel)
     put_env(:agent_journal, Journal.Memory)
@@ -987,5 +1039,39 @@ defmodule CosmoHost.Agent.EngineTest do
 
     assert %{"completed" => true} = turn_end(id)
     assert [%{"content" => "from the parent's"}] = entries(id, "tool_result")
+  end
+
+  test "a session freezes its memory snapshot at open and carries prompt cache metadata" do
+    memory = CosmoHost.Agent.Memory
+    :sys.replace_state(memory, fn _ -> %{} end)
+
+    on_exit(fn ->
+      if pid = GenServer.whereis(memory), do: :sys.replace_state(pid, fn _ -> %{} end)
+    end)
+
+    assert {:ok, _} = memory.add("user", "frozen fact")
+
+    id = open([reply("one"), reply("two")])
+    assert {:ok, _} = Agent.submit(id, "go")
+    assert %{"completed" => true} = turn_end(id)
+
+    [first] = Scripted.requests()
+    assert first.memory_snapshot =~ "frozen fact"
+    assert first.memory_snapshot_digest == memory.digest(first.memory_snapshot)
+    assert first.cache_prefix_bytes == CosmoHost.Agent.Provider.Prompt.prefix_len(first)
+    assert is_binary(first.prompt_cache_key)
+
+    assert {:ok, _} = memory.add("user", "late fact")
+    assert {:ok, _} = Agent.submit(id, "again")
+    assert %{"completed" => true} = turn_end(id)
+
+    [_, second] = Scripted.requests()
+    assert second.memory_snapshot == first.memory_snapshot
+    refute second.memory_snapshot =~ "late fact"
+    assert second.prompt_cache_key == first.prompt_cache_key
+    assert second.cache_prefix_bytes == first.cache_prefix_bytes
+
+    # A new session gets a fresh snapshot.
+    assert memory.freeze().text =~ "late fact"
   end
 end

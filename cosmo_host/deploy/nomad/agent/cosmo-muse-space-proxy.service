@@ -1,0 +1,13 @@
+[Unit]
+Description=Expose the Muse Space connector relay (127.0.0.1:3458) to the Cosmo Kata VM (host tailnet/bridge, nft-restricted)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/socat TCP-LISTEN:3458,bind=100.93.222.46,reuseaddr,fork TCP:127.0.0.1:3458
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
