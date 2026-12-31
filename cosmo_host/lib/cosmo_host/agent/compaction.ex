@@ -24,7 +24,7 @@ defmodule CosmoHost.Agent.Compaction do
   deterministic digest used when the summarising request fails or times out.
   """
 
-  alias CosmoHost.Agent.{BlobStore, Journal}
+  alias CosmoHost.Agent.{BlobStore, Journal, Spill}
 
   @default_bytes 40_000
   @history ["input", "assistant", "tool_result"]
@@ -361,7 +361,7 @@ defmodule CosmoHost.Agent.Compaction do
   """
   @spec messages([map()], keyword()) :: [CosmoHost.Agent.Provider.message()]
   def messages(records, opts \\ []) do
-    records = branch_records(records, opts)
+    records = records |> branch_records(opts) |> Spill.assemble(opts)
 
     case latest_summary(records) do
       nil ->
@@ -383,7 +383,8 @@ defmodule CosmoHost.Agent.Compaction do
         kept =
           if input, do: [%{role: "user", content: input, summary: true, pinned: true}], else: []
 
-        head ++ kept ++ (records |> after_seq(through) |> Enum.flat_map(&message/1))
+        tail = records |> after_seq(through) |> prune_refined(records, through)
+        head ++ kept ++ Enum.flat_map(tail, &message/1)
     end
   end
 
@@ -614,6 +615,29 @@ defmodule CosmoHost.Agent.Compaction do
 
   defp after_seq(records, seq), do: Enum.filter(records, &(&1["seq"] > seq))
 
+  # The refine gate's executed prune (A-06): a `refinement` record for
+  # this summary's `through` stubs the kept tool results in the tail,
+  # the latest turn kept intact. The journal keeps the full bodies.
+  defp prune_refined(tail, records, through) do
+    refinement =
+      Enum.find(records, fn record ->
+        record["kind"] == "refinement" and
+          record["action"] == "prune_kept_tool_results" and
+          record["for_through"] == through
+      end)
+
+    case refinement do
+      nil ->
+        tail
+
+      %{"keep_turn" => keep_turn} when is_integer(keep_turn) ->
+        prune(tail, keep_turn: keep_turn)
+
+      _refinement ->
+        prune(tail, keep_turn: latest_turn(tail))
+    end
+  end
+
   defp framed(messages) do
     Enum.reduce(messages, size(messages), fn message, total ->
       total + @message_overhead + @call_overhead * length(Map.get(message, :calls, []))
@@ -651,7 +675,7 @@ defmodule CosmoHost.Agent.Compaction do
     [
       %{
         role: "tool",
-        content: BlobStore.content(entry),
+        content: Spill.context_content(entry),
         call_id: entry["id"],
         name: entry["name"],
         ok: entry["status"] == "ok"

@@ -39,6 +39,7 @@ defmodule CosmoHost.Agent.Session do
     Admission,
     BlobStore,
     Compaction,
+    CompactionSupervision,
     Journal,
     DelegationReceipts,
     Effort,
@@ -50,6 +51,9 @@ defmodule CosmoHost.Agent.Session do
     Memory,
     Preparation,
     Provider,
+    RefineGate,
+    SessionRescue,
+    Spill,
     ToolResult,
     Tools,
     Words
@@ -681,7 +685,7 @@ defmodule CosmoHost.Agent.Session do
 
   def handle_info({:agent_model, ref, result}, %{compaction: %{ref: ref} = compaction} = state) do
     Process.cancel_timer(compaction.timer)
-    state = compacted(%{state | compaction: nil}, compaction.plan, result)
+    state = compacted(%{state | compaction: nil}, compaction.plan, result, compaction.arm)
     {:noreply, drain(state)}
   end
 
@@ -733,7 +737,10 @@ defmodule CosmoHost.Agent.Session do
   def handle_info({:compaction_timeout, ref}, %{compaction: %{ref: ref} = compaction} = state) do
     # It may still be waiting for a model slot.
     if compaction.pid, do: send(compaction.pid, :agent_cancel)
-    state = compacted(%{state | compaction: nil}, compaction.plan, {:error, :timeout})
+
+    state =
+      compacted(%{state | compaction: nil}, compaction.plan, {:error, :timeout}, compaction.arm)
+
     {:noreply, drain(state)}
   end
 
@@ -1034,11 +1041,28 @@ defmodule CosmoHost.Agent.Session do
   defp load(id, opts) do
     # A new session has no journal yet, and asking the default one may fail.
     loaded =
-      if opts[:new],
-        do: {:ok, []},
-        else: safe_journal_load(Keyword.fetch!(opts, :journal), id)
+      if opts[:new] do
+        {:ok, []}
+      else
+        case safe_journal_load(Keyword.fetch!(opts, :journal), id) do
+          {:error, :not_found} = error ->
+            # A-09: a session whose store was replaced is unknown to
+            # the new store, but its diverted entries survive in the
+            # rescue file. Start from an empty record set and let the
+            # single rescue_reconcile below bring them in. If the
+            # journal refuses them there, the file stays for the next
+            # start (and reconcile's equivalence check keeps any
+            # seq collision from dropping them silently). With no
+            # rescue file the session is simply not found.
+            if SessionRescue.rescued?(id), do: {:ok, []}, else: error
 
-    with {:ok, records} <- loaded,
+          other ->
+            other
+        end
+      end
+
+    with {:ok, loaded_records} <- loaded,
+         {:ok, records} <- rescue_reconcile(id, opts, loaded_records),
          false <- Warden.gave_up?(records) do
       state = new_state(id, opts, records)
       started(state)
@@ -1046,6 +1070,18 @@ defmodule CosmoHost.Agent.Session do
     else
       true -> {:error, :gave_up}
       {:error, _} = error -> error
+    end
+  end
+
+  # Entries diverted to the rescue file while the store was replaced
+  # or unavailable (A-09) are reconciled into the journal at start, so
+  # a revived session takes up its pending records. A new session has
+  # nothing to reconcile. Reconciliation never fails the load.
+  defp rescue_reconcile(id, opts, records) do
+    if opts[:new] do
+      {:ok, records}
+    else
+      SessionRescue.reconcile(id, Keyword.fetch!(opts, :journal), records)
     end
   end
 
@@ -1769,6 +1805,7 @@ defmodule CosmoHost.Agent.Session do
         state
 
       {:error, reason} ->
+        _ = SessionRescue.divert(state.id, stamped)
         stall(state, {:persist, stamped}, "journal unavailable: " <> describe(reason))
     end
   end
@@ -2118,7 +2155,7 @@ defmodule CosmoHost.Agent.Session do
     persist =
       case rows do
         [] -> []
-        rows -> [{:persist, Enum.map(rows, &row(&1, state))}]
+        rows -> [{:persist, Enum.flat_map(rows, &journal_row(&1, state))}]
       end
 
     push_front(state, persist ++ [{:event, "journal.ack", %{"n" => n}}])
@@ -2425,6 +2462,9 @@ defmodule CosmoHost.Agent.Session do
   defp row(%{"row" => "assistant", "calls" => calls}, state),
     do: %{"kind" => "assistant", "text" => state.turn.reply_text, "calls" => calls}
 
+  # A tool result too large for the journal spills to a reference
+  # (A-07): its spill record is journalled beside it.
+
   defp row(%{"row" => "result", "id" => id, "name" => name, "status" => status} = row, state) do
     outcome = state.outcomes[id] || %{}
     status = outcome["status"] || status
@@ -2511,6 +2551,13 @@ defmodule CosmoHost.Agent.Session do
       jobs: owed_jobs(state),
       subagents: owed_subagents(state)
     }
+  end
+
+  defp journal_row(row, state) do
+    case Spill.maybe_spill(row(row, state)) do
+      {entry, nil} -> [entry]
+      {entry, spill_record} -> [entry, spill_record]
+    end
   end
 
   defp budgets(state) do
@@ -3665,7 +3712,7 @@ defmodule CosmoHost.Agent.Session do
         case state.provider.request(request, self(), ref) do
           {:error, reason} ->
             Logger.debug("agent #{state.id}: summary request failed: #{describe(reason)}")
-            fallback_summary(state, plan, reason)
+            fallback_summary(state, plan, reason, arm)
 
           accepted when accepted == :ok or elem(accepted, 0) == :started ->
             timer =
@@ -3698,7 +3745,7 @@ defmodule CosmoHost.Agent.Session do
 
   # A lost summary is replaced by a deterministic digest of the same source; it
   # is never silently dropped.
-  defp compacted(state, plan, {:ok, %{text: text} = response})
+  defp compacted(state, plan, {:ok, %{text: text} = response}, arm)
        when is_binary(text) and text != "" do
     usage =
       Provider.usage_record(response, byte_size(plan.prompt), byte_size(text))
@@ -3707,8 +3754,12 @@ defmodule CosmoHost.Agent.Session do
       |> put_usage_model(state.model)
 
     text = SecretVault.protect(state.secret_vault, text)
+    summary = Compaction.record(plan, text)
 
-    case record(state, [Compaction.record(plan, text), Map.put(usage, "off_turn", true)]) do
+    supervision =
+      CompactionSupervision.entry(Enum.reverse(state.records), plan, summary, :model, arm: arm)
+
+    case record(state, [summary, supervision, Map.put(usage, "off_turn", true)]) do
       {:ok, state} ->
         finish_compaction(state)
 
@@ -3718,12 +3769,15 @@ defmodule CosmoHost.Agent.Session do
     end
   end
 
-  defp compacted(state, plan, _result), do: fallback_summary(state, plan, :unavailable)
+  defp compacted(state, plan, _result, arm), do: fallback_summary(state, plan, :unavailable, arm)
 
-  defp fallback_summary(state, plan, _reason) do
+  defp fallback_summary(state, plan, _reason, arm) do
     entry = Compaction.fallback(plan, Enum.reverse(state.records), branch: state.branch)
 
-    case record(state, [entry]) do
+    supervision =
+      CompactionSupervision.entry(Enum.reverse(state.records), plan, entry, :fallback, arm: arm)
+
+    case record(state, [entry, supervision]) do
       {:ok, state} ->
         finish_compaction(state)
 
@@ -3737,6 +3791,7 @@ defmodule CosmoHost.Agent.Session do
   # the end of the turn that is running. A recovery retries the turn from here.
   defp finish_compaction(state) do
     state = %{state | compact_floor: 0}
+    state = refine_gate(state)
 
     case state.turn do
       %{recover: arm} when arm != nil ->
@@ -3752,6 +3807,41 @@ defmodule CosmoHost.Agent.Session do
   end
 
   defp grown(plan), do: plan.bytes + div(plan.limit, 4)
+
+  # The refine gate (A-06) judges the compaction that just landed.
+  # Allow and ask verdicts are journalled beside the supervision
+  # record; an allow executes at once. A denial is the common case
+  # and is not recorded. A gate that cannot be journalled never
+  # blocks the turn.
+  defp refine_gate(state) do
+    decision = RefineGate.decide(Enum.reverse(state.records))
+
+    entries =
+      case decision.verdict do
+        :allow ->
+          case RefineGate.Executor.entries(decision) do
+            {:ok, executed} -> [RefineGate.gate_entry(decision) | executed]
+            {:error, _reason} -> [RefineGate.gate_entry(decision)]
+          end
+
+        :ask ->
+          [RefineGate.gate_entry(decision)]
+
+        :deny ->
+          []
+      end
+
+    case entries do
+      [] ->
+        state
+
+      _entries ->
+        case record(state, entries) do
+          {:ok, state} -> state
+          {{:error, _reason}, state} -> state
+        end
+    end
+  end
 
   defp model_replied(state, response) do
     case Compaction.response_arm(response) do
@@ -4919,8 +5009,16 @@ defmodule CosmoHost.Agent.Session do
     {stamped, next} = stamp(state, entries)
 
     case append(state, stamped) do
-      :ok -> {:ok, commit(next, stamped)}
-      {:error, _} = error -> {error, state}
+      :ok ->
+        {:ok, commit(next, stamped)}
+
+      {:error, _} = error ->
+        # A-09: a failed call-time write is diverted like a failed turn
+        # persist. The caller is told the write failed and may send it
+        # again — a retry re-stamps the same seq, so the journal ends
+        # with one copy and the rescue file retires at the next load.
+        _ = SessionRescue.divert(state.id, stamped)
+        {error, state}
     end
   end
 

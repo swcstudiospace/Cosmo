@@ -21,6 +21,7 @@ defmodule CosmoHost.Agent do
     Redact,
     Scheduler,
     Session,
+    SessionRescue,
     Tools,
     Warden,
     Workspace
@@ -1032,7 +1033,34 @@ defmodule CosmoHost.Agent do
   defp start_from_journal(session_id, opts) do
     journal = Keyword.get_lazy(opts, :journal, &Journal.default/0)
 
-    case load(journal, session_id) do
+    loaded =
+      case load(journal, session_id) do
+        {:ok, []} ->
+          # A-09: a session whose store was replaced is unknown to the
+          # new store (an empty or missing journal), but its diverted
+          # entries survive in the rescue file. Reconcile them in —
+          # creating the session in this store — and read again. No
+          # rescue file, no session.
+          if SessionRescue.rescued?(session_id) do
+            {:ok, _records} = SessionRescue.reconcile(session_id, journal, [])
+            load(journal, session_id)
+          else
+            {:ok, []}
+          end
+
+        {:error, :not_found} ->
+          if SessionRescue.rescued?(session_id) do
+            {:ok, _records} = SessionRescue.reconcile(session_id, journal, [])
+            load(journal, session_id)
+          else
+            {:error, :not_found}
+          end
+
+        other ->
+          other
+      end
+
+    case loaded do
       {:ok, []} ->
         {:error, :not_found}
 
