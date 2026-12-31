@@ -13,6 +13,8 @@ defmodule CosmoHost.Agent.Memory do
 
   use GenServer
 
+  @behaviour CosmoHost.Agent.MemoryProvider
+
   alias CosmoHost.Continuum.Ledger
   alias CosmoHost.KeptTools
 
@@ -38,20 +40,24 @@ defmodule CosmoHost.Agent.Memory do
 
   @doc "Add an entry written by `source`. `{:ok, usage}` or `{:error, why}`."
   @spec add(store(), String.t(), String.t()) :: {:ok, String.t()} | {:error, String.t()}
+  @impl true
   def add(store, content, source \\ "unknown"), do: write(store, {:add, content, source})
 
   @doc "Replace the one entry containing `old` with `content`, written by `source`."
   @spec replace(store(), String.t(), String.t(), String.t()) ::
           {:ok, String.t()} | {:error, String.t()}
+  @impl true
   def replace(store, old, content, source \\ "unknown"),
     do: write(store, {:replace, old, content, source})
 
   @doc "Remove the one entry containing `old`."
   @spec remove(store(), String.t()) :: {:ok, String.t()} | {:error, String.t()}
+  @impl true
   def remove(store, old), do: write(store, {:remove, old})
 
   @doc "Both stores as prompt text; empty when there is nothing or no server."
   @spec snapshot() :: String.t()
+  @impl true
   def snapshot do
     GenServer.call(__MODULE__, :snapshot)
   catch
@@ -71,12 +77,13 @@ defmodule CosmoHost.Agent.Memory do
   """
   @spec freeze() :: %{text: String.t(), digest: String.t()}
   def freeze do
-    text = snapshot()
+    text = CosmoHost.Agent.MemoryProvider.snapshot()
     %{text: text, digest: digest(text)}
   end
 
   @doc "Why `text` may not be kept or learnt from, or nil."
   @spec refusal(String.t()) :: String.t() | nil
+  @impl true
   def refusal(text) do
     cond do
       not String.valid?(text) ->

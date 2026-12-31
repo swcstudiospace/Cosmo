@@ -7,7 +7,7 @@ defmodule CosmoHost.Agent.Tools.Memory do
   given them (`CosmoHost.Agent.Tools.Delegate`).
   """
 
-  alias CosmoHost.Agent.Memory
+  alias CosmoHost.Agent.MemoryProvider
   alias CosmoHost.Learning
 
   @spec tools() :: [CosmoHost.Agent.Tools.tool()]
@@ -64,16 +64,16 @@ defmodule CosmoHost.Agent.Tools.Memory do
   end
 
   defp memory(%{"action" => "add", "store" => store, "content" => content}, context),
-    do: saved(Memory.add(store, content, source(context)))
+    do: saved(MemoryProvider.add(store, content, source(context)))
 
   defp memory(
          %{"action" => "replace", "store" => store, "old_text" => old, "content" => content},
          context
        ),
-       do: saved(Memory.replace(store, old, content, source(context)))
+       do: saved(MemoryProvider.replace(store, old, content, source(context)))
 
   defp memory(%{"action" => "remove", "store" => store, "old_text" => old}, _context),
-    do: saved(Memory.remove(store, old))
+    do: saved(MemoryProvider.remove(store, old))
 
   defp memory(_args, _context),
     do: {:error, "need action add (content), replace (old_text, content) or remove (old_text)"}
@@ -99,7 +99,7 @@ defmodule CosmoHost.Agent.Tools.Memory do
       not (is_list(classes) and Enum.all?(classes, &is_binary/1)) ->
         {:error, "task_classes must be text"}
 
-      why = Memory.refusal(Enum.join(fields ++ List.wrap(tags), "\n")) ->
+      why = MemoryProvider.refusal(Enum.join(fields ++ List.wrap(tags), "\n")) ->
         {:error, why}
 
       true ->
