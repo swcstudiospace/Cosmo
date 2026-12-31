@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1000" viewBox="0 0 1600 1000">
+<defs>
+<marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+<path d="M0,0 L10,5 L0,10 z" fill="#D6337F"/>
+</marker>
+<pattern id="dots" width="34" height="34" patternUnits="userSpaceOnUse">
+<circle cx="3" cy="3" r="2.2" fill="#FFC7DE"/>
+</pattern>
+</defs>
+<rect width="1600" height="1000" fill="#FFF0F7"/>
+<rect width="1600" height="1000" fill="url(#dots)" opacity="0.35"/>
+<text x="90" y="86" font-family="'Noto Sans','DejaVu Sans',sans-serif" font-size="46" font-weight="700" fill="#2B0A1E">Cosmo — the tool surface</text>
+<text x="90" y="128" font-family="'Noto Sans','DejaVu Sans',sans-serif" font-size="24" fill="#D6337F">Host-native tool families, served from Texas (loopback + connector)</text>
+<rect x="90" y="290" width="400" height="330" rx="18" fill="#FFFFFF" stroke="#FF6FB5" stroke-width="3"/>
+<rect x="90" y="290" width="400" height="58" rx="18" fill="#FF6FB5"/>
+<rect x="90" y="322" width="400" height="26" fill="#FF6FB5"/>
+<text x="114" y="330" font-family="'Noto Sans','DejaVu Sans',sans-serif" font-size="27" font-weight="700" fill="#FFFFFF">CosmoHost</text>
+<text x="114" y="396" font-family="'Noto Sans','DejaVu Sans',sans-serif" font-size="21" font-weight="400" fill="#5A2340">Served via KeptTools.run/2</text>
+<text x="114" y="428" font-family="'Noto Sans','DejaVu Sans',sans-serif" font-size="21" font-weight="400" fill="#5A2340">134 tools · 363 skills</text>
+<text x="114" y="460" font-family="'Noto Sans','DejaVu Sans',sans-serif" font-size="21" font-weight="400" fill="#5A2340">40 approval-gated tools</text>
+<text x="114" y="492" font-family="'Noto Sans','DejaVu Sans',sans-serif" font-size="21" font-weight="400" fill="#5A2340"></text>
+<text x="114" y="524" font-family="'Noto Sans','DejaVu Sans',sans-serif" font-size="21" font-weight="700" fill="#5A2340">Refused by design:</text>
+<text x="114" y="556" font-family="'Noto Sans','DejaVu Sans',sans-serif" font-size="21" font-weight="400" fill="#5A2340">omega_command</text>
+<text x="114" y="588" font-family="'Noto Sans','DejaVu Sans',sans-serif" font-size="21" font-weight="400" fill="#5A2340">qua_greptile_review (Greptile)</text>
+<rect x="580" y="170" width="400" height="118" rx="16" fill="#FFFFFF" stroke="#FF6FB5" stroke-width="3"/>
+<text x="604" y="212" font-family="'Noto Sans','DejaVu Sans',sans-serif" font-size="26" font-weight="700" fill="#D6337F">Quality gates — qua_*</text>
+<text x="604" y="248" font-family="'Noto Sans','DejaVu Sans',sans-serif" font-size="20" fill="#5A2340">qua_gates_run · qua_secret_scan</text>
+<text x="604" y="277" font-family="'Noto Sans','DejaVu Sans',sans-serif" font-size="20" fill="#5A2340">qua_supply_chain_check</text>
+<line x1="490" y1="455" x2="574" y2="229" stroke="#FFC7DE" stroke-width="2.5"/>
+<rect x="580" y="308" width="400" height="118" rx="16" fill="#FFFFFF" stroke="#FF6FB5" stroke-width="3"/>
+<text x="604" y="350" font-family="'Noto Sans','DejaVu Sans',sans-serif" font-size="26" font-weight="700" fill="#D6337F">Lead desk — lead_* · sys_*</text>
+<text x="604" y="386" font-family="'Noto Sans','DejaVu Sans',sans-serif" font-size="20" fill="#5A2340">lead_brief · lead_roster_status</text>
+<text x="604" y="415" font-family="'Noto Sans','DejaVu Sans',sans-serif" font-size="20" fill="#5A2340">lead_doctor · lead_receipt_check</text>
+<line x1="490" y1="455" x2="574" y2="367" stroke="#FFC7DE" stroke-width="2.5"/>
+<rect x="580" y="446" width="400" height="118" rx="16" fill="#FFFFFF" stroke="#FF6FB5" stroke-width="3"/>
+<text x="604" y="488" font-family="'Noto Sans','DejaVu Sans',sans-serif" font-size="26" font-weight="700" fill="#D6337F">Ultrathink — ult_*</text>
+<text x="604" y="524" font-family="'Noto Sans','DejaVu Sans',sans-serif" font-size="20" fill="#5A2340">ult_status · ult_ship_assess</text>
+<text x="604" y="553" font-family="'Noto Sans','DejaVu Sans',sans-serif" font-size="20" fill="#5A2340">ult_sessions_list · ult_session_get</text>
+<line x1="490" y1="455" x2="574" y2="505" stroke="#FFC7DE" stroke-width="2.5"/>
+<rect x="580" y="584" width="400" height="118" rx="16" fill="#FFFFFF" stroke="#FF6FB5" stroke-width="3"/>
+<text x="604" y="626" font-family="'Noto Sans','DejaVu Sans',sans-serif" font-size="26" font-weight="700" fill="#D6337F">LSP broker — lsp_*</text>
+<text x="604" y="662" font-family="'Noto Sans','DejaVu Sans',sans-serif" font-size="20" fill="#5A2340">rust-analyzer broker reads</text>
+<text x="604" y="691" font-family="'Noto Sans','DejaVu Sans',sans-serif" font-size="20" fill="#5A2340">diagnostics on real trees</text>
+<line x1="490" y1="455" x2="574" y2="643" stroke="#FFC7DE" stroke-width="2.5"/>
+<rect x="580" y="722" width="400" height="118" rx="16" fill="#FFFFFF" stroke="#FF6FB5" stroke-width="3"/>
+<text x="604" y="764" font-family="'Noto Sans','DejaVu Sans',sans-serif" font-size="26" font-weight="700" fill="#D6337F">Books · Storefront</text>
+<text x="604" y="800" font-family="'Noto Sans','DejaVu Sans',sans-serif" font-size="20" fill="#5A2340">book_* — Books (paper mode)</text>
+<text x="604" y="829" font-family="'Noto Sans','DejaVu Sans',sans-serif" font-size="20" fill="#5A2340">store_* — Storefront toolset</text>
+<line x1="490" y1="455" x2="574" y2="781" stroke="#FFC7DE" stroke-width="2.5"/>
+<rect x="1075" y="170" width="400" height="118" rx="16" fill="#FFFFFF" stroke="#FF6FB5" stroke-width="3"/>
+<text x="1099" y="212" font-family="'Noto Sans','DejaVu Sans',sans-serif" font-size="26" font-weight="700" fill="#D6337F">AgentOS · Rivet actors</text>
+<text x="1099" y="248" font-family="'Noto Sans','DejaVu Sans',sans-serif" font-size="20" fill="#5A2340">agentos_* — AgentOS surface</text>
+<text x="1099" y="277" font-family="'Noto Sans','DejaVu Sans',sans-serif" font-size="20" fill="#5A2340">actor_state_* — rivet engine pending</text>
+<line x1="980" y1="229" x2="1069" y2="229" stroke="#FFC7DE" stroke-width="2.5"/>
+<rect x="1075" y="308" width="400" height="118" rx="16" fill="#FFFFFF" stroke="#FF6FB5" stroke-width="3"/>
+<text x="1099" y="350" font-family="'Noto Sans','DejaVu Sans',sans-serif" font-size="26" font-weight="700" fill="#D6337F">State · scheduling · compute</text>
+<text x="1099" y="386" font-family="'Noto Sans','DejaVu Sans',sans-serif" font-size="20" fill="#5A2340">cron_job_* · substrate_graph_*</text>
+<text x="1099" y="415" font-family="'Noto Sans','DejaVu Sans',sans-serif" font-size="20" fill="#5A2340">ast_* · mob_* · checkpoint · anchor</text>
+<line x1="980" y1="367" x2="1069" y2="367" stroke="#FFC7DE" stroke-width="2.5"/>
+<rect x="1075" y="446" width="400" height="140" rx="16" fill="#FFFFFF" stroke="#FF6FB5" stroke-width="3"/>
+<text x="1099" y="488" font-family="'Noto Sans','DejaVu Sans',sans-serif" font-size="26" font-weight="700" fill="#D6337F">Web · meta-tools</text>
+<text x="1099" y="524" font-family="'Noto Sans','DejaVu Sans',sans-serif" font-size="20" fill="#5A2340">web_* · skill_read · forge_run</text>
+<text x="1099" y="553" font-family="'Noto Sans','DejaVu Sans',sans-serif" font-size="20" fill="#5A2340">tool_search · tool_describe · tool_call</text>
+<text x="1099" y="582" font-family="'Noto Sans','DejaVu Sans',sans-serif" font-size="20" fill="#5A2340">dispatch · mcp_call · dap_stop</text>
+<line x1="980" y1="505" x2="1069" y2="505" stroke="#FFC7DE" stroke-width="2.5"/>
+<text x="90" y="952" font-family="'Noto Sans','DejaVu Sans',sans-serif" font-size="21" fill="#5A2340">Roster reconciled 2026-12-31: presented == served == 134 live · 137 in code on main.</text>
+<rect x="1255" y="655" width="320" height="320" rx="22" fill="none" stroke="#D6337F" stroke-width="2.5" stroke-dasharray="10 8" opacity="0.85"/>
+<image href="../assets/avatar-bust.png" x="1290" y="669" width="250" height="250" preserveAspectRatio="xMidYMid slice"/>
+<text x="1415" y="953" font-family="'Noto Sans','DejaVu Sans',sans-serif" font-size="23" font-weight="700" fill="#D6337F" text-anchor="middle" letter-spacing="4">COSMO</text>
+</svg>

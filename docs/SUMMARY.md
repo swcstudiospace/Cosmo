@@ -6,6 +6,8 @@
 - [The Rattle kernel](kernel.md)
 - [Verified tool and skill calls](verification.md)
 - [Tools and skills](tools-and-skills.md)
+- [Branding](branding/BRANDING.md)
+- [Design patterns](branding/DESIGN-PATTERNS.md)
 - [The dataplane](dataplane.md)
 - [The Wanda delegation client](wanda.md)
 - [The Session Provider](session-provider.md)
