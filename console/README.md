@@ -45,9 +45,20 @@ runtime when the artifact is edited/deployed — it cannot be built by hand
 (`.github/workflows/console-ci.yml`, path-filtered; the repo's Python gates
 are untouched).
 
-## Deploy (repo → Space)
+## Deploy (repo → Space) — Path B (ADR-4)
 
-1. Merge the PR (5/5 + green CI).
+Path B is the Console React Restructure programme's build path for every
+tranche from the pilot onward; direct source edits in the Space tree
+(Path A) are not used by this programme. Every deploy follows the SOTA
+build-lock discipline: take the Space build lock at your turn, name the
+then-live version as the rollback in the deploy's first thread entry
+BEFORE editing, take a named pre-build backup and record preservation
+counts (tasks · waves · entries · saved filters), and after the build
+reconcile post-build counts with explained deltas only. Rollback is
+version restore of the previously-live named version (ADR-4 §4).
+
+1. Merge the PR (standing gate law: green CI, review leg run, findings
+   dispositioned, score recorded as achieved).
 2. **SDK anchor check (required, enforced in code):** run
    `bun scripts/verify-deploy-anchor.mjs <target-space-tree-dir>`
    (the tree step 3 syncs over). The script fails closed unless the
@@ -58,14 +69,18 @@ are untouched).
    not proceed on a PR-authored tarball, however consistent its
    in-repo pins are.
 3. Sync the merged `console/` tree over the Space source tree
-   (`~/workspace/ts-spaces/agent-tasks/` on the Muse VM) — source files
-   only; the Space's data files (`app.db*`) are never part of the sync.
+   (`~/workspace/ts-spaces/agent-tasks/` on the Muse VM) with
+   `bun scripts/sync-to-space.mjs <target-space-tree-dir>` — review the
+   `--dry-run` manifest first. Source files only; the Space's data
+   files (`app.db*`) are never part of the sync, and target-only files
+   are left untouched.
 4. Trigger the platform rebuild with an `artifact.edit` deploy request
    naming the merge SHA; the platform rebuilds and re-publishes the Space.
 5. Verify live through the Space's own actions and record the deployed SHA
-   on the programme thread (Space task 14).
+   on the programme thread (Space task 61).
 
-Proven on Wave 74 itself — see the wave's completion entry in the Space.
+Path B was first proven on Wave 74 itself — see the wave's completion
+entry in the Space.
 
 ## Public-repo discipline
 
