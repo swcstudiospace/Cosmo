@@ -38,7 +38,7 @@ use trading_core::witness::{
     anchor_tx_payer, attestation_leaf_hash, base58_decode, base58_decode_32,
     build_signed_anchor_tx_for_program, confirmation_error, confirmation_finalized,
     expected_genesis_for_rpc, inclusion_proof, ledger_leaf_hashes, parse_memo, rpc_origin,
-    verify_inclusion, Anchor, WitnessSigner, MEMO_PROGRAM_ID,
+    verify_inclusion, Anchor, AnchorChecks, WitnessSigner, MEMO_PROGRAM_ID,
 };
 
 /// The curl argument vector for one JSON-RPC POST. The URL comes
@@ -463,8 +463,15 @@ fn run() -> Result<bool, String> {
     let proof_ok = verify_inclusion(&leaf_bytes[proof_index], &proof, &anchor.root);
 
     let genesis_matches = genesis_hash == expected_genesis;
+    let checks = AnchorChecks {
+        memo_matches,
+        root_matches,
+        proof_ok,
+        payer_matches,
+        genesis_matches,
+    };
     let receipt = serde_json::json!({
-        "ok": memo_matches && root_matches && proof_ok && payer_matches && genesis_matches,
+        "ok": checks.all_pass(),
         "rpc_url": rpc_origin(&rpc_url),
         "anchor_program": program_id,
         "genesis_hash": genesis,

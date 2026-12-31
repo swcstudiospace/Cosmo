@@ -530,3 +530,62 @@ PASS on `19615b10`).
   W7-HARDENING-PR258-MINORS, the PR #246/#247 hardening remainders,
   and W6-R1 (private-Anvil settlement + AltDA — the owner's §8-S3
   decision, unchanged).
+
+## Addendum 8 — Carried remainders worked: F-40 / F-42 / F-43 dispositioned in code; W6-R1 measured, owner gate named (2026-12-31)
+
+Owner ruling 2026-12-31 13:14 AEDT (board card run, Card 38):
+"Continue — work the carried remainders" — W6-R1 §8-S3, F-40, F-42,
+F-43. Key provisioning was expressly excluded (owner's Pyth decision,
+Trading Revival programme). Paper-only law unchanged throughout: no
+live path armed, no funds moved, no anchor run performed by this work.
+
+- **F-40 / F-43 — DISPOSITIONED (deliberate design, mitigation
+  regression-locked).** Verified against live code first: the
+  verification composition in `witness_anchor` required
+  `payer_matches` (via the library's `anchor_tx_payer`, F-7) before a
+  receipt could report `ok`, but the composition was inline in the
+  network-driving function and untested as a composition. This PR
+  moves the verdict rule into the library as
+  `trading_core::witness::AnchorChecks` (the F-43 library-level
+  surface), has the binary consume it, and adds the regression test
+  `anchor_checks_require_every_check`: the all-pass case passes and
+  each single failed check — payer included — fails the verdict. The
+  witness module doc now records the design disposition where the
+  code lives: the carrier is permissionless by design (SOON genesis
+  has no SPL Memo; the carrier emits log data), and authenticity is
+  bound at verification by payer + genesis pin + finalized
+  confirmation + locally computed root.
+- **F-42 — DISPOSITIONED (inherent limitation, accepted by design,
+  recorded in code).** The re-mint of F-21. The single-RPC trust core
+  is unchanged and unmitigated beyond the recorded mitigations
+  (genesis pin, payer binding, finalized-only confirmation); the
+  witness module doc now states the limitation and its mitigations
+  at the verification surface itself, instead of only in receipts.
+  Cross-endpoint corroboration is a new trust model, not a fix, and
+  is not claimed.
+- **W6-R1 (§8-S3) — MEASURED 2026-12-31; owner decision gate stands,
+  switch named.** Live verification on Texas: the soon-testnet stack
+  is unchanged — L1 is the private Anvil (foundry image, up 3 days
+  healthy), the SOON node (up 43h) and nginx RPC are the only other
+  services; the repo README still records "Batcher, proposer: Not
+  run: SOON does not publish their images. Nothing is posted to L1
+  and nothing is proven", and there is no DA leg. The factual basis
+  of the remainder is exactly as recorded at W6. The §8-S3 decision
+  is the owner's, with three named options: (a) CLOSE W6-R1 —
+  accept private-Anvil settlement as the examination's final
+  posture (the dual-chain witness purpose was proven complete
+  without L1 settlement: SOON slot 32129 + devnet slot 536722584,
+  same root, inclusion-proven both sides); (b) COMMISSION public
+  Ethereum-testnet settlement + AltDA (EigenDA test or Avail) as
+  new scope — it requires batcher/proposer components the deployed
+  stack does not include and SOON does not publish as images, so it
+  is a build programme, not a configuration change; (c) RETIRE the
+  SOON lane item outright. No part of (b) was built under this
+  ruling: the measure-and-decide gate is a decision gate, and
+  building past it would exceed the commission.
+- **Leverage pass — attempted, host down.** `lead_roster_status` and
+  `qua_gates_run` via the custom.cosmo helper both failed with
+  "estate SSH transport failed" (production Cosmo host down mid-flip
+  at the time of this work). No receipts issuable; no gate pass
+  claimed on the host's behalf. The crate's own gates stand in their
+  place (cargo test / clippy / rustfmt, recorded on the PR).
