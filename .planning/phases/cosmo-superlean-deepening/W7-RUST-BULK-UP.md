@@ -14,13 +14,13 @@ recorded defaults.)
 ## Finding: the bulk-up already happened — the census premise is seven days stale
 
 The W1 census (2026-12-24) measured Rust at **82 lines, 0.34% of the host
-proper**. On current main the native tree carries **41,870 lines of Rust
-across 12 crates**, every one of them complete for its domain and wired into
+proper**. On current main (census measured on main @ 40613c41) the native
+tree carries **41,870 lines of Rust across 12 crates**, every one of them complete for its domain and wired into
 the host (NIF modules, port binaries, or the executor protocol):
 
 | Crate | LOC | Carries |
 |---|---|---|
-| trading_core | 22,670 | Trading domain core (paper-first engine) |
+| trading_core | 22,775 | Trading domain core (paper-first engine) |
 | cosmo_executor | 6,593 | Tree-confined fs/exec/search/jobs executor (port protocol) |
 | cosmo_kernel | 5,090 | Turn core, cycle/phase machinery, verify/distro/turn port binaries |
 | cosmo_native | 2,562 | NIF surface: turn, phase/cycle steps, edit_check, fs, journal, ast_search/rewrite, anchors, checkpoints, mob_* scans |
