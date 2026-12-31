@@ -396,3 +396,24 @@ markings update.
 **Classification counts (Plan Wave 4 recomputation, 2026-12-30, from the per-unit markings above — coordinator's wave adjudication plus the Seat A continuation):** landed-with-evidence **27** (L-03…L-19, L-21, L-24, L-26, L-27, L-30, L-32, L-33, L-34, L-36, L-38) · partial **2** (L-02, L-25) · superseded **4** (L-01, L-22, L-23, L-37) · absent **5** (L-20, L-28, L-29, L-31, L-35) · closed-unverifiable **1** (L-39 — the register's sanctioned honest closure for that unit, not a landing) — total 39. (Plan Wave 3 recomputation, same day: 17 landed / 3 partial / 2 superseded / 17 absent. Plan Wave 2 recomputation, same day: 11 landed / 3 partial / 2 superseded / 23 absent.) **Discrepancy flagged, not smoothed:** the Plan Wave 1 reconciliation's headline stated 12 landed / 22 absent, but its own §A per-unit table sums to 11 landed / 23 absent; this register carries the per-unit recomputation. The 11-unit shortfall vs the commissioned 50 stands, never padded.
 
 **Classification counts (final pre-A-series recomputation, 2026-12-31, from the per-unit markings above — after substrate PR #692 merged and deployed):** landed-with-evidence **29** (the Seat A continuation's 27 + L-35 landed-diagnosis + L-31 landed) · partial **2** (L-02, L-25) · superseded **4** (L-01, L-22, L-23, L-37) · absent **3** (L-20, L-28, L-29) · closed-unverifiable **1** (L-39 — the register's sanctioned honest closure for that unit, not a landing) — total 39. The 11-unit shortfall vs the commissioned 50 stands, never padded.
+
+## A-series — agent-level upgrades (adopted 2026-12-31, A-01…A-12)
+
+Appended at the Wave 10 close (2026-12-31, Card 16 continuation). Source: AGENT-LEVEL-CENSUS.md + REGISTER-AMENDMENT-DRAFT.md in the programme folder (~/workspace/programmes/cosmo-50-logic-upgrades-resumption-2026-12-30/). The register becomes **51 units** (39 L + 12 A adopted against the commissioned 50).
+
+| ID | Unit | Disposition |
+|---|---|---|
+| A-01 | Host session registry + resume-by-ID | **LANDED** — PR #473 merged `2669dacc`; `agent/session_registry.ex`; served tools agent_sessions_list / agent_session_get / agent_session_resume (approval-required); 18/18 tests; review 3/5 recorded as achieved, 23 findings dispositioned |
+| A-02 | AgentOS governed scratch reach | **SUPERSEDED** — owner reversal of the AgentOS tool-call routing, 2026-12-31 10:19 AEDT; the execution shape it served was rescinded; no build |
+| A-03 | Memory provider interface | **NOT BUILT** — executor lane stopped at the runtime execution-risk check on its scratch clone; owner stamp decision outstanding |
+| A-04 | Delegation auto-resume + dispatch receipts | **LANDED** — PR #470 merged `c71098bd`; `agent/delegation_receipts.ex`; kill-and-continue test green; findings F-1...F-34 dispositioned |
+| A-05 | Goal continuation driver | **NOT BUILT** — execution-risk stamp-held (lane a5) |
+| A-06 | Compaction supervision + auto-refine gate | **NOT BUILT** — execution-risk stamp-held (lane a6) |
+| A-07 | Tool-output spill with reference re-injection | **NOT BUILT** — execution-risk stamp-held (lane a6) |
+| A-08 | Agent-session tree / fork navigation | **LANDED** — PR #473 merged `2669dacc`; `agent_session_fork` (approval-required); Continuum.Branches reused, not duplicated |
+| A-09 | Session rescue diversion (verify-then-build) | **NOT VERIFIED, NOT BUILT** — stamp-held (lane a6); harness never ran, no verdict claimed |
+| A-10 | Cron missed-run catch-up + incidents (verify-then-build) | **NOT VERIFIED, NOT BUILT** — stamp-held (lane a5); no verdict claimed |
+| A-11 | Idle background learning review | **NOT BUILT** — execution-risk stamp-held (lane a3) |
+| A-12 | Conversation checkpoints with undo | **LANDED** — PR #470 merged `c71098bd`; `agent/checkpoints.ex`; append-only undo |
+
+**Final register count (Wave 10 census, 2026-12-31, verified against origin/main `2669dacc`): 51 units — landed-with-evidence 33 (29 L + A-01, A-04, A-08, A-12) · partial 2 (L-02, L-25) · superseded 5 (L-01, L-22, L-23, L-37, A-02) · absent 3 (L-20, L-28, L-29 — L-28/L-29 closed as externally blocked) · closed-unverifiable 1 (L-39) · not-built stamp-held 7 (A-03, A-05, A-06, A-07, A-09, A-10, A-11).** The programme does not close at this count: the 7 stamp-held items await owner Unblock decisions, and production proof of the landed A-items rides the release flip FLIP-PROOF package (the host was down mid-flip throughout the A-series build run; no qua_gates_run pass is claimed). Full census: W10-CENSUS-CLOSE-2026-12-31.md in the programme folder.
