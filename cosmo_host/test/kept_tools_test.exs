@@ -3,7 +3,7 @@ defmodule CosmoHost.KeptToolsTest do
 
   alias CosmoHost.KeptTools
 
-  test "the kept surface is exactly K6 + K7 + K8, waves 1 to 3, the LSP reads, the Books engine and the Storefront toolset — nothing archived returns" do
+  test "the kept surface is exactly K6 + K7 + K8, waves 1 to 3, the LSP reads, the Books engine, the Storefront toolset and the Wave 11 agent session registry — nothing archived returns" do
     assert KeptTools.tools() == [
              "qua_gates_run",
              "qua_secret_scan",
@@ -130,7 +130,11 @@ defmodule CosmoHost.KeptToolsTest do
              "app_tools_load",
              "tool_search",
              "tool_describe",
-             "tool_call"
+             "tool_call",
+             "agent_sessions_list",
+             "agent_session_get",
+             "agent_session_resume",
+             "agent_session_fork"
            ]
 
     assert {:error, why} = KeptTools.run("mob_device_list")

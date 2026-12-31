@@ -147,6 +147,20 @@ defmodule CosmoHost.KeptTools do
       (`CosmoHost.McpCall`); approval-required. A caller never passes a
       command.
 
+    * **The agent session registry (50 Logic Upgrades Wave 11,
+      A-01 + A-08):** `agent_sessions_list` / `agent_session_get`
+      — the host's own agent sessions by unique ID, live and
+      journalled, with the session tree (fork parents, fork points,
+      children) — `agent_session_resume` (resume one session by ID
+      from its journal) and `agent_session_fork` (fork a session
+      at a journal branch point, judged by the continuum branch
+      predicate). Their work lives in
+      `CosmoHost.Agent.SessionRegistry` over the engine's own
+      journal and supervisor. The reads disclose session state, so
+      they are sensitive reads; resume and fork change what runs,
+      so both are approval-required in the same arg-carried form
+      as Waves 1–3.
+
     * **`dap_stop`:** one workspace program run under an operator-named debug
       adapter to one breakpoint, with the stack there (`CosmoHost.DapStop`);
       approval-required.
@@ -365,6 +379,18 @@ defmodule CosmoHost.KeptTools do
   # approval-required like `mcp_call` and joins no default scoped grant.
   @tool_search ["tool_search", "tool_describe", "tool_call"]
 
+  # The agent session registry (50 Logic Upgrades Wave 11, A-01 +
+  # A-08): reads over the host's own agent sessions and their tree,
+  # plus the approval-required resume and fork, implemented in
+  # CosmoHost.Agent.SessionRegistry.
+  @agent_sessions [
+    "agent_sessions_list",
+    "agent_session_get",
+    "agent_session_resume",
+    "agent_session_fork"
+  ]
+  @agent_session_reads ["agent_sessions_list", "agent_session_get"]
+
   @tools @gate_trio ++
            @desk_reads ++
            @ult_reads ++
@@ -382,7 +408,8 @@ defmodule CosmoHost.KeptTools do
            @authoring ++
            @a2a ++
            @pack_machinery ++
-           @tool_search
+           @tool_search ++
+           @agent_sessions
 
   # Approval-required in the Python originals (catalogue, tag
   # python-build-final-2026-12-23): these refuse without an
@@ -399,7 +426,8 @@ defmodule CosmoHost.KeptTools do
                        @ops_writes ++
                        @authoring_writes ++
                        ~w(app_tools_load) ++
-                       ~w(tool_call)
+                       ~w(tool_call) ++
+                       ~w(agent_session_resume agent_session_fork)
 
   @doc "The restored desk-core tools that require approval before they run."
   def approval_required_tools, do: @approval_required
@@ -456,7 +484,8 @@ defmodule CosmoHost.KeptTools do
                @web ++
                @ops_reads ++
                @authoring_reads ++
-               @a2a_reads
+               @a2a_reads ++
+               @agent_session_reads
 
   # The Wave 3 bounded-compute reads: the pure transforms, the
   # anchor pair and the mob compute four. `checkpoint` is a write
@@ -1846,6 +1875,20 @@ defmodule CosmoHost.KeptTools do
   end
 
   # ------------------------------------------------------------------
+  # The agent session registry (Wave 11, A-01 + A-08) — work in
+  # CosmoHost.Agent.SessionRegistry. Resume and fork are
+  # approval-required, in the arg-carried form of Waves 1-3.
+
+  defp dispatch(tool, args) when tool in @agent_sessions do
+    if tool in @approval_required and args["approved"] != true do
+      {:error,
+       "approval_required: #{tool} requires approval — re-run with \"approved\" => true once the operator has approved; nothing was done"}
+    else
+      dispatch_agent_session(tool, args)
+    end
+  end
+
+  # ------------------------------------------------------------------
   # The desk core (Wave 1) — work in CosmoHost.DeskCore
 
   defp dispatch(tool, args) when tool in @desk_core do
@@ -1989,6 +2032,18 @@ defmodule CosmoHost.KeptTools do
        "approval_required: #{tool} requires approval — re-run with \"approved\" => true once the operator has approved; nothing was done"}
     end
   end
+
+  defp dispatch_agent_session("agent_sessions_list", args),
+    do: CosmoHost.Agent.SessionRegistry.list_sessions(args)
+
+  defp dispatch_agent_session("agent_session_get", args),
+    do: CosmoHost.Agent.SessionRegistry.get_session(args)
+
+  defp dispatch_agent_session("agent_session_resume", args),
+    do: CosmoHost.Agent.SessionRegistry.resume_session(args)
+
+  defp dispatch_agent_session("agent_session_fork", args),
+    do: CosmoHost.Agent.SessionRegistry.fork_session(args)
 
   defp dispatch_desk("lead_docs_search", args), do: CosmoHost.DeskCore.docs_search(args)
 

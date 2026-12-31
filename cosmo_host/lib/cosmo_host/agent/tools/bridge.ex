@@ -25,7 +25,9 @@ defmodule CosmoHost.Agent.Tools.Bridge do
   # no-recursion rule CosmoHost.ToolSearch applies), so this bridge's
   # tool_call does not run them either.
   @excluded ~w(omega_capacity cron_jobs_list qua_receipt_approve qua_contract_ack
-               store_tags_set tool_search tool_describe tool_call)
+               store_tags_set tool_search tool_describe tool_call
+               agent_sessions_list agent_session_get
+               agent_session_resume agent_session_fork)
 
   # Arguments that say who acted. A model does not choose that.
   @identity ~w(actor approver checker verified_by)

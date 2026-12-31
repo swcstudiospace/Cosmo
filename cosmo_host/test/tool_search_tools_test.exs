@@ -109,7 +109,7 @@ defmodule CosmoHost.ToolSearchToolsTest do
       assert tool in KeptTools.served_tools()
     end
 
-    assert length(KeptTools.tools()) == 126
+    assert length(KeptTools.tools()) == 130
   end
 
   test "tool_call is approval-required and not a default scoped read; search and describe are plain reads" do

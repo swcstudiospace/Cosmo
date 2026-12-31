@@ -604,6 +604,25 @@ defmodule CosmoHost.ToolCatalogue do
        {"arguments", "object", :opt, "Arguments for that tool; default none."}
      ]},
 
+    # Agent session registry (CosmoHost.Agent.SessionRegistry, A-01 + A-08)
+    {"agent_sessions_list",
+     "List the host's own agent sessions by unique ID, live and journalled, with the session tree: parents, fork points and children.",
+     []},
+    {"agent_session_get",
+     "Read one agent session's registry record by ID, with its journal facts and place in the tree.",
+     [{"session_id", "string", :req, "Id of the session to read."}]},
+    {"agent_session_resume",
+     "Resume one agent session by ID: a stopped session is started again from its journal; a halted one is released. Approval-required.",
+     [{"session_id", "string", :req, "Id of the session to resume."}]},
+    {"agent_session_fork",
+     "Fork an agent session at a journal branch point: open a child session whose parent is the named session, with the fork point recorded. Approval-required.",
+     [
+       {"parent_session_id", "string", :req, "Id of the parent session to fork."},
+       {"fork_seq", "integer", :opt,
+        "Journal seq of the branch point; default the parent's last seq."},
+       {"title", "string", :opt, "Title for the child session."}
+     ]},
+
     # Tool packs (CosmoHost.ToolPacks)
     {"app_tools_load",
      "Load or unload an application tool pack for one ticket. At most 20 pack tools live at once, at most 5 per pack; a pack whose backend is dead is refused.",
