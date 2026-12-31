@@ -213,6 +213,10 @@ job "cosmo-host" {
         # Kata guest: no systemd-run user scope and no mounting a fresh /proc
         # in a userns; Jobs binds the guest /proc read-only instead.
         COSMO_JOB_JAIL_PROC_BIND = "1"
+        # Model bridge: host grokbot-session-provider (loopback 18744) is
+        # published on the host tailnet address via socat and nft-tailnet-only.
+        GROKBOT_BRIDGE_URL = "http://100.93.222.46:18744"
+        COSMO_AGENT_PROVIDER = "grokbot"
       }
 
       resources {

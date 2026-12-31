@@ -1,0 +1,13 @@
+[Unit]
+Description=Expose grokbot-session-provider (127.0.0.1:18744) to the Cosmo Kata VM (host tailnet/bridge, nft-restricted)
+After=network-online.target grokbot-session-provider.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/socat TCP-LISTEN:18744,bind=100.93.222.46,reuseaddr,fork TCP:127.0.0.1:18744
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

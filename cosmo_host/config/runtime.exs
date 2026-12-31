@@ -140,6 +140,14 @@ if config_env() != :test do
     config :cosmo_host, CosmoHost.Continuum.Flow, port: String.to_integer(nats_port)
   end
 
+  # Default agent provider override ("grokbot" or "muse"). The VM uses the
+  # host's Grok Bot session bridge over the tailnet; config.exs defaults to Muse.
+  case System.get_env("COSMO_AGENT_PROVIDER") do
+    "grokbot" -> config :cosmo_host, :agent_provider, CosmoHost.Agent.Provider.GrokBot
+    "muse" -> config :cosmo_host, :agent_provider, CosmoHost.Agent.Provider.Muse
+    _ -> :ok
+  end
+
   # Per-jail limits of the shell and job tools (config/config.exs).
   if memory = System.get_env("COSMO_JOB_MEMORY_MAX") do
     config :cosmo_host, :agent_job_limits, memory_max: memory
