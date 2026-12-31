@@ -40,8 +40,10 @@ defmodule CosmoHost.Agent.CompactionTest do
 
   defp reply(text), do: {:ok, %{stop: "end", text: text, calls: [], usage: nil}}
 
-  defp turn_end(id),
-    do: assert_receive({:agent_event, ^id, %{"kind" => "turn_end"}}, 2_000)
+  defp turn_end(id) do
+    assert_receive {:agent_event, ^id, %{"kind" => "turn_end"} = entry}, 2_000
+    entry
+  end
 
   test "a long transcript is summarised and later requests carry the summary" do
     Application.put_env(:cosmo_host, :agent_compact_bytes, 340)
@@ -415,5 +417,294 @@ defmodule CosmoHost.Agent.CompactionTest do
     assert prompt =~ "DEPLOY-TO-STAGING"
 
     assert %{input: "DEPLOY-TO-STAGING"} = Compaction.plan(records, 10_000)
+  end
+
+  test "prune replaces old tool results deterministically and keeps calls paired with the latest turn" do
+    old = String.duplicate("o", 500)
+    latest = String.duplicate("n", 500)
+
+    records = [
+      input(1, 1, "go", "operator"),
+      asks(2, 1, ["c1"]),
+      Map.put(answers(3, 1, "c1"), "content", old),
+      asks(4, 1, ["c2"]),
+      Map.put(answers(5, 1, "c2"), "content", String.duplicate("p", 500)),
+      input(6, 2, "more", "operator"),
+      asks(7, 2, ["c3"]),
+      Map.put(answers(8, 2, "c3"), "content", latest)
+    ]
+
+    pruned = Compaction.prune(records)
+    assert pruned == Compaction.shake(records)
+    assert Compaction.prune(pruned) == pruned
+    assert Enum.map(pruned, & &1["seq"]) == Enum.map(records, & &1["seq"])
+    assert paired?(Compaction.messages(pruned))
+
+    old_result = Enum.find(pruned, &(&1["kind"] == "tool_result" and &1["id"] == "c1"))
+    assert old_result["content"] == "[pruned tool result: read (ok), 500 bytes]"
+    assert old_result["pruned"] == true
+
+    latest_result = Enum.find(pruned, &(&1["kind"] == "tool_result" and &1["id"] == "c3"))
+    assert latest_result["content"] == latest
+    refute latest_result["pruned"]
+  end
+
+  test "a summary source uses pruned old tool results and keeps the latest turn" do
+    old = String.duplicate("o", 3_000)
+
+    records = [
+      input(1, 1, "go", "operator"),
+      asks(2, 1, ["c1"]),
+      Map.put(answers(3, 1, "c1"), "content", old),
+      input(4, 2, "later", "operator"),
+      asks(5, 2, ["c2"]),
+      Map.put(answers(6, 2, "c2"), "content", String.duplicate("n", 3_000))
+    ]
+
+    plan = Compaction.plan(records, 1_000)
+    assert plan
+    assert plan.prompt =~ "[pruned tool result: read (ok), 3000 bytes]"
+    refute plan.prompt =~ old
+    assert plan.input == "later"
+  end
+
+  test "compaction arms cover threshold, overflow, empty reply, refusal and requested" do
+    assert Compaction.arms() == [:threshold, :overflow, :empty_reply, :refusal, :requested]
+    assert Compaction.arm(:threshold) == :threshold
+    assert Compaction.arm(:requested) == :requested
+    assert Compaction.arm({:error, {:context_overflow, "too long"}}) == :overflow
+    assert Compaction.arm(:context_overflow) == :overflow
+    assert Compaction.arm({:error, :overflow}) == :overflow
+    assert Compaction.arm({:error, :no_reply_text}) == :empty_reply
+    assert Compaction.arm(%{stop: "end", text: "", calls: []}) == :empty_reply
+    assert Compaction.arm(%{stop: "refusal", text: "no", calls: []}) == :refusal
+    assert Compaction.arm(%{stop: "end", text: "done", calls: []}) == nil
+    assert Compaction.arm({:error, :boom}) == nil
+    assert Compaction.failure_arm({:capacity, "busy"}) == nil
+  end
+
+  test "the effective limit is anchored by provider budget, context window and per-model usage" do
+    assert Compaction.limit(threshold: 1_234, records: []) == 1_234
+    assert Compaction.limit(provider: Budgeted, threshold: 40_000, records: []) == 18_750
+
+    usage_a = %{
+      "kind" => "usage",
+      "seq" => 1,
+      "turn" => 1,
+      "input" => 100,
+      "output" => 10,
+      "bytes" => 400,
+      "model" => "model-a",
+      "provider" => "muse"
+    }
+
+    usage_b = %{
+      "kind" => "usage",
+      "seq" => 2,
+      "turn" => 1,
+      "input" => 400,
+      "output" => 10,
+      "bytes" => 800,
+      "model" => "model-b",
+      "provider" => "muse"
+    }
+
+    records = [usage_a, usage_b]
+
+    assert Compaction.limit(
+             records: records,
+             threshold: 40_000,
+             context_window: 1_000,
+             model: "model-a"
+           ) == 3_000
+
+    assert Compaction.limit(
+             records: records,
+             threshold: 40_000,
+             context_window: 1_000,
+             model: "model-b"
+           ) == 1_500
+
+    weird = %{"kind" => "usage", "input" => 1, "bytes" => 10_000, "model" => "model-a"}
+
+    assert Compaction.limit(
+             records: [weird],
+             threshold: 40_000,
+             context_window: 1_000,
+             model: "model-a"
+           ) == 3_000
+
+    summary_usage = %{
+      "kind" => "usage",
+      "off_turn" => true,
+      "input" => 50,
+      "bytes" => 10_000,
+      "model" => "model-a"
+    }
+
+    assert Compaction.limit(
+             records: [usage_a, summary_usage],
+             threshold: 40_000,
+             context_window: 1_000,
+             model: "model-a"
+           ) == 3_000
+
+    assert Compaction.limit(records: [usage_a], threshold: 1_234, model: "model-a") == 1_234
+  end
+
+  test "a deterministic digest summary covers the plan's source" do
+    records = [input(1, 1, "go", "operator"), asks(2, 1, ["c1"]), answers(3, 1, "c1")]
+
+    plan = Compaction.plan(records, 100)
+    assert plan
+
+    first = Compaction.fallback(plan, records)
+    assert first == Compaction.fallback(plan, records)
+    assert first["kind"] == "summary"
+    assert first["through"] == plan.through
+    assert first["input"] == plan.input
+    assert first["text"] =~ "Deterministic digest"
+    assert byte_size(first["text"]) <= 8_000
+  end
+
+  defp eventually(check, tries \\ 200) do
+    cond do
+      found = check.() ->
+        found
+
+      tries == 0 ->
+        flunk("condition never held")
+
+      true ->
+        receive do
+        after
+          10 -> eventually(check, tries - 1)
+        end
+    end
+  end
+
+  defp summary_of(id) do
+    eventually(fn ->
+      {:ok, records} = Journal.Memory.load(id)
+      Enum.find(records, &(&1["kind"] == "summary"))
+    end)
+  end
+
+  defp session_with(script) do
+    start_supervised!({Scripted, script})
+
+    {:ok, id} =
+      Agent.open_session(
+        provider: Scripted,
+        tools: [],
+        journal: Journal.Memory,
+        graph: Graph.Memory
+      )
+
+    :ok = Agent.subscribe(id)
+    id
+  end
+
+  test "a failed summary request stores a deterministic digest instead of dropping it" do
+    Application.put_env(:cosmo_host, :agent_compact_bytes, 340)
+    on_exit(fn -> Application.delete_env(:cosmo_host, :agent_compact_bytes) end)
+
+    long = String.duplicate("x", 300)
+    id = session_with([reply(long), {:error, :boom}, reply("ok")])
+
+    {:ok, _} = Agent.submit(id, "go")
+    turn_end(id)
+
+    digest = summary_of(id)
+    assert digest["text"] =~ "Deterministic digest"
+    assert digest["through"] >= 1
+
+    {:ok, _} = Agent.submit(id, "more")
+    turn_end(id)
+
+    assert [_, _, next] = Scripted.requests()
+    assert hd(next.messages).content =~ "Deterministic digest"
+  end
+
+  test "a summary request that times out falls back to a digest" do
+    Application.put_env(:cosmo_host, :agent_compact_bytes, 340)
+    on_exit(fn -> Application.delete_env(:cosmo_host, :agent_compact_bytes) end)
+
+    long = String.duplicate("x", 300)
+    id = session_with([reply(long), :hang])
+    {:ok, _} = Agent.submit(id, "go")
+    turn_end(id)
+
+    pid = Agent.whereis(id)
+
+    compaction =
+      eventually(fn ->
+        case :sys.get_state(pid) do
+          %{compaction: %{ref: ref} = compaction} when is_reference(ref) -> compaction
+          _other -> nil
+        end
+      end)
+
+    send(pid, {:compaction_timeout, compaction.ref})
+
+    digest = summary_of(id)
+    assert digest["text"] =~ "Deterministic digest"
+    assert digest["through"] >= 1
+  end
+
+  test "an overflow failure compacts and retries the turn" do
+    id =
+      session_with([{:error, {:context_overflow, "too long"}}, reply("SUMMARY"), reply("done")])
+
+    {:ok, _} = Agent.submit(id, "go")
+    assert %{"completed" => true, "reason" => "text_response"} = turn_end(id)
+
+    {:ok, records} = Journal.Memory.load(id)
+    assert [%{"text" => "SUMMARY"}] = Enum.filter(records, &(&1["kind"] == "summary"))
+
+    assert [first, summary_req, retry] = Scripted.requests()
+    assert Map.get(first, :purpose) != :summary
+    assert Map.get(summary_req, :purpose) == :summary
+    assert Map.get(retry, :purpose) != :summary
+    assert hd(retry.messages).content =~ "SUMMARY"
+  end
+
+  test "an empty reply compacts and retries the turn" do
+    empty = {:ok, %{stop: "end", text: "", calls: [], usage: nil}}
+    id = session_with([empty, reply("SUMMARY"), reply("done")])
+
+    {:ok, _} = Agent.submit(id, "go")
+    assert %{"completed" => true, "reason" => "text_response"} = turn_end(id)
+
+    {:ok, records} = Journal.Memory.load(id)
+    assert [%{"text" => "SUMMARY"}] = Enum.filter(records, &(&1["kind"] == "summary"))
+    assert hd(List.last(Scripted.requests()).messages).content =~ "SUMMARY"
+    assert length(Scripted.requests()) == 3
+  end
+
+  test "a refusal reply compacts and retries the turn" do
+    refusal = {:ok, %{stop: "refusal", text: "I cannot help with that", calls: [], usage: nil}}
+    id = session_with([refusal, reply("SUMMARY"), reply("done")])
+
+    {:ok, _} = Agent.submit(id, "go")
+    assert %{"completed" => true, "reason" => "text_response"} = turn_end(id)
+
+    {:ok, records} = Journal.Memory.load(id)
+    assert [%{"text" => "SUMMARY"}] = Enum.filter(records, &(&1["kind"] == "summary"))
+    refute Enum.any?(records, &(&1["kind"] == "assistant" and &1["text"] =~ "I cannot help"))
+    assert length(Scripted.requests()) == 3
+  end
+
+  test "requested compaction summarises beside the turns" do
+    id = session_with([reply("ok"), reply("SUMMARY")])
+    {:ok, _} = Agent.submit(id, "go")
+    turn_end(id)
+
+    pid = Agent.whereis(id)
+    assert :ok = GenServer.call(pid, :compact)
+
+    summary = summary_of(id)
+    assert summary["text"] == "SUMMARY"
+    assert summary["through"] >= 1
   end
 end

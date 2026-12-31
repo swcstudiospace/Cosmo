@@ -13,7 +13,7 @@ defmodule CosmoHost.Agent.Session do
   `answer`, `usage`, `dispatch` (the model request in flight) and
   `dispatch_failed`, `link`, `job_start` and `job_end`, `halted`, `resumed`,
   `withdrawn` and `provider` (the one switched to), and the `summary` records of
-  compaction.
+  compaction. A `memory_snapshot` record freezes the notes a session renders.
 
   Every call is checked by `CosmoHost.Agent.Verifier` before it runs and before
   its result is journalled; the verdict is kept as the outcome's `verify`.
@@ -30,7 +30,18 @@ defmodule CosmoHost.Agent.Session do
 
   use GenServer, restart: :temporary
 
-  alias CosmoHost.Agent.{Compaction, Effort, Frame, Hooks, Preparation, Provider, Tools, Words}
+  alias CosmoHost.Agent.{
+    Compaction,
+    Effort,
+    Frame,
+    Hooks,
+    Memory,
+    Preparation,
+    Provider,
+    ToolResult,
+    Tools,
+    Words
+  }
 
   alias CosmoHost.Agent.{
     Core,
@@ -44,7 +55,7 @@ defmodule CosmoHost.Agent.Session do
     Workspaces
   }
 
-  alias CosmoHost.Agent.Provider.Slots
+  alias CosmoHost.Agent.Provider.{ModelRules, Prompt, Slots}
 
   require Logger
 
@@ -72,6 +83,8 @@ defmodule CosmoHost.Agent.Session do
   @max_core_losses 3
   # Unreadable model replies asked again in a row before the turn fails.
   @max_reasks 2
+  # Compaction recoveries (overflow, empty reply, refusal) in one turn.
+  @max_recoveries 2
   # A turn that ended with one of these starts nothing that waited through it.
   @holding_reasons ["kernel_refused", "kernel_lost", "provider_failed"]
   # The tools that are held to the lines the model was shown.
@@ -233,6 +246,26 @@ defmodule CosmoHost.Agent.Session do
 
   def handle_call({:reconcile_jobs}, _from, state),
     do: {:reply, :ok, reconcile_jobs(state), {:continue, :drain}}
+
+  def handle_call(:compact, _from, state) do
+    cond do
+      state.halted ->
+        {:reply, {:error, :halted}, state}
+
+      state.stall != nil ->
+        {:reply, {:error, :journal_unavailable}, state}
+
+      state.compaction != nil ->
+        {:reply, {:error, :busy}, state}
+
+      true ->
+        state = compact(state, :requested)
+
+        if state.compaction != nil,
+          do: {:reply, :ok, state, {:continue, :drain}},
+          else: {:reply, {:error, :nothing_to_compact}, state}
+    end
+  end
 
   def handle_call({:retry_turn}, _from, state) do
     cond do
@@ -468,7 +501,8 @@ defmodule CosmoHost.Agent.Session do
 
   def handle_info({:agent_model, ref, result}, %{compaction: %{ref: ref} = compaction} = state) do
     Process.cancel_timer(compaction.timer)
-    {:noreply, compacted(%{state | compaction: nil}, compaction.plan, result)}
+    state = compacted(%{state | compaction: nil}, compaction.plan, result)
+    {:noreply, drain(state)}
   end
 
   # Journalled, so that a restart waits for this dispatch instead of making another.
@@ -519,7 +553,8 @@ defmodule CosmoHost.Agent.Session do
   def handle_info({:compaction_timeout, ref}, %{compaction: %{ref: ref} = compaction} = state) do
     # It may still be waiting for a model slot.
     if compaction.pid, do: send(compaction.pid, :agent_cancel)
-    {:noreply, %{state | compaction: nil, compact_floor: grown(compaction.plan)}}
+    state = compacted(%{state | compaction: nil}, compaction.plan, {:error, :timeout})
+    {:noreply, drain(state)}
   end
 
   # Once the drain is over, what the shutdown kills is not this session's to
@@ -651,7 +686,9 @@ defmodule CosmoHost.Agent.Session do
       effort: nil,
       links: [],
       halted: false,
-      moved_to: nil
+      moved_to: nil,
+      memory_snapshot: nil,
+      memory_digest: nil
     }
 
     facts = Enum.reduce(records, facts, &apply_meta(&2, &1))
@@ -749,6 +786,7 @@ defmodule CosmoHost.Agent.Session do
 
   defp new_state(id, opts, records) do
     stored = Enum.find(records, %{}, &(&1["kind"] == "session"))
+    frozen = Memory.freeze()
 
     state = %{
       id: id,
@@ -771,6 +809,9 @@ defmodule CosmoHost.Agent.Session do
       questions: [],
       usage: @no_tokens,
       effort: nil,
+      model: stored["model"] || opts[:model],
+      memory_snapshot: frozen.text,
+      memory_digest: frozen.digest,
       workspace: stored["workspace"] || opts[:workspace],
       links: opts[:links] || [],
       halted: false,
@@ -801,9 +842,24 @@ defmodule CosmoHost.Agent.Session do
 
     records
     |> Enum.reduce(state, &apply_meta(&2, &1))
+    |> apply_model_aliases()
     |> moved_provider()
     |> remember_workspace()
   end
+
+  # Per-model rule aliases belong to the tool surface: a call by alias resolves
+  # to the tool. Invalid rules already refused by `ModelRules.resolve/1`.
+  defp apply_model_aliases(%{model: model} = state) when is_binary(model) and model != "" do
+    case ModelRules.resolve(model) do
+      {:ok, %{tool_aliases: aliases}} when map_size(aliases) > 0 ->
+        %{state | tools: Tools.apply_aliases(state.tools, aliases)}
+
+      _other ->
+        state
+    end
+  end
+
+  defp apply_model_aliases(state), do: state
 
   defp remember_workspace(state) do
     if is_binary(state.workspace), do: Workspaces.put(state.id, state.workspace)
@@ -872,8 +928,15 @@ defmodule CosmoHost.Agent.Session do
     }
 
     entry = if state.workspace, do: Map.put(entry, "workspace", state.workspace), else: entry
+    entry = if is_binary(state.model), do: Map.put(entry, "model", state.model), else: entry
 
-    case record(state, [entry]) do
+    snapshot = %{
+      "kind" => "memory_snapshot",
+      "digest" => state.memory_digest,
+      "text" => state.memory_snapshot
+    }
+
+    case record(state, [entry, snapshot]) do
       {:ok, state} -> {:ok, state}
       {error, _state} -> error
     end
@@ -2196,10 +2259,17 @@ defmodule CosmoHost.Agent.Session do
       nudge: nudge,
       mode: state.mode,
       attempt: requests_spent(state),
+      memory_snapshot: state.memory_snapshot,
+      memory_snapshot_digest: state.memory_digest,
       # A turn's request is made again by the process that takes the turn up.
       # No one takes a child up after a restart: its dispatch is cancelled.
       resumable: state.kind != "child"
     }
+
+    request =
+      request
+      |> put_model(state.model)
+      |> put_cache_metadata()
 
     request =
       if state.kind == "child",
@@ -2241,6 +2311,20 @@ defmodule CosmoHost.Agent.Session do
       {:error, reason} -> model_failed(%{state | turn: %{state.turn | model_ref: nil}}, reason)
       _other -> model_failed(%{state | turn: %{state.turn | model_ref: nil}}, :provider_crash)
     end
+  end
+
+  defp put_model(request, model) when is_binary(model) and model != "",
+    do: Map.put(request, :model, model)
+
+  defp put_model(request, _model), do: request
+
+  # Cacheable prefix metadata rides on the request; Muse ignores it.
+  defp put_cache_metadata(request) do
+    metadata = Prompt.cache_metadata(request)
+
+    request
+    |> Map.put(:cache_prefix_bytes, metadata.prefix_bytes)
+    |> Map.put(:prompt_cache_key, metadata.prompt_cache_key)
   end
 
   # A dispatch left unsettled on a provider the session has moved from would run
@@ -2315,11 +2399,15 @@ defmodule CosmoHost.Agent.Session do
 
   # One request, beside the turns: the next one does not wait for it, and the
   # summary covers only the records up to its `through`.
-  defp compact(%{compaction: nil, halted: false} = state) do
+  defp compact(state), do: compact(state, :threshold)
+
+  defp compact(%{compaction: nil, halted: false} = state, arm) do
     records = Enum.reverse(state.records)
+    force = arm in [:overflow, :empty_reply, :refusal, :requested]
+    floor = if force, do: 0, else: state.compact_floor
 
     case not draining?(state) &&
-           Compaction.plan(records, compact_limit(state), state.compact_floor) do
+           Compaction.plan(records, compact_limit(state), floor, force: force) do
       false ->
         state
 
@@ -2336,51 +2424,59 @@ defmodule CosmoHost.Agent.Session do
           tools: [],
           nudge: false,
           purpose: :summary,
+          memory_snapshot_digest: state.memory_digest,
           # A summary that failed is asked anew, not looked up by its key.
           attempt: state.seq
         }
 
+        request = put_model(request, state.model)
+
         case state.provider.request(request, self(), ref) do
           {:error, reason} ->
-            Logger.debug("agent #{state.id}: not compacted: #{describe(reason)}")
-            state
+            Logger.debug("agent #{state.id}: summary request failed: #{describe(reason)}")
+            fallback_summary(state, plan, reason)
 
           accepted when accepted == :ok or elem(accepted, 0) == :started ->
             timer =
               Process.send_after(self(), {:compaction_timeout, ref}, @compaction_window_ms)
 
             pid = if accepted != :ok, do: elem(accepted, 1)
-            %{state | compaction: %{ref: ref, pid: pid, plan: plan, timer: timer}}
+
+            %{
+              state
+              | compaction: %{ref: ref, pid: pid, plan: plan, timer: timer, arm: arm}
+            }
         end
     end
   end
 
-  defp compact(state), do: state
+  defp compact(state, _arm), do: state
 
-  # Below what the provider's prompt holds of a transcript, so that the oldest
-  # messages are summarised before a request would leave them out.
-  defp compact_limit(%{provider: provider} = state) do
-    threshold = Compaction.threshold()
-
-    if Code.ensure_loaded?(provider) and function_exported?(provider, :transcript_budget, 1) do
-      budget = provider.transcript_budget(%{tools: state.tools, mode: state.mode})
-      min(threshold, max(div(budget * 3, 4), 1))
-    else
-      threshold
-    end
+  # Below what the provider's prompt holds of a transcript, and what the
+  # usage-anchored context window allows, so that the oldest messages are
+  # summarised before a request would leave them out.
+  defp compact_limit(state) do
+    Compaction.limit(
+      provider: state.provider,
+      provider_name: Provider.name(state.provider),
+      tools: state.tools,
+      mode: state.mode,
+      records: Enum.reverse(state.records)
+    )
   end
 
-  # A lost summary costs nothing but the next attempt; it never holds the session.
+  # A lost summary is replaced by a deterministic digest of the same source; it
+  # is never silently dropped.
   defp compacted(state, plan, {:ok, %{text: text} = response})
        when is_binary(text) and text != "" do
-    usage = Provider.usage_record(response, byte_size(plan.prompt), byte_size(text))
+    usage =
+      Provider.usage_record(response, byte_size(plan.prompt), byte_size(text))
+      |> Map.put("bytes", byte_size(plan.prompt))
+      |> put_provider(Provider.name(state.provider))
 
     case record(state, [Compaction.record(plan, text), Map.put(usage, "off_turn", true)]) do
       {:ok, state} ->
-        # One request holds only part of a long history: the rest follows now,
-        # or at the end of the turn that is running.
-        state = %{state | compact_floor: 0}
-        if state.turn, do: state, else: compact(state)
+        finish_compaction(state)
 
       {{:error, reason}, state} ->
         Logger.warning("agent #{state.id}: summary not stored: #{describe(reason)}")
@@ -2388,13 +2484,49 @@ defmodule CosmoHost.Agent.Session do
     end
   end
 
-  # Capacity is "try later"; anything else waits until the transcript has grown.
-  defp compacted(state, _plan, {:error, {:capacity, _}}), do: state
-  defp compacted(state, plan, _result), do: %{state | compact_floor: grown(plan)}
+  defp compacted(state, plan, _result), do: fallback_summary(state, plan, :unavailable)
+
+  defp fallback_summary(state, plan, _reason) do
+    entry = Compaction.fallback(plan, Enum.reverse(state.records))
+
+    case record(state, [entry]) do
+      {:ok, state} ->
+        finish_compaction(state)
+
+      {{:error, reason}, state} ->
+        Logger.warning("agent #{state.id}: digest summary not stored: #{describe(reason)}")
+        %{state | compact_floor: grown(plan)}
+    end
+  end
+
+  # One request holds only part of a long history: the rest follows now, or at
+  # the end of the turn that is running. A recovery retries the turn from here.
+  defp finish_compaction(state) do
+    state = %{state | compact_floor: 0}
+
+    case state.turn do
+      %{recover: arm} when arm != nil ->
+        state = %{state | turn: %{state.turn | recover: nil}}
+        if state.turn.cancelled, do: state, else: push(state, :reask)
+
+      %{} ->
+        state
+
+      nil ->
+        compact(state)
+    end
+  end
 
   defp grown(plan), do: plan.bytes + div(plan.limit, 4)
 
   defp model_replied(state, response) do
+    case Compaction.response_arm(response) do
+      arm when arm in [:empty_reply, :refusal] -> recover_reply(state, response, arm)
+      _other -> model_replied_ok(state, response)
+    end
+  end
+
+  defp model_replied_ok(state, response) do
     text = if is_binary(response.text), do: Frame.cap_input(response.text), else: ""
 
     state = end_model_span(state, "ok")
@@ -2435,6 +2567,8 @@ defmodule CosmoHost.Agent.Session do
         state.turn.request_bytes,
         byte_size(text) + byte_size(Jason.encode!(calls))
       )
+      |> Map.put("bytes", state.turn.request_bytes)
+      |> put_provider(Provider.name(state.provider))
 
     turn = %{
       state.turn
@@ -2444,7 +2578,9 @@ defmodule CosmoHost.Agent.Session do
         capacity_since: nil,
         held_since: nil,
         redispatched: 0,
-        reasks: 0
+        reasks: 0,
+        recoveries: 0,
+        recover: nil
     }
 
     state = push(%{state | turn: turn}, {:persist, [usage]})
@@ -2461,6 +2597,92 @@ defmodule CosmoHost.Agent.Session do
         else: state
 
     push(state, {:event, "model.done", body})
+  end
+
+  defp put_provider(usage, nil), do: usage
+  defp put_provider(usage, name), do: Map.put(usage, "provider", name)
+
+  # An empty reply or a refusal is compacted and the turn asked again. When
+  # nothing can be compacted, it is asked again once; after that it is taken as
+  # the model's answer.
+  defp recover_reply(state, response, arm) do
+    if can_recover?(state) do
+      text = if is_binary(response.text), do: response.text, else: ""
+
+      usage =
+        Provider.usage_record(response, state.turn.request_bytes, byte_size(text))
+        |> Map.put("bytes", state.turn.request_bytes)
+        |> put_provider(Provider.name(state.provider))
+
+      turn = %{
+        state.turn
+        | recoveries: state.turn.recoveries + 1,
+          recover: arm,
+          outage_since: nil,
+          capacity_since: nil
+      }
+
+      state = end_model_span(%{state | turn: turn}, "error")
+
+      state =
+        case record(state, [usage]) do
+          {:ok, state} -> state
+          {_error, state} -> state
+        end
+
+      state = compact(state, arm)
+      recover_after_compact(state, arm, :empty_reply)
+    else
+      model_replied_ok(state, response)
+    end
+  end
+
+  defp can_recover?(%{turn: %{cancelled: false, recoveries: recoveries}})
+       when recoveries < @max_recoveries,
+       do: true
+
+  defp can_recover?(_state), do: false
+
+  # Once compaction is in flight the retry happens when its summary lands. If
+  # no summary can be started, an empty/refusal arm is asked again once; an
+  # overflow has no smaller request to make.
+  defp recover_after_compact(state, arm, reason) do
+    cond do
+      state.compaction != nil ->
+        state
+
+      true ->
+        case state.turn do
+          %{recover: ^arm} ->
+            state = %{state | turn: %{state.turn | recover: nil}}
+
+            if arm == :overflow,
+              do: provider_failed(state, describe(reason)),
+              else: push(state, :reask)
+
+          _other ->
+            state
+        end
+    end
+  end
+
+  defp recover_failure(state, reason, arm) do
+    state = state |> end_model_span("error") |> spend_dispatch(reason)
+
+    if can_recover?(state) do
+      turn = %{
+        state.turn
+        | recoveries: state.turn.recoveries + 1,
+          recover: arm,
+          outage_since: nil,
+          capacity_since: nil
+      }
+
+      state = compact(%{state | turn: turn}, arm)
+      recover_after_compact(state, arm, reason)
+    else
+      provider_failed(state, describe(reason))
+    end
   end
 
   defp call_ids(%{"kind" => "assistant", "calls" => calls}), do: Enum.map(calls, & &1["id"])
@@ -2536,23 +2758,29 @@ defmodule CosmoHost.Agent.Session do
   # An outage is waited out like capacity, but not for ever. A dispatch that
   # failed, and was not cancelled, is asked again once.
   defp model_failed(state, reason) do
-    state = state |> end_model_span("error") |> spend_dispatch(reason)
-    now = monotonic()
-    since = state.turn.outage_since || now
-    longest = Application.get_env(:cosmo_host, :agent_outage_max_ms, @outage_max_ms)
-    wait = delay(state, state.turn.attempt)
+    case Compaction.failure_arm(reason) do
+      arm when arm != nil ->
+        recover_failure(state, reason, arm)
 
-    cond do
-      redispatch?(state, reason) ->
-        state = update_in(state.turn.redispatched, &(&1 + 1))
-        park(state, "provider dispatch failed: " <> describe(reason), wait)
+      _other ->
+        state = state |> end_model_span("error") |> spend_dispatch(reason)
+        now = monotonic()
+        since = state.turn.outage_since || now
+        longest = Application.get_env(:cosmo_host, :agent_outage_max_ms, @outage_max_ms)
+        wait = delay(state, state.turn.attempt)
 
-      transient?(reason) and now - since + wait <= longest ->
-        state = %{state | turn: %{state.turn | outage_since: since}}
-        park(state, "provider unavailable: " <> describe(reason), wait)
+        cond do
+          redispatch?(state, reason) ->
+            state = update_in(state.turn.redispatched, &(&1 + 1))
+            park(state, "provider dispatch failed: " <> describe(reason), wait)
 
-      true ->
-        provider_failed(state, describe(reason))
+          transient?(reason) and now - since + wait <= longest ->
+            state = %{state | turn: %{state.turn | outage_since: since}}
+            park(state, "provider unavailable: " <> describe(reason), wait)
+
+          true ->
+            provider_failed(state, describe(reason))
+        end
     end
   end
 
@@ -2574,7 +2802,11 @@ defmodule CosmoHost.Agent.Session do
   defp spend_dispatch(state, {:webhook_unconfigured, _} = reason),
     do: dispatch_spent(state, reason)
 
-  defp spend_dispatch(state, _reason), do: state
+  defp spend_dispatch(state, reason) do
+    if Compaction.failure_arm(reason) != nil,
+      do: dispatch_spent(state, reason),
+      else: state
+  end
 
   defp dispatch_spent(state, reason),
     do: push(state, {:persist, [%{"kind" => "dispatch_failed", "reason" => describe(reason)}]})
@@ -2742,9 +2974,23 @@ defmodule CosmoHost.Agent.Session do
     output =
       if match?(%{verify: "skill"}, call.tool), do: output, else: Redact.scrub(output)
 
-    content = Frame.cap_result(output)
+    # The verifier's delivery relation is the cap prefix plus its marker. The
+    # model sees the shaped head/tail preview, kept within the same cap.
+    delivered = Frame.cap_result(output)
     mode = call.mode
-    verdict = if mode != :off, do: verify_call(call, ok, output, content)
+    verdict = if mode != :off, do: verify_call(call, ok, output, delivered)
+
+    content =
+      if match?(%{verify: "skill"}, call.tool) do
+        delivered
+      else
+        ToolResult.shape(output,
+          cap: min(ToolResult.cap(), Frame.result_cap()),
+          session_id: state.id,
+          call_id: id,
+          workspace: state.workspace || Workspace.root()
+        )
+      end
 
     case verdict do
       %{verdict: :failed, reason: reason} when mode == :enforce ->
@@ -3009,7 +3255,10 @@ defmodule CosmoHost.Agent.Session do
       asked: MapSet.new(),
       refused: MapSet.new(),
       # Replayed calls whose arguments the journal no longer holds.
-      redacted: MapSet.new()
+      redacted: MapSet.new(),
+      # Compaction recoveries (overflow, empty reply, refusal) in this turn.
+      recoveries: 0,
+      recover: nil
     }
   end
 
@@ -3101,6 +3350,14 @@ defmodule CosmoHost.Agent.Session do
 
   defp apply_meta(facts, %{"kind" => "provider", "provider" => name}),
     do: %{facts | moved_to: name}
+
+  defp apply_meta(facts, %{
+         "kind" => "memory_snapshot",
+         "digest" => digest,
+         "text" => text
+       })
+       when is_binary(digest) and is_binary(text),
+       do: %{facts | memory_snapshot: text, memory_digest: digest}
 
   defp apply_meta(facts, _entry), do: facts
 
