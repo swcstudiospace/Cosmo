@@ -170,6 +170,39 @@ defmodule CosmoHost.Agent.SessionRegistryTest do
       assert {:ok, %{"count" => ^before}} = SessionRegistry.list_sessions(%{})
     end
 
+    test "a parent at the fork depth limit refuses a fork" do
+      deep = "agt-0000000000000dee"
+
+      seed(deep, [
+        %{"kind" => "session", "title" => "deep", "provider" => nil, "depth" => 10}
+      ])
+
+      on_exit(fn -> Elixir.Agent.update(Journal.Memory, &Map.delete(&1, deep)) end)
+
+      assert {:error, reason} =
+               SessionRegistry.fork_session(%{"parent_session_id" => deep})
+
+      assert reason =~ "fork depth limit"
+    end
+
+    test "a self-parent fork link is not trusted: the session roots its own tree" do
+      seed(@child, [
+        %{"kind" => "session", "title" => "self fork", "provider" => nil},
+        %{
+          "kind" => "link",
+          "link" => %{"system" => "session-fork", "key" => @child, "branch" => "1"}
+        }
+      ])
+
+      assert {:ok, %{"sessions" => sessions, "tree" => tree}} =
+               SessionRegistry.list_sessions(%{})
+
+      record = Enum.find(sessions, &(&1["id"] == @child))
+      assert record["fork"] == nil
+      refute @child in record["children"]
+      assert Enum.any?(tree, &(&1["id"] == @child))
+    end
+
     test "fork of an unknown parent is a structured error" do
       assert {:error, :not_found} =
                SessionRegistry.fork_session(%{"parent_session_id" => "agt-000000000000ffff"})
@@ -191,6 +224,16 @@ defmodule CosmoHost.Agent.SessionRegistryTest do
                SessionRegistry.resume_session(%{"session_id" => @parent})
     end
 
+    test "the resumed session's record names its fork children" do
+      seed_parent_and_fork()
+
+      assert {:ok, %{"session" => record}} =
+               SessionRegistry.resume_session(%{"session_id" => @parent})
+
+      assert @child in record["children"]
+      assert record["live"] == true
+    end
+
     test "resume of an unknown ID is a structured not_found" do
       assert {:error, :not_found} =
                SessionRegistry.resume_session(%{"session_id" => "agt-000000000000ffff"})
@@ -209,6 +252,13 @@ defmodule CosmoHost.Agent.SessionRegistryTest do
       assert "agent_session_resume" in KeptTools.approval_required_tools()
       assert "agent_session_fork" in KeptTools.approval_required_tools()
       refute "agent_session_resume" in KeptTools.read_tools()
+
+      # None of the four is a deferred tool_call target (PR #473 F-4):
+      # the registry is an operator surface, reached directly.
+      for tool <-
+            ~w(agent_sessions_list agent_session_get agent_session_resume agent_session_fork) do
+        assert tool in CosmoHost.Agent.Tools.Bridge.excluded(), "#{tool} must be bridge-excluded"
+      end
     end
 
     test "resume and fork refuse without approval and do nothing" do

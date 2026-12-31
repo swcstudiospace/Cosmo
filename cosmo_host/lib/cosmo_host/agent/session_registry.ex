@@ -50,6 +50,12 @@ defmodule CosmoHost.Agent.SessionRegistry do
   alias CosmoHost.Continuum.Branches
 
   @fork_link_system "session-fork"
+  # Fork bounds (review F-5 on PR #473): a fork chain stops at
+  # this depth and a parent collects at most this many fork
+  # children, so approved forks cannot spawn sessions without
+  # limit.
+  @max_fork_depth 10
+  @max_forks_per_parent 25
 
   # ------------------------------------------------------------------
   # A-01 — list and read
@@ -109,7 +115,10 @@ defmodule CosmoHost.Agent.SessionRegistry do
 
       with {:ok, action} <- resume_action(id, status, was_live),
            {:ok, after_status} <- Agent.status(id) do
-        record = after_status |> registry_records_for_one() |> Map.put("live", true)
+        record =
+          [after_status | sibling_statuses(after_status)]
+          |> registry_records()
+          |> Enum.find(&(&1["id"] == id))
 
         {:ok,
          %{
@@ -155,6 +164,7 @@ defmodule CosmoHost.Agent.SessionRegistry do
 
     with {:ok, parent_id} <- check_id(parent_id),
          {:ok, parent} <- Agent.status(parent_id),
+         :ok <- check_fork_bounds(parent),
          {:ok, records} <- load_journal(parent_id),
          {:ok, fork_seq} <- take_fork_seq(args, records),
          :ok <- check_well_formed(parent_id, fork_seq, records),
@@ -164,20 +174,71 @@ defmodule CosmoHost.Agent.SessionRegistry do
              depth: (parent["depth"] || 0) + 1,
              kind: "child",
              title: args["title"] || fork_title(parent)
-           ),
-         :ok <- record_fork(child_id, parent_id, fork_seq),
-         {:ok, child} <- Agent.status(child_id) do
-      {:ok,
-       %{
-         "tool" => "agent_session_fork",
-         "session_id" => child_id,
-         "fork" => %{
-           "parent" => parent_id,
-           "fork_seq" => fork_seq,
-           "well_formed" => true
-         },
-         "session" => registry_records_for_one(child)
-       }}
+           ) do
+      finish_fork(child_id, parent_id, fork_seq, records)
+    end
+  end
+
+  # The child exists from here: the branch predicate is judged
+  # again with the child's real ID (F-6), the fork link recorded,
+  # and the child's record read back. Any failure halts the child
+  # before the error is returned, so a reported-failed fork never
+  # leaves a live session behind (F-1); the halted child stays in
+  # the journal, named in the error.
+  defp finish_fork(child_id, parent_id, fork_seq, parent_records) do
+    parent_last_seq = parent_records |> Enum.map(& &1["seq"]) |> Enum.max(fn -> 0 end)
+
+    outcome =
+      cond do
+        not Branches.branch_well_formed(child_id, parent_id, fork_seq, parent_last_seq) ->
+          {:error, "fork relation is not well-formed for child #{child_id}"}
+
+        true ->
+          with :ok <- record_fork(child_id, parent_id, fork_seq),
+               {:ok, child} <- Agent.status(child_id) do
+            {:ok,
+             %{
+               "tool" => "agent_session_fork",
+               "session_id" => child_id,
+               "fork" => %{
+                 "parent" => parent_id,
+                 "fork_seq" => fork_seq,
+                 "well_formed" => true
+               },
+               "session" => registry_records_for_one(child)
+             }}
+          end
+      end
+
+    case outcome do
+      {:ok, _} = ok ->
+        ok
+
+      {:error, reason} ->
+        _ = Agent.halt(child_id)
+        {:error, "agent_session_fork: #{describe(reason)} (child #{child_id} was halted)"}
+    end
+  end
+
+  # Depth and fan-out bounds, judged on the parent's record and
+  # the live registry before anything is opened (F-5).
+  defp check_fork_bounds(parent) do
+    depth = parent["depth"] || 0
+    siblings = Agent.list() |> Enum.count(&(parent_of(&1) == parent["id"]))
+
+    cond do
+      depth >= @max_fork_depth ->
+        {:error,
+         "agent_session_fork: parent #{parent["id"]} is at depth #{depth}, " <>
+           "the fork depth limit (#{@max_fork_depth})"}
+
+      siblings >= @max_forks_per_parent ->
+        {:error,
+         "agent_session_fork: parent #{parent["id"]} already has " <>
+           "#{siblings} fork children, the per-parent limit (#{@max_forks_per_parent})"}
+
+      true ->
+        :ok
     end
   end
 
@@ -213,10 +274,17 @@ defmodule CosmoHost.Agent.SessionRegistry do
     end
   end
 
+  # A fork link is trusted only when it agrees with the session
+  # record: the recorded parent, when there is one, must be the
+  # link's key, and a session is never its own fork parent (F-3,
+  # F-6). A link that disagrees names no fork — the record's own
+  # parent field still places the session in the tree.
   defp fork_of(status) do
     link =
       Enum.find(status["links"] || [], fn link ->
-        link["system"] == @fork_link_system and is_binary(link["key"])
+        link["system"] == @fork_link_system and is_binary(link["key"]) and
+          link["key"] != status["id"] and
+          (status["parent"] == nil or status["parent"] == link["key"])
       end)
 
     case link do
@@ -237,12 +305,12 @@ defmodule CosmoHost.Agent.SessionRegistry do
 
   defp children_index(statuses) do
     Enum.reduce(statuses, %{}, fn status, index ->
-      case parent_of(status) do
-        parent when is_binary(parent) ->
-          Map.update(index, parent, [status["id"]], &[status["id"] | &1])
+      parent = parent_of(status)
 
-        _ ->
-          index
+      if is_binary(parent) and parent != status["id"] do
+        Map.update(index, parent, [status["id"]], &[status["id"] | &1])
+      else
+        index
       end
     end)
   end
@@ -256,13 +324,30 @@ defmodule CosmoHost.Agent.SessionRegistry do
     by_id = Map.new(records, &{&1["id"], &1})
     children = children_index(records)
 
-    records
-    |> Enum.filter(fn record ->
-      parent = parent_of(record)
-      parent == nil or not Map.has_key?(by_id, parent)
+    roots =
+      Enum.filter(records, fn record ->
+        parent = parent_of(record)
+        parent == nil or not Map.has_key?(by_id, parent)
+      end)
+
+    nested = Enum.map(roots, &nest(&1, children, by_id, MapSet.new([&1["id"]])))
+    reached = collect_ids(nested, MapSet.new())
+
+    # Records trapped in a parent cycle reach no root above; each
+    # unreached one becomes a root of its own, with the cycle cut
+    # where it closes, so no session vanishes from the tree (F-3).
+    trapped =
+      records
+      |> Enum.reject(&MapSet.member?(reached, &1["id"]))
+      |> Enum.map(&nest(&1, children, by_id, MapSet.new([&1["id"]])))
+
+    Enum.sort_by(nested ++ trapped, & &1["id"])
+  end
+
+  defp collect_ids(nodes, acc) do
+    Enum.reduce(nodes, acc, fn node, acc ->
+      node["children"] |> collect_ids(MapSet.put(acc, node["id"]))
     end)
-    |> Enum.map(&nest(&1, children, by_id, MapSet.new([&1["id"]])))
-    |> Enum.sort_by(& &1["id"])
   end
 
   defp nest(record, children, by_id, seen) do
