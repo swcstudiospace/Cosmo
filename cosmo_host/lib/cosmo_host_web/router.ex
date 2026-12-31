@@ -213,6 +213,8 @@ defmodule CosmoHostWeb.Router do
       live "/console/chat", ChatLive, :new
       live "/console/chat/plugins", ChatLive, :plugins
       live "/console/chat/automations", ChatLive, :automations
+      live "/console/chat/tasks", ChatLive, :tasks
+      live "/console/chat/tasks/:task_id", ChatLive, :task
       live "/console/chat/:id", ChatLive, :show
     end
   end

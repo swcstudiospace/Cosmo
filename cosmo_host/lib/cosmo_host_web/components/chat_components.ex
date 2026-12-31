@@ -30,7 +30,7 @@ defmodule CosmoHostWeb.ChatComponents do
 
   attr :rows, :list, required: true, doc: "chat rows, already filtered, newest first"
   attr :active_id, :string, default: nil
-  attr :view, :atom, default: :chat, values: [:chat, :plugins, :automations]
+  attr :view, :atom, default: :chat, values: [:chat, :plugins, :automations, :tasks, :task]
   attr :query, :string, default: ""
   attr :renaming, :string, default: nil, doc: "id of the row being renamed"
   attr :show_archived, :boolean, default: false
@@ -86,6 +86,12 @@ defmodule CosmoHostWeb.ChatComponents do
           class={["cc-nav-item", @view == :automations && "cc-nav-active"]}
         >
           <.cc_icon name={:automations} /> Automations
+        </.link>
+        <.link
+          patch="/console/chat/tasks"
+          class={["cc-nav-item", @view in [:tasks, :task] && "cc-nav-active"]}
+        >
+          <.cc_icon name={:tasks} /> Tasks
         </.link>
         <.link
           patch={customize_path(@active_id)}
@@ -1587,6 +1593,230 @@ defmodule CosmoHostWeb.ChatComponents do
       else: at
   end
 
+  # --- tasks ---------------------------------------------------------------
+
+  attr :tasks, :list, required: true
+  attr :tasks_error, :string, default: nil
+  attr :seats, :list, required: true
+  attr :task_error, :string, default: nil
+  attr :task_pending, :boolean, default: false
+  attr :now, DateTime, default: nil
+
+  @spec tasks_index(map()) :: Phoenix.LiveView.Rendered.t()
+  def tasks_index(assigns) do
+    assigns = assign(assigns, :clock, assigns.now || DateTime.utc_now())
+
+    ~H"""
+    <div id="cc-tasks" class="cc-tasks">
+      <div class="cc-tasks-head">
+        <h1>Tasks</h1>
+        <p class="cc-tasks-sub">
+          Work orders on the Muse Session Provider — started here or in the Muse AI application.
+        </p>
+      </div>
+      <div :if={@tasks_error} class="cc-task-error" role="alert">{@tasks_error}</div>
+      <form id="cc-task-form" class="cc-task-form" phx-submit="originate_task">
+        <textarea
+          name="task"
+          rows="2"
+          placeholder="What should Muse do? The task lands in Muse as a work order."
+          aria-label="Task prompt"
+        ></textarea>
+        <div class="cc-task-form-row">
+          <select name="seat" aria-label="Seat">
+            <option :for={s <- @seats} value={s}>{s}</option>
+          </select>
+          <button type="submit" class="cc-btn cc-btn-primary" disabled={@task_pending}>
+            {if @task_pending, do: "Sending to Muse…", else: "Start task"}
+          </button>
+        </div>
+        <p :if={@task_error} class="cc-task-error">{@task_error}</p>
+      </form>
+      <ul :if={@tasks != []} class="cc-task-list">
+        <li :for={t <- @tasks} class="cc-task-item" id={"task-" <> to_string(t["id"])}>
+          <.link patch={~p"/console/chat/tasks/#{t["id"]}"} class="cc-task-link">
+            <span
+              class={["cc-task-dot", "cc-task-dot-" <> task_status_class(t["status"])]}
+              aria-hidden="true"
+            ></span>
+            <span class="cc-task-main">
+              <span class="cc-task-title">{task_title(t)}</span>
+              <span class="cc-task-meta">{task_meta(t, @clock)}</span>
+            </span>
+            <span class="cc-task-id">{t["id"]}</span>
+          </.link>
+        </li>
+      </ul>
+      <p :if={@tasks == [] and is_nil(@tasks_error)} class="cc-task-empty">
+        No tasks yet. Start one above — it lands in Muse as a work order.
+      </p>
+    </div>
+    """
+  end
+
+  attr :task, :map, required: true
+  attr :prompt, :string, default: nil
+  attr :events, :list, default: []
+  attr :transitions, :list, default: []
+  attr :hitl, :list, default: []
+  attr :steering, :list, default: []
+  attr :now, DateTime, default: nil
+
+  @spec task_detail(map()) :: Phoenix.LiveView.Rendered.t()
+  def task_detail(assigns) do
+    ~H"""
+    <div id="cc-task" class="cc-task">
+      <.link patch="/console/chat/tasks" class="cc-back">← Tasks</.link>
+      <div class="cc-task-head">
+        <h1 class="cc-task-heading">{task_title(@task)}</h1>
+        <div class="cc-task-badges">
+          <span class={["cc-task-status", "cc-task-status-" <> task_status_class(@task["status"])]}>
+            {@task["status"]}
+          </span>
+          <span :if={present?(@task["seat"])} class="cc-task-badge">{@task["seat"]}</span>
+          <span :if={present?(@task["claimed_by"])} class="cc-task-badge">
+            claimed by {@task["claimed_by"]}
+          </span>
+          <span class="cc-task-badge">{@task["id"]}</span>
+        </div>
+        <p class="cc-task-meta">
+          caller {@task["caller"]} · created {@task["created_at"]} · updated {@task["updated_at"]}<span :if={
+            present?(@task["completed_at"])
+          }> · completed {@task["completed_at"]}</span>
+        </p>
+      </div>
+
+      <section :if={@transitions != []} class="cc-task-section">
+        <h2>Transitions</h2>
+        <ol class="cc-transitions">
+          <li :for={t <- @transitions} class="cc-transition">
+            <span class="cc-transition-seq">{t["seq"]}</span>
+            <span class="cc-transition-flow">
+              {if present?(t["from"]), do: t["from"], else: "—"} → {t["to"]}
+            </span>
+            <span class="cc-transition-event">{t["event"]}</span>
+            <time class="cc-transition-at">{t["at"]}</time>
+          </li>
+        </ol>
+      </section>
+
+      <section :if={present?(@prompt)} class="cc-task-section">
+        <h2>Prompt</h2>
+        <pre class="cc-task-prompt">{@prompt}</pre>
+      </section>
+
+      <section :if={@hitl != []} class="cc-task-section">
+        <h2>Questions</h2>
+        <div class="cc-hitl">
+          <div :for={q <- @hitl} class="cc-hitl-row">
+            <p class="cc-hitl-q">{q["question"]}</p>
+            <p class="cc-hitl-meta">
+              {q["status"]}<span :if={present?(q["answer"])}> · {q["answer"]}</span>
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <section :if={@events != []} class="cc-task-section">
+        <h2>Events</h2>
+        <ol class="cc-events">
+          <li :for={e <- @events} class="cc-event">
+            <span class="cc-event-seq">{e["seq"]}</span>
+            <span class="cc-event-class">{e["class"]}</span>
+            <span class="cc-event-author">{e["author"]}</span>
+            <span class="cc-event-summary">{e["summary"]}</span>
+            <time class="cc-event-at">{e["at"]}</time>
+          </li>
+        </ol>
+      </section>
+
+      <section :if={present?(@task["summary"])} class="cc-task-section">
+        <h2>Summary</h2>
+        <pre class="cc-task-summary">{@task["summary"]}</pre>
+      </section>
+
+      <section :if={@steering != []} class="cc-task-section">
+        <h2>Steering</h2>
+        <ul class="cc-steering">
+          <li :for={s <- @steering} class="cc-steering-row">
+            <span class="cc-steering-actor">{s["actor"]}</span>
+            <span class="cc-steering-action">{s["action"]}</span>
+            <span class="cc-steering-outcome">{s["outcome"]}</span>
+            <time class="cc-steering-at">{s["at"]}</time>
+          </li>
+        </ul>
+      </section>
+    </div>
+    """
+  end
+
+  attr :transitions, :list, required: true
+
+  @spec continuum_panel(map()) :: Phoenix.LiveView.Rendered.t()
+  def continuum_panel(assigns) do
+    ~H"""
+    <details class="cc-continuum">
+      <summary class="cc-continuum-summary">
+        Continuum <span class="cc-continuum-count">{length(@transitions)} transitions</span>
+      </summary>
+      <ol class="cc-continuum-list">
+        <li :for={t <- @transitions} class="cc-continuum-row">
+          <span class="cc-continuum-node">{t["node_id"]}</span>
+          <span class="cc-continuum-flow">{t["from"]} → {t["to"]}</span>
+          <span class="cc-continuum-event">{t["event"]}</span>
+          <time class="cc-continuum-at">{t["at"]}</time>
+          <span :if={t["note"] not in [nil, ""]} class="cc-continuum-note">{t["note"]}</span>
+        </li>
+      </ol>
+    </details>
+    """
+  end
+
+  defp task_status_class(status) when is_binary(status) do
+    case String.downcase(status) do
+      "queued" -> "queued"
+      "claimed" -> "running"
+      "running" -> "running"
+      "waiting_hitl" -> "hitl"
+      "completed" -> "done"
+      "failed" -> "failed"
+      "cancelled" -> "cancelled"
+      _other -> "unknown"
+    end
+  end
+
+  defp task_status_class(_status), do: "unknown"
+
+  defp task_title(%{"title" => title} = task) do
+    if present?(title), do: title, else: to_string(task["id"])
+  end
+
+  defp task_title(%{"id" => id}), do: to_string(id)
+  defp task_title(_task), do: ""
+
+  defp task_meta(task, now) do
+    at = task_time(task) |> relative_time(now)
+
+    [task["status"], task["seat"], task["claimed_by"], at]
+    |> Enum.filter(&present?/1)
+    |> Enum.join(" · ")
+  end
+
+  defp task_time(task) do
+    raw =
+      case task["updated_at"] do
+        value when is_binary(value) and value != "" -> value
+        _other -> task["created_at"]
+      end
+
+    with true <- is_binary(raw),
+         {:ok, at, _offset} <- DateTime.from_iso8601(raw) do
+      at
+    else
+      _other -> nil
+    end
+  end
+
   # --- icons ---------------------------------------------------------------
 
   attr :name, :atom, required: true
@@ -1614,6 +1844,7 @@ defmodule CosmoHostWeb.ChatComponents do
   defp icon_path(:sidebar), do: "M4 4h16v16H4zM9 4v16"
   defp icon_path(:new_chat), do: "M12 4H4v16h16v-8M18 3l3 3-9 9H9v-3z"
   defp icon_path(:automations), do: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3 2"
+  defp icon_path(:tasks), do: "M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"
   defp icon_path(:plugins), do: "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM17 14v6M14 17h6"
   defp icon_path(:console), do: "M4 5h16v14H4zM7 9l3 3-3 3M13 15h4"
   defp icon_path(:paperclip), do: "M9 12l5-5a3 3 0 0 1 4 4l-7 7a5 5 0 0 1-7-7l7-7"
