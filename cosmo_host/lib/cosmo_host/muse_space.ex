@@ -17,6 +17,10 @@ defmodule CosmoHost.MuseSpace do
       `~/.config/substrate/bridge-token`, `~/.omega-bridge/bridge-token`
     * `:muse_space_transport` app env — test seam: a function
       `(method, url, token, body, timeout_ms) -> {:ok, status, decoded_map} | {:error, reason}`
+    * `:muse_space_summary_reader` app env — test seam: a function
+      `(dispatch_id) -> summary`, used when a completed dispatch's events
+      carry no reply text; the default reads `dispatches.summary` from
+      the ledger
   """
 
   @default_url "http://127.0.0.1:3458"
@@ -298,6 +302,49 @@ defmodule CosmoHost.MuseSpace do
 
   def reply_text(_), do: ""
 
+  # A seat that completes with a summary and posts no `omp.reply` events
+  # leaves the event stream without a reply text; the dispatch's summary on
+  # the ledger row is then the reply.
+  defp completed_text(state, dispatch_id) do
+    case reply_text(state) do
+      "" -> dispatch_summary(dispatch_id)
+      text -> text
+    end
+  end
+
+  # `:muse_space_summary_reader` is the test seam: `(dispatch_id) -> summary`.
+  defp dispatch_summary(dispatch_id) do
+    case Application.get_env(:cosmo_host, :muse_space_summary_reader) do
+      reader when is_function(reader, 1) ->
+        case reader.(dispatch_id) do
+          summary when is_binary(summary) -> summary
+          _ -> ""
+        end
+
+      _ ->
+        ledger_summary(dispatch_id)
+    end
+  end
+
+  defp ledger_summary(dispatch_id) do
+    if CosmoHost.Continuum.Ledger.enabled?() do
+      sql =
+        "SELECT summary FROM dispatches WHERE dispatch_id = '" <>
+          "#{CosmoHost.Continuum.Ledger.esc(dispatch_id)}' LIMIT 1"
+
+      case CosmoHost.Continuum.Ledger.query(sql) do
+        {:ok, [[summary] | _]} when is_binary(summary) -> summary
+        _ -> ""
+      end
+    else
+      ""
+    end
+  rescue
+    _ -> ""
+  catch
+    _, _ -> ""
+  end
+
   # ------------------------------------------------------------------
   # Session provider interface (Application env :agent_muse_session)
 
@@ -341,7 +388,7 @@ defmodule CosmoHost.MuseSpace do
 
         meta =
           if status == "COMPLETED" do
-            Map.put(meta, "result", %{"text" => reply_text(state)})
+            Map.put(meta, "result", %{"text" => completed_text(state, dispatch_id)})
           else
             meta
           end
