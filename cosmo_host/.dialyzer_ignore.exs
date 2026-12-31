@@ -1,6 +1,14 @@
-# Two findings remain: compiler-generated boolean branches,
-# reported without a source line. Anything new fails CI.
+# Findings that remain are dialyzer false positives, each scoped below.
+# Anything new fails CI.
 [
+  # Compiler-generated boolean branches, reported without a source line.
   {"lib/cosmo_host/event_currents/checkpoint.ex", :pattern_match, 1},
-  {"lib/cosmo_host/desk_core.ex", :pattern_match, 1}
+  {"lib/cosmo_host/desk_core.ex", :pattern_match, 1},
+  # MapSet opaque mismatches inside CosmoHost.Chat.Highlight: the language
+  # configs are compile-time MapSet literals built and consumed only within
+  # that module; dialyzer cannot reconcile their inferred internal type
+  # with the opaque type MapSet.member?/2 expects at the classify/lex
+  # call sites. Runtime behaviour is covered by the highlight tests.
+  "chat/highlight[.]ex:[0-9]+:[0-9]+:call_without_opaque",
+  "chat/highlight[.]ex:[0-9]+:[0-9]+:call_with_opaque"
 ]

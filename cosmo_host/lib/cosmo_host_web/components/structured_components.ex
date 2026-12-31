@@ -276,7 +276,6 @@ defmodule CosmoHostWeb.StructuredComponents do
     case :unicode.characters_to_binary(bin) do
       valid when is_binary(valid) -> valid
       {_error, valid, _rest} when is_binary(valid) -> valid
-      _other -> ""
     end
   end
 end

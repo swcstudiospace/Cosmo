@@ -1446,8 +1446,6 @@ defmodule CosmoHostWeb.ChatComponents do
   end
 
   defp compact_count(number) when is_integer(number), do: Integer.to_string(number)
-  defp compact_count(number) when is_float(number), do: compact_count(round(number))
-  defp compact_count(number), do: to_string(number)
 
   defp long_bubble?(text, line_count) do
     byte_size(text) > @bubble_long_bytes or line_count > @bubble_long_lines

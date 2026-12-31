@@ -171,7 +171,6 @@ defmodule CosmoHost.Chat.Highlight do
     ident_dollar: false,
     function_call: true,
     case_insensitive: false,
-    numbers: true,
     rust_char: false,
     at_keyword: false
   }
@@ -330,7 +329,6 @@ defmodule CosmoHost.Chat.Highlight do
     case :unicode.characters_to_binary(bin) do
       valid when is_binary(valid) -> valid
       {_error, valid, _rest} when is_binary(valid) -> valid
-      _ -> ""
     end
   end
 
@@ -371,7 +369,7 @@ defmodule CosmoHost.Chat.Highlight do
         {token, rest} = take_string(bin, delim)
         lex(rest, cfg, %{state | pending: nil}, [token_chunk("hl-str", token) | acc])
 
-      cfg.numbers and digit?(byte) ->
+      digit?(byte) ->
         {token, rest} = take_number(bin)
         lex(rest, cfg, %{state | pending: nil}, [token_chunk("hl-num", token) | acc])
 
@@ -461,8 +459,6 @@ defmodule CosmoHost.Chat.Highlight do
   defp find_block(bin, blocks) do
     Enum.find(blocks, fn {open, _close} -> String.starts_with?(bin, open) end)
   end
-
-  defp find_string(_bin, []), do: nil
 
   defp find_string(bin, strings) do
     Enum.find(strings, fn delim -> String.starts_with?(bin, delim) end)
