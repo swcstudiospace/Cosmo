@@ -78,6 +78,7 @@ export function waveTransitionMatches(
 // structure — a fake entry header, a fake system line — inside a note
 // the thread renders as system speech.
 export function flattenNoteText(text: string): string {
+  // eslint-disable-next-line no-control-regex -- stripping control characters is this function's purpose; the class is the point.
   return text.replace(/[\u0000-\u001f\u007f]+/g, " ");
 }
 
@@ -130,7 +131,7 @@ export function parseTaskStatusOverride(body: string): {
   if (m && m[1]) {
     const v = m[1].toLowerCase();
     if (v === "waiting" || v === "running" || v === "blocked" || v === "done") {
-      return { isOverrideEntry: true, override: v as TaskStatusLike };
+      return { isOverrideEntry: true, override: v };
     }
   }
   return { isOverrideEntry: false, override: null };
