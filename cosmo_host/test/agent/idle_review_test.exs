@@ -94,6 +94,52 @@ defmodule CosmoHost.Agent.IdleReviewTest do
     GenServer.stop(pid)
   end
 
+  test "a review that raises is recorded as a failed pass, and the server lives" do
+    {:ok, _} = StubStore.start()
+
+    {:ok, pid} =
+      IdleReview.start_link(
+        name: nil,
+        subscribe: false,
+        idle_for_ms: 0,
+        check_ms: 10,
+        probe: fn -> %{active_sessions: 0} end,
+        review: fn -> raise "boom" end,
+        store: StubStore
+      )
+
+    Process.sleep(60)
+    assert Process.alive?(pid)
+    assert [%{"record" => record}] = StubStore.records()
+    assert record["error"] =~ "review raised"
+    GenServer.stop(pid)
+  end
+
+  test "a probe that raises reads as unknown activity, never idle" do
+    {:ok, _} = StubStore.start()
+    test_pid = self()
+
+    {:ok, pid} =
+      IdleReview.start_link(
+        name: nil,
+        subscribe: false,
+        idle_for_ms: 0,
+        check_ms: 10,
+        probe: fn -> raise "no supervisor" end,
+        review: fn ->
+          send(test_pid, :reviewed)
+          {:ok, []}
+        end,
+        store: StubStore
+      )
+
+    Process.sleep(60)
+    assert Process.alive?(pid)
+    refute_received :reviewed
+    assert StubStore.records() == []
+    GenServer.stop(pid)
+  end
+
   test "a review that cannot run is recorded, not crashed on" do
     {:ok, _} = StubStore.start()
 

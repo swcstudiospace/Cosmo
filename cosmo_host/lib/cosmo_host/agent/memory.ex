@@ -77,7 +77,7 @@ defmodule CosmoHost.Agent.Memory do
   """
   @spec freeze() :: %{text: String.t(), digest: String.t()}
   def freeze do
-    text = snapshot()
+    text = CosmoHost.Agent.MemoryProvider.snapshot()
     %{text: text, digest: digest(text)}
   end
 

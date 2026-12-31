@@ -30,6 +30,7 @@ defmodule CosmoHost.Agent.Provider.Prompt do
   """
 
   alias CosmoHost.Agent.Memory
+  alias CosmoHost.Agent.MemoryProvider
   alias CosmoHost.Agent.Provider.ModelRules
   alias CosmoHost.Agent.Tools
   alias CosmoHost.Soul
@@ -320,7 +321,7 @@ defmodule CosmoHost.Agent.Provider.Prompt do
   defp memory_text(request) do
     case request[:memory_snapshot] do
       text when is_binary(text) -> text
-      _ -> Memory.snapshot()
+      _ -> MemoryProvider.snapshot()
     end
   end
 
