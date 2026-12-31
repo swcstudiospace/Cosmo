@@ -41,6 +41,11 @@ defmodule CosmoHost.Agent.Supervisor do
         do: [CosmoHost.Agent.Learning],
         else: []
 
+    idle_review =
+      if Application.get_env(:cosmo_host, :agent_idle_review, true),
+        do: [CosmoHost.Agent.IdleReview],
+        else: []
+
     # What acts between turns has a tree and a restart budget of its own: a
     # crash loop in it, as on one bad persisted record, restarts no session.
     between_turns =
@@ -51,6 +56,7 @@ defmodule CosmoHost.Agent.Supervisor do
        label: "agent between-turns tree",
        children:
          learning ++
+           idle_review ++
            [
              CosmoHost.Agent.Alerts,
              CosmoHost.Agent.Goals,
