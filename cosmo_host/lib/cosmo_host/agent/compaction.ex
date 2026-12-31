@@ -24,6 +24,8 @@ defmodule CosmoHost.Agent.Compaction do
   deterministic digest used when the summarising request fails or times out.
   """
 
+  alias CosmoHost.Agent.{BlobStore, Journal}
+
   @default_bytes 40_000
   @history ["input", "assistant", "tool_result"]
   # What the summarising request and its reply may hold. The provider's prompt
@@ -353,9 +355,14 @@ defmodule CosmoHost.Agent.Compaction do
     |> Enum.max(fn -> nil end)
   end
 
-  @doc "The model messages of a journal (oldest record first)."
-  @spec messages([map()]) :: [CosmoHost.Agent.Provider.message()]
-  def messages(records) do
+  @doc """
+  The model messages of a journal (oldest record first). With `:branch`, only
+  the records visible on that branch are used.
+  """
+  @spec messages([map()], keyword()) :: [CosmoHost.Agent.Provider.message()]
+  def messages(records, opts \\ []) do
+    records = branch_records(records, opts)
+
     case latest_summary(records) do
       nil ->
         Enum.flat_map(records, &message/1)
@@ -388,6 +395,7 @@ defmodule CosmoHost.Agent.Compaction do
   """
   @spec plan([map()], pos_integer(), non_neg_integer(), keyword()) :: plan() | nil
   def plan(records, limit, floor \\ 0, opts \\ []) do
+    records = branch_records(records, opts)
     bytes = records |> messages() |> framed()
     force = Keyword.get(opts, :force, false)
 
@@ -413,8 +421,10 @@ defmodule CosmoHost.Agent.Compaction do
   request fails or times out. It covers the same records up to `through` and
   carries the same operator input; `records` is oldest first.
   """
-  @spec fallback(plan(), [map()]) :: map()
-  def fallback(plan, records) do
+  @spec fallback(plan(), [map()], keyword()) :: map()
+  def fallback(plan, records, opts \\ []) do
+    records = branch_records(records, opts)
+
     entries =
       earlier(latest_summary(records)) ++
         for(
@@ -596,7 +606,8 @@ defmodule CosmoHost.Agent.Compaction do
   end
 
   defp line(%{"kind" => "tool_result"} = entry),
-    do: "tool #{entry["name"]} (#{entry["status"]}): " <> clip(entry["content"], @max_piece)
+    do:
+      "tool #{entry["name"]} (#{entry["status"]}): " <> clip(BlobStore.content(entry), @max_piece)
 
   defp latest_summary(records),
     do: records |> Enum.reverse() |> Enum.find(&(&1["kind"] == "summary"))
@@ -640,7 +651,7 @@ defmodule CosmoHost.Agent.Compaction do
     [
       %{
         role: "tool",
-        content: entry["content"],
+        content: BlobStore.content(entry),
         call_id: entry["id"],
         name: entry["name"],
         ok: entry["status"] == "ok"
@@ -649,6 +660,13 @@ defmodule CosmoHost.Agent.Compaction do
   end
 
   defp message(_record), do: []
+
+  defp branch_records(records, opts) do
+    case Keyword.get(opts, :branch) do
+      nil -> records
+      branch -> Journal.records_on(records, branch)
+    end
+  end
 
   defp clip(text, max) when byte_size(text) <= max, do: text
   defp clip(text, max), do: String.replace_invalid(binary_part(text, 0, max), "") <> " …"

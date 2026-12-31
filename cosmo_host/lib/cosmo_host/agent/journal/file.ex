@@ -59,6 +59,24 @@ defmodule CosmoHost.Agent.Journal.File do
     end
   end
 
+  @doc """
+  A window of the session's records, oldest first, without loading any other
+  session: `:tail` keeps the last entries, `:offset` skips entries and `:limit`
+  bounds the result. See `CosmoHost.Agent.Journal.window/2`.
+  """
+  @spec load_window(String.t(), keyword()) :: {:ok, [map()]} | {:error, term()}
+  def load_window(session_id, opts \\ []) do
+    with {:ok, records} <- load(session_id),
+         do: {:ok, Journal.window(records, opts)}
+  end
+
+  @doc "The records of `session_id` visible on `branch`."
+  @spec load_branch(String.t(), String.t()) :: {:ok, [map()]} | {:error, term()}
+  def load_branch(session_id, branch \\ nil) do
+    with {:ok, records} <- load(session_id),
+         do: {:ok, Journal.records_on(records, branch)}
+  end
+
   @impl true
   def sessions do
     root = root()

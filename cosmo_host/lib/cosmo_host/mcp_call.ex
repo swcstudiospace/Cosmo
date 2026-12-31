@@ -13,6 +13,7 @@ defmodule CosmoHost.McpCall do
   A server sees `HOME` and `PATH` from the host's environment and nothing else.
   """
 
+  alias CosmoHost.Agent.McpRegistry
   alias CosmoHost.StdioProcess
 
   @protocol "2025-06-18"
@@ -30,7 +31,7 @@ defmodule CosmoHost.McpCall do
 
     with true <- is_map(arguments) || {:error, "arguments must be a map"},
          {:ok, result} <-
-           run(server, "tools/call", %{"name" => tool, "arguments" => arguments}, timeout) do
+           run(server, tool, "tools/call", %{"name" => tool, "arguments" => arguments}, timeout) do
       {:ok,
        %{
          "content" => result["content"] || [],
@@ -47,9 +48,11 @@ defmodule CosmoHost.McpCall do
   def list(%{"server" => server} = args) when is_binary(server) do
     timeout = args |> Map.get("timeout_ms", @default_ms) |> clamp()
 
-    with {:ok, result} <- run(server, "tools/list", %{}, timeout) do
+    with {:ok, result} <- run(server, nil, "tools/list", %{}, timeout),
+         {:ok, allowed} <- McpRegistry.tools(server) do
       tools =
-        for %{"name" => name} = tool when is_binary(name) <- List.wrap(result["tools"]) do
+        for %{"name" => name} = tool when is_binary(name) <- List.wrap(result["tools"]),
+            allowed == nil or name in allowed do
           Map.take(tool, ["name", "description", "inputSchema"])
         end
 
@@ -59,8 +62,10 @@ defmodule CosmoHost.McpCall do
 
   def list(_args), do: {:error, "server must be a string"}
 
-  defp run(server, method, params, timeout) do
-    with {:ok, argv} <- argv(server),
+  defp run(server, tool, method, params, timeout) do
+    with {:ok, spec} <- McpRegistry.resolve(server),
+         :ok <- allowed(spec, tool),
+         {:ok, argv} <- argv(spec),
          {:ok, request} <- request(2, method, params) do
       # Its own process: the port and any late output die with it.
       task = Task.async(fn -> session(argv, request, timeout) end)
@@ -72,22 +77,23 @@ defmodule CosmoHost.McpCall do
     end
   end
 
+  defp allowed(_spec, nil), do: :ok
+
+  defp allowed(%{"name" => _server, "tools" => nil}, _tool), do: :ok
+
+  defp allowed(%{"name" => server, "tools" => tools}, tool) do
+    if tool in tools,
+      do: :ok,
+      else: {:error, "tool #{tool} is not allowed on server #{server}"}
+  end
+
   defp clamp(value) when is_integer(value), do: value |> max(1) |> min(@max_ms)
   defp clamp(_value), do: @default_ms
 
-  defp argv(server) do
-    case Application.get_env(:cosmo_host, :mcp_servers, %{}) do
-      servers when map_size(servers) == 0 ->
-        {:error, "mcp_call_not_configured: no MCP server is set on this host"}
-
-      %{^server => [command | rest]} when is_binary(command) ->
-        case System.find_executable(command) do
-          nil -> {:error, "the server's command was not found"}
-          path -> {:ok, [path | rest]}
-        end
-
-      servers ->
-        {:error, "unknown server; configured: " <> Enum.join(Enum.sort(Map.keys(servers)), ", ")}
+  defp argv(spec) do
+    case System.find_executable(spec["command"]) do
+      nil -> {:error, "the server's command was not found"}
+      path -> {:ok, [path | spec["args"]]}
     end
   end
 

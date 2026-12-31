@@ -37,7 +37,9 @@ defmodule CosmoHost.Agent.Session do
 
   alias CosmoHost.Agent.{
     Admission,
+    BlobStore,
     Compaction,
+    Journal,
     DelegationReceipts,
     Effort,
     Frame,
@@ -565,6 +567,72 @@ defmodule CosmoHost.Agent.Session do
   def handle_call(:transcript, _from, state),
     do: {:reply, {:ok, state.records |> Enum.reverse() |> public()}, state}
 
+  def handle_call({:transcript, opts}, _from, state) do
+    branch = Keyword.get(opts, :branch) || state.branch
+
+    entries =
+      state.records
+      |> Enum.reverse()
+      |> Journal.records_on(branch)
+      |> public()
+      |> Journal.window(opts)
+
+    {:reply, {:ok, entries}, state}
+  end
+
+  def handle_call(:branches, _from, state),
+    do: {:reply, branch_list(state.records), state}
+
+  def handle_call({:create_branch, branch, opts}, _from, state) do
+    case branch_entry(state.records, branch, opts, state.branch) do
+      {:ok, entry} ->
+        case record(state, [entry]) do
+          {:ok, state} ->
+            {:reply,
+             {:ok,
+              %{
+                "branch" => entry["branch"],
+                "parent" => entry["parent"],
+                "from_seq" => entry["from_seq"]
+              }}, state}
+
+          {error, state} ->
+            {:reply, error, state}
+        end
+
+      {:error, reason} ->
+        {:reply, {:error, reason}, state}
+    end
+  end
+
+  def handle_call({:rewind, to_seq, opts}, _from, state) do
+    branch = Keyword.get(opts, :branch) || state.branch
+    records = Enum.reverse(state.records)
+    visible = Journal.records_on(records, branch)
+
+    cond do
+      not is_integer(to_seq) or to_seq < 0 ->
+        {:reply, {:error, :invalid_seq}, state}
+
+      not Journal.branch_id?(branch) ->
+        {:reply, {:error, :invalid_branch}, state}
+
+      not Enum.any?(Journal.branch_defs(records), &(&1["branch"] == branch)) ->
+        {:reply, {:error, :unknown_branch}, state}
+
+      to_seq > 0 and not Enum.any?(visible, &(&1["seq"] == to_seq)) ->
+        {:reply, {:error, :unknown_seq}, state}
+
+      true ->
+        entry = %{"kind" => "rewind", "branch" => branch, "to_seq" => to_seq}
+
+        case record(state, [entry]) do
+          {:ok, state} -> {:reply, {:ok, entry}, state}
+          {error, state} -> {:reply, error, state}
+        end
+    end
+  end
+
   @impl true
   def handle_info({ref, {content, note}}, %{prep: %{ref: ref} = prep} = state) do
     Process.demonitor(ref, [:flush])
@@ -972,11 +1040,36 @@ defmodule CosmoHost.Agent.Session do
 
     with {:ok, records} <- loaded,
          false <- Warden.gave_up?(records) do
-      register(new_state(id, opts, records), records, opts[:new])
+      state = new_state(id, opts, records)
+      started(state)
+      register(state, records, opts[:new])
     else
       true -> {:error, :gave_up}
       {:error, _} = error -> error
     end
+  end
+
+  # The session-start lifecycle hook: observers and guards told with the facts
+  # known before any turn; failures are ignored (see Hooks.on_session_start/3).
+  defp started(state) do
+    context = %{
+      session_id: state.id,
+      turn: state.turn_no,
+      kind: state.kind,
+      depth: state.depth,
+      mode: state.mode,
+      branch: state.branch,
+      turn_records: [],
+      usage: %{"turn" => @no_tokens, "session" => state.usage},
+      plan: state.plan,
+      nudged: MapSet.new(),
+      tools: state.tools,
+      budgets: budgets(state),
+      elapsed_ms: 0
+    }
+
+    _updates = Hooks.on_session_start(state.hooks, context, state.observers)
+    :ok
   end
 
   # Who waits for the load hears how it went.
@@ -1004,6 +1097,8 @@ defmodule CosmoHost.Agent.Session do
       fixed_calls: fixed_calls?(stored, opts),
       budgets: own_budgets(stored, opts),
       hooks: opts[:hooks] || Hooks.configured(),
+      observers: observers(opts),
+      branch: stored["branch"] || opts[:branch] || Journal.default_branch(),
       preparation:
         opts[:preparation] ||
           Application.get_env(:cosmo_host, :agent_preparation, Preparation),
@@ -1072,6 +1167,13 @@ defmodule CosmoHost.Agent.Session do
 
     register_stream_vault(state)
     state
+  end
+
+  defp observers(opts) do
+    case Keyword.fetch(opts, :observers) do
+      {:ok, list} when is_list(list) -> list
+      _other -> Hooks.observers()
+    end
   end
 
   defp register_stream_vault(%{secret_vault: %{pairs: []}}), do: :ok
@@ -1191,6 +1293,11 @@ defmodule CosmoHost.Agent.Session do
 
     entry = if state.workspace, do: Map.put(entry, "workspace", state.workspace), else: entry
     entry = if is_binary(state.model), do: Map.put(entry, "model", state.model), else: entry
+
+    entry =
+      if state.branch != Journal.default_branch(),
+        do: Map.put(entry, "branch", state.branch),
+        else: entry
 
     entry =
       if is_integer(state.inbox_threshold),
@@ -1550,7 +1657,30 @@ defmodule CosmoHost.Agent.Session do
             span: span_start(:turn, span_meta(state, n))
         }
 
-        push_front(%{state | turn: turn, turn_no: n, outcomes: %{}}, [:open_node])
+        state = %{state | turn: turn, turn_no: n, outcomes: %{}}
+
+        case Hooks.before_turn(state.hooks, context(state), state.observers) do
+          :cont ->
+            push_front(state, [:open_node])
+
+          {:stop, reason} ->
+            span_stop(turn.span, %{reason: "hook_stopped", outcome: "hook_stopped"})
+            stopped = %{state | turn: nil}
+
+            entry = %{
+              "kind" => "turn_end",
+              "reason" => "hook_stopped",
+              "completed" => false,
+              "detail" => "before_turn: " <> reason
+            }
+
+            note = %{"kind" => "note", "reason" => "before_turn: " <> reason}
+
+            case record(stopped, [note, entry]) do
+              {:ok, state} -> state
+              {_error, state} -> state
+            end
+        end
     end
   end
 
@@ -1805,6 +1935,15 @@ defmodule CosmoHost.Agent.Session do
     end
 
     announce(state, n, reason, completed)
+
+    _outcome =
+      Hooks.after_turn(
+        state.hooks,
+        context(state),
+        %{reason: reason, completed: completed},
+        state.observers
+      )
+
     span_stop(state.turn.span, %{reason: reason, outcome: reason})
     state = compact(%{state | turn: nil, last_reason: reason, outcomes: %{}})
     if completed, do: start_gates(state)
@@ -2100,7 +2239,7 @@ defmodule CosmoHost.Agent.Session do
        do: hook_result(state, %{"stop" => false})
 
   defp effect("hook.invoke", %{"point" => "before_model"}, state) do
-    case Hooks.before_model(state.hooks, context(state)) do
+    case Hooks.before_model(state.hooks, context(state), state.observers) do
       :cont ->
         hook_result(state, %{"stop" => false})
 
@@ -2119,9 +2258,9 @@ defmodule CosmoHost.Agent.Session do
     with true <- stopping?(state) and ready(state.queue) == [],
          true <- state.turn.calls < max_model_calls(state),
          true <- nudges_used(state) < stop_nudge_limit(state),
-         :cont <- Hooks.before_model(state.hooks, context),
+         :cont <- Hooks.before_model(state.hooks, context, state.observers),
          {:continue, note, guard} when length(state.queue) < @max_queued <-
-           Hooks.stop(stop_hooks(state), context) do
+           Hooks.stop(stop_hooks(state), context, state.observers) do
       id = new_id("in-nudge-")
       entry = Map.put(queued(id, "continuation", "runtime", note), "guard", guard)
 
@@ -2151,7 +2290,7 @@ defmodule CosmoHost.Agent.Session do
           {:deny, "the operator rejected it"}
 
         true ->
-          case Hooks.before_tool(state.hooks, call, context(state)) do
+          case Hooks.before_tool(state.hooks, call, context(state), state.observers) do
             # What the operator was asked about before a restart is asked about again.
             {:allow, new_args} ->
               if MapSet.member?(state.turn.asked, id),
@@ -2287,10 +2426,13 @@ defmodule CosmoHost.Agent.Session do
     do: %{"kind" => "assistant", "text" => state.turn.reply_text, "calls" => calls}
 
   defp row(%{"row" => "result", "id" => id, "name" => name, "status" => status} = row, state) do
-    outcome = state.outcomes[id]
+    outcome = state.outcomes[id] || %{}
+    status = outcome["status"] || status
+    why = outcome["why"] || row["why"]
+    row = Map.put(row, "why", why)
 
     content =
-      case {row["why"], state.turn.denials} do
+      case {why, state.turn.denials} do
         {"denied", %{^id => reason}} ->
           if MapSet.member?(state.turn.redacted, id),
             do: "not executed: " <> reason,
@@ -2320,7 +2462,8 @@ defmodule CosmoHost.Agent.Session do
         _ -> entry
       end
 
-    if row["why"], do: Map.put(entry, "why", row["why"]), else: entry
+    entry = if row["why"], do: Map.put(entry, "why", row["why"]), else: entry
+    BlobStore.maybe_externalize(entry)
   end
 
   defp row(%{"row" => "note", "reason" => reason}, _state),
@@ -2328,6 +2471,11 @@ defmodule CosmoHost.Agent.Session do
 
   defp result_content(status, _why, output) when status in ["ok", "failed"] and output != nil,
     do: output
+
+  defp result_content(status, _why, output)
+       when is_binary(output) and
+              status not in ["not_executed", "may_have_had_effects", "unknown"],
+       do: output
 
   defp result_content("not_executed", why, _output), do: "not executed: " <> why
 
@@ -2350,6 +2498,7 @@ defmodule CosmoHost.Agent.Session do
       session_id: state.id,
       turn: n,
       kind: state.kind,
+      branch: state.branch,
       depth: state.depth,
       mode: state.mode,
       turn_records: turn_records,
@@ -3321,7 +3470,11 @@ defmodule CosmoHost.Agent.Session do
   defp request_model(state, nudge) do
     state = abandon_moved_dispatch(state)
     ref = make_ref()
-    messages = state.records |> Enum.reverse() |> Compaction.messages()
+
+    messages =
+      state.records
+      |> Enum.reverse()
+      |> Compaction.messages(branch: state.branch)
 
     request = %{
       session_id: state.id,
@@ -3481,7 +3634,10 @@ defmodule CosmoHost.Agent.Session do
     floor = if force, do: 0, else: state.compact_floor
 
     case not draining?(state) &&
-           Compaction.plan(records, compact_limit(state), floor, force: force) do
+           Compaction.plan(records, compact_limit(state), floor,
+             force: force,
+             branch: state.branch
+           ) do
       false ->
         state
 
@@ -3565,7 +3721,7 @@ defmodule CosmoHost.Agent.Session do
   defp compacted(state, plan, _result), do: fallback_summary(state, plan, :unavailable)
 
   defp fallback_summary(state, plan, _reason) do
-    entry = Compaction.fallback(plan, Enum.reverse(state.records))
+    entry = Compaction.fallback(plan, Enum.reverse(state.records), branch: state.branch)
 
     case record(state, [entry]) do
       {:ok, state} ->
@@ -4396,15 +4552,63 @@ defmodule CosmoHost.Agent.Session do
         })
 
       _ ->
-        queue_outcome_data(state, id, %{
-          ok: ok,
-          content: content,
-          verdict: verdict,
-          intent: intent,
-          clear: clear
-        })
+        {ok, content, extra} = after_tool_result(state, id, call, ok, content)
+
+        data =
+          %{
+            ok: ok,
+            content: content,
+            verdict: verdict,
+            intent: intent,
+            clear: clear
+          }
+          |> Map.merge(extra)
+
+        queue_outcome_data(state, id, data)
     end
   end
+
+  # The session-side `after_tool` hook: guards rewrite result fields in order
+  # and observers are notified; policy refusals never reach here.
+  defp after_tool_result(state, id, call, ok, content) do
+    initial_status = if ok, do: "ok", else: "failed"
+
+    result = %{
+      id: id,
+      name: call.name,
+      args: call.args,
+      ok: ok,
+      content: content,
+      status: initial_status
+    }
+
+    rewritten = Hooks.after_tool(state.hooks, result, context(state), state.observers)
+
+    content =
+      case rewritten[:content] do
+        new when is_binary(new) and new != content ->
+          SecretVault.protect(state.secret_vault, Redact.scrub(new))
+
+        _other ->
+          content
+      end
+
+    ok =
+      case rewritten[:ok] do
+        value when is_boolean(value) -> value
+        _other -> ok
+      end
+
+    extra =
+      %{}
+      |> put_when(:status, rewritten[:status], rewritten[:status] != initial_status)
+      |> put_when(:why, rewritten[:why], is_binary(rewritten[:why]))
+
+    {ok, content, extra}
+  end
+
+  defp put_when(map, key, value, true) when not is_nil(value), do: Map.put(map, key, value)
+  defp put_when(map, _key, _value, _condition), do: map
 
   defp verify_call(call, ok, output, delivered) do
     facts = %{name: call.name, approved: call.approved, ok: ok}
@@ -4528,6 +4732,17 @@ defmodule CosmoHost.Agent.Session do
     outcome = %{"kind" => "outcome", "id" => id, "ok" => ok, "content" => content}
     outcome = if verdict, do: Map.put(outcome, "verify", Verifier.record(verdict)), else: outcome
     outcome = if is_binary(intent), do: Map.put(outcome, "intent", intent), else: outcome
+
+    status =
+      cond do
+        is_binary(data[:status]) -> data[:status]
+        ok == true -> "ok"
+        true -> "failed"
+      end
+
+    outcome =
+      Map.put(outcome, "status", status)
+      |> then(&if(is_binary(data[:why]), do: Map.put(&1, "why", data[:why]), else: &1))
 
     clears = Map.get(data, :clear) || []
 
@@ -4881,12 +5096,80 @@ defmodule CosmoHost.Agent.Session do
 
     Enum.map_reduce(entries, state, fn
       %{"seq" => seq} = entry, acc when is_integer(seq) ->
-        {entry, %{acc | seq: max(acc.seq, seq + 1)}}
+        {tag_branch(entry, acc), %{acc | seq: max(acc.seq, seq + 1)}}
 
       entry, acc ->
-        stamped = Map.merge(entry, %{"seq" => acc.seq, "at" => now(), "turn" => acc.turn_no})
+        stamped =
+          entry
+          |> Map.merge(%{"seq" => acc.seq, "at" => now(), "turn" => acc.turn_no})
+          |> tag_branch(acc)
+
         {stamped, %{acc | seq: acc.seq + 1}}
     end)
+  end
+
+  # The branches described from a session's records (newest first).
+  defp branch_list(records) do
+    records = Enum.reverse(records)
+
+    for branch <- Journal.branch_defs(records) do
+      seen = Journal.records_on(records, branch["branch"])
+      head = seen |> Enum.map(&(&1["seq"] || 0)) |> Enum.max(fn -> 0 end)
+
+      branch
+      |> Map.put("records", length(seen))
+      |> Map.put("head_seq", head)
+    end
+  end
+
+  defp branch_entry(records, branch, opts, current) do
+    records = Enum.reverse(records)
+    parent = opts[:parent] || current || Journal.default_branch()
+    from = opts[:from_seq]
+    known = Journal.branch_defs(records)
+
+    cond do
+      not Journal.branch_id?(branch) ->
+        {:error, :invalid_branch}
+
+      not Journal.branch_id?(parent) ->
+        {:error, :invalid_parent}
+
+      Enum.any?(known, &(&1["branch"] == branch)) ->
+        {:error, :branch_exists}
+
+      not Enum.any?(known, &(&1["branch"] == parent)) ->
+        {:error, :unknown_branch}
+
+      from != nil and (not is_integer(from) or from < 0) ->
+        {:error, :invalid_seq}
+
+      true ->
+        parent_records = Journal.records_on(records, parent)
+
+        from =
+          case from do
+            nil -> parent_records |> Enum.map(&(&1["seq"] || 0)) |> Enum.max(fn -> 0 end)
+            value -> value
+          end
+
+        {:ok,
+         %{
+           "kind" => "branch",
+           "branch" => branch,
+           "parent" => parent,
+           "from_seq" => from
+         }}
+    end
+  end
+
+  # The default branch is implicit, so flat journals stay exactly as they were.
+  defp tag_branch(entry, %{branch: branch}) do
+    if branch == Journal.default_branch() or Map.has_key?(entry, "branch") do
+      entry
+    else
+      Map.put(entry, "branch", branch)
+    end
   end
 
   defp commit(state, entries) do

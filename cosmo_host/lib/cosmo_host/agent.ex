@@ -43,7 +43,9 @@ defmodule CosmoHost.Agent do
   the engine opens itself), `:depth` and `:parent` for child sessions, `:tools`,
   `:max_model_calls` (without it the turn's budget follows the request's
   effort), the `:max_turn_tokens`, `:max_session_tokens` and `:max_turn_ms`
-  budgets, `:hooks` (guard modules), `:provider`, `:journal` and `:graph`
+  budgets, `:hooks` (guard modules), `:observers` (fail-open observer modules,
+  default `:agent_observers`), `:branch` (branch identifier, default `"main"`),
+  `:provider`, `:journal` and `:graph`
   modules, `:backoff_ms` (`{first, longest}`), `:links` (`normalize_link/1`),
   `:inbox_threshold` (inline notice limit), `:max_stop_nudges` (per-turn stop
   gate nudges), `:denial_breaker` (consecutive denial threshold for a hard
@@ -655,10 +657,84 @@ defmodule CosmoHost.Agent do
     end
   end
 
-  @doc "The session's transcript. A stopped session's is read from its journal."
-  @spec transcript(String.t()) :: {:ok, [map()]} | {:error, term()}
-  def transcript(session_id),
-    do: read(session_id, :transcript, &{:ok, Session.public(&1)}, &{:error, cause(&1)})
+  @doc """
+  The session's transcript. A stopped session's is read from its journal.
+
+  Options: `:branch` (defaults to the session's branch), and a window:
+  `:tail` keeps the last N entries, `:offset` skips entries and `:limit` bounds
+  the result. A branch's rewind markers hide the entries they rewound without
+  removing them from the journal.
+  """
+  @spec transcript(String.t(), keyword()) :: {:ok, [map()]} | {:error, term()}
+  def transcript(session_id, opts \\ []) do
+    window = Keyword.take(opts, [:tail, :offset, :limit])
+
+    from_records = fn records ->
+      branch = Keyword.get(opts, :branch) || stored_branch(records)
+
+      entries =
+        records
+        |> Journal.records_on(branch)
+        |> Session.public()
+        |> Journal.window(window)
+
+      {:ok, entries}
+    end
+
+    read(session_id, {:transcript, opts}, from_records, &{:error, cause(&1)})
+  end
+
+  @doc """
+  Record a rewind marker on a session's journal (never deleting records),
+  hiding records after `to_seq` from that branch's transcript and model
+  messages. Options: `:branch` (default: the session's current branch).
+  """
+  @spec rewind(String.t(), non_neg_integer(), keyword()) ::
+          {:ok, map()} | {:error, term()}
+  def rewind(session_id, to_seq, opts \\ []) do
+    case whereis(session_id) do
+      nil -> Journal.rewind(Journal.default(), session_id, to_seq, opts)
+      pid -> call_pid(pid, {:rewind, to_seq, opts})
+    end
+  end
+
+  @doc """
+  Create (fork) a branch in a session's journal from a point (`:from_seq`,
+  default the parent's head; `:parent`, default the session's branch).
+  """
+  @spec create_branch(String.t(), String.t(), keyword()) :: {:ok, map()} | {:error, term()}
+  def create_branch(session_id, branch, opts \\ []) do
+    case whereis(session_id) do
+      nil -> Journal.create_branch(Journal.default(), session_id, branch, opts)
+      pid -> call_pid(pid, {:create_branch, branch, opts})
+    end
+  end
+
+  @doc "Alias of `create_branch/3`."
+  @spec fork_branch(String.t(), String.t(), keyword()) :: {:ok, map()} | {:error, term()}
+  def fork_branch(session_id, branch, opts \\ []), do: create_branch(session_id, branch, opts)
+
+  @doc "The branches recorded in a session's journal."
+  @spec branches(String.t()) :: {:ok, [map()]} | {:error, term()}
+  def branches(session_id) do
+    case whereis(session_id) do
+      nil ->
+        Journal.branches(Journal.default(), session_id)
+
+      pid ->
+        case call_pid(pid, :branches) do
+          list when is_list(list) -> {:ok, list}
+          {:error, _} = error -> error
+        end
+    end
+  end
+
+  defp stored_branch(records) do
+    case Enum.find(records, &(&1["kind"] == "session")) do
+      %{"branch" => branch} when is_binary(branch) -> branch
+      _other -> Journal.default_branch()
+    end
+  end
 
   @doc """
   The delegation receipts of a session (A-04): one per delegated child,

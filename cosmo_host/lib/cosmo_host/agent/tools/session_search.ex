@@ -1,10 +1,11 @@
 defmodule CosmoHost.Agent.Tools.SessionSearch do
   @moduledoc """
-  The `session_search` tool: plain-text search over what every journalled
-  session was told, answered and summarised.
+  The `session_search` tool: ranked full-text search over what every journalled
+  session was told, answered and summarised, backed by
+  `CosmoHost.Agent.SessionIndex` (rebuilt from the journal on demand).
   """
 
-  alias CosmoHost.Agent.{Journal, Tools}
+  alias CosmoHost.Agent.{Journal, SessionIndex, Tools}
 
   @default_limit 10
   @max_limit 20
@@ -24,13 +25,20 @@ defmodule CosmoHost.Agent.Tools.SessionSearch do
         ends_turn: false,
         required: ["query"],
         description:
-          "Search the inputs, replies and summaries of all agent sessions, newest first. " <>
-            "The query is matched as plain text, ignoring case.",
+          "Ranked full-text search of the inputs, replies and summaries of all agent " <>
+            "sessions, newest first on equal rank. Supports paging with `offset`/`cursor` " <>
+            "and `branch` selection.",
         schema: %{
           "type" => "object",
           "properties" => %{
             "query" => %{"type" => "string"},
-            "limit" => %{"type" => "integer", "minimum" => 1, "maximum" => @max_limit}
+            "limit" => %{"type" => "integer", "minimum" => 1, "maximum" => @max_limit},
+            "offset" => %{"type" => "integer", "minimum" => 0},
+            "cursor" => %{"type" => "string"},
+            "branch" => %{
+              "type" => "string",
+              "description" => "Branch to search, or `all` for every branch"
+            }
           },
           "required" => ["query"]
         },
@@ -43,20 +51,31 @@ defmodule CosmoHost.Agent.Tools.SessionSearch do
   defp run(%{"query" => query} = args, context) when is_binary(query) and query != "" do
     limit = limit(args["limit"])
 
-    case Journal.default().search(query, limit + @own_turn_margin) do
-      {:ok, hits} ->
-        needle = String.downcase(query)
+    with {:ok, offset} <- offset(args),
+         {:ok, branch} <- branch(args["branch"]) do
+      opts =
+        [
+          limit: limit + @own_turn_margin + offset,
+          offset: 0,
+          branch: branch
+        ]
 
-        results =
-          hits
-          |> Stream.reject(&own_turn?(&1, context))
-          |> Stream.map(&result(&1, needle))
-          |> Enum.take(limit)
+      case SessionIndex.query(Journal.default(), query, opts) do
+        {:ok, hits} ->
+          needle = String.downcase(query)
 
-        {:ok, Jason.encode!(results)}
+          results =
+            hits
+            |> Stream.reject(&own_turn?(&1, context))
+            |> Stream.drop(offset)
+            |> Stream.take(limit)
+            |> Enum.map(&result(&1, needle))
 
-      {:error, reason} ->
-        {:error, "search failed: #{inspect(reason, limit: 20, printable_limit: 500)}"}
+          {:ok, Jason.encode!(results)}
+
+        {:error, reason} ->
+          {:error, "search failed: #{inspect(reason, limit: 20, printable_limit: 500)}"}
+      end
     end
   end
 
@@ -65,13 +84,50 @@ defmodule CosmoHost.Agent.Tools.SessionSearch do
   defp limit(limit) when is_integer(limit), do: limit |> max(1) |> min(@max_limit)
   defp limit(_limit), do: @default_limit
 
+  defp offset(%{"cursor" => "offset:" <> number} = args) do
+    parsed =
+      case Integer.parse(number) do
+        {value, ""} when value >= 0 -> {:ok, value}
+        _other -> {:error, "cursor is not valid"}
+      end
+
+    case parsed do
+      {:ok, value} ->
+        if args["offset"] in [nil, value],
+          do: {:ok, value},
+          else: {:error, "give offset or cursor, not both"}
+
+      error ->
+        error
+    end
+  end
+
+  defp offset(%{"cursor" => _other}), do: {:error, "cursor is not valid"}
+
+  defp offset(args) do
+    case args["offset"] do
+      nil -> {:ok, 0}
+      value when is_integer(value) and value >= 0 -> {:ok, value}
+      _other -> {:error, "offset must be an integer from 0"}
+    end
+  end
+
+  defp branch(nil), do: {:ok, nil}
+  defp branch("all"), do: {:ok, :all}
+
+  defp branch(branch) when is_binary(branch) do
+    if Journal.branch_id?(branch), do: {:ok, branch}, else: {:error, "branch is not valid"}
+  end
+
+  defp branch(_other), do: {:error, "branch must be a string"}
+
   defp own_turn?(hit, context),
     do: hit["session_id"] == context.session_id and hit["turn"] == context.turn
 
   defp result(%{"text" => text} = hit, needle) do
     hit
-    |> Map.take(["session_id", "turn", "kind"])
-    |> Map.put("snippet", snippet(text, needle))
+    |> Map.take(["session_id", "turn", "kind", "branch", "score"])
+    |> Map.put("snippet", hit["snippet"] || snippet(text, needle))
   end
 
   defp snippet(text, needle) do

@@ -407,6 +407,33 @@ defmodule CosmoHost.Agent.Journal.FileTest do
     end
   end
 
+  test "a flat journal keeps its branch default and supports windows and forks", %{id: id} do
+    written(id, [1, 2, 3])
+
+    assert {:ok, [%{"seq" => 2}, %{"seq" => 3}]} =
+             Journal.File.load_window(id, tail: 2)
+
+    assert {:ok, [%{"seq" => 2}]} =
+             Journal.File.load_window(id, offset: 1, limit: 1)
+
+    {:ok, records} = Journal.File.load(id)
+    assert Journal.records_on(records, "main") == records
+
+    assert {:ok, %{"branch" => "fork", "parent" => "main", "from_seq" => 3}} =
+             Journal.create_branch(Journal.File, id, "fork")
+
+    :ok =
+      Journal.File.append(id, [Map.merge(entry(5), %{"branch" => "fork", "content" => "fork"})])
+
+    assert {:ok, fork} = Journal.File.load_branch(id, "fork")
+    assert Enum.map(fork, & &1["seq"]) == [1, 2, 3, 4, 5]
+    assert %{"seq" => 5, "branch" => "fork"} = List.last(fork)
+
+    main = Journal.File.load_branch(id, "main")
+    assert {:ok, main} = main
+    assert Enum.map(main, & &1["seq"]) == [1, 2, 3]
+  end
+
   test "directories and files are private to their owner", %{id: id, log: log, tmp_dir: tmp} do
     File.chmod!(tmp, 0o775)
     written(id, [1])

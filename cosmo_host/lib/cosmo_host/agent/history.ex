@@ -8,6 +8,8 @@ defmodule CosmoHost.Agent.History do
   A message's row is its place among those messages, from 0.
   """
 
+  alias CosmoHost.Agent.BlobStore
+
   # The tool's own calls and results would match every query.
   @name "history_search"
   @kinds ["input", "assistant", "tool_result"]
@@ -15,6 +17,7 @@ defmodule CosmoHost.Agent.History do
   @max_id 4_096
   @max_offset 1_000_000_000
   @max_matches 20
+  @max_limit 100
   @max_page 8_000
   @before 80
   @following 160
@@ -22,6 +25,10 @@ defmodule CosmoHost.Agent.History do
   @doc """
   Answers one call from the session's journal. Each answer reads the whole
   journal, so calls for one session are answered one at a time.
+
+  Optional windowing: `tail` limits lookup to the last N messages (their rows
+  keep their absolute numbers), `limit` bounds matches or listed messages, and
+  `cursor` (the `next_cursor` of a previous answer) continues where it left off.
   """
   @spec run(term(), module(), String.t()) :: {:ok, map()} | {:error, String.t()}
   def run(args, journal, session_id) do
@@ -37,8 +44,12 @@ defmodule CosmoHost.Agent.History do
 
   defp look_up(asked, offset, journal, session_id) do
     case journal.load(session_id) do
-      {:ok, records} -> answer(asked, offset, Enum.filter(records, &(&1["kind"] in @kinds)))
-      {:error, _reason} -> {:error, "the history cannot be read"}
+      {:ok, records} ->
+        messages = Enum.filter(records, &(&1["kind"] in @kinds))
+        answer(asked, offset, messages)
+
+      {:error, _reason} ->
+        {:error, "the history cannot be read"}
     end
   end
 
@@ -46,17 +57,48 @@ defmodule CosmoHost.Agent.History do
   defp asked(args) when is_map(args) do
     args = Map.reject(args, fn {_key, value} -> is_nil(value) end)
     offset = Map.get(args, "offset", 0)
+    cursor = args["cursor"]
+    limit = args["limit"]
+    tail = args["tail"]
 
     with true <- is_integer(offset) and offset >= 0 and offset <= @max_offset,
-         [{key, value}] <- args |> Map.take(["query", "row", "id"]) |> Map.to_list(),
-         true <- sound?(key, value) do
-      {:ok, {key, value}, offset}
+         true <- valid_limit?(limit),
+         true <- tail == nil or (is_integer(tail) and tail >= 0 and tail <= @max_offset),
+         {:ok, offset} <- cursor_offset(cursor, offset),
+         selected = args |> Map.take(["query", "row", "id"]) |> Map.to_list(),
+         {:ok, key} <- selection(selected, limit, tail),
+         true <- sound_selection?(key) do
+      {:ok, key, %{offset: offset, limit: limit, tail: tail}}
     else
       _other -> refused()
     end
   end
 
   defp asked(_args), do: refused()
+
+  defp valid_limit?(nil), do: true
+  defp valid_limit?(limit), do: is_integer(limit) and limit >= 1 and limit <= @max_limit
+
+  defp cursor_offset(nil, offset), do: {:ok, offset}
+
+  defp cursor_offset("offset:" <> number, _offset) do
+    case Integer.parse(number) do
+      {value, ""} when value >= 0 and value <= @max_offset -> {:ok, value}
+      _other -> :error
+    end
+  end
+
+  defp cursor_offset(_cursor, _offset), do: :error
+
+  defp selection([{key, value}], _limit, _tail) when key in ["query", "row", "id"] do
+    {:ok, {:key, key, value}}
+  end
+
+  defp selection([], limit, tail) when limit != nil or tail != nil, do: {:ok, :list}
+  defp selection(_selection, _limit, _tail), do: :error
+
+  defp sound_selection?(:list), do: true
+  defp sound_selection?({:key, key, value}), do: sound?(key, value)
 
   defp sound?("query", query), do: text?(query, @max_query)
   defp sound?("row", row), do: is_integer(row) and row >= 0
@@ -70,22 +112,31 @@ defmodule CosmoHost.Agent.History do
       {:error,
        "give one of `query` (a string of 1 to #{@max_query} bytes), `row` (an integer from 0) " <>
          "or `id` (a string of 1 to #{@max_id} bytes), and if wanted `offset` (an integer from " <>
-         "0 to #{@max_offset})"}
+         "0 to #{@max_offset}), `limit`, `tail` or `cursor`"}
 
-  defp answer({"query", query}, offset, messages) do
+  defp answer({:key, "query", query}, window, messages) do
     pattern = Regex.compile!(Regex.escape(query), "iu")
+    {messages, start} = tailed(messages, window.tail)
 
     found =
-      for {message, row} <- Enum.with_index(messages),
+      for {message, row} <- Enum.with_index(messages, start),
           text = searched(message),
           [{at, length}] <- [Regex.run(pattern, text, return: :index)],
           do: {message, row, text, at, length}
 
-    matches = found |> Enum.drop(offset) |> Enum.take(@max_matches) |> Enum.map(&match/1)
-    {:ok, %{"matches" => matches, "total" => length(found)}}
+    take = window.limit || @max_matches
+    total = length(found)
+    matches = found |> Enum.drop(window.offset) |> Enum.take(take) |> Enum.map(&match/1)
+    next = next_cursor(window.offset + length(matches), total)
+
+    {:ok,
+     %{"matches" => matches, "total" => total}
+     |> maybe_put("next_cursor", next)}
   end
 
-  defp answer({"row", row}, offset, messages) do
+  defp answer({:key, "row", row}, window, messages) do
+    offset = window.offset
+
     case Enum.at(messages, row) do
       nil -> {:error, "there is no row #{row}: the history has #{length(messages)} rows"}
       message -> page(message, row, offset, messages)
@@ -93,15 +144,76 @@ defmodule CosmoHost.Agent.History do
   end
 
   # An id may have been used again in a later turn: the latest is given.
-  defp answer({"id", id}, offset, messages) do
+  defp answer({:key, "id", id}, window, messages) do
+    offset = window.offset
+    {messages, start} = tailed(messages, window.tail)
+
     messages
-    |> Enum.with_index()
+    |> Enum.with_index(start)
     |> Enum.reverse()
     |> Enum.find(fn {message, _row} -> message["id"] == id end)
     |> case do
       nil -> {:error, "no message has that id"}
       {message, row} -> page(message, row, offset, messages)
     end
+  end
+
+  defp answer(:list, window, messages) do
+    {messages, start} = tailed(messages, window.tail)
+    total = length(messages)
+    take = min(window.limit || @max_matches, @max_limit)
+
+    page =
+      messages
+      |> Enum.with_index(start)
+      |> Enum.drop(window.offset)
+      |> Enum.take(take)
+      |> Enum.map(fn {message, row} ->
+        header(message, row)
+        |> Map.put("preview", preview(message, row, messages))
+      end)
+
+    next = next_cursor(window.offset + length(page), total)
+
+    {:ok,
+     %{
+       "messages" => page,
+       "total" => total,
+       "offset" => window.offset,
+       "limit" => take
+     }
+     |> maybe_put("next_cursor", next)
+     |> maybe_put("next_offset", from_cursor(next))}
+  end
+
+  defp tailed(messages, nil), do: {messages, 0}
+
+  defp tailed(messages, n) do
+    start = max(length(messages) - n, 0)
+    {Enum.drop(messages, start), start}
+  end
+
+  defp next_cursor(next, total) when next < total, do: "offset:" <> Integer.to_string(next)
+  defp next_cursor(_next, _total), do: nil
+
+  defp from_cursor("offset:" <> number) do
+    case Integer.parse(number) do
+      {value, ""} -> value
+      _other -> nil
+    end
+  end
+
+  defp from_cursor(_cursor), do: nil
+
+  defp maybe_put(map, _key, nil), do: map
+  defp maybe_put(map, key, value), do: Map.put(map, key, value)
+
+  defp preview(message, row, messages) do
+    text = shown(message, row, messages)
+
+    if byte_size(text) > 500,
+      do: binary_part(text, 0, boundary(text, 500)),
+      else: text
   end
 
   defp match({message, row, text, at, length}) do
@@ -153,6 +265,7 @@ defmodule CosmoHost.Agent.History do
     Enum.join([texts(text) | Enum.map(calls, &"#{&1["name"]} #{texts(&1["args"])}")], "\n")
   end
 
+  defp searched(%{"kind" => "tool_result"} = message), do: texts(BlobStore.content(message))
   defp searched(message), do: texts(message["content"])
 
   defp texts(map) when is_map(map),
@@ -173,7 +286,7 @@ defmodule CosmoHost.Agent.History do
 
     status = Enum.join([message["status"] | List.wrap(message["why"])], ", ")
 
-    "#{message["name"]} #{written(call["args"])} (#{status})\n#{written(message["content"])}"
+    "#{message["name"]} #{written(call["args"])} (#{status})\n#{written(BlobStore.content(message))}"
   end
 
   defp shown(%{"kind" => "assistant", "text" => text, "calls" => calls}, _row, _messages) do
