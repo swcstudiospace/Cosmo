@@ -1,0 +1,51 @@
+{
+  "schema": "omega-prime-console/commands.manifest/v1",
+  "project": "ultrathink",
+  "title": "Ultrathink",
+  "sourceRepo": "swcstudiospace/claude-ultrathink",
+  "pinnedCommit": "028e4807007720851f3faa328c0a0fc2e23d566d",
+  "registryPath": "commands",
+  "status": "extracted",
+  "extractedAt": "2026-12-17T10:06:53.914Z",
+  "extraction": {
+    "method": "git-frontmatter-dir",
+    "detail": "Reads every .md file in commands/ at the pinned commit of the local claude-ultrathink clone (the clone the Ultrathink connector serves from); frontmatter name/description per command, including the ultrathink-on / ultrathink-off toggles. The pin is the clone's checked-out HEAD at extraction time — the tree the connector actually serves from — not origin/main (the two differed when the pin was authored).",
+    "extractedBy": "console/scripts/vendor-registries.mjs",
+    "observedHead": "028e4807007720851f3faa328c0a0fc2e23d566d"
+  },
+  "entryCount": 8,
+  "entries": [
+    {
+      "name": "realm",
+      "description": "Show Realm sandbox state; attach or detach this workspace"
+    },
+    {
+      "name": "ultrathink-off",
+      "description": "Turn Ultrathink planning off in this app until turned back on"
+    },
+    {
+      "name": "ultrathink-on",
+      "description": "Turn Ultrathink planning back on in this app"
+    },
+    {
+      "name": "ultrathink-quick",
+      "description": "Send one message as typed, with no Ultrathink planning and no Linear/Notion rows"
+    },
+    {
+      "name": "ultrathink-skills",
+      "description": "List, disable or delete Ultrathink generated skills (never generates one)"
+    },
+    {
+      "name": "ultrathink-skip",
+      "description": "Skip Ultrathink planning for your next message"
+    },
+    {
+      "name": "ultrathink-status",
+      "description": "Show Ultrathink planning and tracking state"
+    },
+    {
+      "name": "ultrathink-track",
+      "description": "Turn Linear/Notion tracking on or off; planning keeps running"
+    }
+  ]
+}

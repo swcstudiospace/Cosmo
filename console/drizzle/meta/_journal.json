@@ -1,0 +1,321 @@
+{
+  "version": "7",
+  "dialect": "sqlite",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "6",
+      "when": 1797367280396,
+      "tag": "0001_initial",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "6",
+      "when": 1797367280396,
+      "tag": "0002_tasks_waves_thread_entries",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1797472022787,
+      "tag": "0003_realtime_tool_call_lifecycle",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1797475317652,
+      "tag": "0004_add_sla_limit_minutes",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1797476323995,
+      "tag": "0005_audit_chain_hashes",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1797476680156,
+      "tag": "0006_add_tracker_sync",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1797477256721,
+      "tag": "0007_add_search_filters_table",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1797477720523,
+      "tag": "0008_add_snapshots_table",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "6",
+      "when": 1797479558917,
+      "tag": "0009_add_approvals_table",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "6",
+      "when": 1797479942245,
+      "tag": "0010_add_budgets_table",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "6",
+      "when": 1797480737605,
+      "tag": "0011_add_evidence_table",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "6",
+      "when": 1797481324835,
+      "tag": "0012_add_decisions_and_probes_tables",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "6",
+      "when": 1797481584838,
+      "tag": "0013_add_subscriptions_table",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "6",
+      "when": 1797482442213,
+      "tag": "0014_add_dashboards_table",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "6",
+      "when": 1797482792826,
+      "tag": "0015_add_entry_attribution",
+      "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "6",
+      "when": 1797483136634,
+      "tag": "0016_add_templates_table",
+      "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "6",
+      "when": 1797486260547,
+      "tag": "0017_add_event_bus_tables",
+      "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "6",
+      "when": 1797486739595,
+      "tag": "0018_add_consumers_and_rules_tables",
+      "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "6",
+      "when": 1797487273074,
+      "tag": "0019_add_transport_status_table",
+      "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "6",
+      "when": 1797487717833,
+      "tag": "0020_add_tool_status_tables",
+      "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "6",
+      "when": 1797488169075,
+      "tag": "0021_add_slash_library_table",
+      "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "6",
+      "when": 1797488532483,
+      "tag": "0022_add_swarm_snapshots_and_links_tables",
+      "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "6",
+      "when": 1797488903710,
+      "tag": "0023_add_substrate_links_events_and_lane_snapshots",
+      "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "6",
+      "when": 1797489458940,
+      "tag": "0024_add_uplift_graphs_table",
+      "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "6",
+      "when": 1797489901259,
+      "tag": "0025_add_ci_snapshots_table",
+      "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "6",
+      "when": 1797490362789,
+      "tag": "0026_add_ide_shell_tables",
+      "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "6",
+      "when": 1797492446695,
+      "tag": "0027_add_issue_trees_table_wave36",
+      "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "6",
+      "when": 1797568463524,
+      "tag": "0028_add_dataplane_realm_core_order_tables_wave37",
+      "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "6",
+      "when": 1797568847555,
+      "tag": "0029_add_browser_pages_and_router_status_tables",
+      "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "6",
+      "when": 1797569688399,
+      "tag": "0030_add_bendsql_results_and_notification_prefs",
+      "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "6",
+      "when": 1797572295606,
+      "tag": "0031_add_anchor_attempts_table",
+      "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "6",
+      "when": 1797584827748,
+      "tag": "0032_add_view_prefs_table",
+      "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "6",
+      "when": 1797677615822,
+      "tag": "0033_add_tool_probe_state_table",
+      "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "6",
+      "when": 1797682565629,
+      "tag": "0034_dashboard_categories_and_greptile_font_default",
+      "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "6",
+      "when": 1797689841616,
+      "tag": "0035_add_hitl_cards_and_notifications",
+      "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "6",
+      "when": 1797691210972,
+      "tag": "0036_add_board_columns_and_prefs",
+      "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "6",
+      "when": 1797696058633,
+      "tag": "0037_add_ci_snapshot_started_at_and_read_error",
+      "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "6",
+      "when": 1797708929833,
+      "tag": "0038_add_outbox_table_wave_event_architecture_w1",
+      "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "6",
+      "when": 1797743974168,
+      "tag": "0039_add_herdr_snapshots_and_terminal_chunks",
+      "breakpoints": true
+    },
+    {
+      "idx": 39,
+      "version": "6",
+      "when": 1797745883460,
+      "tag": "0040_add_terminal_input_requests_wave6",
+      "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "6",
+      "when": 1797783472080,
+      "tag": "0041_add_bridge_projection_tables",
+      "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "6",
+      "when": 1797785014459,
+      "tag": "0042_add_exit_code_and_batch_id_to_thread_entries",
+      "breakpoints": true
+    },
+    {
+      "idx": 42,
+      "version": "6",
+      "when": 1798483374949,
+      "tag": "0043_add_task_follow_id",
+      "breakpoints": true
+    },
+    {
+      "idx": 43,
+      "version": "6",
+      "when": 1798663233272,
+      "tag": "0044_add_search_filter_status_and_date_range",
+      "breakpoints": true
+    },
+    {
+      "idx": 44,
+      "version": "6",
+      "when": 1798664392267,
+      "tag": "0045_add_template_usage_counts",
+      "breakpoints": true
+    }
+  ]
+}
