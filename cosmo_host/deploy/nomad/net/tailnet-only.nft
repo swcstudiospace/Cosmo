@@ -3,6 +3,7 @@
 #   tcp/8000  -> cosmo-databend (Nomad CNI port mapping)
 #   tcp/14222 -> cosmo-nats client (Nomad CNI port mapping)
 #   tcp/18744 -> grokbot-session-provider bridge (socat forward to loopback 18744)
+#   tcp/3458  -> Muse Space connector relay (KanbanOS standby bridge, socat forward to loopback 3458)
 #
 # Apply on the host with net/tailnet-only.sh (this table plus the iptables
 # FORWARD accepts for cosmo-br0 egress); revert with net/tailnet-only-revert.sh.
@@ -17,6 +18,6 @@ table inet cosmo_tailnet {
 	chain prerouting {
 		type filter hook prerouting priority raw; policy accept;
 
-		tcp dport { 8000, 14222, 18744 } iifname != { "lo", "tailscale0", "cosmo-br0" } drop
+		tcp dport { 8000, 14222, 18744, 3458 } iifname != { "lo", "tailscale0", "cosmo-br0" } drop
 	}
 }

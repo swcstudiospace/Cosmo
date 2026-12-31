@@ -148,6 +148,14 @@ if config_env() != :test do
     _ -> :ok
   end
 
+  # Muse AI application connector: the KanbanOS standby relay that carries
+  # session.dispatch work orders to the Muse Space session provider. When
+  # set, the chat's Muse provider and the Tasks surface talk to this relay.
+  if muse_space_url = System.get_env("MUSE_SPACE_URL") do
+    config :cosmo_host, :muse_space_url, muse_space_url
+    config :cosmo_host, :agent_muse_session, CosmoHost.MuseSpace
+  end
+
   # Per-jail limits of the shell and job tools (config/config.exs).
   if memory = System.get_env("COSMO_JOB_MEMORY_MAX") do
     config :cosmo_host, :agent_job_limits, memory_max: memory
