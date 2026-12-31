@@ -1,8 +1,10 @@
 # Codebase wiki
 
-- [.github](pages/_github-bdcc6a2a85f645f6.md): This directory configures GitHub issue intake, dependency updates, lint checks, and the CI, review, and wiki automation for the repository.
+- [.github](pages/_github-bdcc6a2a85f645f6.md): This directory configures GitHub issue intake, dependency updates, lint validation, and CI, review, and wiki automation for the repository.
 - [.planning](pages/_planning-ab46b6dc9792b7de.md): This part of the codebase provides a standalone script for starting a second substrate MCP server process with a token environment variable configured.
 - [bazel](pages/bazel-aa0e09c406dd0db1.md): This part of the codebase is a shell script in `bazel/smoke_test.sh` that reports success based on its execution environment.
+- [console](pages/console-93d8874c8c86f0fc.md): This module is the console space, comprising a React client bundle, SQLite and Databend schema migrations, and operator scripts for data-plane smoke testing,...
+- [console/server](pages/console--server-a2264f326f4e45bc.md): This part of the codebase defines the console server's pure read-model logic, external data-plane access, secret redaction, and SQLite table schemas.
 - [cosmo_host/deploy](pages/cosmo_host--deploy-c1c2d789d9c935cd.md): This part of the codebase contains deployment, provisioning, health-checking, migration, networking, and release scripts for the Cosmo host, its guests, its ...
 - [cosmo_host/native](pages/cosmo_host--native-25b3fcdb39cb261e.md): This part of the codebase provides Rust NIF crates for PDF composition and scanning, secret redaction, and storefront rule arithmetic, plus a Solana program ...
 - [cosmo_host/native/cosmo_executor/src (1/2)](pages/cosmo_host--native--cosmo_executor--src__1--2_-fd09df2b9071e4ac.md): This module is a Linux executor that serves one authenticated host's file, search, and command requests for one work tree over length-prefixed JSON frames.

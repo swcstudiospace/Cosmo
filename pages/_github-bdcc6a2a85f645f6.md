@@ -1,36 +1,40 @@
-<!-- openwiki:v1 {"module":".github","sourcesHash":"7611c93c5762200bec94823cd9c098ff6221c587517770563e858adf2966c70b","sourceSha":"17e3dbda96490677a8c43170e48cf315880eb7d1","sources":[".github/ISSUE_TEMPLATE/bug_report.yml",".github/ISSUE_TEMPLATE/config.yml",".github/ISSUE_TEMPLATE/feature_request.yml",".github/actionlint.yaml",".github/dependabot.yml",".github/workflows/bazel.yml",".github/workflows/ci-podman-single-id.sh",".github/workflows/duet-connector-ci.yml",".github/workflows/host-ci.yml",".github/workflows/kernel.yml",".github/workflows/muse-review.yml",".github/workflows/openwiki.yml",".github/workflows/session-provider-ci.yml"]} -->
+<!-- openwiki:v1 {"module":".github","sourcesHash":"7fdce2523d252012ec5fe0929e6f62b3e9b7236111cb6eeae930bef58431c75f","sourceSha":"d6aa3a1a6f326e665346b74166a2aa0b5ebcab4a","sources":[".github/ISSUE_TEMPLATE/bug_report.yml",".github/ISSUE_TEMPLATE/config.yml",".github/ISSUE_TEMPLATE/feature_request.yml",".github/actionlint.yaml",".github/dependabot.yml",".github/workflows/bazel.yml",".github/workflows/ci-podman-single-id.sh",".github/workflows/console-ci.yml",".github/workflows/console-sdk-anchor.yml",".github/workflows/duet-connector-ci.yml",".github/workflows/host-ci.yml",".github/workflows/kernel.yml",".github/workflows/muse-review.yml",".github/workflows/openwiki.yml",".github/workflows/session-provider-ci.yml"]} -->
 # .github
 
 > Written by a model from the files listed below. Whoever can change those files can influence this text: check a claim in the code before relying on it.
 
-This directory configures GitHub issue intake, dependency updates, lint checks, and the CI, review, and wiki automation for the repository.
+This directory configures GitHub issue intake, dependency updates, lint validation, and CI, review, and wiki automation for the repository.
 
 ## Interface
 
-- `.github/ISSUE_TEMPLATE/bug_report.yml` and `.github/ISSUE_TEMPLATE/feature_request.yml` define the forms GitHub presents when an issue is opened; `.github/ISSUE_TEMPLATE/config.yml` sets `blank_issues_enabled: false` and lists two contact links. `.github/dependabot.yml` enables Dependabot, and `.github/actionlint.yaml` declares the `omega-ci` self-hosted runner label for actionlint.
-- `.github/workflows/bazel.yml` (workflow `Bazel`), `.github/workflows/kernel.yml` (`kernel`), `.github/workflows/host-ci.yml` (`host-ci`), `.github/workflows/duet-connector-ci.yml` (`duet-connector-ci`), and `.github/workflows/session-provider-ci.yml` (`session-provider-ci`) run on `pull_request`, `push` to `main`, or both; `kernel`, `duet-connector-ci`, and `session-provider-ci` also filter on changed paths. `Bazel` and `.github/workflows/muse-review.yml` (`Muse Review`) and `.github/workflows/openwiki.yml` (`OpenWiki`) also accept `workflow_dispatch`.
-- `.github/workflows/ci-podman-single-id.sh` is a shell entry point dispatching on its first argument: `setup`, `install-shims DEST`, and `install-engine DEST`; any other argument prints usage to stderr and exits 2. `setup` requires `RUNNER_TEMP`, `GITHUB_ENV`, and `GITHUB_PATH`, writes shims and config under `$RUNNER_TEMP/podman-single-id`, and appends exports to `GITHUB_ENV` and a path entry to `GITHUB_PATH`.
+- Issue forms: `.github/ISSUE_TEMPLATE/bug_report.yml` applies label `bug` and requires `what`, `repro`, `expected`, `version`, and a `secrets` checkbox option; `.github/ISSUE_TEMPLATE/feature_request.yml` applies label `enhancement` and requires `user` and `scope`, with optional `verify`.
+- `.github/ISSUE_TEMPLATE/config.yml` sets `blank_issues_enabled: false` and defines `Documentation` and `Security reports` contact links.
+- Workflows triggered by `pull_request`, `push` to `main`, and/or `workflow_dispatch`: `.github/workflows/bazel.yml`, `.github/workflows/console-ci.yml`, `.github/workflows/console-sdk-anchor.yml`, `.github/workflows/duet-connector-ci.yml`, `.github/workflows/host-ci.yml`, `.github/workflows/kernel.yml`, `.github/workflows/muse-review.yml`, `.github/workflows/openwiki.yml`, and `.github/workflows/session-provider-ci.yml`. Several are path-filtered to their subsystem and workflow file.
+- `.github/workflows/ci-podman-single-id.sh` dispatches on its first argument: `setup`, `install-shims DEST`, and `install-engine DEST`; other or missing arguments print usage to stderr and exit 2.
+- `.github/dependabot.yml` declares one `github-actions` update entry for directory `/`; `.github/actionlint.yaml` declares the self-hosted runner label `omega-ci`.
 
 ## Contracts
 
-- Most workflows declare top-level `permissions: contents: read` and restrict `pull_request` jobs to same-repository heads via `github.event.pull_request.head.repo.full_name == github.repository`. `Muse Review` widens only its single job to `contents: write`, `checks: write`, `pull-requests: write`; `OpenWiki` widens only its `publish` job to `contents: write`.
-- `.github/workflows/bazel.yml` fails the job if `git ls-files` contains `user.bazelrc` at any depth or case, if a committed rc file imports `user.bazelrc`, if `.bazelrc` contains any `import`, if `tools/bazel.rc` is tracked, or if `MODULE.bazel.lock` is not tracked; it then runs `bazel build //... --config=ci` and `bazel test //... --config=ci`.
-- `.github/workflows/muse-review.yml` resolves the reviewer pin from the base branch's copy of itself via the GitHub API, requires that token to match `^[0-9a-f]{40}$`, and exits 1 if the base SHA, the base file, or the pin cannot be obtained. It exits 1 when the caller model fallbacks extracted from the workflow differ from the pinned driver's defaults, and when an installed Muse credential file fails the `muse usage` preflight. It always adds the `muse:no-fix` label to the PR before running the driver.
-- `.github/workflows/openwiki.yml` runs its `build` job only when `github.ref == 'refs/heads/main'`; the job emits `publishable=true` only when the generator exit status is 0 or 1, and `publish` runs only when that output is `true` and the run was not cancelled. `publish` replaces `index.md` and `pages/` wholesale and exits 0 without committing when the staged diff is empty.
-- `.github/workflows/kernel.yml` downloads Bazelisk 1.31.0 over HTTPS, verifies a hard-coded SHA-256 before installing it, and runs Rattle and Rust ports against the same conformance files, accumulating failures into a single exit status.
-- Both issue templates mark most fields `required: true`; the bug report also requires the secrets checkbox. `feature_request.yml` leaves its `verify` field optional.
+- Most workflows set top-level `permissions: contents: read`. Exceptions in the shown files are `.github/workflows/muse-review.yml`, whose job adds `contents: write`, `checks: write`, and `pull-requests: write`, and `.github/workflows/openwiki.yml`, whose `publish` job sets `contents: write` while `build` remains read-only.
+- Multiple jobs skip pull requests whose head repository differs from the base repository through a job- or workflow-level `if` comparing `github.event.pull_request.head.repo.full_name` to `github.repository`.
+- `.github/workflows/bazel.yml` exits 1 if `git ls-files` finds any `user.bazelrc` basename or `tools/bazel.rc`, if committed rc files contain matching `import` lines for `user.bazelrc`, or if `.bazelrc` contains any `import` line; it also exits 1 if `MODULE.bazel.lock` is not tracked, then runs `bazel build //... --config=ci` and `bazel test //... --config=ci`.
+- `.github/workflows/console-sdk-anchor.yml` runs on `pull_request_target`, checks out the base branch into `base` and only `console/vendor` from the PR head into `pr`, and runs `node base/console/scripts/verify-sdk-anchor.mjs` against paths under `pr/` and `base/`.
+- `.github/workflows/muse-review.yml` resolves a reviewer pin by fetching the base branch `.github/workflows/muse-review.yml` through `gh api`, requiring a whole-token match to `^[0-9a-f]{40}$`, and exits 1 on unresolved PR coordinates, missing base SHA, fetch failure, or invalid pin; it checks out the reviewer repository at that resolved ref and compares extracted model fallback strings, exiting 1 on extraction failure or mismatch.
+- `.github/workflows/openwiki.yml` gates `build` on `github.ref == 'refs/heads/main'`, sets output `publishable` only when its wiki CLI exit status is 0 or 1, and gates artifact upload and `publish` on that output.
 
 ## Connections
 
-- Workflows consume pinned third-party actions (`actions/checkout`, `actions/setup-node`, `erlef/setup-beam`, `oven-sh/setup-bun`, `actions/setup-python`, `bazel-contrib/setup-bazel`, `actions/cache`, artifact actions) and repository variables `CI_RUNNER` and `CI_REVIEW_RUNNER` with hosted-runner fallbacks.
-- `.github/workflows/muse-review.yml` and `.github/workflows/openwiki.yml` fetch the Muse binary from a lookaside manifest, check `swcstudiospace/ultrathink` out at a pinned ref, and read secrets including `MUSE_AUTH_JSON`, `MUSE_OAUTH_TOKEN`, `QWEN_AUTH_JSON`, and provider API keys. `.github/workflows/host-ci.yml` drives `mix` and `cargo` inside `cosmo_host`; `.github/workflows/ci-podman-single-id.sh` calls `/usr/bin/podman`, `gcc`, and optionally `/usr/bin/fuse-overlayfs`.
+- Workflows consume repository variables such as `CI_RUNNER`, `CI_REVIEW_RUNNER`, `ULTRATHINK_CLAUDE_REVIEW_MODEL`, `ULTRATHINK_DEEPSEEK_REVIEW_MODEL`, and `ULTRATHINK_OPENROUTER_MODEL`, and named secrets including `MUSE_OAUTH_TOKEN`, `MUSE_AUTH_JSON`, `QWEN_AUTH_JSON`, `MUSE_BOT_APP_ID`, `MUSE_BOT_PRIVATE_KEY`, `ANTHROPIC_API_KEY`, `DEEPSEEK_API_KEY`, `OPENROUTER_API_KEY`, `SUBSTRATE_URL`, `SUBSTRATE_TOKEN`, and `MUSE_PANEL_SECRET`.
+- Pinned external actions include `actions/checkout`, `actions/cache`, `actions/upload-artifact`, `actions/download-artifact`, `bazel-contrib/setup-bazel`, `oven-sh/setup-bun`, `actions/setup-node`, `actions/setup-python`, and `erlef/setup-beam`, several pinned by full commit SHA in the shown files.
+- `.github/workflows/muse-review.yml` and `.github/workflows/openwiki.yml` fetch external code or binaries from `swcstudiospace/ultrathink`, a Muse manifest/download URL, `omp.sh`, and npm; `.github/workflows/kernel.yml` downloads Bazelisk from a GitHub release URL and verifies it against a SHA-256 value in the file.
+- `.github/workflows/ci-podman-single-id.sh` writes `newuidmap`, `newgidmap`, `docker`, and `podman` shims, compiles a shared object with `gcc`, and appends paths and variables to `GITHUB_PATH` and `GITHUB_ENV`.
 
 ## Review notes
 
-- Check any change to `permissions:`, the same-repository `if:` guards, or the `workflow_dispatch` inputs in `.github/workflows/muse-review.yml`, since those bound which code runs with write tokens and secrets.
-- Check pinned action SHAs, `REVIEWER_REF`, and `MUSE_VERSION`/`MUSE_SHA256` together; the Muse pin appears in both `.github/workflows/muse-review.yml` and `.github/workflows/openwiki.yml`, and only one of them is enforced against the other by code.
-- Check `paths:` filters against the directories each workflow actually exercises, and `runs-on` expressions against `.github/actionlint.yaml` labels.
-- In `.github/workflows/ci-podman-single-id.sh`, check changes to the generated `newuidmap`/`newgidmap` shims, the fakechown preload, and the `GITHUB_PATH` prepend, since later steps resolve `podman` and `docker` through that directory.
+- Check any permission widening, removal of the same-repository pull-request guard, changed `persist-credentials` setting, or new step that executes code from a PR checkout, especially in `.github/workflows/console-sdk-anchor.yml`, `.github/workflows/muse-review.yml`, and `.github/workflows/openwiki.yml`.
+- Check trigger and `paths` changes keep each workflow scoped to the files it lists, and that concurrency, timeout, and runner expressions remain consistent with neighbouring workflows.
+- When pins change, verify paired values are updated together where the files pair them: Bazelisk version and SHA-256 in `.github/workflows/kernel.yml`, and Muse version and SHA-256 in `.github/workflows/muse-review.yml` and `.github/workflows/openwiki.yml`.
+- For `.github/workflows/ci-podman-single-id.sh`, exercise each dispatch branch including the exit-2 default, and verify generated shim contents, file modes `0755`, and `GITHUB_ENV`/`GITHUB_PATH` writes.
 
 <!-- openwiki:generated -->
 
@@ -43,6 +47,8 @@ This directory configures GitHub issue intake, dependency updates, lint checks, 
 - `.github/dependabot.yml`
 - `.github/workflows/bazel.yml`
 - `.github/workflows/ci-podman-single-id.sh`
+- `.github/workflows/console-ci.yml`
+- `.github/workflows/console-sdk-anchor.yml`
 - `.github/workflows/duet-connector-ci.yml`
 - `.github/workflows/host-ci.yml`
 - `.github/workflows/kernel.yml`
