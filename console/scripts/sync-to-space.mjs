@@ -15,8 +15,10 @@
 //    excluded on both sides (ADR-1 step 2 — data is never part of a
 //    source sync).
 //  - Secret-shaped files are NEVER synced. The matcher runs over the
-//    full relative path, case-insensitively: .env*, *.pem, *.key,
-//    *.p12, *.pfx, id_rsa*, *secret*, credentials*, *token*, .npmrc.
+//    full relative path, case-insensitively: any *.env / .env.* path
+//    component (incl. prod.env / production.env), *.pem, *.key,
+//    *.p12, *.pfx, id_* private-key names (id_rsa, id_ed25519,
+//    id_ecdsa, …), *secret*, credentials*, *token*, .netrc, .npmrc.
 //    A stray local config file under console/ must not ride a deploy
 //    into the Space tree. Exclusions are counted and named in the
 //    manifest, separately for the source side (excluded from sync) and
@@ -44,8 +46,10 @@
 //    reported and the exit taken, so the deployer always sees what
 //    state the sync assessed.
 //  - Apply mode pre-flights EVERY destination (not a symlink, not a
-//    directory) before the first copy, so the common failure modes
-//    abort with nothing written. A mid-copy I/O failure can still
+//    directory) AND every ancestor directory of every destination
+//    (an existing non-directory ancestor is a named refusal) before
+//    the first copy, so the common failure modes abort with nothing
+//    written. A mid-copy I/O failure can still
 //    leave a partial sync; the script is idempotent (re-run to
 //    converge) and the deploy's rollback is version restore
 //    (ADR-4 §4).
@@ -104,7 +108,7 @@ const SKIP_DIR_PATHS = new Set([
 const isData = (name) => name.startsWith("app.db");
 const isArtefact = (name) => name.includes(".tsbuildinfo");
 const SECRET_PATH =
-  /(^|\/)\.env|secret|credentials|token|\.pem$|\.key$|\.p12$|\.pfx$|id_rsa|\.npmrc$/i;
+  /(^|\/)[^/]*\.env($|\.)|secret|credentials|token|\.(pem|key|p12|pfx)$|(^|\/)id_[a-z0-9_]+|\.netrc$|\.npmrc$/i;
 const isSecretShape = (rel) => SECRET_PATH.test(rel);
 
 function walk(root, dir, excludedSecrets, out = []) {
@@ -171,8 +175,14 @@ try {
     let dstStat = null;
     try {
       dstStat = lstatSync(dst);
-    } catch {
-      dstStat = null; // does not exist (incl. dangling-symlink-free ENOENT)
+    } catch (err) {
+      if (err.code === "ENOTDIR") {
+        throw new SyncRefusal(
+          `destination ancestor is not a directory: ${rel}`,
+        );
+      }
+      if (err.code !== "ENOENT") throw err;
+      dstStat = null; // genuinely does not exist
     }
     if (dstStat === null) {
       // A dangling symlink is invisible to lstat only via ENOENT on its
@@ -207,11 +217,22 @@ try {
 
   if (!dryRun) {
     // Pre-flight: refuse before the first write if any destination is
-    // unusable (symlink or directory).
+    // unusable (symlink or directory) or any ancestor of a destination
+    // exists as a non-directory.
     for (const rel of [...added, ...changed]) {
       const dst = join(targetRoot, rel);
       if (existsSync(dst) && !lstatSync(dst).isFile()) {
         throw new SyncRefusal(`destination is not a plain file: ${rel}`);
+      }
+      const parts = rel.split("/");
+      let ancestor = targetRoot;
+      for (let i = 0; i < parts.length - 1; i++) {
+        ancestor = join(ancestor, parts[i]);
+        if (existsSync(ancestor) && !lstatSync(ancestor).isDirectory()) {
+          throw new SyncRefusal(
+            `destination ancestor is not a directory: ${parts.slice(0, i + 1).join("/")}`,
+          );
+        }
       }
     }
     for (const rel of [...added, ...changed]) {
