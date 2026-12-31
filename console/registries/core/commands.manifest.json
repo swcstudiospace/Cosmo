@@ -1,0 +1,335 @@
+{
+  "schema": "omega-prime-console/commands.manifest/v1",
+  "project": "core",
+  "title": "Core (gsd-pstack)",
+  "sourceRepo": "swcstudiospace/gsd-pstack",
+  "pinnedCommit": "2833fc8ca1d806464de94512a1ab423d61609683",
+  "registryPath": "omp-plugin/registry/tools.json",
+  "status": "extracted",
+  "extractedAt": "2026-12-17T10:06:53.914Z",
+  "extraction": {
+    "method": "vps-git-show-json",
+    "detail": "Reads omp-plugin/registry/tools.json at the pinned commit via `git show <pin>:<path>` over the VPS SSH wrapper. The registry records carry no description field; entries record name plus kind/suite as meta — no description is invented.",
+    "extractedBy": "console/scripts/vendor-registries.mjs",
+    "observedHead": "2833fc8ca1d806464de94512a1ab423d61609683"
+  },
+  "entryCount": 79,
+  "entries": [
+    {
+      "name": "ralph-milestone",
+      "meta": "gsd · ralph-milestone"
+    },
+    {
+      "name": "ralph-exec",
+      "meta": "task · ralph-exec"
+    },
+    {
+      "name": "verify-uat",
+      "meta": "gsd · verify-uat"
+    },
+    {
+      "name": "execute-wave",
+      "meta": "gsd · execute-wave"
+    },
+    {
+      "name": "ci-ship",
+      "meta": "task · ci-ship"
+    },
+    {
+      "name": "watch-pr",
+      "meta": "task · watch-pr"
+    },
+    {
+      "name": "quick-fanout",
+      "meta": "swarm · quick-fanout"
+    },
+    {
+      "name": "review-fix",
+      "meta": "task · review-fix"
+    },
+    {
+      "name": "ralph-debug",
+      "meta": "gsd · ralph-debug"
+    },
+    {
+      "name": "perf-issue",
+      "meta": "task · perf-issue"
+    },
+    {
+      "name": "refactor",
+      "meta": "task · refactor"
+    },
+    {
+      "name": "investigate",
+      "meta": "task · investigate"
+    },
+    {
+      "name": "visual-parity",
+      "meta": "task · visual-parity"
+    },
+    {
+      "name": "trace-forensics",
+      "meta": "task · trace-forensics"
+    },
+    {
+      "name": "runtime-forensics",
+      "meta": "task · runtime-forensics"
+    },
+    {
+      "name": "design-eval",
+      "meta": "task · design-eval"
+    },
+    {
+      "name": "author-skill",
+      "meta": "task · author-skill"
+    },
+    {
+      "name": "lifecycle",
+      "meta": "gsd · lifecycle"
+    },
+    {
+      "name": "plan-forge",
+      "meta": "gsd · plan-forge"
+    },
+    {
+      "name": "workbook-select",
+      "meta": "task · fallback"
+    },
+    {
+      "name": "audit-sweep",
+      "meta": "gsd · audit-sweep"
+    },
+    {
+      "name": "secure-gate",
+      "meta": "gsd · secure-gate"
+    },
+    {
+      "name": "docs-verify",
+      "meta": "task · docs-verify"
+    },
+    {
+      "name": "resume-pickup",
+      "meta": "gsd · resume-pickup"
+    },
+    {
+      "name": "spec-sharpen",
+      "meta": "task · spec-sharpen"
+    },
+    {
+      "name": "learn-close",
+      "meta": "gsd · learn-close"
+    },
+    {
+      "name": "code-review-deep",
+      "meta": "task · code-review-deep"
+    },
+    {
+      "name": "eval-audit",
+      "meta": "task · eval-audit"
+    },
+    {
+      "name": "phase-undo",
+      "meta": "gsd · phase-undo"
+    },
+    {
+      "name": "compat-pass",
+      "meta": "task"
+    },
+    {
+      "name": "spike-prototype",
+      "meta": "gsd · spike-prototype"
+    },
+    {
+      "name": "ui-contract",
+      "meta": "gsd · ui-contract"
+    },
+    {
+      "name": "ui-review-loop",
+      "meta": "gsd · ui-review-loop"
+    },
+    {
+      "name": "statechart-verify",
+      "meta": "task"
+    },
+    {
+      "name": "verify-forge",
+      "meta": "task"
+    },
+    {
+      "name": "plugin-forge",
+      "meta": "task"
+    },
+    {
+      "name": "plugin-review",
+      "meta": "task"
+    },
+    {
+      "name": "planning-health",
+      "meta": "gsd"
+    },
+    {
+      "name": "roadmap-crud",
+      "meta": "gsd"
+    },
+    {
+      "name": "uat-test-plan",
+      "meta": "gsd"
+    },
+    {
+      "name": "ai-spec-check",
+      "meta": "gsd"
+    },
+    {
+      "name": "capture-queue",
+      "meta": "gsd"
+    },
+    {
+      "name": "graphify-lite",
+      "meta": "gsd"
+    },
+    {
+      "name": "discuss-forge",
+      "meta": "gsd · discuss-forge"
+    },
+    {
+      "name": "cursor-sdk-scan",
+      "meta": "task"
+    },
+    {
+      "name": "harness-drift",
+      "meta": "task"
+    },
+    {
+      "name": "cli-agent-lint",
+      "meta": "task"
+    },
+    {
+      "name": "teamkit-gates",
+      "meta": "task"
+    },
+    {
+      "name": "advisor-consult",
+      "meta": "task"
+    },
+    {
+      "name": "thermo-review",
+      "meta": "task"
+    },
+    {
+      "name": "canvas-packet",
+      "meta": "task"
+    },
+    {
+      "name": "planning-stats",
+      "meta": "gsd"
+    },
+    {
+      "name": "progress-report",
+      "meta": "gsd"
+    },
+    {
+      "name": "nyquist-gap-audit",
+      "meta": "gsd"
+    },
+    {
+      "name": "workflow-forensics",
+      "meta": "gsd"
+    },
+    {
+      "name": "thread-store",
+      "meta": "gsd"
+    },
+    {
+      "name": "handoff-packet",
+      "meta": "gsd"
+    },
+    {
+      "name": "plan-import-check",
+      "meta": "gsd"
+    },
+    {
+      "name": "docs-ingest-inventory",
+      "meta": "gsd"
+    },
+    {
+      "name": "codebase-inventory",
+      "meta": "gsd"
+    },
+    {
+      "name": "milestone-close-check",
+      "meta": "gsd"
+    },
+    {
+      "name": "pstack-docs-check",
+      "meta": "task"
+    },
+    {
+      "name": "new-plugin-pr-check",
+      "meta": "task"
+    },
+    {
+      "name": "marketplace-inventory",
+      "meta": "task"
+    },
+    {
+      "name": "orchestrate-plan-check",
+      "meta": "task"
+    },
+    {
+      "name": "merge-conflict-scan",
+      "meta": "task"
+    },
+    {
+      "name": "pr-tidy-check",
+      "meta": "task"
+    },
+    {
+      "name": "bench-claim-check",
+      "meta": "task"
+    },
+    {
+      "name": "verification-map-check",
+      "meta": "task"
+    },
+    {
+      "name": "work-digest",
+      "meta": "task"
+    },
+    {
+      "name": "blast-radius-scan",
+      "meta": "task"
+    },
+    {
+      "name": "workbook-sync",
+      "meta": "task"
+    },
+    {
+      "name": "cursor-brief",
+      "meta": "task"
+    },
+    {
+      "name": "lifecycle-next",
+      "meta": "gsd"
+    },
+    {
+      "name": "poteto-explain",
+      "meta": "task"
+    },
+    {
+      "name": "review-gate",
+      "meta": "task"
+    },
+    {
+      "name": "sync-ledger",
+      "meta": "task"
+    },
+    {
+      "name": "fanout-dispatch",
+      "meta": "swarm"
+    },
+    {
+      "name": "workflow-stack",
+      "meta": "swarm · workflow-stack"
+    }
+  ]
+}

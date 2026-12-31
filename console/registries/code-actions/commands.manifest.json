@@ -1,0 +1,215 @@
+{
+  "schema": "omega-prime-console/commands.manifest/v1",
+  "project": "code-actions",
+  "title": "Code Actions",
+  "sourceRepo": "swcstudiospace/.github",
+  "pinnedCommit": "a2bc5659a1e5d757fb7c0c6c39994a1be3b2e649",
+  "registryPath": ".github/workflows/*.yml + actions/*/action.yml",
+  "status": "extracted",
+  "extractedAt": "2026-12-17T10:06:53.914Z",
+  "extraction": {
+    "method": "gh-tree",
+    "detail": "Lists the repo tree at the pinned commit via the GitHub API (gh), then reads every .github/workflows/*.yml and actions/*/action.yml at that commit. Workflow entries take the file's top-level name: and a meta of workflow_call when the workflow declares it (a reusable) or its trigger kind otherwise; composite actions take name: from action.yml, plus description: only where action.yml declares one (the pinned files declare none, so no description is recorded — none is invented).",
+    "extractedBy": "console/scripts/vendor-registries.mjs",
+    "observedHead": "a2bc5659a1e5d757fb7c0c6c39994a1be3b2e649"
+  },
+  "entryCount": 49,
+  "entries": [
+    {
+      "name": "ADR Drafter (reusable)",
+      "meta": "reusable workflow · adr-drafter.yml"
+    },
+    {
+      "name": "Advisory Impact Analysis (reusable)",
+      "meta": "reusable workflow · advisory-impact-analysis.yml"
+    },
+    {
+      "name": "CI First Responder (reusable)",
+      "meta": "reusable workflow · ci-first-responder.yml"
+    },
+    {
+      "name": "CI Standard",
+      "meta": "reusable workflow · ci-standard.yml"
+    },
+    {
+      "name": "Code scans (report-only)",
+      "meta": "workflow · security-scan-report.yml"
+    },
+    {
+      "name": "Container and IaC Scan Triage (reusable)",
+      "meta": "reusable workflow · container-iac-scan-triage.yml"
+    },
+    {
+      "name": "Cost Usage Anomaly (reusable)",
+      "meta": "reusable workflow · cost-usage-anomaly.yml"
+    },
+    {
+      "name": "Coverage Delta Review (reusable)",
+      "meta": "reusable workflow · coverage-delta-review.yml"
+    },
+    {
+      "name": "Detection Author (reusable)",
+      "meta": "reusable workflow · detection-author.yml"
+    },
+    {
+      "name": "Detection Deploy & Promote (reusable)",
+      "meta": "reusable workflow · detection-deploy.yml"
+    },
+    {
+      "name": "Detection Pipeline (reusable)",
+      "meta": "reusable workflow · detection-pipeline.yml"
+    },
+    {
+      "name": "Detection Tune (reusable)",
+      "meta": "reusable workflow · detection-tune.yml"
+    },
+    {
+      "name": "Engineering Digest (reusable)",
+      "meta": "reusable workflow · engineering-digest.yml"
+    },
+    {
+      "name": "Flaky Test Quarantine (reusable)",
+      "meta": "reusable workflow · flaky-test-quarantine.yml"
+    },
+    {
+      "name": "Install Muse CLI (org pinned)",
+      "meta": "composite action · install-muse-cli"
+    },
+    {
+      "name": "Install Omp CLI (org)",
+      "meta": "composite action · install-omp-cli"
+    },
+    {
+      "name": "Install Qwen CLI (org pinned)",
+      "meta": "composite action · install-qwen-cli"
+    },
+    {
+      "name": "Intel Intake (reusable)",
+      "meta": "reusable workflow · intel-intake.yml"
+    },
+    {
+      "name": "Licence Compliance (reusable)",
+      "meta": "reusable workflow · licence-compliance.yml"
+    },
+    {
+      "name": "Muse auth (org, fail-closed)",
+      "meta": "composite action · muse-auth"
+    },
+    {
+      "name": "Muse Bug Fix (reusable)",
+      "meta": "reusable workflow · muse-bug-fix.yml"
+    },
+    {
+      "name": "Muse Dependabot Fix (reusable)",
+      "meta": "reusable workflow · muse-dependabot-fix.yml"
+    },
+    {
+      "name": "Muse Docs Changelog (reusable)",
+      "meta": "reusable workflow · muse-docs-changelog.yml"
+    },
+    {
+      "name": "Muse Feature Request (reusable)",
+      "meta": "reusable workflow · muse-feature-request.yml"
+    },
+    {
+      "name": "Muse Review",
+      "meta": "workflow · muse-review.yml"
+    },
+    {
+      "name": "Muse Review (reusable)",
+      "meta": "reusable workflow · muse-review-reusable.yml"
+    },
+    {
+      "name": "Muse Triage (reusable)",
+      "meta": "reusable workflow · muse-triage.yml"
+    },
+    {
+      "name": "Performance Regression Watch (reusable)",
+      "meta": "reusable workflow · performance-regression-watch.yml"
+    },
+    {
+      "name": "Policy-as-Code Check (reusable)",
+      "meta": "reusable workflow · policy-as-code-check.yml"
+    },
+    {
+      "name": "Postmortem Drafter (reusable)",
+      "meta": "reusable workflow · postmortem-drafter.yml"
+    },
+    {
+      "name": "Provenance Verify (reusable)",
+      "meta": "reusable workflow · provenance-verify.yml"
+    },
+    {
+      "name": "Provider select (org, exhaustion-only hierarchy)",
+      "meta": "composite action · provider-select"
+    },
+    {
+      "name": "Provider-select tests",
+      "meta": "workflow · provider-select-tests.yml"
+    },
+    {
+      "name": "Qwen auth (org, soft-fail)",
+      "meta": "composite action · qwen-auth"
+    },
+    {
+      "name": "Red Team CI/CD",
+      "meta": "reusable workflow · red-team.yml"
+    },
+    {
+      "name": "Release Gatekeeper (reusable)",
+      "meta": "reusable workflow · release-gatekeeper.yml"
+    },
+    {
+      "name": "Release Notes Composer (reusable)",
+      "meta": "reusable workflow · release-notes-composer.yml"
+    },
+    {
+      "name": "Runner & Queue Health (reusable)",
+      "meta": "reusable workflow · runner-queue-health.yml"
+    },
+    {
+      "name": "SAST Finding Triage (reusable)",
+      "meta": "reusable workflow · sast-finding-triage.yml"
+    },
+    {
+      "name": "Secret Leak Response (reusable)",
+      "meta": "reusable workflow · secret-leak-response.yml"
+    },
+    {
+      "name": "Security Standard",
+      "meta": "reusable workflow · security-standard.yml"
+    },
+    {
+      "name": "Settings & Branch-Protection Drift (reusable)",
+      "meta": "reusable workflow · settings-drift.yml"
+    },
+    {
+      "name": "Setup Bun (org pinned)",
+      "meta": "composite action · setup-bun-pinned"
+    },
+    {
+      "name": "Setup Core (gsd-pstack, org pinned)",
+      "meta": "composite action · setup-core"
+    },
+    {
+      "name": "Setup Node (org pinned)",
+      "meta": "composite action · setup-node-pinned"
+    },
+    {
+      "name": "Supply-Chain Pin Audit (reusable)",
+      "meta": "reusable workflow · supply-chain-pin-audit.yml"
+    },
+    {
+      "name": "Test Gap Hunter (reusable)",
+      "meta": "reusable workflow · test-gap-hunter.yml"
+    },
+    {
+      "name": "Validate",
+      "meta": "workflow · validate.yml"
+    },
+    {
+      "name": "Version Law Enforcement (reusable)",
+      "meta": "reusable workflow · version-law-enforcement.yml"
+    }
+  ]
+}

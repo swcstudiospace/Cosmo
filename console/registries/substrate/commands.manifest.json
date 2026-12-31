@@ -1,0 +1,301 @@
+{
+  "schema": "omega-prime-console/commands.manifest/v1",
+  "project": "substrate",
+  "title": "Agent Substrate",
+  "sourceRepo": "swcstudiospace/agent-substrate",
+  "pinnedCommit": "3611fb09a86b0c7583b1d39fc512d379098a1dbd",
+  "registryPath": "custom.substrate MCP tools/list",
+  "status": "extracted",
+  "extractedAt": "2026-12-17T10:06:53.914Z",
+  "extraction": {
+    "method": "connector-list-tools",
+    "detail": "Runs the custom.substrate helper's list-tools, which returns the Substrate MCP server's tools/list. That surface returns tool names without descriptions, so entries carry names only — no description is invented. Read live at extraction time; the pin is the agent-substrate repo HEAD observed at extraction.",
+    "extractedBy": "console/scripts/vendor-registries.mjs",
+    "observedHead": "3611fb09a86b0c7583b1d39fc512d379098a1dbd"
+  },
+  "entryCount": 94,
+  "entries": [
+    {
+      "name": "memory_brief"
+    },
+    {
+      "name": "session_context"
+    },
+    {
+      "name": "session_snapshot"
+    },
+    {
+      "name": "memory_write"
+    },
+    {
+      "name": "memory_feedback"
+    },
+    {
+      "name": "memory_search"
+    },
+    {
+      "name": "memory_recall"
+    },
+    {
+      "name": "memory_pending"
+    },
+    {
+      "name": "checkpoint_verify"
+    },
+    {
+      "name": "memory_verify"
+    },
+    {
+      "name": "memory_receipt_verify"
+    },
+    {
+      "name": "memory_provenance"
+    },
+    {
+      "name": "session_checkpoint"
+    },
+    {
+      "name": "session_rollback_plan"
+    },
+    {
+      "name": "session_rollback_commit"
+    },
+    {
+      "name": "events_emit"
+    },
+    {
+      "name": "events_dead_letter_list"
+    },
+    {
+      "name": "events_dead_letter_replay"
+    },
+    {
+      "name": "events_query"
+    },
+    {
+      "name": "events_verify"
+    },
+    {
+      "name": "graph_get"
+    },
+    {
+      "name": "graph_frontier"
+    },
+    {
+      "name": "graph_node_history"
+    },
+    {
+      "name": "graph_blocked_by"
+    },
+    {
+      "name": "graph_health"
+    },
+    {
+      "name": "graph_trace"
+    },
+    {
+      "name": "graph_node_trace"
+    },
+    {
+      "name": "graph_replay"
+    },
+    {
+      "name": "train_citation"
+    },
+    {
+      "name": "contract_registry"
+    },
+    {
+      "name": "htil_ask"
+    },
+    {
+      "name": "htil_answer"
+    },
+    {
+      "name": "htil_queue"
+    },
+    {
+      "name": "actions_work_order_open"
+    },
+    {
+      "name": "actions_work_order_claim"
+    },
+    {
+      "name": "actions_work_order_complete"
+    },
+    {
+      "name": "actions_work_order_fail"
+    },
+    {
+      "name": "actions_queue"
+    },
+    {
+      "name": "corpus_graphs"
+    },
+    {
+      "name": "corpus_similar"
+    },
+    {
+      "name": "corpus_history"
+    },
+    {
+      "name": "corpus_rollups"
+    },
+    {
+      "name": "conformance_submit"
+    },
+    {
+      "name": "conformance_evaluate"
+    },
+    {
+      "name": "conformance_verdicts"
+    },
+    {
+      "name": "conformance_corpus"
+    },
+    {
+      "name": "graph_register"
+    },
+    {
+      "name": "graph_bind"
+    },
+    {
+      "name": "graph_claim"
+    },
+    {
+      "name": "graph_heartbeat"
+    },
+    {
+      "name": "graph_release"
+    },
+    {
+      "name": "graph_complete"
+    },
+    {
+      "name": "graph_find"
+    },
+    {
+      "name": "issue_get"
+    },
+    {
+      "name": "docs_search"
+    },
+    {
+      "name": "docs_steering_session"
+    },
+    {
+      "name": "steering_session_heartbeat"
+    },
+    {
+      "name": "steering_session_close"
+    },
+    {
+      "name": "docs_ingest"
+    },
+    {
+      "name": "cross_repo_fanout"
+    },
+    {
+      "name": "cross_repo_status"
+    },
+    {
+      "name": "cross_repo_compensate"
+    },
+    {
+      "name": "repo_scope_status"
+    },
+    {
+      "name": "corpus_status"
+    },
+    {
+      "name": "corpus_ingest"
+    },
+    {
+      "name": "docs_feedback"
+    },
+    {
+      "name": "docs_lightrag_query"
+    },
+    {
+      "name": "docs_rag_state"
+    },
+    {
+      "name": "coord_handoff"
+    },
+    {
+      "name": "coord_handoff_verify"
+    },
+    {
+      "name": "coord_handoff_list"
+    },
+    {
+      "name": "coord_drift_scan"
+    },
+    {
+      "name": "migration_health"
+    },
+    {
+      "name": "skills_propose"
+    },
+    {
+      "name": "skills_approve"
+    },
+    {
+      "name": "skills_list"
+    },
+    {
+      "name": "worktree_list"
+    },
+    {
+      "name": "session_registry"
+    },
+    {
+      "name": "railway_list"
+    },
+    {
+      "name": "railway_monitor"
+    },
+    {
+      "name": "railway_scale_suggest"
+    },
+    {
+      "name": "railway_cost"
+    },
+    {
+      "name": "fabric_status"
+    },
+    {
+      "name": "fabric_optimize"
+    },
+    {
+      "name": "fabric_compliance"
+    },
+    {
+      "name": "warehouse_status"
+    },
+    {
+      "name": "warehouse_search"
+    },
+    {
+      "name": "warehouse_coverage"
+    },
+    {
+      "name": "planning_status"
+    },
+    {
+      "name": "planning_sessions"
+    },
+    {
+      "name": "railway_scale"
+    },
+    {
+      "name": "railway_deploy"
+    },
+    {
+      "name": "coord_reap_leases"
+    },
+    {
+      "name": "desktop_run"
+    }
+  ]
+}
