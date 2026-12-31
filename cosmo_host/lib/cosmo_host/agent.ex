@@ -7,14 +7,19 @@ defmodule CosmoHost.Agent do
   """
 
   alias CosmoHost.Agent.{
+    Board,
     Checkpoints,
+    ChildRegistry,
     DelegationReceipts,
+    Family,
+    GateRunner,
     Goals,
     Graph,
     Inbox,
     Journal,
     Provider,
     Redact,
+    Scheduler,
     Session,
     Tools,
     Warden,
@@ -45,14 +50,18 @@ defmodule CosmoHost.Agent do
   stop; default 3), `:guardian` (module, `{module, opts}` or a 2-arity
   function for optional ask-call guardian checks), `:secrets` (registered
   secret values replaced by placeholders in model requests and restored in
-  tool arguments; defaults to `:agent_secret_values`) and `:workspace` (one of
+  tool arguments; defaults to `:agent_secret_values`), `:workspace` (one of
   `Workspace.allowed/0`'s paths for this session's file and shell tools; nil
-  keeps the default root).
+  keeps the default root), `:keep_alive_children` / `:child_pool_size` /
+  `:child_pool_ttl_ms` (keep-alive delegated children), `:gates` (quality-gate
+  commands run after settled turns) and `:family_tools` (add the family
+  messaging and claim-board tools).
   """
   @spec open_session(keyword()) :: {:ok, String.t()} | {:error, term()}
   def open_session(opts \\ []) do
     id = "agt-" <> (:crypto.strong_rand_bytes(8) |> Base.encode16(case: :lower))
     tools = Keyword.get_lazy(opts, :tools, &Tools.default/0)
+    tools = if opts[:family_tools] == true, do: add_family_tools(tools), else: tools
 
     with :ok <- check_limit(Keyword.get(opts, :max_model_calls, 32)),
          :ok <- check_title(opts[:title]),
@@ -73,6 +82,13 @@ defmodule CosmoHost.Agent do
 
   defp check_workspace(nil), do: {:ok, nil}
   defp check_workspace(workspace), do: Workspace.resolve_workspace(workspace)
+
+  defp add_family_tools(tools) when is_list(tools) do
+    names = MapSet.new(tools, & &1.name)
+    tools ++ Enum.reject(Family.tools() ++ Board.tools(), &MapSet.member?(names, &1.name))
+  end
+
+  defp add_family_tools(tools), do: tools
 
   @doc """
   Queue an input. Options: `:lane` (`"follow_up"` by default), `:source`
@@ -656,6 +672,107 @@ defmodule CosmoHost.Agent do
       {:ok, DelegationReceipts.receipts(records)}
     end
   end
+
+  @doc """
+  The durable child registry of a parent session: parent, role, status and
+  pooled state for every delegated child, folded from child registry records
+  and existing delegation receipts. Reading one starts nothing.
+  """
+  @spec child_registry(String.t()) :: {:ok, [map()]} | {:error, term()}
+  def child_registry(parent_id), do: ChildRegistry.list(parent_id)
+
+  @doc "Alias of `child_registry/1`."
+  @spec children(String.t()) :: {:ok, [map()]} | {:error, term()}
+  def children(parent_id), do: child_registry(parent_id)
+
+  @doc "One child's registry entry under its parent `parent_id`."
+  @spec child_status(String.t(), String.t()) :: {:ok, map()} | {:error, :not_found}
+  def child_status(parent_id, child_id), do: ChildRegistry.get(parent_id, child_id)
+
+  @doc "One child's registry entry by child id alone (its parent is read from its status)."
+  @spec child_status(String.t()) :: {:ok, map()} | {:error, :not_found}
+  def child_status(child_id) do
+    with {:ok, %{"parent" => parent}} when is_binary(parent) <- status(child_id),
+         {:ok, entry} <- ChildRegistry.get(parent, child_id) do
+      {:ok, entry}
+    else
+      _other -> {:error, :not_found}
+    end
+  end
+
+  @doc "Send a message to `session_id`'s parent and sibling family."
+  @spec family_send(String.t(), String.t(), keyword()) :: {:ok, map()} | {:error, term()}
+  def family_send(session_id, content, opts \\ []), do: Family.send(session_id, content, opts)
+
+  @doc "Messages visible to `session_id` from its parent and siblings."
+  @spec family_inbox(String.t(), keyword()) :: {:ok, [map()]} | {:error, term()}
+  def family_inbox(session_id, opts \\ []), do: Family.inbox(session_id, opts)
+
+  @doc "Read one family message by id, or drain unread messages."
+  @spec family_read(String.t(), String.t() | keyword()) ::
+          {:ok, map() | [map()]} | {:error, term()}
+  def family_read(session_id), do: Family.read(session_id)
+
+  def family_read(session_id, message_id) when is_binary(message_id),
+    do: Family.read(session_id, message_id)
+
+  def family_read(session_id, opts) when is_list(opts), do: Family.read(session_id, opts)
+
+  @doc "Claim a shared board item for `session_id`'s family, with a TTL."
+  @spec board_claim(String.t(), String.t(), keyword()) :: {:ok, map()} | {:error, term()}
+  def board_claim(session_id, item, opts \\ []), do: Board.claim(session_id, item, opts)
+
+  @doc "Active claims on `session_id`'s family board."
+  @spec board_list(String.t(), keyword()) :: {:ok, [map()]} | {:error, term()}
+  def board_list(session_id, opts \\ []), do: Board.list(session_id, opts)
+
+  @doc "Release `session_id`'s claim on a board item."
+  @spec board_release(String.t(), String.t(), keyword()) :: {:ok, map()} | {:error, term()}
+  def board_release(session_id, item, opts \\ []), do: Board.release(session_id, item, opts)
+
+  @doc "Run the bounded quality gates configured for `session_id`."
+  @spec run_gates(String.t(), keyword()) :: map()
+  def run_gates(session_id, opts \\ []), do: GateRunner.run(session_id, opts)
+
+  @doc "The last recorded quality-gate state of `session_id`."
+  @spec gate_status(String.t()) :: {:ok, map()} | {:error, :not_found}
+  def gate_status(session_id), do: GateRunner.status(session_id)
+
+  @doc "Forget the recorded quality-gate state of `session_id`."
+  @spec reset_gates(String.t()) :: :ok
+  def reset_gates(session_id), do: GateRunner.reset(session_id)
+
+  @doc """
+  Add a schedule for `session_id`. Accepts the specs of `Scheduler.add/4`
+  (`{:every, ms}`, `{:at, DateTime.t()}` and the 5-field cron forms
+  `{:cron, expression, timezone}` / `{:cron, expression}`) and its options
+  (`:tag`, `:timezone`, `:catch_up`).
+  """
+  @spec schedule(String.t(), term(), String.t(), keyword()) :: {:ok, map()} | {:error, term()}
+  def schedule(session_id, spec, prompt, opts \\ []),
+    do: Scheduler.add(session_id, spec, prompt, opts)
+
+  @doc "Add a 5-field cron schedule for `session_id` in `timezone`."
+  @spec schedule_cron(String.t(), String.t(), String.t(), String.t(), keyword()) ::
+          {:ok, map()} | {:error, term()}
+  def schedule_cron(session_id, expression, timezone, prompt, opts \\ []),
+    do: Scheduler.add(session_id, {:cron, expression, timezone}, prompt, opts)
+
+  @doc "The schedules of one session, or of all with `nil`."
+  @spec schedules(String.t() | nil) :: {:ok, [map()]} | {:error, term()}
+  def schedules(session_id \\ nil), do: Scheduler.list(session_id)
+
+  @doc "Pause a schedule."
+  @spec pause_schedule(String.t()) :: {:ok, map()} | {:error, term()}
+  def pause_schedule(id), do: Scheduler.pause(id)
+
+  @doc "Resume a schedule."
+  @spec resume_schedule(String.t()) :: {:ok, map()} | {:error, term()}
+  def resume_schedule(id), do: Scheduler.resume(id)
+
+  @doc "Remove a schedule."
+  @spec remove_schedule(String.t()) :: :ok | {:error, term()}
+  def remove_schedule(id), do: Scheduler.remove(id)
 
   @doc """
   Take a conversation checkpoint of a session's journal under `name`

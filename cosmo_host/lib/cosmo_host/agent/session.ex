@@ -54,9 +54,11 @@ defmodule CosmoHost.Agent.Session do
   }
 
   alias CosmoHost.Agent.{
+    ChildPool,
     Core,
     Drain,
     EffectFence,
+    GateRunner,
     Guardian,
     Policy,
     Redact,
@@ -75,6 +77,8 @@ defmodule CosmoHost.Agent.Session do
   require Logger
 
   @default_max_model_calls 32
+  @default_child_pool_size 2
+  @default_child_pool_ttl_ms 60_000
   # The kernel's queue and list limit.
   @max_queued 256
   @max_questions 50
@@ -982,12 +986,17 @@ defmodule CosmoHost.Agent.Session do
   defp new_state(id, opts, records) do
     stored = Enum.find(records, %{}, &(&1["kind"] == "session"))
     frozen = Memory.freeze()
+    kind = stored["kind_of"] || opts[:kind] || "primary"
+
+    gates =
+      stored["gates"] || opts[:gates] ||
+        if(kind != "child", do: Application.get_env(:cosmo_host, :agent_gates), else: nil)
 
     state = %{
       id: id,
       title: stored["title"] || opts[:title] || "session " <> id,
       owner: stored["owner"] || opts[:owner] || "operator",
-      kind: stored["kind_of"] || opts[:kind] || "primary",
+      kind: kind,
       depth: stored["depth"] || opts[:depth] || 0,
       parent: stored["parent"] || opts[:parent],
       max_model_calls:
@@ -1029,6 +1038,17 @@ defmodule CosmoHost.Agent.Session do
       inbox: Inbox.pending(records),
       inbox_threshold: stored["inbox_threshold"] || opts[:inbox_threshold],
       max_stop_nudges: stored["max_stop_nudges"] || opts[:max_stop_nudges],
+      gates: gates,
+      keep_alive_children:
+        stored["keep_alive_children"] || opts[:keep_alive_children] ||
+          Application.get_env(:cosmo_host, :agent_keep_alive_children, false),
+      child_pool_size:
+        stored["child_pool_size"] || opts[:child_pool_size] ||
+          Application.get_env(:cosmo_host, :agent_child_pool_size, @default_child_pool_size),
+      child_pool_ttl_ms:
+        stored["child_pool_ttl_ms"] || opts[:child_pool_ttl_ms] ||
+          Application.get_env(:cosmo_host, :agent_child_pool_ttl_ms, @default_child_pool_ttl_ms),
+      family_tools: stored["family_tools"] || opts[:family_tools] || false,
       outcomes: %{},
       turn: nil,
       turn_no: 0,
@@ -1181,6 +1201,27 @@ defmodule CosmoHost.Agent.Session do
       if is_integer(state.max_stop_nudges),
         do: Map.put(entry, "max_stop_nudges", state.max_stop_nudges),
         else: entry
+
+    entry =
+      if state.gates not in [nil, [], %{}], do: Map.put(entry, "gates", state.gates), else: entry
+
+    entry =
+      if state.keep_alive_children == true,
+        do: Map.put(entry, "keep_alive_children", true),
+        else: entry
+
+    entry =
+      if state.child_pool_size not in [nil, @default_child_pool_size],
+        do: Map.put(entry, "child_pool_size", state.child_pool_size),
+        else: entry
+
+    entry =
+      if state.child_pool_ttl_ms not in [nil, @default_child_pool_ttl_ms],
+        do: Map.put(entry, "child_pool_ttl_ms", state.child_pool_ttl_ms),
+        else: entry
+
+    entry =
+      if state.family_tools == true, do: Map.put(entry, "family_tools", true), else: entry
 
     snapshot = %{
       "kind" => "memory_snapshot",
@@ -1766,11 +1807,33 @@ defmodule CosmoHost.Agent.Session do
     announce(state, n, reason, completed)
     span_stop(state.turn.span, %{reason: reason, outcome: reason})
     state = compact(%{state | turn: nil, last_reason: reason, outcomes: %{}})
+    if completed, do: start_gates(state)
     if starts_next?(state, reason), do: push(state, :maybe_start), else: state
   end
 
   # Left over from a turn that has ended or been cancelled.
   defp act(_stale, state), do: state
+
+  # After a settled completed turn, run configured quality gates in a task so
+  # the session is never held up; GateRunner records state and submits at most
+  # one bounded continuation reminder.
+  defp start_gates(%{gates: gates} = state) when gates != nil and gates != [] and gates != %{} do
+    if GateRunner.configured?(state.id, gates: gates) do
+      session_id = state.id
+      workspace = state.workspace
+
+      _ =
+        Task.Supervisor.start_child(CosmoHost.Agent.TaskSupervisor, fn ->
+          GateRunner.after_turn(session_id, gates: gates, workspace: workspace)
+        end)
+
+      :ok
+    else
+      :ok
+    end
+  end
+
+  defp start_gates(_state), do: :ok
 
   # What a kernel admits as it opens or at turn end: the explicit rules of
   # `CosmoHost.Agent.Admission`.
@@ -4259,7 +4322,12 @@ defmodule CosmoHost.Agent.Session do
       budgets: state.budgets,
       hooks: state.hooks,
       journal: state.journal,
-      provider: state.provider
+      provider: state.provider,
+      workspace: state.workspace,
+      keep_alive_children: state.keep_alive_children,
+      child_pool_size: state.child_pool_size,
+      child_pool_ttl_ms: state.child_pool_ttl_ms,
+      family_tools: state.family_tools
     }
 
     context =
@@ -5084,6 +5152,19 @@ defmodule CosmoHost.Agent.Session do
 
     Phoenix.PubSub.broadcast(CosmoHost.PubSub, "agent:turns", {:agent_turn, state.id, summary})
   end
+
+  @impl true
+  def terminate(_reason, {:loading, id, _opts}) do
+    ChildPool.cleanup_async(id)
+    :ok
+  end
+
+  def terminate(_reason, %{id: id}) do
+    ChildPool.cleanup_async(id)
+    :ok
+  end
+
+  def terminate(_reason, _state), do: :ok
 
   defp now, do: DateTime.to_iso8601(DateTime.utc_now())
 
