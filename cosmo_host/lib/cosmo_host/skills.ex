@@ -30,6 +30,14 @@ defmodule CosmoHost.Skills do
   @doc "The skills root inside the host's priv."
   def root, do: Path.join(Application.app_dir(:cosmo_host, "priv"), "skills")
 
+  @doc """
+  Resolve a skill through `CosmoHost.Agent.Capabilities`, across workspace,
+  user and bundled roots, with provenance (root kind, path, sha256, mtime).
+  """
+  @spec resolve(String.t(), keyword()) :: {:ok, map()} | {:error, atom()}
+  def resolve(name, opts \\ []),
+    do: CosmoHost.Agent.Capabilities.resolve("skill", name, opts)
+
   @doc "The carry manifest: every carried file with pack, path, sha256, bytes."
   def manifest do
     path = Path.join(root(), "manifest.json")

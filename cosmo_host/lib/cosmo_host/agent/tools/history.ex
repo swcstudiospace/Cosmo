@@ -19,7 +19,8 @@ defmodule CosmoHost.Agent.Tools.History do
         required: [],
         description:
           "Search the whole history of this session, including what was summarised or " <>
-            "omitted to fit the context window. Give one of `query`, `row` or `id`.",
+            "omitted to fit the context window. Give one of `query`, `row` or `id`, " <>
+            "or `limit`/`tail` to list a window of messages.",
         schema: %{
           "type" => "object",
           "properties" => %{
@@ -35,7 +36,22 @@ defmodule CosmoHost.Agent.Tools.History do
             "offset" => %{
               "type" => "integer",
               "description" =>
-                "With `query`, how many matches to skip. With `row` or `id`, the byte to read from"
+                "With `query` or a window, how many matches/messages to skip. With `row` or `id`, the byte to read from"
+            },
+            "limit" => %{
+              "type" => "integer",
+              "minimum" => 1,
+              "maximum" => 100,
+              "description" => "Maximum matches or listed messages"
+            },
+            "tail" => %{
+              "type" => "integer",
+              "minimum" => 0,
+              "description" => "Only the last N messages of the history"
+            },
+            "cursor" => %{
+              "type" => "string",
+              "description" => "The `next_cursor` of a previous answer"
             }
           }
         },
