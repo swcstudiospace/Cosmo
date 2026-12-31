@@ -19,6 +19,28 @@
 //! `witness_anchor`, which shells out to `curl`, like `build_sample`).
 //! Signing keys are throwaway devnet/testnet material supplied by the
 //! caller as bytes; this module never stores, logs or prints them.
+//!
+//! Recorded design dispositions (PR #271 review, carried as programme
+//! remainders and dispositioned 2026-12-31):
+//!
+//! - F-40 / F-43 — the anchor carrier is permissionless and the memo
+//!   format unauthenticated, BY DESIGN. The SOON genesis has no SPL
+//!   Memo, so the minimal carrier program emits the anchor bytes as
+//!   log data and anyone may submit them. Authenticity is not claimed
+//!   at submission; it is bound at verification, where `AnchorChecks`
+//!   requires the carrying transaction to have been paid for by the
+//!   expected witness payer (`anchor_tx_payer`, F-7), on the pinned
+//!   genesis, at finalized confirmation, with the memo root equal to
+//!   the locally computed anchor. A memo from any other payer is not
+//!   this witness's anchor, whatever it contains.
+//! - F-21 / F-42 — verification reads through a single RPC endpoint,
+//!   and a malicious or compromised endpoint can fabricate a receipt
+//!   that satisfies every check above. That is the recorded inherent
+//!   limitation of the single-RPC trust core, accepted unfixed by
+//!   design: the mitigations are the genesis pin (a fabricated chain
+//!   identity fails), the payer binding, and finalized-only
+//!   confirmation. Cross-endpoint corroboration would be a new trust
+//!   model, not a fix to this one, and is not claimed here.
 
 use sha2::{Digest, Sha256};
 
@@ -529,6 +551,38 @@ pub fn anchor_tx_payer(tx: &serde_json::Value) -> Option<String> {
         serde_json::Value::String(s) => Some(s.clone()),
         serde_json::Value::Object(map) => map.get("pubkey")?.as_str().map(str::to_string),
         _ => None,
+    }
+}
+
+/// The five checks a fetched anchor transaction must pass before the
+/// `witness_anchor` receipt may report `ok`. The composition lives in
+/// the library (PR #271 F-43) so the verdict rule is testable without
+/// network IO and cannot drift between callers: every check is
+/// required, and no subset — however reassuring — is an anchor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AnchorChecks {
+    /// The on-chain memo equals the memo this run submitted.
+    pub memo_matches: bool,
+    /// The memo's root + leaf count equal the locally computed anchor.
+    pub root_matches: bool,
+    /// The inclusion proof verifies against the anchored root.
+    pub proof_ok: bool,
+    /// The carrying transaction was paid for by the expected witness
+    /// payer (F-7) — the check that binds a permissionless carrier
+    /// (F-40) to this witness.
+    pub payer_matches: bool,
+    /// The endpoint's genesis hash equals the pinned genesis.
+    pub genesis_matches: bool,
+}
+
+impl AnchorChecks {
+    /// True only when every check passed.
+    pub fn all_pass(&self) -> bool {
+        self.memo_matches
+            && self.root_matches
+            && self.proof_ok
+            && self.payer_matches
+            && self.genesis_matches
     }
 }
 
@@ -1170,5 +1224,49 @@ mod tests {
             anchor_tx_payer(&serde_json::json!({"transaction": {"message": {"accountKeys": []}}})),
             None
         );
+    }
+
+    #[test]
+    fn anchor_checks_require_every_check() {
+        // PR #271 F-40 / F-43 disposition (2026-12-31): the carrier is
+        // permissionless by design, so the verdict composition is the
+        // security surface — every check is required, and the payer
+        // check in particular is what binds a memo anyone could have
+        // submitted to this witness.
+        let all = AnchorChecks {
+            memo_matches: true,
+            root_matches: true,
+            proof_ok: true,
+            payer_matches: true,
+            genesis_matches: true,
+        };
+        assert!(all.all_pass());
+        for fail in [
+            AnchorChecks {
+                memo_matches: false,
+                ..all
+            },
+            AnchorChecks {
+                root_matches: false,
+                ..all
+            },
+            AnchorChecks {
+                proof_ok: false,
+                ..all
+            },
+            AnchorChecks {
+                payer_matches: false,
+                ..all
+            },
+            AnchorChecks {
+                genesis_matches: false,
+                ..all
+            },
+        ] {
+            assert!(
+                !fail.all_pass(),
+                "single failed check must fail the verdict: {fail:?}"
+            );
+        }
     }
 }
