@@ -151,11 +151,12 @@ defmodule CosmoHost.Agent.Tools.Delegate do
          {:ok, receipt} <- DelegationReceipts.take_up(records, child_id) do
       work_order = receipt["work_order"]
 
+      run_opts =
+        [title: "continued: " <> one_line(work_order), continues: child_id] ++
+          Keyword.take(opts, [:timeout])
+
       case with_slot(parent, :refuse, fn ->
-             run_child_tracked(work_order, context,
-               title: "continued: " <> one_line(work_order),
-               continues: child_id
-             )
+             run_child_tracked(work_order, context, run_opts)
            end) do
         :full ->
           {:error, "delegation refused: #{@max_children} children are already running"}
