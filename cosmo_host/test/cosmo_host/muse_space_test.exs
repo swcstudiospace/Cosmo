@@ -234,13 +234,13 @@ defmodule CosmoHost.MuseSpaceTest do
     assert decoded["reason"] == "test reason"
   end
 
-  test "dispatch defaults tier to ember and timeout to 260s" do
+  test "dispatch defaults tier to ember and timeout to 330s" do
     stub_transport(fn :post, _url, _token, _body, _timeout ->
       {:ok, 200, %{"dispatch_id" => "dsp-default"}}
     end)
 
     assert {:ok, %{"dispatch_id" => "dsp-default"}} = MuseSpace.dispatch("hi")
-    assert_received {:transport, :post, _url, @token, body, 260_000}
+    assert_received {:transport, :post, _url, @token, body, 330_000}
     assert Jason.decode!(body)["tier"] == "ember"
   end
 

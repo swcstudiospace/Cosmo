@@ -21,7 +21,10 @@ defmodule CosmoHost.MuseSpace do
 
   @default_url "http://127.0.0.1:3458"
   @default_timeout_ms 30_000
-  @dispatch_timeout_ms 260_000
+  # The relay's POST /bridge/dispatch waits up to 30 s for the bridge's
+  # invoke.result and then up to 240 s for the event stream (its defaults), so
+  # the client must outlast 270 s; keep a minute of margin past that.
+  @dispatch_timeout_ms 330_000
   @max_prompt_bytes 65_536
   @terminal_statuses ["COMPLETED", "FAILED", "CANCELLED"]
   @max_notes 10
@@ -78,7 +81,7 @@ defmodule CosmoHost.MuseSpace do
   relay's reply.
 
   Options: `:tier` (default `"ember"`), `:reason`, `:title`,
-  `:correlation_id`, `:idempotency_key`, `:timeout_ms` (default 260_000).
+  `:correlation_id`, `:idempotency_key`, `:timeout_ms` (default 330_000).
   """
   @spec dispatch(String.t(), keyword()) :: {:ok, map()} | {:error, term()}
   def dispatch(prompt, opts \\ []) when is_list(opts) do

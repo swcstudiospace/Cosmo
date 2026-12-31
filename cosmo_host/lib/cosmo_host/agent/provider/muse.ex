@@ -260,10 +260,21 @@ defmodule CosmoHost.Agent.Provider.Muse do
 
   defp submit_error({:create_failed, status, body}), do: Provider.refusal(status, body)
 
+  # `CosmoHost.MuseSpace` answers `{:http, status, body}` and
+  # `{:transport, reason}` where `SessionProvider` answers `:create_failed`
+  # and `:create_transport`; both reach this function.
+  defp submit_error({:http, status, body}) when is_integer(status),
+    do: Provider.refusal(status, body)
+
   # Unreadable while the token is rotated: waited out, not a failed turn.
   defp submit_error({:token_unreadable, _path}), do: {:submit_failed, :token_unreadable}
 
   defp submit_error({:create_transport, _reason}), do: {:submit_failed, :transport}
+  defp submit_error({:transport, _reason}), do: {:submit_failed, :transport}
+
+  # A prompt the relay will refuse whatever the bridge's state: not retried.
+  defp submit_error(:empty_prompt), do: {:invalid_request, %{message: "empty prompt"}}
+  defp submit_error(:prompt_too_large), do: {:invalid_request, %{message: "prompt too large"}}
 
   defp submit_error(reason) when is_binary(reason) do
     if Provider.bound_text?(reason),

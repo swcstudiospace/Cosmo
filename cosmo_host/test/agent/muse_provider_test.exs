@@ -258,6 +258,15 @@ defmodule CosmoHost.Agent.MuseProviderTest do
     assert {:capacity, %{retry_after_ms: 600_000}} = refusal({:create_failed, 429, after_600})
 
     assert refusal({:create_failed, 409, %{}}) == {:submit_failed, 409}
+
+    # MuseSpace error shapes through the same seam.
+    assert {:capacity, %{retry_after_ms: 300_000}} = refusal({:http, 403, hourly})
+    assert {:capacity, %{retry_after_ms: 600_000}} = refusal({:http, 429, after_600})
+    assert refusal({:http, 409, %{}}) == {:submit_failed, 409}
+    assert refusal({:http, 504, %{"error" => "invoke timeout"}}) == {:submit_failed, 504}
+    assert refusal({:transport, :timeout}) == {:submit_failed, :transport}
+    assert refusal(:prompt_too_large) == {:invalid_request, %{message: "prompt too large"}}
+    assert refusal(:empty_prompt) == {:invalid_request, %{message: "empty prompt"}}
   end
 
   defp ask(extra) do
