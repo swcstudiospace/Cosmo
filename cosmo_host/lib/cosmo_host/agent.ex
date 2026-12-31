@@ -338,8 +338,10 @@ defmodule CosmoHost.Agent do
   defp failed_turn(reason, error), do: {:turn_failed, "#{reason}: #{error}"}
 
   @doc """
-  A link names the work a session serves: `"system"` (`"github"`, `"plane"` or
-  `"board"`) and `"key"` (`"owner/repo#12"`, `"CORE-12"`), and optionally `"url"` (https),
+  A link names the work a session serves: `"system"` (`"github"`, `"plane"`,
+  `"board"` or `"session-fork"` — the fork relation of
+  `CosmoHost.Agent.SessionRegistry`, whose key is the parent session's id and
+  whose branch is the fork's journal seq) and `"key"` (`"owner/repo#12"`, `"CORE-12"`), and optionally `"url"` (https),
   `"repo"`, `"branch"`, `"project"`, `"issue"` and `"pr"`. Without a key it is
   made of the issue, or of the repository with the PR, issue or branch. Atom
   keys and integer numbers are taken too.
@@ -352,7 +354,8 @@ defmodule CosmoHost.Agent do
       end
 
     with true <- Enum.all?(link, fn {key, value} -> key in @link_fields and text?(value) end),
-         %{"system" => system} when system in ["github", "plane", "board"] <- link,
+         %{"system" => system} when system in ["github", "plane", "board", "session-fork"] <-
+           link,
          true <- String.starts_with?(link["url"] || "https://", "https://"),
          key when is_binary(key) <- link["key"] || derived_key(link),
          true <- text?(key) do

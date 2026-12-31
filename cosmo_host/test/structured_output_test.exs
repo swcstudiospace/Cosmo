@@ -201,6 +201,13 @@ defmodule CosmoHost.StructuredOutputTest do
     "tool_search" => %{"query" => "vercel deployments"},
     "tool_describe" => %{"name" => "mcp_call"},
     "tool_call" => %{},
+    # Wave 11 agent session registry (A-01 + A-08): the reads answer
+    # from the test engine's journal; resume/fork are exercised
+    # unapproved — the refusal is itself an enveloped outcome.
+    "agent_sessions_list" => %{},
+    "agent_session_get" => %{"session_id" => "no-such-session"},
+    "agent_session_resume" => %{"session_id" => "no-such-session"},
+    "agent_session_fork" => %{"parent_session_id" => "no-such-session"},
     "web_preview_check" => %{},
     "web_vercel_deployments" => %{},
     "web_vercel_promote" => %{},
