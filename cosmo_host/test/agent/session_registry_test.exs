@@ -62,25 +62,6 @@ defmodule CosmoHost.Agent.SessionRegistryTest do
     :ok
   end
 
-  # A session stopped by a previous test can take a moment to
-  # leave the registry (the reviver's watch ends with it); wait
-  # for that before seeding or asserting on liveness.
-  defp stop_and_wait(id) do
-    if Agent.whereis(id), do: Agent.halt(id)
-
-    Enum.reduce_while(1..100, :ok, fn _, _ ->
-      if Agent.whereis(id) == nil,
-        do: {:halt, :ok},
-        else:
-          (
-            Process.sleep(20)
-            {:cont, :ok}
-          )
-    end)
-
-    assert Agent.whereis(id) == nil
-  end
-
   defp seed(id, records) do
     entries =
       records
