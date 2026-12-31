@@ -565,9 +565,16 @@ defmodule CosmoHost.Agent.Scheduler do
 
   defp send_prompt(%{"session_id" => session_id, "prompt" => prompt} = schedule) do
     %{"id" => id, "occurrences" => [%{"instant" => instant} | _]} = schedule
-    opts = [lane: "continuation", source: "runtime", key: "#{id}@#{instant}"]
 
-    case Agent.submit(session_id, prompt, opts) do
+    notice = %{
+      "type" => "scheduler",
+      "content" => prompt,
+      "lane" => "continuation",
+      "source" => "runtime",
+      "key" => "#{id}@#{instant}"
+    }
+
+    case Agent.inbox_notice(session_id, notice) do
       {:ok, _input} -> :ok
       {:error, reason} -> {:error, reason}
     end

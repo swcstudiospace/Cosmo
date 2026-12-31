@@ -11,6 +11,7 @@ defmodule CosmoHost.Agent do
     DelegationReceipts,
     Goals,
     Graph,
+    Inbox,
     Journal,
     Provider,
     Redact,
@@ -37,10 +38,11 @@ defmodule CosmoHost.Agent do
   the engine opens itself), `:depth` and `:parent` for child sessions, `:tools`,
   `:max_model_calls` (without it the turn's budget follows the request's
   effort), the `:max_turn_tokens`, `:max_session_tokens` and `:max_turn_ms`
-  budgets, `:hooks` (guard modules), the `:provider`, `:journal` and `:graph`
-  modules, `:backoff_ms` (`{first, longest}`), `:links` (`normalize_link/1`) and
-  `:workspace` (one of `Workspace.allowed/0`'s paths for this session's file
-  and shell tools; nil keeps the default root).
+  budgets, `:hooks` (guard modules), `:provider`, `:journal` and `:graph`
+  modules, `:backoff_ms` (`{first, longest}`), `:links` (`normalize_link/1`),
+  `:inbox_threshold` (inline notice limit), `:max_stop_nudges` (per-turn stop
+  gate nudges) and `:workspace` (one of `Workspace.allowed/0`'s paths for this
+  session's file and shell tools; nil keeps the default root).
   """
   @spec open_session(keyword()) :: {:ok, String.t()} | {:error, term()}
   def open_session(opts \\ []) do
@@ -190,6 +192,100 @@ defmodule CosmoHost.Agent do
   """
   @spec withdraw(String.t(), String.t()) :: :ok | {:error, term()}
   def withdraw(session_id, input_id), do: call(session_id, {:withdraw, input_id})
+
+  @doc """
+  Update a queued input's content and/or effort/meta, under its expected
+  `version`. A stale version answers `{:error, {:stale_version, current}}`;
+  success returns the updated entry with its new version.
+  """
+  @spec update_input(String.t(), String.t(), pos_integer(), map() | keyword()) ::
+          {:ok, map()} | {:error, term()}
+  def update_input(session_id, input_id, version, changes) do
+    cond do
+      not is_binary(input_id) or input_id == "" -> {:error, :invalid_input_id}
+      not (is_integer(version) and version >= 1) -> {:error, :invalid_version}
+      not (is_map(changes) or is_list(changes)) -> {:error, :invalid_changes}
+      true -> call(session_id, {:update_input, input_id, version, changes})
+    end
+  end
+
+  @doc """
+  Move a queued input to a 0-based queue position under its expected
+  `version`, returning the moved entry with its new version.
+  """
+  @spec reorder_input(String.t(), String.t(), pos_integer(), non_neg_integer()) ::
+          {:ok, map()} | {:error, term()}
+  def reorder_input(session_id, input_id, version, position) do
+    cond do
+      not is_binary(input_id) or input_id == "" -> {:error, :invalid_input_id}
+      not (is_integer(version) and version >= 1) -> {:error, :invalid_version}
+      not (is_integer(position) and position >= 0) -> {:error, :invalid_position}
+      true -> call(session_id, {:reorder_input, input_id, version, position})
+    end
+  end
+
+  @doc "Move a queued input to the front under its expected `version`."
+  @spec promote_input(String.t(), String.t(), pos_integer()) :: {:ok, map()} | {:error, term()}
+  def promote_input(session_id, input_id, version) do
+    cond do
+      not is_binary(input_id) or input_id == "" -> {:error, :invalid_input_id}
+      not (is_integer(version) and version >= 1) -> {:error, :invalid_version}
+      true -> call(session_id, {:promote_input, input_id, version})
+    end
+  end
+
+  @doc """
+  Withdraw a queued input under its expected `version`, returning the
+  withdrawn entry with its new version.
+  """
+  @spec withdraw_input(String.t(), String.t(), pos_integer()) ::
+          {:ok, map()} | {:error, term()}
+  def withdraw_input(session_id, input_id, version) do
+    cond do
+      not is_binary(input_id) or input_id == "" -> {:error, :invalid_input_id}
+      not (is_integer(version) and version >= 1) -> {:error, :invalid_version}
+      true -> call(session_id, {:withdraw_input, input_id, version})
+    end
+  end
+
+  @doc """
+  Add a durable notice (type, content and optional lane/source/key/effort/meta)
+  to the session's inbox and deliver pending notices. Delivery is inline below
+  the configured threshold and one coalesced continuation row above it.
+  """
+  @spec inbox_notice(String.t(), map() | keyword()) ::
+          {:ok, %{String.t() => [String.t()]}} | {:error, term()}
+  def inbox_notice(session_id, notice) do
+    case Inbox.normalize(notice) do
+      {:ok, _attrs} -> call(session_id, {:inbox_notice, notice})
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  @doc "The session's pending inbox notices (oldest first). A stopped session is read from its journal."
+  @spec inbox(String.t()) :: {:ok, [map()]} | {:error, term()}
+  def inbox(session_id) do
+    read(
+      session_id,
+      :inbox,
+      fn records -> {:ok, Inbox.pending(records)} end,
+      fn reason -> {:error, cause(reason)} end
+    )
+  end
+
+  @doc "Deliver any pending inbox notices of the session now."
+  @spec inbox_flush(String.t()) ::
+          {:ok, %{String.t() => [String.t()]}} | {:error, term()}
+  def inbox_flush(session_id), do: call(session_id, {:inbox_flush})
+
+  @doc "How many inbox notices are pending."
+  @spec inbox_pending(String.t()) :: {:ok, non_neg_integer()} | {:error, term()}
+  def inbox_pending(session_id) do
+    case inbox(session_id) do
+      {:ok, notices} -> {:ok, length(notices)}
+      {:error, reason} -> {:error, reason}
+    end
+  end
 
   @doc """
   End the running turn and start nothing until `resume/1`, across restarts.
