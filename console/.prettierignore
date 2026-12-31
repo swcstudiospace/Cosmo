@@ -1,0 +1,9 @@
+node_modules/
+vendor/
+client/dist/
+client/dist-cvm/
+server/dist/
+bun.lock
+RECONCILIATION-MANIFEST.sha256
+drizzle/
+.bun-cache/

@@ -38,12 +38,16 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-const consoleDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const consoleDir = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "..",
+);
 const registriesDir = path.join(consoleDir, "registries");
 const vpsSsh = path.join(homedir(), "workspace/vps-ssh/vps-ssh.sh");
 const extractedAt = new Date().toISOString();
 
-const expand = (p) => (p.startsWith("~/") ? path.join(homedir(), p.slice(2)) : p);
+const expand = (p) =>
+  p.startsWith("~/") ? path.join(homedir(), p.slice(2)) : p;
 
 function run(cmd, args, opts = {}) {
   return execFileSync(cmd, args, {
@@ -69,18 +73,23 @@ function parseFrontmatter(text) {
 // value accepted as a git argument/ref (see assertRemotePin).
 function assertPinnedCommit(pin) {
   if (!/^[0-9a-f]{40}$/i.test(pin.pinnedCommit ?? "")) {
-    throw new Error(`pinnedCommit for ${pin.key} is not a 40-hex commit hash: ${pin.pinnedCommit}`);
+    throw new Error(
+      `pinnedCommit for ${pin.key} is not a 40-hex commit hash: ${pin.pinnedCommit}`,
+    );
   }
 }
 
 function assertSourceRepo(pin) {
-  const segments = typeof pin.sourceRepo === "string" ? pin.sourceRepo.split("/") : [];
+  const segments =
+    typeof pin.sourceRepo === "string" ? pin.sourceRepo.split("/") : [];
   const repoOk =
     segments.length === 2 &&
     segments.every((s) => /^[A-Za-z0-9_.-]+$/.test(s) && !s.startsWith("-")) &&
     !pin.sourceRepo.includes("..");
   if (!repoOk) {
-    throw new Error(`sourceRepo for ${pin.key} is not a safe owner/repo slug: ${pin.sourceRepo}`);
+    throw new Error(
+      `sourceRepo for ${pin.key} is not a safe owner/repo slug: ${pin.sourceRepo}`,
+    );
   }
 }
 
@@ -103,9 +112,15 @@ function extractGitFrontmatterDir(pin) {
     .sort();
   const entries = [];
   for (const file of names) {
-    const text = run("git", ["-C", clone, "show", `${pin.pinnedCommit}:${file}`]);
+    const text = run("git", [
+      "-C",
+      clone,
+      "show",
+      `${pin.pinnedCommit}:${file}`,
+    ]);
     const fm = parseFrontmatter(text);
-    if (!fm.name) throw new Error(`${file}: no frontmatter name at ${pin.pinnedCommit}`);
+    if (!fm.name)
+      throw new Error(`${file}: no frontmatter name at ${pin.pinnedCommit}`);
     entries.push({
       name: fm.name,
       ...(fm.description ? { description: fm.description } : {}),
@@ -132,10 +147,14 @@ function assertRemotePin(pin, { commit = false, registry = false } = {}) {
     !v.startsWith("-") &&
     !v.includes("..");
   if (!pathOk(pin.vpsPath)) {
-    throw new Error(`vpsPath for ${pin.key} is not a safe remote path: ${pin.vpsPath}`);
+    throw new Error(
+      `vpsPath for ${pin.key} is not a safe remote path: ${pin.vpsPath}`,
+    );
   }
   if (registry && !pathOk(pin.registryPath)) {
-    throw new Error(`registryPath for ${pin.key} is not a safe remote path: ${pin.registryPath}`);
+    throw new Error(
+      `registryPath for ${pin.key} is not a safe remote path: ${pin.registryPath}`,
+    );
   }
 }
 
@@ -144,7 +163,8 @@ function extractVpsGitShowJson(pin) {
   const remote = `git -C ${pin.vpsPath} show ${pin.pinnedCommit}:${pin.registryPath}`;
   const raw = run(vpsSsh, [remote]);
   const data = JSON.parse(raw);
-  if (!Array.isArray(data.tools)) throw new Error("registry JSON has no tools array");
+  if (!Array.isArray(data.tools))
+    throw new Error("registry JSON has no tools array");
   const entries = data.tools.map((t, i) => {
     if (!t || typeof t.name !== "string" || t.name.trim() === "") {
       throw new Error(`tools[${i}] in ${pin.key} registry has no name`);
@@ -162,12 +182,16 @@ function extractConnectorListTools(pin) {
   const helper = expand(pin.helper);
   const raw = run("python3", [helper, "list-tools"]);
   const data = JSON.parse(raw);
-  if (!Array.isArray(data.tools)) throw new Error("helper list-tools returned no tools array");
+  if (!Array.isArray(data.tools))
+    throw new Error("helper list-tools returned no tools array");
   const entries = data.tools.map((t, i) => {
     const entry =
       typeof t === "string"
         ? { name: t }
-        : { name: t?.name, ...(t?.description ? { description: t.description } : {}) };
+        : {
+            name: t?.name,
+            ...(t?.description ? { description: t.description } : {}),
+          };
     if (typeof entry.name !== "string" || entry.name.trim() === "") {
       throw new Error(`tools[${i}] in ${pin.key} list-tools has no name`);
     }
@@ -194,7 +218,9 @@ function extractGhTree(pin) {
   const workflows = tree
     .filter((p) => /^\.github\/workflows\/[^/]+\.ya?ml$/.test(p))
     .sort();
-  const actions = tree.filter((p) => /^actions\/[^/]+\/action\.ya?ml$/.test(p)).sort();
+  const actions = tree
+    .filter((p) => /^actions\/[^/]+\/action\.ya?ml$/.test(p))
+    .sort();
   const readAtPin = (p) =>
     run("gh", [
       "api",
@@ -203,8 +229,7 @@ function extractGhTree(pin) {
       `repos/${repo}/contents/${p.split("/").map(encodeURIComponent).join("/")}?ref=${pin.pinnedCommit}`,
       "--jq",
       ".content",
-    ])
-      .replace(/\s+/g, "");
+    ]).replace(/\s+/g, "");
   const decode = (b64) => Buffer.from(b64, "base64").toString("utf8");
   const topLevel = (text, key) => {
     const lines = text.split(/\r?\n/);
@@ -229,7 +254,9 @@ function extractGhTree(pin) {
         if (m[1].length < indent) break;
         block.push(line.slice(indent));
       }
-      const value = (folded ? block.join(" ") : block.join("\n")).replace(/\s+/g, " ").trim();
+      const value = (folded ? block.join(" ") : block.join("\n"))
+        .replace(/\s+/g, " ")
+        .trim();
       return value || null;
     }
     return rest.replace(/^["']|["']$/g, "") || null;
@@ -237,11 +264,14 @@ function extractGhTree(pin) {
   const entries = [];
   for (const p of workflows) {
     const text = decode(readAtPin(p));
-    const name = topLevel(text, "name") ?? path.basename(p).replace(/\.ya?ml$/, "");
+    const name =
+      topLevel(text, "name") ?? path.basename(p).replace(/\.ya?ml$/, "");
     const reusable = /^\s+workflow_call:/m.test(text);
     entries.push({
       name,
-      meta: reusable ? `reusable workflow · ${path.basename(p)}` : `workflow · ${path.basename(p)}`,
+      meta: reusable
+        ? `reusable workflow · ${path.basename(p)}`
+        : `workflow · ${path.basename(p)}`,
     });
   }
   for (const p of actions) {
@@ -265,7 +295,9 @@ const EXTRACTORS = {
   "gh-tree": extractGhTree,
 };
 
-const pinsDoc = JSON.parse(readFileSync(path.join(registriesDir, "pins.json"), "utf8"));
+const pinsDoc = JSON.parse(
+  readFileSync(path.join(registriesDir, "pins.json"), "utf8"),
+);
 
 // pin.key becomes a path segment under registries/ (and is interpolated
 // into the index manifest path), so it must be one safe segment — a key
@@ -273,7 +305,9 @@ const pinsDoc = JSON.parse(readFileSync(path.join(registriesDir, "pins.json"), "
 // key before any directory is created or file written.
 function assertSafePinKey(pin) {
   if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(pin.key ?? "")) {
-    throw new Error(`pins.json project key is not a safe single path segment: ${pin.key}`);
+    throw new Error(
+      `pins.json project key is not a safe single path segment: ${pin.key}`,
+    );
   }
   const dir = path.resolve(registriesDir, pin.key);
   if (path.dirname(dir) !== path.resolve(registriesDir)) {
@@ -292,7 +326,8 @@ for (const pin of pinsDoc.projects) {
     const extractor = EXTRACTORS[pin.method];
     if (!extractor) throw new Error(`unknown method ${pin.method}`);
     const { entries, observedHead } = extractor(pin);
-    if (entries.length === 0) throw new Error("extractor returned zero entries");
+    if (entries.length === 0)
+      throw new Error("extractor returned zero entries");
     const manifest = {
       schema: "omega-prime-console/commands.manifest/v1",
       project: pin.key,
@@ -349,7 +384,11 @@ for (const pin of pinsDoc.projects) {
         registryPath: pin.registryPath,
         status: "gap",
         extractedAt,
-        extraction: { method: pin.method, detail: pin.methodDetail, extractedBy: "console/scripts/vendor-registries.mjs" },
+        extraction: {
+          method: pin.method,
+          detail: pin.methodDetail,
+          extractedBy: "console/scripts/vendor-registries.mjs",
+        },
         entryCount: 0,
         entries: [],
         gapReason: pin.expectGap,
@@ -408,7 +447,10 @@ const index = {
   note: "Vendored pins: each registry below is a copy of that project's registry of record at the pinned commit, vendored into this repo. A pin is NOT the live deployed version — it is the version this console build ships with, and the palette labels it as such.",
   registries: indexRows,
 };
-writeFileSync(path.join(registriesDir, "index.json"), JSON.stringify(index, null, 2) + "\n");
+writeFileSync(
+  path.join(registriesDir, "index.json"),
+  JSON.stringify(index, null, 2) + "\n",
+);
 console.log(`index: ${indexRows.length} registries written`);
 
 if (failures.length > 0) {

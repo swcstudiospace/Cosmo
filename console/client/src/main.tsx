@@ -5,7 +5,9 @@ import { createRoot } from "react-dom/client";
 import { App } from "./App";
 import "./theme.css";
 
-const rootEl = document.querySelector<HTMLElement>("[data-generated-space-root]");
+const rootEl = document.querySelector<HTMLElement>(
+  "[data-generated-space-root]",
+);
 if (!rootEl) {
   throw new Error("missing generated space root element");
 }

@@ -102,7 +102,10 @@ checkPinFormat(inTreePin, pinPath);
 let expected = inTreePin;
 if (outOfBandPin !== null) {
   outOfBandPin = outOfBandPin.trim();
-  checkPinFormat(outOfBandPin, "the out-of-band pin (--pin / VERIFY_DEPLOY_ANCHOR_SHA512)");
+  checkPinFormat(
+    outOfBandPin,
+    "the out-of-band pin (--pin / VERIFY_DEPLOY_ANCHOR_SHA512)",
+  );
   if (outOfBandPin !== inTreePin) {
     fail(
       "the out-of-band pin does not agree with the in-tree pin in\n" +
@@ -156,14 +159,18 @@ function locateTargetTarball(dir) {
     }
     if (!isFile) fail(`the target tarball path ${dir} is not a readable file.`);
     if (dir === repoTarball) {
-      fail("the target tarball is the repo's own vendor/space-sdk.tgz — self-verification proves nothing.");
+      fail(
+        "the target tarball is the repo's own vendor/space-sdk.tgz — self-verification proves nothing.",
+      );
     }
     return dir;
   }
   const vendored = join(dir, "vendor", "space-sdk.tgz");
   if (existsSync(vendored)) {
     if (vendored === repoTarball) {
-      fail("the target tree's vendored tarball is the repo's own — self-verification proves nothing.");
+      fail(
+        "the target tree's vendored tarball is the repo's own — self-verification proves nothing.",
+      );
     }
     return vendored;
   }
@@ -184,7 +191,9 @@ function locateTargetTarball(dir) {
         );
       }
       if (depPath === repoTarball) {
-        fail("the target tree's file: dependency points at the repo's own tarball — self-verification proves nothing.");
+        fail(
+          "the target tree's file: dependency points at the repo's own tarball — self-verification proves nothing.",
+        );
       }
       return depPath;
     }

@@ -1,4 +1,11 @@
-import { index, integer, real, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
+import {
+  index,
+  integer,
+  real,
+  sqliteTable,
+  text,
+  uniqueIndex,
+} from "drizzle-orm/sqlite-core";
 
 // External tracker sync state (Wave 5): the last recorded Linear + Notion
 // state for a task, so drift between this Space and the external trackers
@@ -90,7 +97,9 @@ export const tasks = sqliteTable("tasks", {
   chainCheckpoint: text("chain_checkpoint"),
   // Wave 5: external tracker sync record (Linear + Notion), stored as JSON.
   // Null for every existing task until a sync check is recorded.
-  trackerSync: text("tracker_sync", { mode: "json" }).$type<TrackerSync | null>(),
+  trackerSync: text("tracker_sync", {
+    mode: "json",
+  }).$type<TrackerSync | null>(),
   createdAt: integer("created_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),
@@ -194,7 +203,9 @@ export const approvals = sqliteTable("approvals", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   taskId: integer("task_id").notNull(),
   question: text("question").notNull(),
-  options: text("options", { mode: "json" }).$type<ApprovalOption[]>().notNull(),
+  options: text("options", { mode: "json" })
+    .$type<ApprovalOption[]>()
+    .notNull(),
   // Index into options of the recommended choice; null when none was given.
   recommendedOption: integer("recommended_option"),
   context: text("context").notNull().default(""),
@@ -242,7 +253,9 @@ export const evidence = sqliteTable("evidence", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   entryId: integer("entry_id").notNull(),
   taskId: integer("task_id").notNull(),
-  kind: text("kind", { enum: ["receipt", "ci", "pr", "link", "other"] }).notNull(),
+  kind: text("kind", {
+    enum: ["receipt", "ci", "pr", "link", "other"],
+  }).notNull(),
   label: text("label").notNull(),
   url: text("url"),
   textValue: text("text_value"),
@@ -322,11 +335,7 @@ export const subscriptions = sqliteTable("subscriptions", {
 // the same actions the fleet views use (fleet health, telemetry, anomalies,
 // digest, patterns).
 export type DashboardWidget =
-  | "fleetHealth"
-  | "telemetry"
-  | "anomalies"
-  | "digestSummary"
-  | "patterns";
+  "fleetHealth" | "telemetry" | "anomalies" | "digestSummary" | "patterns";
 
 export const dashboards = sqliteTable("dashboards", {
   id: integer("id").primaryKey({ autoIncrement: true }),
@@ -335,7 +344,9 @@ export const dashboards = sqliteTable("dashboards", {
   pinnedTaskIds: text("pinned_task_ids", { mode: "json" })
     .$type<number[]>()
     .notNull(),
-  widgets: text("widgets", { mode: "json" }).$type<DashboardWidget[]>().notNull(),
+  widgets: text("widgets", { mode: "json" })
+    .$type<DashboardWidget[]>()
+    .notNull(),
   createdAt: integer("created_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),
@@ -998,7 +1009,12 @@ export const DATAPLANE_STORE_KEYS = [
 ] as const;
 export type DataplaneStoreKey = (typeof DATAPLANE_STORE_KEYS)[number];
 
-export const DATAPLANE_STATES = ["up", "down", "degraded", "unmeasured"] as const;
+export const DATAPLANE_STATES = [
+  "up",
+  "down",
+  "degraded",
+  "unmeasured",
+] as const;
 export type DataplaneState = (typeof DATAPLANE_STATES)[number];
 
 export const dataplaneSnapshots = sqliteTable("dataplane_snapshots", {
@@ -1022,7 +1038,13 @@ export const dataplaneSnapshots = sqliteTable("dataplane_snapshots", {
 // never replaced, and getRealmStatus derives the latest per sandboxKey
 // at read time. A sandbox with no recorded snapshot is simply absent —
 // never invented. recordedAt is stamped server-side.
-export const REALM_STATES = ["up", "down", "creating", "error", "unknown"] as const;
+export const REALM_STATES = [
+  "up",
+  "down",
+  "creating",
+  "error",
+  "unknown",
+] as const;
 export type RealmState = (typeof REALM_STATES)[number];
 
 export const realmSnapshots = sqliteTable("realm_snapshots", {
@@ -1119,72 +1141,76 @@ export const routerStatus = sqliteTable("router_status", {
 // unified diff text when one was recorded. Like every entry appended via
 // appendEntry, an edit entry joins the Wave 4 audit hash chain once the
 // task's chain has started.
-export const threadEntries = sqliteTable("thread_entries", {
-  id: integer("id").primaryKey({ autoIncrement: true }),
-  taskId: integer("task_id").notNull(),
-  kind: text("kind", {
-    enum: [
-      "prompt",
-      "uplift",
-      "tool_call",
-      "update",
-      "reply",
-      // Reply responses (W5-U2, DESIGN §6e): an agent's answer to one
-      // specific owner reply, written by postReplyResponse with the
-      // citation line prepended server-side.
-      "reply_response",
-      "note",
-      "status",
-      "chain_genesis",
-      "lane_action",
-      "edit",
-      // HITL cards + decisions: a hitl_card entry renders the card stored
-      // in hitl_cards (its id is the entry's first body line); a decision
-      // entry carries the ruling recorded when a card was answered.
-      "hitl_card",
-      "decision",
-    ],
-  }).notNull(),
-  author: text("author", { enum: ["user", "agent", "system"] }).notNull(),
-  body: text("body").notNull(),
-  toolName: text("tool_name"),
-  toolStatus: text("tool_status", { enum: ["ok", "error", "running"] }),
-  callSummary: text("call_summary"),
-  // Multi-agent attribution (Wave 19): optional, recorded only when the
-  // caller supplies it at log time (startToolCall / logToolCall). Null
-  // means unattributed — existing entries are never backfilled or guessed.
-  seat: text("seat"),
-  sessionId: text("session_id"),
-  model: text("model"),
-  startedAt: integer("started_at", { mode: "timestamp_ms" }),
-  completedAt: integer("completed_at", { mode: "timestamp_ms" }),
-  durationMs: integer("duration_ms"),
-  heartbeatAt: integer("heartbeat_at", { mode: "timestamp_ms" }),
-  // Tool-call face (Omp Native Port Wave 3, U2.1): additive only, both
-  // nullable with no default and never backfilled — pre-migration entries
-  // keep NULL forever. exitCode is the process exit code recorded by the
-  // completing writer only when the underlying call actually returned
-  // one (null means "no exit code exists for this call", never exit 0);
-  // batchId is the opaque grouping key shared by every tool call issued
-  // in one assistant batch, stored at creation and immutable thereafter.
-  // Both fields sit OUTSIDE the audit hash input (entryHash covers
-  // prevHash + id + kind + author + createdAt + body + toolName +
-  // toolStatus), so chained entries verify under the same rule before
-  // and after this addition.
-  exitCode: integer("exit_code"),
-  batchId: text("batch_id"),
-  // Audit-chain hashes (Wave 4): hex SHA-256. Null on every entry created
-  // before the task's chain started — pre-chain history is never rewritten
-  // or backfilled. For chained entries, entryHash covers
-  // prevHash + id + kind + author + createdAt + body + toolName + toolStatus.
-  prevHash: text("prev_hash"),
-  entryHash: text("entry_hash"),
-  createdAt: integer("created_at", { mode: "timestamp_ms" })
-    .notNull()
-    .$defaultFn(() => new Date()),
-}, (table) => [
-  index("thread_entries_task_batch_idx").on(table.taskId, table.batchId),
-]);
+export const threadEntries = sqliteTable(
+  "thread_entries",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    taskId: integer("task_id").notNull(),
+    kind: text("kind", {
+      enum: [
+        "prompt",
+        "uplift",
+        "tool_call",
+        "update",
+        "reply",
+        // Reply responses (W5-U2, DESIGN §6e): an agent's answer to one
+        // specific owner reply, written by postReplyResponse with the
+        // citation line prepended server-side.
+        "reply_response",
+        "note",
+        "status",
+        "chain_genesis",
+        "lane_action",
+        "edit",
+        // HITL cards + decisions: a hitl_card entry renders the card stored
+        // in hitl_cards (its id is the entry's first body line); a decision
+        // entry carries the ruling recorded when a card was answered.
+        "hitl_card",
+        "decision",
+      ],
+    }).notNull(),
+    author: text("author", { enum: ["user", "agent", "system"] }).notNull(),
+    body: text("body").notNull(),
+    toolName: text("tool_name"),
+    toolStatus: text("tool_status", { enum: ["ok", "error", "running"] }),
+    callSummary: text("call_summary"),
+    // Multi-agent attribution (Wave 19): optional, recorded only when the
+    // caller supplies it at log time (startToolCall / logToolCall). Null
+    // means unattributed — existing entries are never backfilled or guessed.
+    seat: text("seat"),
+    sessionId: text("session_id"),
+    model: text("model"),
+    startedAt: integer("started_at", { mode: "timestamp_ms" }),
+    completedAt: integer("completed_at", { mode: "timestamp_ms" }),
+    durationMs: integer("duration_ms"),
+    heartbeatAt: integer("heartbeat_at", { mode: "timestamp_ms" }),
+    // Tool-call face (Omp Native Port Wave 3, U2.1): additive only, both
+    // nullable with no default and never backfilled — pre-migration entries
+    // keep NULL forever. exitCode is the process exit code recorded by the
+    // completing writer only when the underlying call actually returned
+    // one (null means "no exit code exists for this call", never exit 0);
+    // batchId is the opaque grouping key shared by every tool call issued
+    // in one assistant batch, stored at creation and immutable thereafter.
+    // Both fields sit OUTSIDE the audit hash input (entryHash covers
+    // prevHash + id + kind + author + createdAt + body + toolName +
+    // toolStatus), so chained entries verify under the same rule before
+    // and after this addition.
+    exitCode: integer("exit_code"),
+    batchId: text("batch_id"),
+    // Audit-chain hashes (Wave 4): hex SHA-256. Null on every entry created
+    // before the task's chain started — pre-chain history is never rewritten
+    // or backfilled. For chained entries, entryHash covers
+    // prevHash + id + kind + author + createdAt + body + toolName + toolStatus.
+    prevHash: text("prev_hash"),
+    entryHash: text("entry_hash"),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (table) => [
+    index("thread_entries_task_batch_idx").on(table.taskId, table.batchId),
+  ],
+);
 
 // Recorded Databend results (BendSQL console): a host-side BendSQL query
 // against Databend is executed OUTSIDE the Space; only its query text,
@@ -1245,7 +1271,9 @@ export const viewPrefs = sqliteTable("view_prefs", {
   theme: text("theme", { enum: ["emerald", "dark-purple", "system"] })
     .notNull()
     .default("system"),
-  fontStack: text("font_stack", { enum: ["greptile", "geometric", "system", "mono"] })
+  fontStack: text("font_stack", {
+    enum: ["greptile", "geometric", "system", "mono"],
+  })
     .notNull()
     .default("greptile"),
   sidebarCollapsed: integer("sidebar_collapsed", { mode: "boolean" })
@@ -1311,7 +1339,9 @@ export const hitlCards = sqliteTable("hitl_cards", {
     .notNull()
     .default("open"),
   sourceRef: text("source_ref"),
-  questions: text("questions", { mode: "json" }).$type<HitlQuestion[]>().notNull(),
+  questions: text("questions", { mode: "json" })
+    .$type<HitlQuestion[]>()
+    .notNull(),
   ruling: text("ruling", { mode: "json" }).$type<HitlRuling | null>(),
   createdAt: integer("created_at", { mode: "timestamp_ms" })
     .notNull()
@@ -1360,7 +1390,9 @@ export const anchorAttempts = sqliteTable("anchor_attempts", {
   taskId: integer("task_id").notNull(),
   chainHead: text("chain_head").notNull(),
   genesisDigest: text("genesis_digest").notNull(),
-  network: text("network", { enum: ["devnet"] }).notNull().default("devnet"),
+  network: text("network", { enum: ["devnet"] })
+    .notNull()
+    .default("devnet"),
   state: text("state", {
     enum: ["prepared", "submitted", "confirmed", "failed"],
   }).notNull(),
@@ -1455,7 +1487,9 @@ export const terminalChunks = sqliteTable(
       .notNull()
       .$defaultFn(() => new Date()),
   },
-  (table) => [index("terminal_chunks_session_id_idx").on(table.sessionKey, table.id)],
+  (table) => [
+    index("terminal_chunks_session_id_idx").on(table.sessionKey, table.id),
+  ],
 );
 
 // Terminal input requests (herdr Terminal Wave 6): keystroke requests
@@ -1501,7 +1535,10 @@ export const terminalInputRequests = sqliteTable(
   },
   (table) => [
     uniqueIndex("terminal_input_requests_request_id_idx").on(table.requestId),
-    index("terminal_input_requests_session_id_idx").on(table.sessionKey, table.id),
+    index("terminal_input_requests_session_id_idx").on(
+      table.sessionKey,
+      table.id,
+    ),
   ],
 );
 
@@ -1618,6 +1655,9 @@ export const bridgeActionRequests = sqliteTable(
   },
   (table) => [
     uniqueIndex("bridge_action_requests_request_id_idx").on(table.requestId),
-    index("bridge_action_requests_dispatch_id_idx").on(table.dispatchId, table.id),
+    index("bridge_action_requests_dispatch_id_idx").on(
+      table.dispatchId,
+      table.id,
+    ),
   ],
 );

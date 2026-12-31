@@ -120,7 +120,9 @@ const actualFiles = {};
 for (const member of members) {
   if (member.type === "5") continue; // directory
   if (member.type !== "0" && member.type !== "\0") {
-    problems.push(`non-regular member (type '${member.type}'): ${JSON.stringify(member.name)}`);
+    problems.push(
+      `non-regular member (type '${member.type}'): ${JSON.stringify(member.name)}`,
+    );
     continue;
   }
   if (
@@ -131,10 +133,14 @@ for (const member of members) {
     problems.push(`unsafe member path: ${JSON.stringify(member.name)}`);
     continue;
   }
-  actualFiles[member.name] = createHash("sha256").update(member.data).digest("hex");
+  actualFiles[member.name] = createHash("sha256")
+    .update(member.data)
+    .digest("hex");
 }
 if (problems.length > 0) {
-  fail(`tarball members are not covered by the reviewed manifest:\n${problems.map((p) => `  - ${p}`).join("\n")}`);
+  fail(
+    `tarball members are not covered by the reviewed manifest:\n${problems.map((p) => `  - ${p}`).join("\n")}`,
+  );
 }
 
 const manifest = JSON.parse(
@@ -143,11 +149,14 @@ const manifest = JSON.parse(
 const expectedFiles = manifest.files ?? {};
 const mismatches = [];
 for (const [path, hash] of Object.entries(expectedFiles)) {
-  if (actualFiles[path] === undefined) mismatches.push(`missing from tarball: ${path}`);
-  else if (actualFiles[path] !== hash) mismatches.push(`content differs: ${path}`);
+  if (actualFiles[path] === undefined)
+    mismatches.push(`missing from tarball: ${path}`);
+  else if (actualFiles[path] !== hash)
+    mismatches.push(`content differs: ${path}`);
 }
 for (const path of Object.keys(actualFiles)) {
-  if (!(path in expectedFiles)) mismatches.push(`not in the reviewed manifest: ${path}`);
+  if (!(path in expectedFiles))
+    mismatches.push(`not in the reviewed manifest: ${path}`);
 }
 if (mismatches.length > 0) {
   fail(

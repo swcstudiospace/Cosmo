@@ -34,10 +34,10 @@ export type ShellPrefsRecord = {
 };
 
 export type PlaneResult<T> =
-  | { plane: "live"; value: T }
-  | { plane: "down"; error: string };
+  { plane: "live"; value: T } | { plane: "down"; error: string };
 
-const databendUrl = () => process.env.DATABEND_HTTP_URL ?? "http://127.0.0.1:8000";
+const databendUrl = () =>
+  process.env.DATABEND_HTTP_URL ?? "http://127.0.0.1:8000";
 const databendUser = () => process.env.DATABEND_USER ?? "root";
 const databendPassword = () => process.env.DATABEND_PASSWORD ?? "";
 
@@ -48,15 +48,33 @@ async function bendsql(sqlText: string): Promise<PlaneResult<unknown[][]>> {
       headers: {
         "Content-Type": "application/json",
         Authorization:
-          "Basic " + Buffer.from(`${databendUser()}:${databendPassword()}`).toString("base64"),
+          "Basic " +
+          Buffer.from(`${databendUser()}:${databendPassword()}`).toString(
+            "base64",
+          ),
       },
-      body: JSON.stringify({ sql: sqlText, pagination: { wait_time_secs: 10 } }),
+      body: JSON.stringify({
+        sql: sqlText,
+        pagination: { wait_time_secs: 10 },
+      }),
       signal: AbortSignal.timeout(8000),
     });
     if (!res.ok) return { plane: "down", error: `databend HTTP ${res.status}` };
-    const body = (await res.json()) as { data?: unknown[][]; state?: string; error?: { message?: string } | string };
-    if (body.error) return { plane: "down", error: typeof body.error === "string" ? body.error : body.error.message ?? "databend error" };
-    if (body.state && body.state !== "Succeeded") return { plane: "down", error: `databend state ${body.state}` };
+    const body = (await res.json()) as {
+      data?: unknown[][];
+      state?: string;
+      error?: { message?: string } | string;
+    };
+    if (body.error)
+      return {
+        plane: "down",
+        error:
+          typeof body.error === "string"
+            ? body.error
+            : (body.error.message ?? "databend error"),
+      };
+    if (body.state && body.state !== "Succeeded")
+      return { plane: "down", error: `databend state ${body.state}` };
     return { plane: "live", value: body.data ?? [] };
   } catch (e) {
     return { plane: "down", error: e instanceof Error ? e.message : String(e) };
@@ -67,7 +85,9 @@ async function bendsql(sqlText: string): Promise<PlaneResult<unknown[][]>> {
 // escaped first or a trailing one swallows the closing quote.
 const esc = (v: string) => v.replace(/\\/g, "\\\\").replace(/'/g, "''");
 
-export async function planeGetShellPrefs(actor: string): Promise<PlaneResult<ShellPrefsRecord | null>> {
+export async function planeGetShellPrefs(
+  actor: string,
+): Promise<PlaneResult<ShellPrefsRecord | null>> {
   const r = await bendsql(
     `SELECT nav_width, nav_collapsed, last_view FROM omega_console.shell_prefs WHERE actor = '${esc(actor)}'`,
   );
@@ -78,7 +98,8 @@ export async function planeGetShellPrefs(actor: string): Promise<PlaneResult<She
     plane: "live",
     value: {
       navWidth: Number(row[0]),
-      navCollapsed: row[1] === true || row[1] === 1 || row[1] === "1" || row[1] === "true",
+      navCollapsed:
+        row[1] === true || row[1] === 1 || row[1] === "1" || row[1] === "true",
       lastView: String(row[2]),
     },
   };
@@ -91,7 +112,9 @@ export async function planeSaveShellPrefs(
   // One row per actor: DELETE + INSERT in place of an upsert — Databend's
   // REPLACE INTO requires an ON (conflict) clause; the two-statement form
   // is the verified round-trip on the local engine (2026-12-19).
-  const del = await bendsql(`DELETE FROM omega_console.shell_prefs WHERE actor = '${esc(actor)}'`);
+  const del = await bendsql(
+    `DELETE FROM omega_console.shell_prefs WHERE actor = '${esc(actor)}'`,
+  );
   if (del.plane === "down") return del;
   const w = await bendsql(
     `INSERT INTO omega_console.shell_prefs (actor, nav_width, nav_collapsed, last_view, updated_at) VALUES ('${esc(actor)}', ${Math.trunc(prefs.navWidth)}, ${prefs.navCollapsed ? "true" : "false"}, '${esc(prefs.lastView)}', now())`,
@@ -119,7 +142,10 @@ const MAX_NATS_BYTES = 64 * 1024;
 // live only when JetStream answers on that inbox with a PubAck naming the
 // HARNESS stream and a sequence. Fails closed: a socket or protocol error, a
 // close, any other reply or no ack within the deadline is plane "down".
-export async function planePublish(subject: string, payload: unknown): Promise<PlaneResult<true>> {
+export async function planePublish(
+  subject: string,
+  payload: unknown,
+): Promise<PlaneResult<true>> {
   const { connect } = await import("net");
   const url = new URL(process.env.NATS_URL ?? "nats://127.0.0.1:4222");
   const host = url.hostname;
@@ -141,7 +167,9 @@ export async function planePublish(subject: string, payload: unknown): Promise<P
     // Absolute, not idle: a server that keeps talking cannot extend it.
     const deadline = setTimeout(() => fail("nats timeout"), 5000);
     socket.on("error", (e) => fail(e.message));
-    socket.on("close", () => fail("nats connection closed before the publish was acknowledged"));
+    socket.on("close", () =>
+      fail("nats connection closed before the publish was acknowledged"),
+    );
     socket.on("data", (chunk: Buffer) => {
       buf = Buffer.concat([buf, chunk]);
       for (;;) {
@@ -149,8 +177,17 @@ export async function planePublish(subject: string, payload: unknown): Promise<P
           if (buf.length < replyBytes + 2) return;
           const reply = buf.subarray(0, replyBytes).toString();
           try {
-            const ack = JSON.parse(reply) as { stream?: string; seq?: number; error?: unknown };
-            if (ack.stream === "HARNESS" && Number.isInteger(ack.seq) && !ack.error) finish({ plane: "live", value: true });
+            const ack = JSON.parse(reply) as {
+              stream?: string;
+              seq?: number;
+              error?: unknown;
+            };
+            if (
+              ack.stream === "HARNESS" &&
+              Number.isInteger(ack.seq) &&
+              !ack.error
+            )
+              finish({ plane: "live", value: true });
             else fail(`jetstream refused the publish: ${reply}`);
           } catch {
             fail("jetstream sent an unreadable publish ack");
@@ -159,18 +196,23 @@ export async function planePublish(subject: string, payload: unknown): Promise<P
         }
         const idx = buf.indexOf("\r\n");
         if (idx < 0) {
-          if (buf.length > MAX_NATS_BYTES) fail("nats protocol error: unterminated line");
+          if (buf.length > MAX_NATS_BYTES)
+            fail("nats protocol error: unterminated line");
           return;
         }
         const line = buf.subarray(0, idx).toString();
         buf = buf.subarray(idx + 2);
         if (line.startsWith("INFO")) {
           const auth = token ? `, "auth_token": ${JSON.stringify(token)}` : "";
-          socket.write(`CONNECT {"verbose": false, "pedantic": false, "name": "omega-console-plane"${auth}}\r\nPING\r\n`);
+          socket.write(
+            `CONNECT {"verbose": false, "pedantic": false, "name": "omega-console-plane"${auth}}\r\nPING\r\n`,
+          );
         } else if (line === "PONG" && !published) {
           published = true;
           const body = Buffer.from(JSON.stringify(payload));
-          socket.write(`SUB ${inbox} 1\r\nPUB ${subject} ${inbox} ${body.length}\r\n`);
+          socket.write(
+            `SUB ${inbox} 1\r\nPUB ${subject} ${inbox} ${body.length}\r\n`,
+          );
           socket.write(body);
           socket.write("\r\n");
         } else if (line === "PING") {
@@ -178,13 +220,22 @@ export async function planePublish(subject: string, payload: unknown): Promise<P
         } else if (line.startsWith("MSG ")) {
           // MSG <subject> <sid> <bytes>
           const [, to, sid, size = ""] = line.split(" ");
-          if (to !== inbox || sid !== "1" || !/^\d+$/.test(size) || Number(size) > MAX_NATS_BYTES) {
+          if (
+            to !== inbox ||
+            sid !== "1" ||
+            !/^\d+$/.test(size) ||
+            Number(size) > MAX_NATS_BYTES
+          ) {
             fail(`nats protocol error: unexpected ${line}`);
             return;
           }
           replyBytes = Number(size);
         } else if (line !== "PONG" && line !== "+OK") {
-          fail(line.startsWith("-ERR") ? line : `nats protocol error: unexpected ${line}`);
+          fail(
+            line.startsWith("-ERR")
+              ? line
+              : `nats protocol error: unexpected ${line}`,
+          );
           return;
         }
       }
