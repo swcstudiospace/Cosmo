@@ -41,8 +41,13 @@ defmodule CosmoHost.Agent do
   budgets, `:hooks` (guard modules), `:provider`, `:journal` and `:graph`
   modules, `:backoff_ms` (`{first, longest}`), `:links` (`normalize_link/1`),
   `:inbox_threshold` (inline notice limit), `:max_stop_nudges` (per-turn stop
-  gate nudges) and `:workspace` (one of `Workspace.allowed/0`'s paths for this
-  session's file and shell tools; nil keeps the default root).
+  gate nudges), `:denial_breaker` (consecutive denial threshold for a hard
+  stop; default 3), `:guardian` (module, `{module, opts}` or a 2-arity
+  function for optional ask-call guardian checks), `:secrets` (registered
+  secret values replaced by placeholders in model requests and restored in
+  tool arguments; defaults to `:agent_secret_values`) and `:workspace` (one of
+  `Workspace.allowed/0`'s paths for this session's file and shell tools; nil
+  keeps the default root).
   """
   @spec open_session(keyword()) :: {:ok, String.t()} | {:error, term()}
   def open_session(opts \\ []) do

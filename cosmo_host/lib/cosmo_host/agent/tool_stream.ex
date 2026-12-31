@@ -11,10 +11,13 @@ defmodule CosmoHost.Agent.ToolStream do
 
   Secrets split across reads are not leaked: an incomplete trailing line is
   held until it ends (or the stream finishes), and the redactor sees the tail
-  of what was already emitted as context. The last `buffer_chunks` chunks of
-  each call are kept for `chunks/3` so a subscriber can replay after a
-  reconnect, even after the command ends. Nothing is written to the session
-  journal; `finish/2` and `drop/2` only close or discard the in-memory state.
+  of what was already emitted as context. Registered secrets
+  (`:agent_secret_values`) are also held at a chunk boundary and emitted as
+  their stable `SecretVault` placeholder, never as a raw prefix. The last
+  `buffer_chunks` chunks of each call are kept for `chunks/3` so a subscriber
+  can replay after a reconnect, even after the command ends. Nothing is
+  written to the session journal; `finish/2` and `drop/2` only close or
+  discard the in-memory state.
 
   Settings come from `Application.get_env(:cosmo_host, :tool_stream)`:
   `enabled`, `chunk_bytes`, `max_call_bytes`, and `buffer_chunks`.
@@ -22,7 +25,7 @@ defmodule CosmoHost.Agent.ToolStream do
 
   use GenServer
 
-  alias CosmoHost.Agent.Redact
+  alias CosmoHost.Agent.{Redact, SecretVault}
 
   @defaults %{
     enabled: false,
@@ -64,6 +67,13 @@ defmodule CosmoHost.Agent.ToolStream do
   @doc "Whether the shell and job tools stream their output."
   @spec enabled?() :: boolean()
   def enabled?, do: config().enabled == true
+
+  @doc "Register the secret vault of a session, merged with the configured one."
+  @spec register_vault(String.t(), SecretVault.t()) :: :ok
+  def register_vault(session_id, %SecretVault{} = vault) when is_binary(session_id) do
+    ensure_started()
+    GenServer.call(__MODULE__, {:register_vault, session_id, vault})
+  end
 
   @doc """
   Begin streaming one stream of a tool call. `call_id` may be nil, which falls
@@ -121,22 +131,32 @@ defmodule CosmoHost.Agent.ToolStream do
   # Callbacks
 
   @impl true
-  def init(:ok), do: {:ok, %{calls: %{}, refs: %{}, order: 0}}
+  def init(:ok), do: {:ok, %{calls: %{}, refs: %{}, vaults: %{}, order: 0}}
 
   @impl true
+  def handle_call({:register_vault, session_id, vault}, _from, state) do
+    vaults =
+      if match?(%SecretVault{pairs: []}, vault),
+        do: Map.delete(state.vaults, session_id),
+        else: Map.put(state.vaults, session_id, vault)
+
+    {:reply, :ok, %{state | vaults: vaults}}
+  end
+
   def handle_call({:begin, session_id, call_id, stream}, _from, state) do
     call_id = normalize_call_id(call_id)
     key = {session_id, call_id}
     ref = make_ref()
+    vault = vault_for(state, session_id)
 
     {call, state} =
       case state.calls do
         %{^key => call} ->
-          {call, state}
+          {%{call | vault: vault}, state}
 
         _ ->
           state = prune(%{state | order: state.order + 1})
-          call = new_call(session_id, call_id, state.order)
+          call = new_call(session_id, call_id, state.order, vault)
           {%{call | streams: %{}}, state}
       end
 
@@ -220,10 +240,16 @@ defmodule CosmoHost.Agent.ToolStream do
   # ------------------------------------------------------------------
   # Chunks
 
-  defp new_call(session_id, call_id, order) do
+  defp vault_for(state, session_id) do
+    session = Map.get(state.vaults, session_id, SecretVault.new([]))
+    SecretVault.merge(SecretVault.configured(), session)
+  end
+
+  defp new_call(session_id, call_id, order, vault) do
     %{
       session_id: session_id,
       call_id: call_id,
+      vault: vault,
       streams: %{},
       next_seq: 1,
       total: 0,
@@ -242,7 +268,9 @@ defmodule CosmoHost.Agent.ToolStream do
   defp process_chunk(call, stream, binary) do
     case call.streams[stream] do
       %{finished: false} = stream_state ->
-        {out, carry, pending} = scrub_segment(stream_state.carry, stream_state.pending, binary)
+        {out, carry, pending} =
+          scrub_segment(call.vault, stream_state.carry, stream_state.pending, binary)
+
         call = push_text(call, stream, out)
         pending = if call.stopped, do: "", else: pending
         stream_state = %{stream_state | carry: carry, pending: pending}
@@ -260,14 +288,17 @@ defmodule CosmoHost.Agent.ToolStream do
           if call.stopped or stream_state.pending == "" do
             call
           else
-            input = stream_state.carry <> stream_state.pending
+            {protected, _incomplete} =
+              SecretVault.stream_protect(call.vault, stream_state.pending, "")
+
+            input = stream_state.carry <> protected
             scrubbed = Redact.scrub(input)
 
             out =
               binary_part(
                 scrubbed,
                 byte_size(stream_state.carry),
-                byte_size(stream_state.pending)
+                byte_size(protected)
               )
 
             push_text(call, stream, out)
@@ -283,22 +314,25 @@ defmodule CosmoHost.Agent.ToolStream do
   end
 
   # Emit completed lines whole; hold the unfinished tail so a secret split
-  # across reads is masked in one pass. Past the hold limit, emit the excess.
-  defp scrub_segment(carry, pending, binary) do
+  # across reads is masked in one pass. A trailing prefix of a registered
+  # secret is held for the next chunk so the secret is replaced atomically by
+  # its placeholder. Past the hold limit, emit the excess.
+  defp scrub_segment(vault, carry, pending, binary) do
     combined = pending <> binary
-    {raw, rest} = cut(combined)
+    {raw, rest} = cut(combined, SecretVault.hold_suffix(vault, combined))
 
     if raw == "" do
       {"", carry, rest}
     else
-      input = carry <> raw
+      protected = SecretVault.protect(vault, raw)
+      input = carry <> protected
       scrubbed = Redact.scrub(input)
-      out = binary_part(scrubbed, byte_size(carry), byte_size(raw))
+      out = binary_part(scrubbed, byte_size(carry), byte_size(protected))
       {out, carry_tail(scrubbed), rest}
     end
   end
 
-  defp cut(combined) do
+  defp cut(combined, secret_hold) do
     size = byte_size(combined)
 
     cut =
@@ -308,6 +342,7 @@ defmodule CosmoHost.Agent.ToolStream do
       end
 
     cut = if size - cut > @max_hold, do: size - @max_hold, else: cut
+    cut = min(cut, max(size - secret_hold, 0))
     cut = cut |> max(0) |> min(size)
     {binary_part(combined, 0, cut), binary_part(combined, cut, size - cut)}
   end
