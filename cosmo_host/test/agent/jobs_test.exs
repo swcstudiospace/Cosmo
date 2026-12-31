@@ -65,6 +65,33 @@ defmodule CosmoHost.Agent.JobsTest do
     assert File.ls!(root) == []
   end
 
+  test "the Kata-guest jail binds /proc and still probes cleanly", %{root: root} do
+    previous = System.get_env("COSMO_JOB_JAIL_PROC_BIND")
+
+    on_exit(fn ->
+      if previous,
+        do: System.put_env("COSMO_JOB_JAIL_PROC_BIND", previous),
+        else: System.delete_env("COSMO_JOB_JAIL_PROC_BIND")
+    end)
+
+    System.put_env("COSMO_JOB_JAIL_PROC_BIND", "1")
+    put_env(:agent_bwrap, System.find_executable("bwrap"))
+    assert {:ok, _} = Jobs.sandbox(root)
+  end
+
+  test "a host without systemd-run still probes the jail", %{root: root} do
+    previous_path = System.get_env("PATH")
+    on_exit(fn -> System.put_env("PATH", previous_path) end)
+    put_env(:agent_bwrap, System.find_executable("bwrap"))
+    bin = Path.join(root, "no-systemd-bin")
+    File.mkdir!(bin)
+    File.ln_s!("/usr/bin/env", Path.join(bin, "env"))
+    File.ln_s!(System.find_executable("timeout"), Path.join(bin, "timeout"))
+    System.put_env("PATH", bin)
+    assert System.find_executable("systemd-run") == nil
+    assert {:ok, _} = Jobs.sandbox(root)
+  end
+
   test "a workspace that holds the temp directory gets no shell", %{session: session} do
     root = Path.expand(System.tmp_dir!())
 

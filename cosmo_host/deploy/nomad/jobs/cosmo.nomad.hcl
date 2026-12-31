@@ -138,6 +138,32 @@ job "cosmo-host" {
             target   = "/home/administrator/.claude"
             readonly = true
           },
+          # Workspace repos listed in COSMO_AGENT_WORKSPACES: tool calls in the
+          # VM edit the host checkout directly through these bind mounts.
+          {
+            type     = "bind"
+            source   = "/home/administrator/src/repos/ClippyOS"
+            target   = "/home/administrator/src/repos/ClippyOS"
+            readonly = false
+          },
+          {
+            type     = "bind"
+            source   = "/home/administrator/src/repos/Portfolio"
+            target   = "/home/administrator/src/repos/Portfolio"
+            readonly = false
+          },
+          {
+            type     = "bind"
+            source   = "/home/administrator/src/repos/React-Framework"
+            target   = "/home/administrator/src/repos/React-Framework"
+            readonly = false
+          },
+          {
+            type     = "bind"
+            source   = "/home/administrator/src/repos/Wanda"
+            target   = "/home/administrator/src/repos/Wanda"
+            readonly = false
+          },
         ]
         # Do NOT set config.network_mode here: the group's
         # network.mode = "cni/cosmo-vm" makes Nomad create the CNI netns and
@@ -184,6 +210,9 @@ job "cosmo-host" {
         # Guest eth0 config matching agent/cosmo-vm.conflist (10.99.0.10/24).
         COSMO_VM_ADDR = "10.99.0.10/24"
         COSMO_VM_GATEWAY = "10.99.0.1"
+        # Kata guest: no systemd-run user scope and no mounting a fresh /proc
+        # in a userns; Jobs binds the guest /proc read-only instead.
+        COSMO_JOB_JAIL_PROC_BIND = "1"
       }
 
       resources {

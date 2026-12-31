@@ -3,9 +3,9 @@
 #   tcp/8000  -> cosmo-databend (Nomad CNI port mapping)
 #   tcp/14222 -> cosmo-nats client (Nomad CNI port mapping)
 #
-# Apply on the host (as root):  sudo nft -f cosmo_host/deploy/nomad/net/tailnet-only.nft
+# Apply on the host with net/tailnet-only.sh (this table plus the iptables
+# FORWARD accepts for cosmo-br0 egress); revert with net/tailnet-only-revert.sh.
 # Inspect:                      sudo nft list table inet cosmo_tailnet
-# Remove (rollback):            sudo nft delete table inet cosmo_tailnet
 #
 # Only the host loopback (lo), the tailnet (tailscale0) and the VM's own
 # private bridge (cosmo-br0) may reach these ports. Packets on eno1 (the

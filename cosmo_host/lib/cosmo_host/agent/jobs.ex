@@ -249,7 +249,12 @@ defmodule CosmoHost.Agent.Jobs do
           arg <- ["-p", "#{property}=#{value}"],
           do: arg
 
-    if scope == [], do: argv, else: scoped(scope, limits[:memory_max], argv)
+    # Inside the Kata VM there is no systemd user manager: run without the
+    # systemd scope (the VM isolates the job and bwrap still applies the
+    # tmpfs and file-size limits).
+    if scope == [] or System.find_executable("systemd-run") == nil,
+      do: argv,
+      else: scoped(scope, limits[:memory_max], argv)
   end
 
   defp scoped(properties, memory_max, argv) do
@@ -272,6 +277,13 @@ defmodule CosmoHost.Agent.Jobs do
       ["/usr/bin/choom", "-n", "1000", "--" | argv]
   end
 
+  # Inside the Kata guest (the cosmo-host VM), mounting a fresh /proc in a user
+  # namespace is refused (EPERM), and --disable-userns cannot write
+  # /proc/sys/user/max_user_namespaces when /proc is a read-only bind. The VM
+  # job sets COSMO_JOB_JAIL_PROC_BIND=1 to bind the guest /proc read-only and
+  # skip --disable-userns; the host keeps --proc + --disable-userns.
+  defp bind_proc?, do: System.get_env("COSMO_JOB_JAIL_PROC_BIND") == "1"
+
   # The tmpfs mounts come before the binds, so a workspace under them stays visible.
   defp jail(root, ro_binds, env) do
     size =
@@ -280,16 +292,23 @@ defmodule CosmoHost.Agent.Jobs do
         bytes -> ["--size", Integer.to_string(bytes)]
       end
 
+    userns = if bind_proc?(), do: ["--unshare-user"], else: ["--unshare-user", "--disable-userns"]
+
+    proc =
+      if bind_proc?(),
+        do: ["--ro-bind", "/proc", "/proc", "--dev", "/dev"],
+        else: ["--proc", "/proc", "--dev", "/dev"]
+
     List.flatten([
       ["--unshare-all", "--die-with-parent", "--new-session", "--clearenv"],
-      ["--unshare-user", "--disable-userns"],
+      userns,
       ["--ro-bind", "/usr", "/usr"],
       Enum.map(["/bin", "/lib", "/lib64", "/sbin"], &root_dir_args/1),
       Enum.map(
         ["/etc/ld.so.cache", "/etc/ld.so.conf.d", "/etc/alternatives"],
         &["--ro-bind-try", &1, &1]
       ),
-      ["--proc", "/proc", "--dev", "/dev", size, "--tmpfs", "/tmp", size, "--tmpfs", "/home"],
+      proc ++ [size, "--tmpfs", "/tmp", size, "--tmpfs", "/home"],
       Enum.map(ro_binds, &["--ro-bind-try", &1, &1]),
       ["--bind", root, root, "--chdir", root],
       ["--setenv", "PATH", "/usr/bin:/bin", "--setenv", "HOME", "/tmp"],

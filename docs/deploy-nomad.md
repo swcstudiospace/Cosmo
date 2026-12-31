@@ -41,8 +41,9 @@ rollback path.
   `cosmo-nats` client static host port 14222→4222. `net/tailnet-only.nft`
   (table `inet cosmo_tailnet`, prerouting raw drop) restricts tcp dport
   `{8000, 14222}` to `iifname { lo, tailscale0, cosmo-br0 }`. Apply with
-  `sudo nft -f cosmo_host/deploy/nomad/net/tailnet-only.nft`; revert with
-  `sudo nft delete table inet cosmo_tailnet`.
+  `sudo cosmo_host/deploy/nomad/net/tailnet-only.sh` (nft table plus iptables
+  FORWARD accepts for `cosmo-br0` egress); revert with
+  `sudo cosmo_host/deploy/nomad/net/tailnet-only-revert.sh`.
   `net/deny-inbound.nft` was written for a tailscale0-in-VM design; it is
   optional now and must allow the host gateway `10.99.0.1` on `eth0` (or is
   not applied by default).
@@ -148,7 +149,7 @@ The repo contains no credentials.
 | `agent/cosmo-vm.conflist` | `/etc/cosmo-nomad.d/cni/cosmo-vm.conflist` (0644) |
 | `vm/Dockerfile`, `vm/build.sh`, `vm/entrypoint.sh` | build `cosmo-kata-ubuntu:0.1` (context repo root + named context `release=...`); entrypoint copied into image |
 | `net/apply.sh`, `net/revert.sh` | historical/unused: old `.196` macvlan link `cosmo-vm0` on `eno1` (kept for reference only; do not run) |
-| `net/tailnet-only.nft` | run on host: `sudo nft -f cosmo_host/deploy/nomad/net/tailnet-only.nft`; revert `sudo nft delete table inet cosmo_tailnet` |
+| `net/tailnet-only.nft`, `net/tailnet-only.sh` | run on host: `sudo cosmo_host/deploy/nomad/net/tailnet-only.sh` (nft tailnet-only ports + iptables FORWARD accepts for `cosmo-br0` egress); revert `sudo cosmo_host/deploy/nomad/net/tailnet-only-revert.sh` |
 | `net/deny-inbound.nft` | optional inside the VM (tailscale0-in-VM design); must allow host gateway `10.99.0.1` on `eth0` if applied; not applied by default |
 | `jobs/databend.nomad.hcl` | `nomad job run -address=http://127.0.0.1:5646 ...` |
 | `jobs/nats.nomad.hcl` | same |
@@ -238,13 +239,16 @@ Bind the host endpoints to the tailnet and restrict them with nftables:
 
 ```sh
 sudo nft -c -f cosmo_host/deploy/nomad/net/tailnet-only.nft   # syntax check
-sudo nft -f cosmo_host/deploy/nomad/net/tailnet-only.nft
+sudo cosmo_host/deploy/nomad/net/tailnet-only.sh
 sudo nft list table inet cosmo_tailnet
+sudo iptables -L FORWARD -v -n | head -4
 ```
 
 The table `inet cosmo_tailnet` drops tcp dports `8000` and `14222` on any
-interface other than `lo`, `tailscale0` and `cosmo-br0`. Rollback:
-`sudo nft delete table inet cosmo_tailnet`.
+interface other than `lo`, `tailscale0` and `cosmo-br0`; `tailnet-only.sh` also
+installs the two iptables `FORWARD` accepts (`-i cosmo-br0` and established
+returns) so the VM has egress through the host NAT. Rollback:
+`sudo cosmo_host/deploy/nomad/net/tailnet-only-revert.sh`.
 
 Publish the VM's HTTP surface through the host's tailnet identity:
 
