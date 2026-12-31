@@ -4,6 +4,10 @@
 //   bun scripts/sync-to-space.mjs <target-space-tree-dir> [--dry-run]
 //
 // Behaviour:
+//  - Arguments are strict: exactly one positional target directory and
+//    the single optional flag --dry-run. Any unknown flag or extra
+//    positional is a usage error (exit 1) — a typo such as --dryrun
+//    must never silently turn into an apply.
 //  - Walks this console/ tree, skipping build/install artefacts
 //    (node_modules/, .bun-cache/, .git/ anywhere; client/dist,
 //    client/dist-cvm and server/dist at their exact paths; any
@@ -24,15 +28,21 @@
 //    destination symlink must never let a copy write through to
 //    somewhere outside the tree.
 //  - Classifies every source file as added / changed / identical
-//    against the target and prints the manifest with counts. A
-//    destination that exists as a DIRECTORY where a file belongs is a
-//    named refusal, not a crash. Target-only files are LISTED and left
-//    untouched: the sync writes over the Space tree, it does not
-//    mirror-delete (the Space tree carries platform files the repo
+//    against the target and prints the manifest with counts. Every
+//    destination is lstat-checked BEFORE it is hashed or read: a
+//    symlink, a directory, or any non-regular file (FIFO, socket,
+//    device) where a file belongs is a named refusal, never an
+//    uncaught error or a blocking read. Target-only files are LISTED
+//    and left untouched: the sync writes over the Space tree, it does
+//    not mirror-delete (the Space tree carries platform files the repo
 //    does not own). The deployer reviews the target-only list at
 //    deploy time; a repo-deleted file that must not stay live is
 //    removed by hand in the same deploy and recorded (README, Deploy
 //    section).
+//  - The manifest (or, on a refusal, a summary with the counts and
+//    lists accumulated so far) is printed BEFORE the refusal is
+//    reported and the exit taken, so the deployer always sees what
+//    state the sync assessed.
 //  - Apply mode pre-flights EVERY destination (not a symlink, not a
 //    directory) before the first copy, so the common failure modes
 //    abort with nothing written. A mid-copy I/O failure can still
@@ -62,11 +72,19 @@ class SyncRefusal extends Error {}
 
 const sourceRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 const args = process.argv.slice(2);
-const dryRun = args.includes("--dry-run");
-const targetRoot = args.find((a) => !a.startsWith("--"));
+const positionals = [];
+let dryRun = false;
+let argsOk = true;
+for (const a of args) {
+  if (a === "--dry-run") dryRun = true;
+  else if (a.startsWith("--")) argsOk = false;
+  else positionals.push(a);
+}
+if (positionals.length !== 1) argsOk = false;
+const targetRoot = positionals[0];
 
 if (
-  !targetRoot ||
+  !argsOk ||
   !existsSync(targetRoot) ||
   lstatSync(targetRoot).isSymbolicLink() ||
   !statSync(targetRoot).isDirectory()
@@ -114,44 +132,78 @@ function walk(root, dir, excludedSecrets, out = []) {
 
 const hash = (p) => createHash("sha256").update(readFileSync(p)).digest("hex");
 
+// Manifest accumulators live outside the try so a refusal can still
+// print the state assessed so far (header counts + lists) before the
+// refusal line and exit.
+const added = [];
+const changed = [];
+let identical = 0;
+const sourceSecrets = [];
+let targetOnly = null;
+const targetSecrets = [];
+let manifestPrinted = false;
+
+function printManifest() {
+  console.log(
+    `sync-to-space: source=${sourceRoot} target=${targetRoot} mode=${dryRun ? "dry-run" : "apply"}`,
+  );
+  console.log(
+    `added=${added.length} changed=${changed.length} identical=${identical} target-only-left-untouched=${targetOnly === null ? "unknown (target walk refused)" : targetOnly.length} secret-shaped-excluded=${sourceSecrets.length} target-secret-shaped=${targetSecrets.length}`,
+  );
+  for (const rel of added) console.log(`  A ${rel}`);
+  for (const rel of changed) console.log(`  M ${rel}`);
+  if (targetOnly !== null) {
+    for (const rel of targetOnly)
+      console.log(`  T ${rel} (target-only, left untouched)`);
+  }
+  for (const rel of sourceSecrets)
+    console.log(`  X ${rel} (secret-shaped, excluded from sync)`);
+  for (const rel of targetSecrets)
+    console.log(`  W ${rel} (secret-shaped file present in target tree)`);
+  manifestPrinted = true;
+}
+
 try {
-  const sourceSecrets = [];
   const sourceList = walk(sourceRoot, sourceRoot, sourceSecrets);
-  const added = [];
-  const changed = [];
-  let identical = 0;
   for (const src of sourceList) {
     const rel = relative(sourceRoot, src);
     const dst = join(targetRoot, rel);
-    if (!existsSync(dst)) added.push(rel);
-    else if (lstatSync(dst).isDirectory()) {
+    let dstStat = null;
+    try {
+      dstStat = lstatSync(dst);
+    } catch {
+      dstStat = null; // does not exist (incl. dangling-symlink-free ENOENT)
+    }
+    if (dstStat === null) {
+      // A dangling symlink is invisible to lstat only via ENOENT on its
+      // target with follow-symlinks calls; lstat itself reports it, so
+      // reaching here means the destination genuinely does not exist.
+      added.push(rel);
+    } else if (dstStat.isSymbolicLink()) {
+      throw new SyncRefusal(`symlink in tree, refusing: ${rel}`);
+    } else if (dstStat.isDirectory()) {
       throw new SyncRefusal(
         `destination is a directory where a file belongs: ${rel}`,
       );
+    } else if (!dstStat.isFile()) {
+      throw new SyncRefusal(`destination is not a plain file: ${rel}`);
     } else if (hash(src) !== hash(dst)) changed.push(rel);
     else identical += 1;
   }
 
   const sourceFiles = new Set(sourceList.map((p) => relative(sourceRoot, p)));
-  const targetSecrets = [];
-  const targetOnly = walk(targetRoot, targetRoot, targetSecrets)
-    .map((p) => relative(targetRoot, p))
-    .filter((rel) => !sourceFiles.has(rel));
+  let targetRefusal = null;
+  try {
+    targetOnly = walk(targetRoot, targetRoot, targetSecrets)
+      .map((p) => relative(targetRoot, p))
+      .filter((rel) => !sourceFiles.has(rel));
+  } catch (err) {
+    if (err instanceof SyncRefusal) targetRefusal = err;
+    else throw err;
+  }
 
-  console.log(
-    `sync-to-space: source=${sourceRoot} target=${targetRoot} mode=${dryRun ? "dry-run" : "apply"}`,
-  );
-  console.log(
-    `added=${added.length} changed=${changed.length} identical=${identical} target-only-left-untouched=${targetOnly.length} secret-shaped-excluded=${sourceSecrets.length} target-secret-shaped=${targetSecrets.length}`,
-  );
-  for (const rel of added) console.log(`  A ${rel}`);
-  for (const rel of changed) console.log(`  M ${rel}`);
-  for (const rel of targetOnly)
-    console.log(`  T ${rel} (target-only, left untouched)`);
-  for (const rel of sourceSecrets)
-    console.log(`  X ${rel} (secret-shaped, excluded from sync)`);
-  for (const rel of targetSecrets)
-    console.log(`  W ${rel} (secret-shaped file present in target tree)`);
+  printManifest();
+  if (targetRefusal) throw targetRefusal;
 
   if (!dryRun) {
     // Pre-flight: refuse before the first write if any destination is
@@ -171,6 +223,7 @@ try {
   }
 } catch (err) {
   if (err instanceof SyncRefusal) {
+    if (!manifestPrinted) printManifest();
     console.error(`sync-to-space: ${err.message}`);
     process.exit(1);
   }
