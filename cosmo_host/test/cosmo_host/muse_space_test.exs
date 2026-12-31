@@ -20,7 +20,8 @@ defmodule CosmoHost.MuseSpaceTest do
     saved = %{
       token_path: Application.fetch_env(:cosmo_host, :muse_space_token_path),
       url: Application.fetch_env(:cosmo_host, :muse_space_url),
-      transport: Application.fetch_env(:cosmo_host, :muse_space_transport)
+      transport: Application.fetch_env(:cosmo_host, :muse_space_transport),
+      summary_reader: Application.fetch_env(:cosmo_host, :muse_space_summary_reader)
     }
 
     Application.put_env(:cosmo_host, :muse_space_token_path, token_path)
@@ -30,6 +31,7 @@ defmodule CosmoHost.MuseSpaceTest do
       restore(:muse_space_token_path, saved.token_path)
       restore(:muse_space_url, saved.url)
       restore(:muse_space_transport, saved.transport)
+      restore(:muse_space_summary_reader, saved.summary_reader)
     end)
 
     %{token_path: token_path}
@@ -334,6 +336,66 @@ defmodule CosmoHost.MuseSpaceTest do
     assert meta["status"] == "COMPLETED"
     assert meta["claimed_by"] == "seat-3"
     assert meta["result"] == %{"text" => "Hello world"}
+  end
+
+  test "fetch falls back to the dispatch summary when the seat posts no reply events" do
+    events = [
+      event(1, "job.stage", %{"status" => "QUEUED"}),
+      event(2, "seat.claimed", %{"seat_id" => "seat-9"}),
+      event(3, "job.stage", %{"status" => "COMPLETED"}),
+      event(4, "dispatch.stats", %{"summary_xml" => nil})
+    ]
+
+    stub_transport(fn :get, _url, _token, _body, _timeout ->
+      {:ok, 200,
+       %{"dispatch_id" => "dsp-summary", "events" => events, "terminal_status" => "COMPLETED"}}
+    end)
+
+    Application.put_env(:cosmo_host, :muse_space_summary_reader, fn "dsp-summary" -> "pong" end)
+
+    assert {:ok, meta} = MuseSpace.fetch("dsp-summary")
+    assert meta["status"] == "COMPLETED"
+    assert meta["result"] == %{"text" => "pong"}
+  end
+
+  test "fetch keeps omp.reply text and does not read the dispatch summary" do
+    events = [
+      event(1, "session.event", %{
+        "type" => "omp.reply",
+        "part" => 1,
+        "parts" => 1,
+        "text" => "from events"
+      }),
+      event(2, "job.stage", %{"status" => "COMPLETED"})
+    ]
+
+    stub_transport(fn :get, _url, _token, _body, _timeout ->
+      {:ok, 200,
+       %{"dispatch_id" => "dsp-both", "events" => events, "terminal_status" => "COMPLETED"}}
+    end)
+
+    Application.put_env(:cosmo_host, :muse_space_summary_reader, fn _id ->
+      send(self(), :summary_read)
+      "from ledger"
+    end)
+
+    assert {:ok, meta} = MuseSpace.fetch("dsp-both")
+    assert meta["result"] == %{"text" => "from events"}
+    refute_received :summary_read
+  end
+
+  test "fetch returns an empty reply when there are no reply events and no summary" do
+    events = [event(1, "job.stage", %{"status" => "COMPLETED"})]
+
+    stub_transport(fn :get, _url, _token, _body, _timeout ->
+      {:ok, 200,
+       %{"dispatch_id" => "dsp-none", "events" => events, "terminal_status" => "COMPLETED"}}
+    end)
+
+    Application.put_env(:cosmo_host, :muse_space_summary_reader, fn _id -> nil end)
+
+    assert {:ok, meta} = MuseSpace.fetch("dsp-none")
+    assert meta["result"] == %{"text" => ""}
   end
 
   test "fetch returns not_found when the relay has no events" do
