@@ -11,7 +11,7 @@ defmodule CosmoHost.Agent.Session do
   restart needs: `session`, `queued`, `prepared`, `turn_start`, `started`,
   `approval`, `approval_answer`, `outcome`, `mode`, `plan`, `question`,
   `answer`, `usage`, `dispatch` (the model request in flight) and
-  `dispatch_failed`, `link`, `job_start` and `job_end`, `halted`, `resumed`,
+  `dispatch_failed`, `link`, `job_start` and `job_end`, `halted`, `resumed`, `delegation_receipt`, `delegation_continuation`, `checkpoint`, `checkpoint_undo` and `checkpoint_pruned`,
   `withdrawn` and `provider` (the one switched to), and the `summary` records of
   compaction.
 

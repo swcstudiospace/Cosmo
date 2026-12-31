@@ -7,6 +7,8 @@ defmodule CosmoHost.Agent do
   """
 
   alias CosmoHost.Agent.{
+    Checkpoints,
+    DelegationReceipts,
     Goals,
     Graph,
     Journal,
@@ -508,6 +510,40 @@ defmodule CosmoHost.Agent do
   @spec transcript(String.t()) :: {:ok, [map()]} | {:error, term()}
   def transcript(session_id),
     do: read(session_id, :transcript, &{:ok, Session.public(&1)}, &{:error, cause(&1)})
+
+  @doc """
+  The delegation receipts of a session (A-04): one per delegated child,
+  with its work order, status, outcome and resumability, derived from the
+  journal. Reading one starts nothing.
+  """
+  @spec delegation_receipts(String.t()) ::
+          {:ok, [DelegationReceipts.receipt()]} | {:error, term()}
+  def delegation_receipts(session_id) do
+    with {:ok, records} <- Journal.default().load(session_id) do
+      {:ok, DelegationReceipts.receipts(records)}
+    end
+  end
+
+  @doc """
+  Take a conversation checkpoint of a session's journal under `name`
+  (A-12) and return its id. A journal-level mark: it copies nothing, and
+  a running session picks the mark up from its journal on revive.
+  """
+  @spec checkpoint(String.t(), String.t() | nil) :: {:ok, String.t()} | {:error, term()}
+  def checkpoint(session_id, name \\ nil), do: Checkpoints.create(session_id, name)
+
+  @doc "A session's live conversation checkpoints (A-12)."
+  @spec checkpoints(String.t()) :: {:ok, [map()]} | {:error, term()}
+  def checkpoints(session_id), do: Checkpoints.list(session_id)
+
+  @doc """
+  Undo a session to a conversation checkpoint (A-12): appends the undo
+  record to the journal — history is never rewritten — and returns the
+  conversation state at the mark.
+  """
+  @spec undo_checkpoint(String.t(), String.t()) :: {:ok, [map()]} | {:error, term()}
+  def undo_checkpoint(session_id, checkpoint_id),
+    do: Checkpoints.undo(session_id, checkpoint_id)
 
   @doc "Receive `{:agent_turn, session_id, summary}` whenever any session's turn ends."
   @spec subscribe_turns() :: :ok
