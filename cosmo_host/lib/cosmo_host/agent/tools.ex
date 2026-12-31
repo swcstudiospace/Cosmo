@@ -43,6 +43,40 @@ defmodule CosmoHost.Agent.Tools do
   @decisions ["allow", "ask", "deny"]
   # The kernel's longest list.
   @max_tools 256
+  @intent_description "Short intent for this call (optional)."
+
+  @doc """
+  The tool input schema as the model sees it: every object schema gains the
+  optional string `i` intent field. The stored tool descriptor is unchanged;
+  call arguments are stripped of the intent before verification and execution.
+  """
+  @spec intent_schema(map()) :: map()
+  def intent_schema(%{} = schema) do
+    properties =
+      case Map.get(schema, "properties") do
+        properties when is_map(properties) -> properties
+        _other -> %{}
+      end
+
+    properties =
+      Map.put_new(properties, "i", %{"type" => "string", "description" => @intent_description})
+
+    schema
+    |> Map.put_new("type", "object")
+    |> Map.put("properties", properties)
+  end
+
+  def intent_schema(_schema) do
+    %{
+      "type" => "object",
+      "properties" => %{"i" => %{"type" => "string", "description" => @intent_description}}
+    }
+  end
+
+  @doc "The rendered schema of `tool` (or of a schema map) with the intent field."
+  @spec schema(tool() | map()) :: map()
+  def schema(%{schema: schema}), do: intent_schema(schema)
+  def schema(schema) when is_map(schema), do: intent_schema(schema)
 
   @doc "The configured tool list, else the built-in one."
   @spec default() :: [tool()]

@@ -22,10 +22,16 @@ defmodule CosmoHost.Agent.Provider.Prompt do
   snapshot, the output contract with its random tag, the transcript, nudge and
   correction) starts at or after that byte boundary, so the prefix is
   byte-identical across differing transcripts and memory snapshots.
+
+  Every section carries diagnostic `:source` and `:range` metadata (the byte
+  range as `{offset, offset + length}`), repeated in `metadata/1` and its
+  `:source_ranges` list. The tool catalog renders each schema with the
+  optional string `i` intent field injected by `CosmoHost.Agent.Tools`.
   """
 
   alias CosmoHost.Agent.Memory
   alias CosmoHost.Agent.Provider.ModelRules
+  alias CosmoHost.Agent.Tools
   alias CosmoHost.Soul
 
   @max_bytes 65_536
@@ -62,6 +68,8 @@ defmodule CosmoHost.Agent.Provider.Prompt do
           required(:offset) => non_neg_integer(),
           required(:length) => non_neg_integer(),
           required(:stable) => boolean(),
+          required(:source) => String.t(),
+          required(:range) => {non_neg_integer(), non_neg_integer()},
           optional(:digest) => String.t()
         }
 
@@ -123,7 +131,8 @@ defmodule CosmoHost.Agent.Provider.Prompt do
 
     request
     |> cache_metadata()
-    |> Map.put(:sections, Enum.map(sections, &Map.take(&1, [:kind, :offset, :length, :stable])))
+    |> Map.put(:sections, section_metadata(sections))
+    |> Map.put(:source_ranges, source_ranges(sections))
   end
 
   def metadata(request) do
@@ -132,7 +141,16 @@ defmodule CosmoHost.Agent.Provider.Prompt do
 
     layout
     |> layout_metadata(request)
-    |> Map.put(:sections, Enum.map(sections, &Map.take(&1, [:kind, :offset, :length, :stable])))
+    |> Map.put(:sections, section_metadata(sections))
+    |> Map.put(:source_ranges, source_ranges(sections))
+  end
+
+  defp section_metadata(sections) do
+    Enum.map(sections, &Map.take(&1, [:kind, :offset, :length, :stable, :source, :range]))
+  end
+
+  defp source_ranges(sections) do
+    Enum.map(sections, &Map.take(&1, [:kind, :source, :offset, :length, :range]))
   end
 
   @doc """
@@ -193,15 +211,39 @@ defmodule CosmoHost.Agent.Provider.Prompt do
   defp numbered(entries, extras \\ %{}) do
     {sections, _offset} =
       Enum.map_reduce(entries, 0, fn {kind, text, stable}, offset ->
+        length = byte_size(text)
+
         section =
-          %{kind: kind, text: text, offset: offset, length: byte_size(text), stable: stable}
+          %{
+            kind: kind,
+            text: text,
+            offset: offset,
+            length: length,
+            stable: stable,
+            source: section_source(kind),
+            range: {offset, offset + length}
+          }
           |> Map.merge(Map.get(extras, kind, %{}))
 
-        {section, offset + byte_size(text)}
+        {section, offset + length}
       end)
 
     sections
   end
+
+  defp section_source(:system), do: "system"
+  defp section_source(:soul), do: "SOUL.md"
+  defp section_source(:mode), do: "mode"
+  defp section_source(:model_rule), do: "model_rule"
+  defp section_source(:tools), do: "tool_catalog"
+  defp section_source(:memory), do: "memory_snapshot"
+  defp section_source(:contract), do: "contract"
+  defp section_source(:transcript), do: "transcript"
+  defp section_source(:nudge), do: "nudge"
+  defp section_source(:correction), do: "correction"
+  defp section_source(:user), do: "user"
+  defp section_source(:separator), do: "separator"
+  defp section_source(kind), do: to_string(kind)
 
   # Everything around the transcript, and the room that leaves for it.
   defp layout(%{purpose: :planning}) do
@@ -372,7 +414,8 @@ defmodule CosmoHost.Agent.Provider.Prompt do
       Enum.map_join(tools, "\n", fn tool ->
         name = display_name(tool, aliases)
         description = resolve_name(tool[:description], name)
-        "- #{name}: #{description}\n  schema: #{Jason.encode!(tool[:schema] || %{})}"
+        schema = Tools.intent_schema(tool[:schema] || %{})
+        "- #{name}: #{description}\n  schema: #{Jason.encode!(schema)}"
       end)
 
     if byte_size(full) <= @catalog_max do
