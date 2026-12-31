@@ -11,9 +11,13 @@ defmodule CosmoHost.Agent.MemoryProviderTest do
     @behaviour CosmoHost.Agent.MemoryProvider
 
     def start do
-      case Agent.start_link(fn -> [] end, name: __MODULE__.Store) do
-        {:ok, pid} -> {:ok, pid}
-        {:error, {:already_started, pid}} -> {:ok, pid}
+      case Agent.start(fn -> [] end, name: __MODULE__.Store) do
+        {:ok, pid} ->
+          {:ok, pid}
+
+        {:error, {:already_started, pid}} ->
+          Agent.update(__MODULE__.Store, fn _ -> [] end)
+          {:ok, pid}
       end
     end
 

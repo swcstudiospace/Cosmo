@@ -5,7 +5,7 @@ defmodule CosmoHost.Agent.IdleReviewTest do
 
   defmodule StubStore do
     def start do
-      case Agent.start_link(fn -> [] end, name: __MODULE__.Store) do
+      case Agent.start(fn -> [] end, name: __MODULE__.Store) do
         {:ok, pid} ->
           {:ok, pid}
 
