@@ -619,14 +619,23 @@ defmodule CosmoHost.Agent.Compaction do
   # this summary's `through` stubs the kept tool results in the tail,
   # the latest turn kept intact. The journal keeps the full bodies.
   defp prune_refined(tail, records, through) do
-    refined? =
-      Enum.any?(records, fn record ->
+    refinement =
+      Enum.find(records, fn record ->
         record["kind"] == "refinement" and
           record["action"] == "prune_kept_tool_results" and
           record["for_through"] == through
       end)
 
-    if refined?, do: prune(tail, keep_turn: latest_turn(tail)), else: tail
+    case refinement do
+      nil ->
+        tail
+
+      %{"keep_turn" => keep_turn} when is_integer(keep_turn) ->
+        prune(tail, keep_turn: keep_turn)
+
+      _refinement ->
+        prune(tail, keep_turn: latest_turn(tail))
+    end
   end
 
   defp framed(messages) do

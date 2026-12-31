@@ -98,19 +98,30 @@ defmodule CosmoHost.Agent.RefineGate do
     }
   end
 
+  # Judged by candidate class, not by the top rank alone: a prune
+  # below the auto-allow threshold must not shadow a model-cost
+  # candidate that deserves an operator Ask.
   defp judge(ranked, through, allow_bytes) do
-    top = Ranker.top(ranked)
-    base = %{for_through: through, candidate: top, candidates: ranked}
+    prune = Enum.find(ranked, &(&1["action"] == "prune_kept_tool_results"))
+    costly = Enum.find(ranked, &(&1["cost"] > 0 and &1["benefit"] > 0))
+    base = %{for_through: through, candidates: ranked}
 
     cond do
-      top["action"] == "prune_kept_tool_results" and top["score"] >= allow_bytes ->
-        Map.merge(base, %{verdict: :allow, reason: :deterministic_saving})
+      prune != nil and prune["score"] >= allow_bytes ->
+        Map.merge(base, %{verdict: :allow, reason: :deterministic_saving, candidate: prune})
 
-      top["cost"] > 0 and top["benefit"] > 0 ->
-        Map.merge(base, %{verdict: :ask, reason: :model_cost_needs_operator})
+      costly != nil ->
+        Map.merge(base, %{verdict: :ask, reason: :model_cost_needs_operator, candidate: costly})
+
+      prune != nil ->
+        Map.merge(base, %{verdict: :deny, reason: :below_threshold, candidate: prune})
 
       true ->
-        Map.merge(base, %{verdict: :deny, reason: :below_threshold})
+        Map.merge(base, %{
+          verdict: :deny,
+          reason: :nothing_to_refine,
+          candidate: Ranker.top(ranked)
+        })
     end
   end
 

@@ -30,11 +30,23 @@ defmodule CosmoHost.Agent.SessionRescue do
   At session start (`CosmoHost.Agent.Session.load/2`), the rescue file
   is reconciled: pending entries whose `seq` the journal does not hold
   are appended to the journal — appending an existing `seq` replaces
-  it, so reconciliation is idempotent — and once the journal holds
-  every pending entry, the rescue file is retired. A journal that
-  still refuses the entries leaves the file in place and the load
-  proceeds with what the journal has; the diversion is retried at the
-  next start.
+  it, so reconciliation is idempotent — and once the journal holds an
+  equivalent entry at every pending `seq`, the rescue file is retired.
+  A pending entry whose `seq` the journal holds with *different*
+  content (seq reuse after replacement) is a conflict: the file is
+  kept, nothing is overwritten or dropped, and `stale/1` surfaces it
+  for the operator. A journal that still refuses the entries leaves
+  the file in place and the load proceeds with what the journal has;
+  the diversion is retried at the next start.
+
+  ## Trust model
+
+  Rescue files are trusted exactly as journal files are: they live
+  under the same host user, behind the same filesystem boundary
+  (0700 directory, 0600 files), and carry no signature — the journal's
+  own files carry none either. A writer who can forge a rescue file
+  can already forge the journal it reconciles into; provenance is the
+  filesystem, for both.
 
   ## Retention policy
 
@@ -140,27 +152,54 @@ defmodule CosmoHost.Agent.SessionRescue do
         {:ok, records}
 
       {:ok, rescued} ->
-        held = MapSet.new(records, & &1["seq"])
-        missing = Enum.reject(rescued, &MapSet.member?(held, &1["seq"]))
+        held = Map.new(records, &{&1["seq"], &1})
 
-        if missing == [] do
-          _ = retire(session_id)
-          {:ok, records}
-        else
-          case journal.append(session_id, missing) do
-            :ok ->
-              # The file journal leases its writer: an out-of-session
-              # append releases it, or the session that starts next is
-              # refused with :locked (the Checkpoints pattern).
-              if journal in [Journal.File, Journal.Tee],
-                do: Journal.File.close(session_id)
+        # A rescued entry is held only when the journal holds an
+        # equivalent entry at its seq. Seq presence alone is not
+        # equivalence: after a store replacement seqs are reused, and
+        # retiring over a divergent entry would drop it silently.
+        {missing, conflict?} =
+          Enum.reduce(rescued, {[], false}, fn entry, {missing, conflict?} ->
+            case Map.fetch(held, entry["seq"]) do
+              :error -> {[entry | missing], conflict?}
+              {:ok, held_entry} -> {missing, conflict? or not equivalent?(held_entry, entry)}
+            end
+          end)
 
-              _ = retire(session_id)
-              {:ok, Enum.sort_by(records ++ missing, & &1["seq"])}
+        missing = Enum.reverse(missing)
 
-            {:error, _reason} ->
-              {:ok, records}
-          end
+        cond do
+          missing == [] and not conflict? ->
+            _ = retire(session_id)
+            {:ok, records}
+
+          missing == [] ->
+            # Divergent entries stay in the file for operator
+            # disposition (stale/1 surfaces them); nothing is dropped.
+            {:ok, records}
+
+          true ->
+            case journal.append(session_id, missing) do
+              :ok ->
+                # The file journal leases its writer: an out-of-session
+                # append releases it, or the session that starts next is
+                # refused with :locked (the Checkpoints pattern).
+                if journal in [Journal.File, Journal.Tee],
+                  do: Journal.File.close(session_id)
+
+                merged = Enum.sort_by(records ++ missing, & &1["seq"])
+
+                if conflict?,
+                  do: {:ok, merged},
+                  else:
+                    (
+                      retire(session_id)
+                      {:ok, merged}
+                    )
+
+              {:error, _reason} ->
+                {:ok, records}
+            end
         end
 
       {:error, _reason} ->
@@ -229,6 +268,14 @@ defmodule CosmoHost.Agent.SessionRescue do
     end
   end
 
+  # Equivalence for reconciliation: the stamp's volatile handles
+  # (the generated entry id, the wall-clock stamp) may differ between
+  # a diverted write and its accepted retry; the payload may not.
+  defp equivalent?(held, rescued) do
+    volatile = ["id", "at"]
+    Map.drop(held, volatile) == Map.drop(rescued, volatile)
+  end
+
   defp pending_seqs(session_id) do
     case pending(session_id) do
       {:ok, entries} -> MapSet.new(entries, & &1["seq"])
@@ -243,9 +290,22 @@ defmodule CosmoHost.Agent.SessionRescue do
 
     with :ok <- File.mkdir_p(dir),
          :ok <- File.chmod(dir, 0o700),
+         :ok <- ensure_private_file(file),
          :ok <- append_sync(file, body),
          :ok <- File.chmod(file, 0o600) do
       :ok
+    end
+  end
+
+  # The file carries its private mode before any journal content is
+  # written to it: an empty 0600 file exposes nothing, where a body
+  # written under the umask and chmod'd afterwards would sit
+  # world-readable for the window between write and chmod.
+  defp ensure_private_file(file) do
+    if File.regular?(file) do
+      File.chmod(file, 0o600)
+    else
+      with :ok <- File.write(file, ""), do: File.chmod(file, 0o600)
     end
   end
 
@@ -263,10 +323,17 @@ defmodule CosmoHost.Agent.SessionRescue do
     end
   end
 
+  # A line counts as a rescued entry only in journal-entry shape:
+  # an integer seq and a string kind. Anything else in the file is
+  # ignored rather than journalled.
   defp decode(line) do
     case Jason.decode(line) do
-      {:ok, %{"seq" => seq} = entry} when is_integer(seq) -> entry
-      _other -> nil
+      {:ok, %{"seq" => seq, "kind" => kind} = entry}
+      when is_integer(seq) and is_binary(kind) ->
+        entry
+
+      _other ->
+        nil
     end
   end
 

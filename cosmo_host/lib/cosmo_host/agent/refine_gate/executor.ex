@@ -37,6 +37,7 @@ defmodule CosmoHost.Agent.RefineGate.Executor do
          "action" => "prune_kept_tool_results",
          "for_through" => decision.for_through,
          "saving_bytes" => top["benefit"],
+         "keep_turn" => top["detail"]["keep_turn"],
          "detail" => top["detail"]
        }
      ]}

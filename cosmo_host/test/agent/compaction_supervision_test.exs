@@ -189,6 +189,46 @@ defmodule CosmoHost.Agent.CompactionSupervisionTest do
     assert decision.reason in [:below_threshold, :nothing_to_refine]
   end
 
+  test "a large body held only by the latest turn is not a prune saving" do
+    # F-1: the prune keeps the latest turn intact, so a body in the
+    # latest turn alone offers no saving — the planner must not
+    # auto-allow a refinement that would prune nothing.
+    kept = [
+      rec(6, "input", content: "second question", turn: 2),
+      rec(7, "assistant", text: "second answer", calls: [], turn: 2),
+      rec(8, "input", content: "third question", turn: 3),
+      rec(9, "tool_result",
+        id: "c9",
+        name: "dump",
+        status: "ok",
+        content: String.duplicate("z", 6_000),
+        turn: 3
+      )
+    ]
+
+    records = journal() ++ kept
+    supervision = CompactionSupervision.entry(records, plan(), summary(), :model)
+
+    records =
+      records ++ [Map.merge(summary(), %{"seq" => 10}), Map.put(supervision, "seq", 11)]
+
+    decision = RefineGate.decide(records)
+    assert decision.verdict == :deny
+    assert decision.reason == :nothing_to_refine
+  end
+
+  test "a below-threshold prune does not shadow the resummarise ask" do
+    # F-2: degraded digest (model-cost candidate) plus a real but small
+    # prune saving — the gate asks about the model call instead of
+    # denying on the prune.
+    records = supervised_journal(String.duplicate("y", 3_000), :fallback)
+
+    decision = RefineGate.decide(records)
+    assert decision.verdict == :ask
+    assert decision.reason == :model_cost_needs_operator
+    assert decision.candidate["action"] == "resummarise"
+  end
+
   test "no supervision, no decision but a denial" do
     decision = RefineGate.decide(journal())
     assert decision.verdict == :deny

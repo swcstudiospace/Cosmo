@@ -1048,14 +1048,13 @@ defmodule CosmoHost.Agent.Session do
           {:error, :not_found} = error ->
             # A-09: a session whose store was replaced is unknown to
             # the new store, but its diverted entries survive in the
-            # rescue file. Those entries are its records: reconciling
-            # them in creates the session in this store. With no
+            # rescue file. Start from an empty record set and let the
+            # single rescue_reconcile below bring them in. If the
+            # journal refuses them there, the file stays for the next
+            # start (and reconcile's equivalence check keeps any
+            # seq collision from dropping them silently). With no
             # rescue file the session is simply not found.
-            if SessionRescue.rescued?(id) do
-              SessionRescue.reconcile(id, Keyword.fetch!(opts, :journal), [])
-            else
-              error
-            end
+            if SessionRescue.rescued?(id), do: {:ok, []}, else: error
 
           other ->
             other

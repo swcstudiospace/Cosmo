@@ -64,8 +64,13 @@ defmodule CosmoHost.Agent.RefineGate.Planner do
           record["kind"] in CompactionSupervision.history_kinds()
       end)
 
+    # Measured exactly as execution runs it: the prune keeps the
+    # latest kept turn intact (Compaction.prune_refined honours the
+    # keep_turn recorded in the refinement), so a body that only the
+    # latest turn holds is not a saving.
+    keep_turn = Enum.reduce(kept, 0, &max(&1["turn"] || 0, &2))
     before = kept |> Compaction.messages() |> Compaction.size()
-    pruned = Compaction.prune(kept)
+    pruned = Compaction.prune(kept, keep_turn: keep_turn)
     after_bytes = pruned |> Compaction.messages() |> Compaction.size()
     saving = before - after_bytes
 
@@ -77,7 +82,7 @@ defmodule CosmoHost.Agent.RefineGate.Planner do
             "that deterministic pruning would stub",
         benefit: saving,
         cost: 0,
-        detail: %{"through" => through, "saving_bytes" => saving}
+        detail: %{"through" => through, "saving_bytes" => saving, "keep_turn" => keep_turn}
       }
 
       [candidate | candidates]

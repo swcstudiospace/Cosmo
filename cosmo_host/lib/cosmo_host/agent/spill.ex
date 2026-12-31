@@ -85,8 +85,11 @@ defmodule CosmoHost.Agent.Spill do
   Spill a tool-result record whose effective content (blob-restored)
   exceeds the threshold (`:threshold` option overrides). Returns
   `{record, spill_record}`; an unspilled record returns `{record, nil}`.
-  A record already spilled, a non-tool-result and a store failure all
-  leave the record unchanged with a `nil` spill record.
+  A record already spilled and a non-tool-result return the record
+  unchanged with a `nil` spill record. A store failure also returns a
+  `nil` spill record, but the record is marked `"spill_failed"` and the
+  failure is logged: the body is journalled inline, visibly, rather
+  than silently indistinguishable from a result under the threshold.
   """
   @spec maybe_spill(map(), keyword()) :: {map(), map() | nil}
   def maybe_spill(%{"kind" => "tool_result"} = entry, opts \\ []) do
@@ -126,8 +129,20 @@ defmodule CosmoHost.Agent.Spill do
 
             {spilled, spill_record}
 
-          {:error, _reason} ->
-            {entry, nil}
+          {:error, reason} ->
+            # Fail-open, but never silently: the entry is journalled
+            # inline (the alternative is stalling the turn on a store
+            # fault) and marked, so the retained body is visible and
+            # countable rather than indistinguishable from a result
+            # that was never a spill candidate.
+            require Logger
+
+            Logger.warning(
+              "agent spill: store failed (#{inspect(reason)}); " <>
+                "tool result #{entry["id"] || "?"} journalled inline"
+            )
+
+            {Map.put(entry, "spill_failed", true), nil}
         end
     end
   end
@@ -238,36 +253,50 @@ defmodule CosmoHost.Agent.Spill do
     budget = Keyword.get(opts, :reinject_budget, reinject_budget())
     recalled = recalled_refs(records)
 
+    # The budget is charged once per digest, as references/1 counts:
+    # duplicate records of one spill (identical tool outputs share a
+    # digest) re-enter with the same injected bytes at no extra charge,
+    # so duplicates are treated alike instead of the second being
+    # clipped or left a reference.
     {assembled, _spent} =
-      Enum.map_reduce(records, 0, fn record, spent ->
+      Enum.map_reduce(records, {0, %{}}, fn record, {spent, injected} ->
         sha = ref_of(record)
 
         cond do
           not reference?(record) ->
-            {record, spent}
+            {record, {spent, injected}}
 
           not MapSet.member?(recalled, sha) ->
-            {record, spent}
+            {record, {spent, injected}}
+
+          Map.has_key?(injected, sha) ->
+            entry =
+              record
+              |> Map.delete("spill")
+              |> Map.put("content", Map.fetch!(injected, sha))
+              |> Map.put("recalled", sha)
+
+            {entry, {spent, injected}}
 
           spent >= budget ->
-            {record, spent}
+            {record, {spent, injected}}
 
           true ->
             case fetch(sha) do
               {:ok, bytes} ->
                 room = budget - spent
-                injected = clip(bytes, room)
+                body = clip(bytes, room)
 
                 entry =
                   record
                   |> Map.delete("spill")
-                  |> Map.put("content", injected)
+                  |> Map.put("content", body)
                   |> Map.put("recalled", sha)
 
-                {entry, spent + byte_size(injected)}
+                {entry, {spent + byte_size(body), Map.put(injected, sha, body)}}
 
               {:error, _reason} ->
-                {record, spent}
+                {record, {spent, injected}}
             end
         end
       end)
@@ -308,10 +337,18 @@ defmodule CosmoHost.Agent.Spill do
 
   defp clip(text, max) when byte_size(text) <= max, do: text
 
+  # The result never exceeds `max`: when the budget cannot hold the
+  # body plus the marker, the marker itself is truncated to the
+  # budget rather than appended whole past it.
   defp clip(text, max) do
     marker = "\n[re-injection clipped to the assembly budget]"
-    room = max(max - byte_size(marker), 0)
-    whole_head(binary_part(text, 0, min(room, byte_size(text)))) <> marker
+
+    if max < byte_size(marker) do
+      binary_part(marker, 0, max(max, 0))
+    else
+      room = max - byte_size(marker)
+      whole_head(binary_part(text, 0, min(room, byte_size(text)))) <> marker
+    end
   end
 
   defp whole_head(""), do: ""

@@ -226,15 +226,26 @@ defmodule CosmoHost.Agent.BlobStore do
   end
 
   def content(%{"spill" => %{"sha256" => sha}} = record) do
-    case get(sha) do
-      {:ok, data} ->
-        data
+    # The reference is record-controlled: only a well-formed digest is
+    # ever resolved against the store (as Spill.reference?/1 does);
+    # anything else, and any lookup failure, falls back to the inline
+    # reference text the record carries.
+    if digest?(sha) do
+      case get(sha) do
+        {:ok, data} ->
+          data
 
-      _error ->
-        case record["content"] do
-          text when is_binary(text) -> text
-          _other -> ""
-        end
+        _error ->
+          case record["content"] do
+            text when is_binary(text) -> text
+            _other -> ""
+          end
+      end
+    else
+      case record["content"] do
+        text when is_binary(text) -> text
+        _other -> ""
+      end
     end
   end
 

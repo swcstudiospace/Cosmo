@@ -147,6 +147,28 @@ defmodule CosmoHost.Agent.SessionRescueTest do
     assert SessionRescue.pending(id) == {:ok, [stamped(1, "one")]}
   end
 
+  test "a divergent entry at a reused seq keeps the rescue file" do
+    # F-4: the journal holds a DIFFERENT entry at the rescued seq
+    # (seq reuse after replacement). Retiring would drop the rescued
+    # entry silently; the file stays and the journal is untouched.
+    id = "agt-rescue-conflict"
+    :ok = SessionRescue.divert(id, [stamped(1, "rescued words")])
+    held = [stamped(1, "other words")]
+
+    assert {:ok, ^held} = SessionRescue.reconcile(id, Journal.Memory, held)
+    assert SessionRescue.rescued?(id)
+    assert SessionRescue.pending(id) == {:ok, [stamped(1, "rescued words")]}
+  end
+
+  test "rescue files are private from the moment they are created", %{rescue_dir: dir} do
+    # F-3: mode 0600 on the file and 0700 on the directory.
+    id = "agt-rescue-perms"
+    :ok = SessionRescue.divert(id, [stamped(1, "one")])
+
+    assert File.stat!(SessionRescue.path(id)).mode |> Bitwise.band(0o777) == 0o600
+    assert File.stat!(dir).mode |> Bitwise.band(0o777) == 0o700
+  end
+
   test "stale/1 lists rescue files past the retention window", %{rescue_dir: dir} do
     id = "agt-rescue-stale"
     :ok = SessionRescue.divert(id, [stamped(1, "one")])

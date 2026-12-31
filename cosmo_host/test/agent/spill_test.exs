@@ -167,6 +167,41 @@ defmodule CosmoHost.Agent.SpillTest do
     assert by_seq[3]["spill"]["sha256"] == record_two["ref"]
   end
 
+  test "a budget smaller than the clip marker still bounds the injection" do
+    # F-7: the injected body never exceeds the budget, marker included.
+    {spilled, record} = Spill.maybe_spill(entry(big()), threshold: 1_000)
+
+    records = [
+      Map.put(spilled, "seq", 1),
+      Map.put(record, "seq", 2),
+      %{"kind" => "spill_recall", "ref" => record["ref"], "seq" => 3}
+    ]
+
+    assembled = Spill.assemble(records, reinject_budget: 10)
+    entry = Enum.find(assembled, &(&1["kind"] == "tool_result"))
+    assert byte_size(entry["content"]) <= 10
+  end
+
+  test "duplicate spills of one digest are charged to the budget once" do
+    # F-8: two records of the same spilled body both re-enter in full
+    # under a budget that holds the body once.
+    {one, record_one} = Spill.maybe_spill(entry(big(), id: "c1"), threshold: 1_000)
+    {two, record_two} = Spill.maybe_spill(entry(big(), id: "c2"), threshold: 1_000)
+    assert record_one["ref"] == record_two["ref"]
+
+    records = [
+      Map.put(one, "seq", 1),
+      Map.put(record_one, "seq", 2),
+      Map.put(two, "seq", 3),
+      Map.put(record_two, "seq", 4),
+      %{"kind" => "spill_recall", "ref" => record_one["ref"], "seq" => 5}
+    ]
+
+    assembled = Spill.assemble(records, reinject_budget: 4_000)
+    bodies = for r <- assembled, r["kind"] == "tool_result", do: r["content"]
+    assert bodies == [big(), big()]
+  end
+
   test "an oversized re-injection is clipped to the budget, not dropped" do
     {spilled, record} = Spill.maybe_spill(entry(big()), threshold: 1_000)
 
