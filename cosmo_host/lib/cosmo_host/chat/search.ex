@@ -18,7 +18,7 @@ defmodule CosmoHost.Chat.Search do
   Returns the matching chat ids and one content snippet per matching chat.
   """
   @spec search([CosmoHost.Chat.chat()], map(), String.t()) :: %{
-          ids: MapSet.t(),
+          ids: MapSet.t(String.t()),
           snippets: %{String.t() => String.t()}
         }
   def search(chats, statuses, query)

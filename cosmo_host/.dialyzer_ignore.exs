@@ -10,5 +10,12 @@
   # with the opaque type MapSet.member?/2 expects at the classify/lex
   # call sites. Runtime behaviour is covered by the highlight tests.
   {"lib/cosmo_host/chat/highlight.ex", :call_without_opaque},
-  {"lib/cosmo_host/chat/highlight.ex", :call_with_opaque}
+  {"lib/cosmo_host/chat/highlight.ex", :call_with_opaque},
+  # Same MapSet opaque class in ChatLive.put_rows/1: ids is a MapSet
+  # built by CosmoHost.Chat.Search (MapSet.new/union/put); dialyzer
+  # success typing for the constructed set is the structural :sets
+  # representation, which it then reports as mismatching the opaque
+  # :sets.set(_) that MapSet.member?/2 expects. The nil case is split
+  # out by a case in put_rows/1, so the call is runtime-safe.
+  {"lib/cosmo_host_web/live/chat_live.ex", :call_without_opaque}
 ]
