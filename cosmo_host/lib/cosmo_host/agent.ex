@@ -115,6 +115,35 @@ defmodule CosmoHost.Agent do
     end
   end
 
+  @doc """
+  Approve one pending effect fence, identifying it by its 24-hex digest from
+  session status. Records the resolution durably; operator only when a
+  `:principal` is given. `clear_fence/3` is the same operation under its
+  fence-clearing name.
+  """
+  @spec approve_fence(String.t(), String.t(), keyword()) :: :ok | {:error, term()}
+  def approve_fence(session_id, digest, opts \\ []) do
+    cond do
+      opts[:principal] not in [nil, "operator"] -> {:error, :operator_only}
+      not CosmoHost.Agent.EffectFence.valid_digest?(digest) -> {:error, :invalid_fence_digest}
+      true -> call(session_id, {:approve_fence, digest})
+    end
+  end
+
+  @doc "Resolve one pending effect fence by digest."
+  @spec clear_fence(String.t(), String.t(), keyword()) :: :ok | {:error, term()}
+  def clear_fence(session_id, digest, opts \\ []), do: approve_fence(session_id, digest, opts)
+
+  @doc "The session's pending effect-fence digests."
+  @spec pending_fences(String.t()) :: {:ok, [String.t()]} | {:error, term()}
+  def pending_fences(session_id) do
+    case status(session_id) do
+      {:ok, %{"pending_fences" => digests}} when is_list(digests) -> {:ok, digests}
+      {:ok, _status} -> {:ok, []}
+      {:error, _reason} = error -> error
+    end
+  end
+
   @doc "Switch between `\"execute\"` and the read-only `\"plan\"` mode. Operator only."
   @spec set_mode(String.t(), String.t(), keyword()) :: :ok | {:error, term()}
   def set_mode(session_id, mode, opts \\ []) do

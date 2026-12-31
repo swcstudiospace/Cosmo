@@ -16,8 +16,9 @@ defmodule CosmoHost.Agent.Session do
   `delegation_receipt`, `delegation_continuation`, `checkpoint`,
   `checkpoint_undo` and `checkpoint_pruned`, `withdrawn`, `inbox` and
   `inbox_ack`, `provider` (the one switched to), `quota_park` and
-  `quota_resume`, and the `summary` records of compaction. A `memory_snapshot`
-  record freezes the notes a session renders.
+  `quota_resume`, `effect_fence` and `effect_fence_clear`, and the `summary`
+  records of compaction. A `memory_snapshot` record freezes the notes a session
+  renders.
 
   Every call is checked by `CosmoHost.Agent.Verifier` before it runs and before
   its result is journalled; the verdict is kept as the outcome's `verify`.
@@ -55,10 +56,12 @@ defmodule CosmoHost.Agent.Session do
   alias CosmoHost.Agent.{
     Core,
     Drain,
+    EffectFence,
     Policy,
     Redact,
     Scheduler,
     Shown,
+    ToolPlanner,
     Verifier,
     Warden,
     Workspace,
@@ -129,6 +132,8 @@ defmodule CosmoHost.Agent.Session do
     :update_input,
     :reorder_input,
     :promote_input,
+    :approve_fence,
+    :clear_fence,
     :inbox_notice,
     :inbox_flush,
     :halt,
@@ -528,6 +533,12 @@ defmodule CosmoHost.Agent.Session do
 
   def handle_call({:quota_wake, _id, _instant}, _from, state), do: {:reply, :ok, state}
 
+  def handle_call({:approve_fence, digest}, _from, state),
+    do: approve_fence_call(state, digest, "approval")
+
+  def handle_call({:clear_fence, digest}, _from, state),
+    do: approve_fence_call(state, digest, "approval")
+
   def handle_call(:status, _from, state), do: {:reply, {:ok, status(state)}, state}
 
   def handle_call(:transcript, _from, state),
@@ -876,6 +887,7 @@ defmodule CosmoHost.Agent.Session do
       "inbox_pending" => Inbox.count(records),
       "halted" => facts.halted,
       "links" => facts.links,
+      "pending_fences" => EffectFence.pending_digests(records),
       "quota_park" => quota_view(nil, facts.quota_park),
       "stall" => nil,
       "held_reason" => summary_held_reason(name, facts),
@@ -1350,6 +1362,17 @@ defmodule CosmoHost.Agent.Session do
         started = for %{"kind" => "started", "id" => id} <- since, into: MapSet.new(), do: id
         outcomes = for %{"kind" => "outcome"} = o <- since, into: %{}, do: {o["id"], o}
 
+        call_args =
+          Map.new(calls, fn call -> {call["id"], call["args"]} end)
+
+        started_args =
+          for %{"kind" => "started", "id" => id, "args" => args} <- since,
+              is_binary(id),
+              into: %{},
+              do: {id, args}
+
+        args = Map.merge(call_args, started_args)
+
         left =
           calls
           |> Enum.uniq_by(& &1["id"])
@@ -1365,6 +1388,22 @@ defmodule CosmoHost.Agent.Session do
               _ -> call
             end
           end)
+
+        # A started call with no outcome is about to be reported unknown by
+        # the kernel: fence its effect digest before the kernel opens.
+        fence_calls =
+          for %{"id" => id, "name" => name, "started" => true} = call <- unfinished,
+              not Map.has_key?(call, "ok") do
+            %{"id" => id, "name" => name, "args" => Map.get(args, id, %{})}
+          end
+
+        fence_entries =
+          EffectFence.ensure_entries(state.records, fence_calls, planner_context(state))
+
+        state =
+          if fence_entries == [],
+            do: state,
+            else: push_front(state, [{:persist, fence_entries}])
 
         {%{state | outcomes: outcomes}, unfinished}
 
@@ -1598,8 +1637,28 @@ defmodule CosmoHost.Agent.Session do
 
   defp act({:effect, type, body}, %{turn: %{}} = state), do: effect(type, body, state)
 
-  defp act({:launch, calls}, %{turn: %{cancelled: false}} = state),
-    do: Enum.reduce(calls, state, &launch/2)
+  defp act(:launch_next, %{turn: %{cancelled: false, segments: [segment | rest]}} = state) do
+    case segment do
+      {:parallel, calls} ->
+        state = %{
+          state
+          | turn: %{state.turn | segments: rest, active_segment: Enum.map(calls, & &1["id"])}
+        }
+
+        state = Enum.reduce(calls, state, &launch_call(&2, &1))
+        finish_launch(state)
+
+      {:sequential, [call | more]} ->
+        segments = if more == [], do: rest, else: [{:sequential, more} | rest]
+        state = %{state | turn: %{state.turn | segments: segments, active_segment: [call["id"]]}}
+        state |> launch_call(call) |> finish_launch()
+
+      {:sequential, []} ->
+        act(:launch_next, %{state | turn: %{state.turn | segments: rest}})
+    end
+  end
+
+  defp act(:launch_next, state), do: state
 
   defp act({:ask, call}, %{turn: %{cancelled: false}} = state) do
     state = %{state | turn: %{state.turn | pending: state.turn.pending ++ [call]}}
@@ -1722,7 +1781,15 @@ defmodule CosmoHost.Agent.Session do
     state = %{
       state
       | actions: :queue.from_list(kept),
-        turn: %{state.turn | kernel: nil, core_losses: losses}
+        turn: %{
+          state.turn
+          | kernel: nil,
+            core_losses: losses,
+            call_order: [],
+            pending_outcomes: %{},
+            segments: [],
+            active_segment: []
+        }
     }
 
     if losses > @max_core_losses do
@@ -1814,8 +1881,26 @@ defmodule CosmoHost.Agent.Session do
     if state.turn.cancelled or draining?(state) do
       state
     else
-      started = Enum.map(calls, &started_entry(&1, state.turn.rewritten))
-      push_front(state, [{:persist, started}, {:launch, calls}])
+      {calls, state} = normalize_calls(calls, state)
+
+      started =
+        Enum.map(calls, fn call ->
+          started_entry(call, state.turn.rewritten, state.turn.intents[call["id"]])
+        end)
+
+      segments = ToolPlanner.plan(calls, planner_context(state))
+      call_order = state.turn.call_order ++ Enum.map(calls, & &1["id"])
+
+      state = %{
+        state
+        | turn: %{
+            state.turn
+            | call_order: call_order,
+              segments: state.turn.segments ++ segments
+          }
+      }
+
+      push_front(state, [{:persist, started}, :launch_next])
     end
   end
 
@@ -1836,6 +1921,9 @@ defmodule CosmoHost.Agent.Session do
     if state.turn.cancelled do
       state
     else
+      state = remember_intent(state, id, call["args"])
+      call = Map.put(call, "args", ToolPlanner.strip_intent(call["args"]))
+
       call =
         case state.turn.reasons do
           %{^id => reason} -> Map.put(call, "reason", reason)
@@ -1891,7 +1979,9 @@ defmodule CosmoHost.Agent.Session do
   end
 
   defp effect("hook.invoke", %{"point" => "before_tool"} = body, state) do
-    %{"id" => id, "name" => name, "args" => args} = body
+    %{"id" => id, "name" => name, "args" => raw_args} = body
+    state = remember_intent(state, id, raw_args)
+    args = ToolPlanner.strip_intent(raw_args)
     tool = Tools.lookup(state.turn.tools, name)
     call = %{id: id, name: name, args: args, class: tool && tool.class}
 
@@ -1977,9 +2067,10 @@ defmodule CosmoHost.Agent.Session do
   end
 
   # A call a guard rewrote says what ran: nothing else tells it from what was asked.
-  defp started_entry(%{"id" => id, "args" => args}, rewritten) do
+  defp started_entry(%{"id" => id, "args" => args}, rewritten, intent) do
     entry = %{"kind" => "started", "id" => id}
-    if MapSet.member?(rewritten, id), do: Map.put(entry, "args", args), else: entry
+    entry = if MapSet.member?(rewritten, id), do: Map.put(entry, "args", args), else: entry
+    if is_binary(intent), do: Map.put(entry, "intent", intent), else: entry
   end
 
   defp row(%{"row" => "input", "id" => id, "lane" => lane, "source" => source}, state) do
@@ -2024,6 +2115,12 @@ defmodule CosmoHost.Agent.Session do
     entry =
       case outcome do
         %{"verify" => verify} -> Map.put(entry, "verify", verify)
+        _ -> entry
+      end
+
+    entry =
+      case outcome do
+        %{"intent" => intent} when is_binary(intent) -> Map.put(entry, "intent", intent)
         _ -> entry
       end
 
@@ -2683,8 +2780,21 @@ defmodule CosmoHost.Agent.Session do
 
   defp cancel_turn(state) do
     state = state |> stop_tasks() |> stop_model_task() |> stop_capacity_hold() |> ungate()
-    turn = %{state.turn | cancelled: true, model_ref: nil}
-    push(%{state | turn: turn}, {:event, "cancel", %{}})
+
+    {state, actions} = flush_pending_outcomes(state)
+
+    turn = %{
+      state.turn
+      | cancelled: true,
+        model_ref: nil,
+        call_order: [],
+        pending_outcomes: %{},
+        segments: [],
+        active_segment: []
+    }
+
+    state = push(%{state | turn: turn}, {:event, "cancel", %{}})
+    if actions == [], do: state, else: push_front(state, actions)
   end
 
   defp drop_prep(%{prep: %{id: id, ref: ref} = prep} = state, dropped) when ref != nil do
@@ -3787,13 +3897,22 @@ defmodule CosmoHost.Agent.Session do
         _ -> false
       end)
 
+    args = ToolPlanner.strip_intent(args)
+
+    decided =
+      (asked && asked["args"]) || state.turn.decided[id] || replied_args(state, id)
+
+    decided = if is_map(decided), do: ToolPlanner.strip_intent(decided), else: args
+
     %{
+      id: id,
       name: name,
       args: args,
       # What the operator saw, else what the guards passed, else what the model asked.
-      decided: (asked && asked["args"]) || state.turn.decided[id] || replied_args(state, id),
+      decided: decided,
       approved: match?(%{"kind" => "approval_answer", "approved" => true}, answered),
       tool: Tools.lookup(state.turn.tools, name),
+      intent: state.turn.intents[id],
       # One mode for the whole call: the gate and the result check agree.
       mode: Verifier.mode()
     }
@@ -3809,12 +3928,42 @@ defmodule CosmoHost.Agent.Session do
     end)
   end
 
-  defp launch(%{"id" => id, "name" => name, "args" => args}, state) do
-    call = verified_call(state, id, name, args)
+  defp launch_call(state, %{"id" => id, "name" => name, "args" => args}) do
+    digest = ToolPlanner.digest(name || "", args, planner_context(state))
+    context = planner_context(state)
 
-    case gate(call) do
-      :ok -> start_call(state, id, call)
-      {:refused, verdict} -> refuse_call(state, id, verdict)
+    cond do
+      reason = state.turn.intent_errors[id] ->
+        content = "not executed: invalid intent (#{intent_error(reason)})"
+
+        queue_outcome_only(state, id, %{
+          ok: false,
+          content: content,
+          verdict: nil,
+          intent: nil,
+          clear: []
+        })
+
+      EffectFence.pending_digest?(state.records, digest, context) ->
+        content =
+          "not executed: effect fence — an earlier #{name} call with the same canonical arguments " <>
+            "ended with an unknown outcome (digest #{digest}); approve the fence or read the same path first"
+
+        queue_outcome_only(state, id, %{
+          ok: false,
+          content: content,
+          verdict: nil,
+          intent: state.turn.intents[id],
+          clear: []
+        })
+
+      true ->
+        call = verified_call(state, id, name, args)
+
+        case gate(call) do
+          :ok -> start_call(state, id, call)
+          {:refused, verdict} -> refuse_call(state, call, verdict)
+        end
     end
   end
 
@@ -3833,9 +3982,16 @@ defmodule CosmoHost.Agent.Session do
     end
   end
 
-  defp refuse_call(state, id, verdict) do
+  defp refuse_call(state, %{id: id} = call, verdict) do
     content = "verification failed (#{verdict.reason}): nothing was run"
-    journal_outcome(state, id, false, content, verdict)
+
+    queue_outcome_only(state, id, %{
+      ok: false,
+      content: content,
+      verdict: verdict,
+      intent: call.intent,
+      clear: []
+    })
   end
 
   defp start_call(state, id, %{name: name, args: args} = call) do
@@ -3900,13 +4056,29 @@ defmodule CosmoHost.Agent.Session do
         )
       end
 
+    clear = readback_clears(state, call, ok)
+    intent = call[:intent] || state.turn.intents[id]
+
     case verdict do
       %{verdict: :failed, reason: reason} when mode == :enforce ->
         content = "verification failed (#{reason}): the call ran and may have had effects"
-        journal_outcome(state, id, false, content, verdict)
+
+        queue_outcome_data(state, id, %{
+          ok: false,
+          content: content,
+          verdict: verdict,
+          intent: intent,
+          clear: []
+        })
 
       _ ->
-        journal_outcome(state, id, ok, content, verdict)
+        queue_outcome_data(state, id, %{
+          ok: ok,
+          content: content,
+          verdict: verdict,
+          intent: intent,
+          clear: clear
+        })
     end
   end
 
@@ -3939,16 +4111,187 @@ defmodule CosmoHost.Agent.Session do
   defp rank(:truncated), do: 1
   defp rank(:failed), do: 2
 
-  # The outcome is durable before the kernel hears of it.
-  defp journal_outcome(state, id, ok, content, verdict) do
+  # The outcome is buffered until earlier call ids of the batch have theirs,
+  # then persisted before the kernel hears of it, in call order.
+  defp queue_outcome_only(state, id, data) do
+    %{
+      state
+      | turn: %{state.turn | pending_outcomes: Map.put(state.turn.pending_outcomes, id, data)}
+    }
+  end
+
+  defp queue_outcome_data(state, id, data) do
+    state |> queue_outcome_only(id, data) |> emit_ready_and_launch()
+  end
+
+  defp emit_ready_and_launch(state) do
+    {state, actions} = take_ready_outcomes(state)
+    actions = actions ++ next_launch_actions(state)
+    if actions == [], do: state, else: push_front(state, actions)
+  end
+
+  defp finish_launch(state), do: emit_ready_and_launch(state)
+
+  defp take_ready_outcomes(%{turn: %{call_order: []}} = state), do: {state, []}
+
+  defp take_ready_outcomes(state) do
+    [id | rest] = state.turn.call_order
+
+    case Map.pop(state.turn.pending_outcomes, id) do
+      {nil, _pending} ->
+        {state, []}
+
+      {data, pending} ->
+        state = %{
+          state
+          | turn: %{
+              state.turn
+              | call_order: rest,
+                pending_outcomes: pending,
+                active_segment: List.delete(state.turn.active_segment, id)
+            }
+        }
+
+        actions = outcome_actions(id, data)
+        {state, more} = take_ready_outcomes(state)
+        {state, actions ++ more}
+    end
+  end
+
+  defp next_launch_actions(%{turn: %{cancelled: false, active_segment: [], segments: [_ | _]}}),
+    do: [:launch_next]
+
+  defp next_launch_actions(_state), do: []
+
+  defp flush_pending_outcomes(%{turn: %{pending_outcomes: pending}} = state)
+       when map_size(pending) == 0,
+       do: {state, []}
+
+  defp flush_pending_outcomes(state) do
+    pending = state.turn.pending_outcomes
+
+    order =
+      state.turn.call_order ++
+        (pending |> Map.keys() |> Enum.reject(&(&1 in state.turn.call_order)))
+
+    actions =
+      Enum.flat_map(order, fn id ->
+        case Map.fetch(pending, id) do
+          {:ok, data} -> outcome_actions(id, data)
+          :error -> []
+        end
+      end)
+
+    {%{state | turn: %{state.turn | pending_outcomes: %{}}}, actions}
+  end
+
+  defp outcome_actions(id, data) do
+    intent = data[:intent]
+    verdict = data[:verdict]
+    ok = data[:ok]
+    content = data[:content]
+
     outcome = %{"kind" => "outcome", "id" => id, "ok" => ok, "content" => content}
+    outcome = if verdict, do: Map.put(outcome, "verify", Verifier.record(verdict)), else: outcome
+    outcome = if is_binary(intent), do: Map.put(outcome, "intent", intent), else: outcome
 
-    outcome =
-      if verdict, do: Map.put(outcome, "verify", Verifier.record(verdict)), else: outcome
+    clears = Map.get(data, :clear) || []
 
-    state
-    |> push({:persist, [outcome]})
-    |> push({:event, "tool.result", %{"id" => id, "ok" => ok, "content" => content}})
+    [
+      {:persist, [outcome | clears]},
+      {:event, "tool.result", %{"id" => id, "ok" => ok, "content" => content}}
+    ]
+  end
+
+  defp readback_clears(state, call, ok) when ok == true do
+    info = %{
+      name: call.name,
+      args: call.args,
+      ok: true,
+      class: call.tool && call.tool.class
+    }
+
+    EffectFence.readback_clears(state.records, info, planner_context(state))
+  end
+
+  defp readback_clears(_state, _call, _ok), do: []
+
+  defp normalize_calls(calls, state) do
+    Enum.map_reduce(calls, state, fn
+      %{"id" => id} = call, acc ->
+        raw_args = Map.get(call, "args")
+        acc = remember_intent(acc, id, raw_args)
+        {Map.put(call, "args", ToolPlanner.strip_intent(raw_args)), acc}
+
+      call, acc ->
+        {call, acc}
+    end)
+  end
+
+  defp remember_intent(state, id, raw_args) do
+    case ToolPlanner.intent(raw_args) do
+      {:ok, nil} ->
+        state
+
+      {:ok, intent} ->
+        turn = state.turn
+
+        %{
+          state
+          | turn: %{
+              turn
+              | intents: Map.put(turn.intents, id, intent),
+                intent_errors: Map.delete(turn.intent_errors, id)
+            }
+        }
+
+      {:error, reason} ->
+        turn = state.turn
+
+        %{
+          state
+          | turn: %{
+              turn
+              | intent_errors: Map.put(turn.intent_errors, id, reason),
+                intents: Map.delete(turn.intents, id)
+            }
+        }
+    end
+  end
+
+  defp intent_error(:not_string), do: "intent must be a string"
+
+  defp intent_error(:too_long),
+    do: "intent must be at most #{ToolPlanner.max_intent_bytes()} bytes"
+
+  defp intent_error(other), do: to_string(other)
+
+  defp planner_context(%{turn: %{tools: [_ | _] = tools}} = state) do
+    %{tools: tools, workspace: planner_workspace(state)}
+  end
+
+  defp planner_context(state), do: %{tools: state.tools, workspace: planner_workspace(state)}
+
+  defp planner_workspace(state), do: state.workspace || Workspace.root() || "/"
+
+  defp approve_fence_call(state, digest, via) do
+    pending =
+      state.records
+      |> EffectFence.pending(planner_context(state))
+      |> Enum.find(&(&1.digest == digest))
+
+    case pending do
+      nil ->
+        {:reply, {:error, :unknown_fence}, state}
+
+      fence ->
+        entry = EffectFence.clear_entry(digest, via, fence.id)
+
+        case record(state, [entry]) do
+          {:ok, state} -> {:reply, :ok, state}
+          {error, state} -> {:reply, error, state}
+        end
+    end
   end
 
   defp stop_task(ref, %{pid: pid}) do
@@ -4145,6 +4488,15 @@ defmodule CosmoHost.Agent.Session do
       capacity_since: nil,
       # Failed dispatches asked again since the last reply.
       redispatched: 0,
+      # Optional intent metadata and validation errors by call id.
+      intents: %{},
+      intent_errors: %{},
+      # Ordered dispatch: ids awaiting outcome emission, buffered outcomes,
+      # remaining planner segments and the currently launched segment.
+      call_order: [],
+      pending_outcomes: %{},
+      segments: [],
+      active_segment: [],
       # Unreadable replies asked again since the last reply that was read.
       reasks: 0,
       held_reason: nil,
@@ -4377,6 +4729,7 @@ defmodule CosmoHost.Agent.Session do
       },
       "halted" => state.halted,
       "links" => state.links,
+      "pending_fences" => EffectFence.pending_digests(state.records),
       "quota_park" => quota_view(turn, state.quota_park),
       "stall" => held,
       "held_reason" => held && held["reason"],
