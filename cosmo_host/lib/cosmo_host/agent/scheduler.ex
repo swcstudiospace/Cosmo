@@ -598,7 +598,9 @@ defmodule CosmoHost.Agent.Scheduler do
   fires at most once across restarts. One persisted without a result was cut off
   in between: it is submitted again at load, under the same input key, so the
   session records it once. Instants missed while the scheduler was down or busy
-  collapse into one catch-up for the latest of them.
+  collapse into one catch-up for the latest of them. Catch-ups that collapse
+  missed instants, failed firings, and the pauses and terminal failures they
+  lead to are recorded per job in `CosmoHost.Agent.Scheduler.Incidents`.
 
   Prompts are submitted from tasks, one at a time per session, so a session that
   does not answer holds back only its own schedules. A one-shot that could not be
@@ -612,6 +614,7 @@ defmodule CosmoHost.Agent.Scheduler do
   use GenServer
 
   alias CosmoHost.Agent
+  alias CosmoHost.Agent.Scheduler.Incidents
   alias CosmoHost.Agent.Scheduler.Store
   alias CosmoHost.Telemetry
 
@@ -905,6 +908,13 @@ defmodule CosmoHost.Agent.Scheduler do
 
     case save(state, claimed) do
       {:ok, state} ->
+        if missed > 0 do
+          Incidents.note(state.store, schedule, "missed_catch_up",
+            missed: missed,
+            detail: "#{missed} due occurrence(s) collapsed into one catch-up firing"
+          )
+        end
+
         {:ok, state}
 
       {:error, reason} ->
@@ -1095,6 +1105,7 @@ defmodule CosmoHost.Agent.Scheduler do
 
   defp record_result(state, %{"occurrences" => [latest | rest]} = schedule, result) do
     {text, schedule} = outcome(schedule, latest["instant"], result)
+    note_incident(state, schedule, result)
     schedule = Map.put(schedule, "occurrences", [Map.put(latest, "result", text) | rest])
 
     case save(state, schedule) do
@@ -1107,6 +1118,38 @@ defmodule CosmoHost.Agent.Scheduler do
         correlation = "agent/" <> schedule["session_id"]
         Telemetry.record_later("agent.store", "refused", detail, correlation)
         put_in(state.schedules[schedule["id"]], schedule)
+    end
+  end
+
+  # Per-job incident records (A-10): a failed firing, and the pause or
+  # terminal failure it leads to, are durable records, not just a
+  # counter on the schedule. `:input_queued` is a skip, not a failure.
+  defp note_incident(_state, _schedule, :ok), do: :ok
+  defp note_incident(_state, _schedule, {:error, :input_queued}), do: :ok
+
+  defp note_incident(state, schedule, {:error, reason}) do
+    failures = Map.get(schedule, "failures", 0)
+
+    Incidents.note(state.store, schedule, "failure",
+      detail: describe(reason),
+      failures: failures
+    )
+
+    cond do
+      schedule["state"] == "paused" ->
+        Incidents.note(state.store, schedule, "paused",
+          detail: "paused after #{failures} failure(s) in a row: #{describe(reason)}",
+          failures: failures
+        )
+
+      schedule["state"] == "failed" ->
+        Incidents.note(state.store, schedule, "failed",
+          detail: "failed after #{failures} failure(s): #{describe(reason)}",
+          failures: failures
+        )
+
+      true ->
+        :ok
     end
   end
 
