@@ -11,12 +11,17 @@ defmodule CosmoHost.Agent.Goals do
   sweep (`:agent_goal_sweep_ms`) reminds an active goal whose session was idle
   with nothing scheduled twice running, so a lost turn or a refused reminder is
   made good. Goals are persisted in `CosmoHost.Agent.Scheduler.Store`.
+
+  Each goal is also a continuum node: `CosmoHost.Agent.GoalDriver`
+  records its lifecycle in the session journal in continuum phases
+  (proposed → active → gated/held → landed), with `needs_user` as a
+  gate that only the operator answers.
   """
 
   use GenServer
 
   alias CosmoHost.Agent
-  alias CosmoHost.Agent.{Provider, Scheduler}
+  alias CosmoHost.Agent.{GoalDriver, Provider, Scheduler}
   alias CosmoHost.Agent.Scheduler.Store
   alias CosmoHost.Telemetry
 
@@ -134,6 +139,8 @@ defmodule CosmoHost.Agent.Goals do
     case save(state, goal) do
       {:ok, state} ->
         unschedule(session_id)
+        epoch = goal["epoch"]
+        state = drive_task(state, session_id, fn -> drive_bound(session_id, epoch) end)
         {:reply, {:ok, view(goal)}, state}
 
       {:error, reason} ->
@@ -157,7 +164,10 @@ defmodule CosmoHost.Agent.Goals do
     with true <- is_map_key(state.goals, session_id),
          :ok <- Store.delete(state.store, @collection, session_id) do
       unschedule(session_id)
-      {:reply, :ok, %{state | goals: Map.delete(state.goals, session_id)}}
+      epoch = state.goals[session_id]["epoch"]
+      state = %{state | goals: Map.delete(state.goals, session_id)}
+      state = drive_task(state, session_id, fn -> drive_clear(session_id, epoch) end)
+      {:reply, :ok, state}
     else
       false -> {:reply, {:error, :not_found}, state}
       {:error, reason} -> {:reply, {:error, {:store, reason}}, state}
@@ -409,7 +419,88 @@ defmodule CosmoHost.Agent.Goals do
 
   defp stop(state, goal, status, reason) do
     unschedule(goal["session_id"])
+    state = drive_task(state, goal["session_id"], fn -> drive_stop(goal, status, reason) end)
     keep(state, %{goal | "status" => status, "reason" => reason, "judging" => false})
+  end
+
+  # ------------------------------------------------------------------
+  # The continuum driver (A-05): lifecycle transitions are recorded in
+  # the session journal as goal_phase records. The journal work runs in
+  # a task, never in this process's loop — slow journal IO must not
+  # hold back goal operations — and it is best-effort throughout: a
+  # driver failure is logged and never reaches the goal itself.
+
+  defp drive_task(state, session_id, fun),
+    do: start_task(state, {:drive, session_id}, fun)
+
+  defp drive_bound(session_id, epoch) do
+    case GoalDriver.bound(session_id, epoch) do
+      :ok -> :ok
+      {:error, reason} -> Logger.warning("agent goals: driver bind failed: #{inspect(reason)}")
+    end
+
+    :ok
+  rescue
+    error -> Logger.warning("agent goals: driver bind failed: #{inspect(error)}")
+  catch
+    :exit, reason -> Logger.warning("agent goals: driver bind failed: #{inspect(reason)}")
+  end
+
+  # Clearing holds a node that can still be held; a landed node is
+  # terminal and a held one already stands where clearing would put
+  # it, so neither is written to.
+  defp drive_clear(session_id, epoch) do
+    case GoalDriver.phase(session_id) do
+      {:ok, %{"phase" => phase}} when phase in ["active", "gated"] ->
+        drive(session_id, "hold", epoch: epoch, reason: "goal cleared")
+
+      _ ->
+        :ok
+    end
+  rescue
+    _error -> :ok
+  catch
+    :exit, _reason -> :ok
+  end
+
+  defp drive_stop(%{"session_id" => session_id, "epoch" => epoch} = goal, status, reason) do
+    # A goal stored before the driver existed has no node yet; bind it
+    # so its closing transition has somewhere lawful to land.
+    case GoalDriver.phase(session_id) do
+      {:error, :no_goal} -> drive_bound(session_id, epoch)
+      _ -> :ok
+    end
+
+    case status do
+      "done" ->
+        drive(session_id, "land",
+          epoch: epoch,
+          reason: reason,
+          evidence: "judge verdict done at turn #{goal["turns"]}: #{reason}"
+        )
+
+      "needs_user" ->
+        drive(session_id, "gate", epoch: epoch, reason: reason)
+
+      _blocked_or_paused ->
+        drive(session_id, "hold", epoch: epoch, reason: reason)
+    end
+  end
+
+  defp drive(session_id, event, opts) do
+    case GoalDriver.record(session_id, event, opts) do
+      {:ok, _record} ->
+        :ok
+
+      {:error, reason} ->
+        Logger.warning("agent goals: driver #{event} refused: #{inspect(reason)}")
+    end
+
+    :ok
+  rescue
+    error -> Logger.warning("agent goals: driver #{event} failed: #{inspect(error)}")
+  catch
+    :exit, reason -> Logger.warning("agent goals: driver #{event} failed: #{inspect(reason)}")
   end
 
   defp remind(state, %{"session_id" => session_id} = goal) do
@@ -437,6 +528,7 @@ defmodule CosmoHost.Agent.Goals do
 
   defp finished(state, {:prompt, ref}, prompt), do: ask(state, ref, prompt)
   defp finished(state, {:remind, _session_id}, _result), do: state
+  defp finished(state, {:drive, _session_id}, _result), do: state
 
   defp finished(state, {:wait, session_id, epoch}, result) do
     goal =
