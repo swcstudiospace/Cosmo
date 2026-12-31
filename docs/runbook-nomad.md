@@ -301,9 +301,13 @@ job file.
 The job env sets `COSMO_VM_OMEGA_DATABEND_URL=http://100.93.222.46:8000`,
 `COSMO_NATS_HOST=100.93.222.46`, `COSMO_NATS_PORT=14222`,
 `OMEGA_NATS_TOKEN_PATH=/home/administrator/.omega-host/nats/token`,
-`PHX_BIND=0.0.0.0`, `COSMO_TAILSCALE_REQUIRED=0`; host volumes include
-`cosmo_bridge` (`~/.omega-bridge`, read-only). Host endpoints tcp/8000 and
-tcp/14222 are restricted to `lo`, `tailscale0` and `cosmo-br0` by
+`PHX_BIND=0.0.0.0`, `COSMO_TAILSCALE_REQUIRED=0`, `COSMO_JOB_JAIL_PROC_BIND=1`,
+`GROKBOT_BRIDGE_URL=http://100.93.222.46:18744`, `COSMO_AGENT_PROVIDER=grokbot`;
+host volumes include `cosmo_bridge` (`~/.omega-bridge`, read-only) and the repo
+checkouts. The model bridge `grokbot-session-provider` stays bound on loopback
+`127.0.0.1:18744`; `agent/cosmo-grokbot-bridge-proxy.service` (socat) publishes
+it on `100.93.222.46:18744` for the VM. Host endpoints tcp/8000, tcp/14222 and
+tcp/18744 are restricted to `lo`, `tailscale0` and `cosmo-br0` by
 `net/tailnet-only.nft` plus the iptables FORWARD accepts for `cosmo-br0` egress
 (provider API, DNS):
 
