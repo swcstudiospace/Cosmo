@@ -1888,18 +1888,6 @@ defmodule CosmoHost.KeptTools do
     end
   end
 
-  defp dispatch_agent_session("agent_sessions_list", args),
-    do: CosmoHost.Agent.SessionRegistry.list_sessions(args)
-
-  defp dispatch_agent_session("agent_session_get", args),
-    do: CosmoHost.Agent.SessionRegistry.get_session(args)
-
-  defp dispatch_agent_session("agent_session_resume", args),
-    do: CosmoHost.Agent.SessionRegistry.resume_session(args)
-
-  defp dispatch_agent_session("agent_session_fork", args),
-    do: CosmoHost.Agent.SessionRegistry.fork_session(args)
-
   # ------------------------------------------------------------------
   # The desk core (Wave 1) — work in CosmoHost.DeskCore
 
@@ -2044,6 +2032,18 @@ defmodule CosmoHost.KeptTools do
        "approval_required: #{tool} requires approval — re-run with \"approved\" => true once the operator has approved; nothing was done"}
     end
   end
+
+  defp dispatch_agent_session("agent_sessions_list", args),
+    do: CosmoHost.Agent.SessionRegistry.list_sessions(args)
+
+  defp dispatch_agent_session("agent_session_get", args),
+    do: CosmoHost.Agent.SessionRegistry.get_session(args)
+
+  defp dispatch_agent_session("agent_session_resume", args),
+    do: CosmoHost.Agent.SessionRegistry.resume_session(args)
+
+  defp dispatch_agent_session("agent_session_fork", args),
+    do: CosmoHost.Agent.SessionRegistry.fork_session(args)
 
   defp dispatch_desk("lead_docs_search", args), do: CosmoHost.DeskCore.docs_search(args)
 
