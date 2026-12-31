@@ -71,6 +71,9 @@ defmodule CosmoHost.Application do
       CosmoHost.Metrics,
       # The one, cached, set of readiness checks behind `GET /ready`.
       CosmoHost.Readiness,
+      # Periodic Solana devnet anchoring of closed ledger windows; idles
+      # unless CosmoHost.Anchor.enabled?/0 is true.
+      CosmoHost.Anchor.Worker,
       # The agent engine: one supervised process per agent session. Kept
       # apart for the same reason: its crash loop must leave the Endpoint up,
       # so that the operator can still act.

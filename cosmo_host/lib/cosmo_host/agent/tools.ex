@@ -35,7 +35,8 @@ defmodule CosmoHost.Agent.Tools do
           required(:schema) => map(),
           required(:timeout_ms) => pos_integer(),
           required(:run) => (map(), context() -> {:ok, binary()} | {:error, binary()}),
-          optional(:verify) => String.t()
+          optional(:verify) => String.t(),
+          optional(:aliases) => [String.t()]
         }
 
   @classes ["read", "write", "execute", "external"]
@@ -68,7 +69,7 @@ defmodule CosmoHost.Agent.Tools do
   def validate(tools) when is_list(tools) and length(tools) <= @max_tools do
     case Enum.reject(tools, &valid?/1) do
       [] ->
-        if length(Enum.uniq_by(tools, & &1.name)) == length(tools),
+        if unique_names?(tools),
           do: verify(tools, Verifier.mode()),
           else: {:error, :duplicate_tool_name}
 
@@ -103,9 +104,35 @@ defmodule CosmoHost.Agent.Tools do
     end
   end
 
-  @doc "The tool of that name, or nil."
+  @doc "The tool of that name or alias, or nil."
   @spec lookup([tool()], String.t()) :: tool() | nil
-  def lookup(tools, name), do: Enum.find(tools, &(&1.name == name))
+  def lookup(tools, name) do
+    Enum.find(tools, &(&1.name == name)) ||
+      Enum.find(tools, &(name in List.wrap(&1[:aliases])))
+  end
+
+  @doc """
+  Prepend the per-model rule aliases to the tools' own aliases list. The first
+  alias is the name the catalog renders; canonical names still resolve.
+  """
+  @spec apply_aliases([tool()], %{String.t() => String.t()}) :: [tool()]
+  def apply_aliases(tools, aliases) when is_map(aliases) do
+    Enum.map(tools, fn tool ->
+      case Map.get(aliases, tool.name) do
+        name when is_binary(name) and name != "" ->
+          own = tool |> Map.get(:aliases, []) |> List.wrap()
+          if name in own, do: tool, else: Map.put(tool, :aliases, [name | own])
+
+        _ ->
+          tool
+      end
+    end)
+  end
+
+  defp unique_names?(tools) do
+    names = Enum.flat_map(tools, fn tool -> [tool.name | List.wrap(tool[:aliases])] end)
+    length(Enum.uniq(names)) == length(names)
+  end
 
   @doc """
   Run one call. Meant to be the body of a supervised task: the work runs in a
@@ -142,24 +169,39 @@ defmodule CosmoHost.Agent.Tools do
   defp outcome({:error, content}) when is_binary(content), do: {false, content}
   defp outcome(other), do: {false, "tool returned #{inspect(other, limit: 20)}"}
 
-  defp valid?(%{
-         name: name,
-         class: class,
-         decision: decision,
-         interruptible: interruptible,
-         ends_turn: ends_turn,
-         required: required,
-         description: description,
-         schema: schema,
-         timeout_ms: timeout_ms,
-         run: run
-       }) do
+  defp valid?(
+         %{
+           name: name,
+           class: class,
+           decision: decision,
+           interruptible: interruptible,
+           ends_turn: ends_turn,
+           required: required,
+           description: description,
+           schema: schema,
+           timeout_ms: timeout_ms,
+           run: run
+         } = tool
+       ) do
     is_binary(name) and name != "" and Frame.name(name, "") == name and
       class in @classes and decision in @decisions and is_boolean(interruptible) and
       is_boolean(ends_turn) and is_list(required) and Enum.all?(required, &is_binary/1) and
       is_binary(description) and is_map(schema) and is_integer(timeout_ms) and timeout_ms > 0 and
-      is_function(run, 2)
+      is_function(run, 2) and aliases?(tool)
   end
 
   defp valid?(_tool), do: false
+
+  defp aliases?(tool) do
+    case Map.get(tool, :aliases, []) do
+      aliases when is_list(aliases) ->
+        Enum.all?(aliases, fn alias_name ->
+          is_binary(alias_name) and alias_name != "" and
+            Frame.name(alias_name, "") == alias_name
+        end)
+
+      _other ->
+        false
+    end
+  end
 end
