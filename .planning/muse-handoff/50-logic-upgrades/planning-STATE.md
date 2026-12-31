@@ -75,3 +75,5 @@
   `EachItem` not nameable in source contracts; measures ln bound
   chain) — catalogue in the manifest addendum. Tree left clean on
   main @ bf25ffdd. W2 child goal ticked. Next: W3 when seated.
+
+- 2026-12-31 — **Resumption + A-series close state (Card 16 continuation).** The resumption programme (2026-12-30) ran Plan Waves 1-4 (programme folder RECORD.md); the register final L count is 29 landed of 39 (PR #446). The agent-level A-series (12 items, census-derived) was adopted 2026-12-31: A-01 + A-08 landed in PR #473 (`2669dacc`), A-04 + A-12 in PR #470 (`c71098bd`), A-02 superseded by the owner AgentOS-routing reversal (2026-12-31 10:19 AEDT); A-03, A-05, A-06, A-07, A-09, A-10, A-11 not built — their executor lanes are held on owner execution-risk stamp decisions. Final register: 51 units, 33 landed (REGISTER.md A-series appendix). W8 ticked (2026-12-30, L-evidence; A-overlay recorded 2026-12-31); W10/W11/parent remain open on the stamp decisions + the release-flip proof package. Canonical reconcile of the A-series merges is owed (canonical tree held by another lane in-flight work at close).
