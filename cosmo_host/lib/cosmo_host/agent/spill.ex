@@ -92,7 +92,9 @@ defmodule CosmoHost.Agent.Spill do
   than silently indistinguishable from a result under the threshold.
   """
   @spec maybe_spill(map(), keyword()) :: {map(), map() | nil}
-  def maybe_spill(%{"kind" => "tool_result"} = entry, opts \\ []) do
+  def maybe_spill(entry, opts \\ [])
+
+  def maybe_spill(%{"kind" => "tool_result"} = entry, opts) do
     threshold = Keyword.get(opts, :threshold, threshold())
     content = BlobStore.content(entry)
 

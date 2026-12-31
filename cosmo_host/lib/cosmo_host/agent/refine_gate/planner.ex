@@ -101,6 +101,8 @@ defmodule CosmoHost.Agent.RefineGate.Planner do
     end
   end
 
+  defp add_resummarise(candidates, _supervision), do: candidates
+
   defp resummarise_candidate(candidates, supervision, bytes) do
     candidate = %{
       action: :resummarise,
@@ -114,8 +116,6 @@ defmodule CosmoHost.Agent.RefineGate.Planner do
 
     [candidate | candidates]
   end
-
-  defp add_resummarise(candidates, _supervision), do: candidates
 
   defp add_follow_up(candidates, supervision) do
     summary_bytes = supervision["summary_bytes"] || 0

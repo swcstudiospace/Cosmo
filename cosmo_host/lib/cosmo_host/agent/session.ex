@@ -2464,12 +2464,6 @@ defmodule CosmoHost.Agent.Session do
 
   # A tool result too large for the journal spills to a reference
   # (A-07): its spill record is journalled beside it.
-  defp journal_row(row, state) do
-    case Spill.maybe_spill(row(row, state)) do
-      {entry, nil} -> [entry]
-      {entry, spill_record} -> [entry, spill_record]
-    end
-  end
 
   defp row(%{"row" => "result", "id" => id, "name" => name, "status" => status} = row, state) do
     outcome = state.outcomes[id] || %{}
@@ -2557,6 +2551,13 @@ defmodule CosmoHost.Agent.Session do
       jobs: owed_jobs(state),
       subagents: owed_subagents(state)
     }
+  end
+
+  defp journal_row(row, state) do
+    case Spill.maybe_spill(row(row, state)) do
+      {entry, nil} -> [entry]
+      {entry, spill_record} -> [entry, spill_record]
+    end
   end
 
   defp budgets(state) do
