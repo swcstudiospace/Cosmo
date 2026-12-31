@@ -62,6 +62,10 @@ defmodule CosmoHost.Agent.SessionRegistryTest do
     :ok
   end
 
+  defp flatten_children(node) do
+    Enum.flat_map(node["children"], fn kid -> [kid | flatten_children(kid)] end)
+  end
+
   defp seed(id, records) do
     entries =
       records
@@ -254,6 +258,91 @@ defmodule CosmoHost.Agent.SessionRegistryTest do
         |> Enum.flat_map(fn root -> [root["id"] | Enum.map(root["children"], & &1["id"])] end)
 
       assert Enum.sort(ids) == Enum.sort([parent(), other()])
+    end
+
+    test "a cycle member's descendant rooted first still appears exactly once" do
+      descendant = "agt-00000000000000d1"
+      cycle_a = "agt-00000000000000e1"
+      cycle_b = "agt-00000000000000e2"
+
+      seed(cycle_a, [
+        %{
+          "kind" => "session",
+          "title" => "cycle a",
+          "provider" => nil,
+          "parent" => cycle_b,
+          "kind_of" => "child"
+        },
+        %{
+          "kind" => "link",
+          "link" => %{"system" => "session-fork", "key" => cycle_b, "branch" => "1"}
+        }
+      ])
+
+      seed(cycle_b, [
+        %{
+          "kind" => "session",
+          "title" => "cycle b",
+          "provider" => nil,
+          "parent" => cycle_a,
+          "kind_of" => "child"
+        },
+        %{
+          "kind" => "link",
+          "link" => %{"system" => "session-fork", "key" => cycle_a, "branch" => "1"}
+        }
+      ])
+
+      seed(descendant, [
+        %{
+          "kind" => "session",
+          "title" => "descendant",
+          "provider" => nil,
+          "parent" => cycle_a,
+          "kind_of" => "child"
+        },
+        %{
+          "kind" => "link",
+          "link" => %{"system" => "session-fork", "key" => cycle_a, "branch" => "1"}
+        }
+      ])
+
+      on_exit(fn ->
+        for id <- [cycle_a, cycle_b, descendant] do
+          Elixir.Agent.update(Journal.Memory, &Map.delete(&1, id))
+        end
+      end)
+
+      assert {:ok, %{"tree" => tree}} = SessionRegistry.list_sessions(%{})
+
+      ids =
+        Enum.flat_map(tree, fn root ->
+          [root | flatten_children(root)]
+        end)
+        |> Enum.map(& &1["id"])
+        |> Enum.filter(&(&1 in [descendant, cycle_a, cycle_b]))
+
+      assert Enum.sort(ids) == Enum.sort([descendant, cycle_a, cycle_b])
+    end
+
+    test "a fork link with a non-integer branch names no fork" do
+      seed(child(), [
+        %{
+          "kind" => "session",
+          "title" => "bad branch",
+          "provider" => nil,
+          "parent" => parent(),
+          "kind_of" => "child"
+        },
+        %{
+          "kind" => "link",
+          "link" => %{"system" => "session-fork", "key" => parent(), "branch" => "x"}
+        }
+      ])
+
+      assert {:ok, %{"sessions" => sessions}} = SessionRegistry.list_sessions(%{})
+      record = Enum.find(sessions, &(&1["id"] == child()))
+      assert record["fork"] == nil
     end
 
     test "fork of an unknown parent is a structured error" do

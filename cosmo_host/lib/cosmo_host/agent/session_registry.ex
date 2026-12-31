@@ -308,7 +308,10 @@ defmodule CosmoHost.Agent.SessionRegistry do
 
     case link do
       %{"key" => parent, "branch" => branch} ->
-        %{"parent" => parent, "fork_seq" => parse_seq(branch)}
+        case parse_seq(branch) do
+          seq when is_integer(seq) -> %{"parent" => parent, "fork_seq" => seq}
+          nil -> nil
+        end
 
       _ ->
         nil
@@ -367,7 +370,26 @@ defmodule CosmoHost.Agent.SessionRegistry do
         end
       end)
 
-    Enum.sort_by(nested ++ Enum.reject(trapped, &is_nil/1), & &1["id"])
+    trapped = Enum.reject(trapped, &is_nil/1)
+
+    # A descendant of a cycle member can be rooted before the
+    # member itself (list order), and then appears again nested
+    # under the member's root: keep only the nested occurrence
+    # (F-17).
+    counts =
+      Enum.reduce(trapped, %{}, fn root, acc ->
+        collect_ids([root]) |> Enum.reduce(acc, &Map.update(&2, &1, 1, fn n -> n + 1 end))
+      end)
+
+    trapped =
+      Enum.reject(trapped, fn root ->
+        Map.get(counts, root["id"], 0) > 1 and
+          Enum.any?(trapped, fn other ->
+            other["id"] != root["id"] and root["id"] in collect_ids([other])
+          end)
+      end)
+
+    Enum.sort_by(nested ++ trapped, & &1["id"])
   end
 
   defp collect_ids(nodes) do
