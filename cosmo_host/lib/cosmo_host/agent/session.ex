@@ -12,9 +12,10 @@ defmodule CosmoHost.Agent.Session do
   `approval`, `approval_answer`, `outcome`, `mode`, `plan`, `question`,
   `answer`, `usage`, `dispatch` (the model request in flight) and
   `dispatch_failed`, `link`, `job_start` and `job_end`, `halted`, `resumed`,
-  `withdrawn`, `provider` (the one switched to), `quota_park` and
-  `quota_resume`, and the `summary` records of compaction. A
-  `memory_snapshot` record freezes the notes a session renders.
+  `delegation_receipt`, `delegation_continuation`, `checkpoint`,
+  `checkpoint_undo` and `checkpoint_pruned`, `withdrawn`, `provider` (the one
+  switched to), `quota_park` and `quota_resume`, and the `summary` records of
+  compaction. A `memory_snapshot` record freezes the notes a session renders.
 
   Every call is checked by `CosmoHost.Agent.Verifier` before it runs and before
   its result is journalled; the verdict is kept as the outcome's `verify`.

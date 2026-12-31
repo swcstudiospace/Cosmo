@@ -5,10 +5,19 @@ defmodule CosmoHost.Agent.Tools.Delegate do
   persistent memory, children go two deep, and a parent has at most four
   running. `superpose` runs its children through `with_slot/3` and `run_child/3`,
   under the same limits.
+
+  Each child carries a delegation receipt in the parent's journal
+  (`CosmoHost.Agent.DelegationReceipts`): opened with its work order, settled
+  with its outcome. A child that never settles — its waiter died, it timed
+  out, it failed — leaves a resumable receipt, and `continue_child/3` takes
+  the work up again in a successor child from that receipt.
   """
 
   alias CosmoHost.Agent
+  alias CosmoHost.Agent.DelegationReceipts
   alias CosmoHost.Agent.Tools
+
+  require Logger
 
   @name "delegate"
   @max_depth 2
@@ -119,6 +128,62 @@ defmodule CosmoHost.Agent.Tools.Delegate do
   @spec run_child(String.t(), Tools.context(), keyword()) ::
           {:ok, String.t()} | {:error, String.t()}
   def run_child(content, context, opts) do
+    case run_child_tracked(content, context, opts) do
+      {result, _child_id} -> result
+    end
+  end
+
+  @doc """
+  Continue an interrupted child from its receipt in the parent's journal:
+  the receipt's work order is run again in a successor child, the
+  continuation is recorded under the receipt's deterministic continuation
+  id, and the successor carries its own receipt naming the child it
+  continues. A receipt that is missing, completed or already continued
+  answers with that error and opens nothing.
+  """
+  @spec continue_child(String.t(), Tools.context(), keyword()) ::
+          {:ok, String.t()} | {:error, String.t()}
+  def continue_child(child_id, context, opts \\ []) do
+    journal = CosmoHost.Agent.Journal.default()
+    parent = context.session_id
+
+    with {:ok, records} <- journal.load(parent),
+         {:ok, receipt} <- DelegationReceipts.take_up(records, child_id) do
+      work_order = receipt["work_order"]
+
+      run_opts =
+        [title: "continued: " <> one_line(work_order), continues: child_id] ++
+          Keyword.take(opts, [:timeout])
+
+      case with_slot(parent, :refuse, fn ->
+             # The continuation is claimed in the journal before the successor
+             # runs, so a second continuation of the same child is refused
+             # from the record, not from timing.
+             _ = DelegationReceipts.record_continuation(parent, child_id, nil)
+             {result, successor_id} = run_child_tracked(work_order, context, run_opts)
+
+             if is_binary(successor_id),
+               do: DelegationReceipts.record_continuation(parent, child_id, successor_id)
+
+             result
+           end) do
+        :full ->
+          {:error, "delegation refused: #{@max_children} children are already running"}
+
+        result ->
+          result
+      end
+    else
+      {:error, :not_found} -> {:error, "no delegation receipt for child #{child_id}"}
+      {:error, :already_continued} -> {:error, "child #{child_id} was already continued"}
+      {:error, :not_resumable} -> {:error, "child #{child_id} completed; nothing to continue"}
+      {:error, reason} -> {:error, "could not read the parent journal: #{inspect(reason)}"}
+    end
+  end
+
+  # `run_child/3` with the child's id alongside its result, so receipts and
+  # continuations can name the child they belong to.
+  defp run_child_tracked(content, context, opts) do
     depth = context.depth + 1
 
     # The limits and guards the parent was opened with bind each child too, and
@@ -138,20 +203,54 @@ defmodule CosmoHost.Agent.Tools.Delegate do
     with {:ok, child} <- Agent.open_session(session ++ Map.to_list(inherited)) do
       :ok = Agent.subscribe_turns()
       watcher = watch(child)
+      parent = context.session_id
 
-      try do
-        with {:ok, _input} <- Agent.submit(child, content, lane: "follow_up", source: "runtime") do
-          await(child, Keyword.get(opts, :timeout, :infinity))
-        else
-          {:error, reason} -> {:error, "the child did not accept the task: #{inspect(reason)}"}
+      # The receipt is written before the work is submitted: a waiter killed
+      # mid-work leaves a started, resumable receipt, not nothing.
+      receipt(
+        DelegationReceipts.record_started(parent, child, content,
+          title: Keyword.get(opts, :title),
+          continues: Keyword.get(opts, :continues)
+        )
+      )
+
+      {result, status} =
+        try do
+          with {:ok, _input} <-
+                 Agent.submit(child, content, lane: "follow_up", source: "runtime") do
+            case await(child, Keyword.get(opts, :timeout, :infinity)) do
+              {:ok, _text} = ok -> {ok, "completed"}
+              {:error, status, message} -> {{:error, message}, status}
+            end
+          else
+            {:error, reason} ->
+              {{:error, "the child did not accept the task: #{inspect(reason)}"}, "interrupted"}
+          end
+        after
+          send(watcher, :done)
         end
-      after
-        send(watcher, :done)
-      end
+
+      outcome =
+        case result do
+          {:ok, text} -> text
+          {:error, message} -> message
+        end
+
+      receipt(DelegationReceipts.record_settled(parent, child, status, outcome))
+      {result, child}
     else
       {:error, reason} ->
-        {:error, "could not open a child session: #{inspect(reason, limit: 20)}"}
+        {{:error, "could not open a child session: #{inspect(reason, limit: 20)}"}, nil}
     end
+  end
+
+  # A receipt that cannot be written (a live parent holding its file lease)
+  # is reported, never allowed to fail the delegation it describes.
+  defp receipt(:ok), do: :ok
+
+  defp receipt({:error, reason}) do
+    Logger.warning("delegation receipt not recorded: #{inspect(reason)}")
+    :ok
   end
 
   # The parent's own definitions, so a child never gets a looser one.
@@ -184,11 +283,11 @@ defmodule CosmoHost.Agent.Tools.Delegate do
         {:ok, final_text(child, turn) || "(the child returned no text)"}
 
       {:agent_turn, ^child, %{"reason" => reason}} ->
-        {:error, "the child session #{child} failed: #{reason}"}
+        {:error, "failed", "the child session #{child} failed: #{reason}"}
     after
       timeout ->
         _ = Agent.cancel(child)
-        {:error, "the child session #{child} did not finish in time"}
+        {:error, "timed_out", "the child session #{child} did not finish in time"}
     end
   end
 
