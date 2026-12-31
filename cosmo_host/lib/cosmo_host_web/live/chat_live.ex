@@ -58,74 +58,99 @@ defmodule CosmoHostWeb.ChatLive do
     default = default || "default"
     workspaces = workspace_choices()
 
-    {:ok,
-     socket
-     |> stream_configure(:items, dom_id: &dom_id(&1.chat_id, &1.id))
-     |> stream(:items, [])
-     |> assign(
-       page_title: "Chat · Cosmo",
-       view: :chat,
-       chats: [],
-       chat: nil,
-       status: nil,
-       statuses: %{},
-       # Statuses of stopped sessions, so a refresh does not reload their journals.
-       stopped: %{},
-       # Chats whose status is to be read again.
-       dirty: MapSet.new(),
-       subscribed: MapSet.new(),
-       rows: [],
-       # What the sidebar's relative times count from.
-       now: DateTime.utc_now(),
-       # Scanned on each navigation.
-       plugins: [],
-       catalog: [],
-       providers: providers,
-       default_provider: default,
-       provider: default,
-       mode: "execute",
-       effort: "auto",
-       workspaces: workspaces,
-       workspace: first_workspace(workspaces),
-       branch: nil,
-       draft: "",
-       # Unsent text by chat id (nil: the New chat page), and whose the composer holds.
-       drafts: %{},
-       draft_key: :unset,
-       suggestions: [],
-       query: "",
-       renaming: nil,
-       show_archived: false,
-       pending: %{},
-       hashes: %{},
-       # Items by DOM id, and the current item of each tool call id.
-       items: %{},
-       call_ids: %{},
-       stream_chat: nil,
-       file_workspace: nil,
-       attachments: [],
-       attach_picker: nil,
-       file_panel: nil,
-       file_index: nil,
-       goal: nil,
-       snippets: %{},
-       match_ids: nil,
-       reload_scheduled: false,
-       reload_open: false,
-       task_seats: Tasks.seats(),
-       tasks: [],
-       tasks_error: nil,
-       task_error: nil,
-       task: nil,
-       task_prompt: nil,
-       task_events: [],
-       task_transitions: [],
-       task_hitl: [],
-       task_steering: [],
-       task_pending: false,
-       continuum: []
-     )
-     |> load_chats()}
+    socket =
+      socket
+      |> stream_configure(:items, dom_id: &dom_id(&1.chat_id, &1.id))
+      |> stream(:items, [])
+      |> assign(
+        page_title: "Chat · Cosmo",
+        view: :chat,
+        chats: [],
+        scanning: false,
+        chat: nil,
+        status: nil,
+        statuses: %{},
+        # Statuses of stopped sessions, so a refresh does not reload their journals.
+        stopped: %{},
+        # Chats whose status is to be read again.
+        dirty: MapSet.new(),
+        subscribed: MapSet.new(),
+        rows: [],
+        # What the sidebar's relative times count from.
+        now: DateTime.utc_now(),
+        # Scanned on each navigation.
+        plugins: [],
+        catalog: [],
+        providers: providers,
+        default_provider: default,
+        provider: default,
+        mode: "execute",
+        effort: "auto",
+        workspaces: workspaces,
+        workspace: first_workspace(workspaces),
+        branch: nil,
+        draft: "",
+        # Unsent text by chat id (nil: the New chat page), and whose the composer holds.
+        drafts: %{},
+        draft_key: :unset,
+        suggestions: [],
+        query: "",
+        renaming: nil,
+        show_archived: false,
+        pending: %{},
+        hashes: %{},
+        # Items by DOM id, and the current item of each tool call id.
+        items: %{},
+        call_ids: %{},
+        stream_chat: nil,
+        file_workspace: nil,
+        attachments: [],
+        attach_picker: nil,
+        file_panel: nil,
+        file_index: nil,
+        goal: nil,
+        snippets: %{},
+        match_ids: nil,
+        reload_scheduled: false,
+        reload_open: false,
+        task_seats: Tasks.seats(),
+        tasks: [],
+        tasks_error: nil,
+        task_error: nil,
+        task: nil,
+        task_prompt: nil,
+        task_events: [],
+        task_transitions: [],
+        task_hitl: [],
+        task_steering: [],
+        task_pending: false,
+        continuum: []
+      )
+
+    socket =
+      if connected?(socket) do
+        {running, stopped} = running_statuses()
+
+        socket =
+          socket
+          |> assign(
+            chats: merge_chats(Chat.list(), running),
+            statuses: Map.new(running, &{&1["id"], &1}),
+            stopped: stopped
+          )
+          |> put_rows()
+
+        if socket.assigns.live_action not in [:tasks, :task] do
+          Process.send_after(self(), :scan_chats, 0)
+          assign(socket, :scanning, true)
+        else
+          socket
+        end
+      else
+        load_chats(socket)
+      end
+
+    {:ok, socket}
   end
 
   @impl true
@@ -203,16 +228,38 @@ defmodule CosmoHostWeb.ChatLive do
 
   # Every write of the chat store ends here, a plugin toggle of any tab included.
   def handle_info({:chats_changed}, socket) do
-    socket = socket |> load_chats() |> put_catalog()
+    if socket.assigns.scanning or socket.assigns.view in [:tasks, :task] do
+      {:noreply, socket |> assign(:chats, Chat.list()) |> put_rows()}
+    else
+      socket = socket |> load_chats() |> put_catalog()
 
-    if socket.assigns.view == :plugins do
-      chat = socket.assigns.chat
+      if socket.assigns.view == :plugins do
+        chat = socket.assigns.chat
 
-      send_update(CosmoHostWeb.ChatPluginsComponent, id: "cc-plugins", chat_id: chat && chat.id)
+        send_update(CosmoHostWeb.ChatPluginsComponent, id: "cc-plugins", chat_id: chat && chat.id)
+      end
+
+      {:noreply, socket}
     end
-
-    {:noreply, socket}
   end
+
+  # Lists the agent sessions in a task so the sidebar answers before the scan ends.
+  def handle_info(:scan_chats, socket) do
+    me = self()
+    stopped = socket.assigns.stopped
+
+    case Task.Supervisor.start_child(CosmoHost.Agent.TaskSupervisor, fn ->
+           send(me, {:scan_done, CosmoHost.Agent.list_cached(stopped)})
+         end) do
+      {:ok, _pid} ->
+        {:noreply, socket}
+
+      {:error, _reason} ->
+        {:noreply, scan_result(socket, {[], socket.assigns.stopped, "scan failed"})}
+    end
+  end
+
+  def handle_info({:scan_done, result}, socket), do: {:noreply, scan_result(socket, result)}
 
   # Only a session at work changes without an event or a write to tell of it.
   def handle_info(
@@ -817,6 +864,24 @@ defmodule CosmoHostWeb.ChatLive do
     socket |> load_open(true) |> put_rows()
   end
 
+  defp running_statuses do
+    ids = Registry.select(CosmoHost.Agent.Registry, [{{:"$1", :_, :_}, [], [:"$1"]}])
+    Agent.statuses_cached(ids, %{})
+  end
+
+  defp merge_chats(stored, statuses) do
+    stored_ids = MapSet.new(stored, & &1.id)
+    hidden = Chat.hidden()
+
+    Enum.reduce(statuses, stored, fn status, acc ->
+      id = status["id"]
+
+      if MapSet.member?(stored_ids, id) or MapSet.member?(hidden, id),
+        do: acc,
+        else: [synthesized_chat(status) | acc]
+    end)
+  end
+
   defp load_chats(socket) do
     known = MapSet.new(socket.assigns.chats, & &1.id)
     stored = Chat.list()
@@ -824,17 +889,7 @@ defmodule CosmoHostWeb.ChatLive do
     socket =
       if connected?(socket) do
         {statuses, stopped, _error} = Agent.list_cached(socket.assigns.stopped)
-        hidden = Chat.hidden()
-        stored_ids = MapSet.new(stored, & &1.id)
-
-        chats =
-          Enum.reduce(statuses, stored, fn status, acc ->
-            id = status["id"]
-
-            if MapSet.member?(stored_ids, id) or MapSet.member?(hidden, id),
-              do: acc,
-              else: [synthesized_chat(status) | acc]
-          end)
+        chats = merge_chats(stored, statuses)
 
         socket
         |> assign(chats: chats, statuses: Map.new(statuses, &{&1["id"], &1}), stopped: stopped)
@@ -1125,6 +1180,40 @@ defmodule CosmoHostWeb.ChatLive do
       Process.send_after(self(), :reload, @reload_ms)
       assign(socket, :reload_scheduled, true)
     end
+  end
+
+  defp scan_result(socket, {statuses, stopped, _error}) do
+    chats = merge_chats(Chat.list(), statuses)
+
+    socket =
+      socket
+      |> assign(
+        chats: chats,
+        statuses: Map.new(statuses, &{&1["id"], &1}),
+        stopped: stopped,
+        scanning: false
+      )
+      |> subscribe(Enum.map(chats, & &1.id))
+
+    socket =
+      case socket.assigns.chat do
+        chat when is_map(chat) ->
+          id = Map.get(chat, :id) || Map.get(chat, "id")
+
+          if is_nil(id) do
+            socket
+          else
+            case Enum.find(chats, &(&1.id == id)) do
+              nil -> socket
+              found -> assign(socket, :chat, found)
+            end
+          end
+
+        _other ->
+          socket
+      end
+
+    socket |> put_rows()
   end
 
   # A session that is no chat of this page changes nothing it shows.

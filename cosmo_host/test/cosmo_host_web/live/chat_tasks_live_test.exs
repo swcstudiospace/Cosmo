@@ -76,6 +76,16 @@ defmodule CosmoHostWeb.ChatTasksLiveTest do
     refute has_element?(view, ".cc-continuum")
   end
 
+  test "the chat page renders connected and settles its session scan", %{conn: conn} do
+    {:ok, view, _html} = live(conn, "/console/chat")
+
+    assert has_element?(view, "#cc-sidebar")
+    assert has_element?(view, "#cc-transcript")
+    assert has_element?(view, "#cc-composer")
+    assert has_element?(view, "#cc-input")
+    refute render(view) =~ "phx-server-error"
+  end
+
   test "tasks_index renders a task title, status and link" do
     task = %{
       "id" => "dsp-abc123",
