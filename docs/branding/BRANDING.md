@@ -10,7 +10,7 @@ never redrawn or regenerated. The design system behind the kit is documented in
 | Asset | File | Size | Use |
 | --- | --- | --- | --- |
 | Avatar (master export) | `assets/avatar.png` | 1600×1600, transparent | The source of truth. Every other asset derives from it. |
-| Avatar bust (corner mark) | `assets/avatar-bust.png` | 1060×1060, transparent | The diagram corner mark and small-space branding. |
+| Avatar bust (corner mark) | `assets/avatar-bust.png` | 1000×1000, transparent | The diagram corner mark and small-space branding. |
 | Icon | `assets/icon-1024.png` | 1024×1024 | App / organisation icon, large. |
 | Icon | `assets/icon-512.png` | 512×512 | App / organisation icon, standard. |
 | Banner | `assets/banner-1280x640.png` | 1280×640 | GitHub social preview (see below) and presentation headers. |
