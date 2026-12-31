@@ -10,12 +10,30 @@ import { Actions } from "./actions";
 type Viewer = Ctx["viewer"];
 type Handler = (ctx: Ctx, args: unknown) => Promise<unknown>;
 
-const call = <R = unknown>(name: keyof typeof Actions, ctx: Ctx, args: unknown = {}) =>
-  (Actions[name].handler as unknown as Handler)(ctx, args) as Promise<R>;
+const call = <R = unknown>(
+  name: keyof typeof Actions,
+  ctx: Ctx,
+  args: unknown = {},
+) => (Actions[name].handler as unknown as Handler)(ctx, args) as Promise<R>;
 
-const local = { source: "local", authenticated: true, spaceSlug: "agent-tasks" } as const;
-const owner: Viewer = { ...local, userId: "o", ownerUserId: "o", isOwner: true };
-const delegate: Viewer = { ...local, userId: "o", ownerUserId: "o", isOwner: true, delegate: "agent" };
+const local = {
+  source: "local",
+  authenticated: true,
+  spaceSlug: "agent-tasks",
+} as const;
+const owner: Viewer = {
+  ...local,
+  userId: "o",
+  ownerUserId: "o",
+  isOwner: true,
+};
+const delegate: Viewer = {
+  ...local,
+  userId: "o",
+  ownerUserId: "o",
+  isOwner: true,
+  delegate: "agent",
+};
 const peer: Viewer = {
   source: "peer",
   authenticated: true,
@@ -28,7 +46,9 @@ const peer: Viewer = {
 function space() {
   const sqlite = new Database(":memory:");
   const migrations = new URL("../../drizzle/", import.meta.url);
-  for (const file of readdirSync(migrations).filter((f) => f.endsWith(".sql")).sort()) {
+  for (const file of readdirSync(migrations)
+    .filter((f) => f.endsWith(".sql"))
+    .sort()) {
     sqlite.exec(readFileSync(new URL(file, migrations), "utf8"));
   }
   const db = Object.assign(drizzle(sqlite), {
@@ -54,9 +74,12 @@ function space() {
     tasks: sqlite.query("SELECT COUNT(*) AS n FROM tasks"),
     waves: sqlite.query("SELECT COUNT(*) AS n FROM waves"),
     decisions: sqlite.query("SELECT COUNT(*) AS n FROM decisions"),
-    notes: sqlite.query("SELECT COUNT(*) AS n FROM thread_entries WHERE kind = 'note'"),
+    notes: sqlite.query(
+      "SELECT COUNT(*) AS n FROM thread_entries WHERE kind = 'note'",
+    ),
   };
-  const count = (what: keyof typeof counts) => (counts[what].get() as { n: number }).n;
+  const count = (what: keyof typeof counts) =>
+    (counts[what].get() as { n: number }).n;
   return { sqlite, as, count };
 }
 
@@ -89,7 +112,9 @@ describe("default-deny authorization", () => {
       } as unknown as Ctx;
       for (const name of Object.keys(Actions) as (keyof typeof Actions)[]) {
         if (peerReadable.has(name)) continue;
-        await expect(call(name, ctx)).rejects.toThrow(`${name} requires the owner`);
+        await expect(call(name, ctx)).rejects.toThrow(
+          `${name} requires the owner`,
+        );
       }
     }
   });
@@ -98,7 +123,11 @@ describe("default-deny authorization", () => {
     const { as, count } = space();
     for (const viewer of [owner, delegate]) {
       const { id } = await newTask(as(viewer));
-      await call("addWave", as(viewer), { taskId: id, title: "More", detail: "" });
+      await call("addWave", as(viewer), {
+        taskId: id,
+        title: "More",
+        detail: "",
+      });
       await call("getTask", as(viewer), { taskId: id });
     }
     expect(count("tasks")).toBe(2);
@@ -113,14 +142,21 @@ describe("redaction on peer-readable views", () => {
       as(owner),
       `NATS_TOKEN=${secrets[0]} DATABEND_PASSWORD=${secrets[1]} OPENAI_API_KEY=${secrets[2]} client_secret=${secrets[3]} {"token": "${secrets[4]}"}`,
     );
-    const page = JSON.stringify(await call("getStatusPage", as(peer), { taskId: id }));
+    const page = JSON.stringify(
+      await call("getStatusPage", as(peer), { taskId: id }),
+    );
     for (const secret of secrets) expect(page).not.toContain(secret);
   });
 
   test("hides bearer values behind a key name and passwords in prose", async () => {
     const { as } = space();
-    const { id } = await newTask(as(owner), "api_key: Bearer tok-fff, password is pw-7ggg");
-    const page = JSON.stringify(await call("getStatusPage", as(peer), { taskId: id }));
+    const { id } = await newTask(
+      as(owner),
+      "api_key: Bearer tok-fff, password is pw-7ggg",
+    );
+    const page = JSON.stringify(
+      await call("getStatusPage", as(peer), { taskId: id }),
+    );
     expect(page).not.toContain("tok-fff");
     expect(page).not.toContain("pw-7ggg");
   });
@@ -128,13 +164,19 @@ describe("redaction on peer-readable views", () => {
   test("redacts the subscription's label and task title", async () => {
     const { as } = space();
     const { id } = await newTask(as(owner), "password=hunter2");
-    const { subscription } = await call<{ subscription: { id: number } }>("subscribe", as(owner), {
-      taskId: id,
-      subscriber: "token=tok-sub",
-      events: ["blocks"],
-    });
+    const { subscription } = await call<{ subscription: { id: number } }>(
+      "subscribe",
+      as(owner),
+      {
+        taskId: id,
+        subscriber: "token=tok-sub",
+        events: ["blocks"],
+      },
+    );
     const feed = JSON.stringify(
-      await call("getSubscriptionFeed", as(peer), { subscriptionId: subscription.id }),
+      await call("getSubscriptionFeed", as(peer), {
+        subscriptionId: subscription.id,
+      }),
     );
     expect(feed).not.toContain("hunter2");
     expect(feed).not.toContain("tok-sub");
@@ -148,7 +190,9 @@ describe("redaction on peer-readable views", () => {
       status: "blocked",
       note: `${"x".repeat(180)} https://admin:SuperSecretPassword123456@db.internal/x`,
     });
-    const page = JSON.stringify(await call("getStatusPage", as(peer), { taskId: id }));
+    const page = JSON.stringify(
+      await call("getStatusPage", as(peer), { taskId: id }),
+    );
     expect(page).not.toContain("SuperSecret");
   });
 });
@@ -157,21 +201,31 @@ describe("write safety", () => {
   test("resolveApproval refuses a label that is not one of the options", async () => {
     const { as, count } = space();
     const { id } = await newTask(as(owner));
-    const { approvalId } = await call<{ approvalId: number }>("raiseApproval", as(owner), {
-      taskId: id,
-      question: "Ship?",
-      options: [{ label: "Yes", consequence: "ships" }],
-      context: "",
-    });
+    const { approvalId } = await call<{ approvalId: number }>(
+      "raiseApproval",
+      as(owner),
+      {
+        taskId: id,
+        question: "Ship?",
+        options: [{ label: "Yes", consequence: "ships" }],
+        context: "",
+      },
+    );
     await expect(
-      call("resolveApproval", as(owner), { approvalId, chosenOptionLabel: "Maybe" }),
+      call("resolveApproval", as(owner), {
+        approvalId,
+        chosenOptionLabel: "Maybe",
+      }),
     ).rejects.toThrow("matches none of the options");
     expect(count("decisions")).toBe(0);
   });
 
   test("concurrent runConsumers writes each rule note once", async () => {
     const { as, count } = space();
-    await call("createConsumerRule", as(owner), { name: "r", eventTypePattern: "task.created" });
+    await call("createConsumerRule", as(owner), {
+      name: "r",
+      eventTypePattern: "task.created",
+    });
     await newTask(as(owner));
     await Promise.all([
       call("runConsumers", as(owner)),
@@ -182,14 +236,19 @@ describe("write safety", () => {
 
   test("a rule note that fails to insert leaves the cursor for the next run", async () => {
     const { as, sqlite, count } = space();
-    await call("createConsumerRule", as(owner), { name: "r", eventTypePattern: "task.created" });
+    await call("createConsumerRule", as(owner), {
+      name: "r",
+      eventTypePattern: "task.created",
+    });
     await newTask(as(owner));
     await newTask(as(owner));
     sqlite.exec(
       "CREATE TRIGGER boom BEFORE INSERT ON thread_entries WHEN NEW.kind = 'note' BEGIN SELECT RAISE(ABORT, 'boom'); END",
     );
     await expect(call("runConsumers", as(owner))).rejects.toThrow();
-    expect(sqlite.query("SELECT cursor FROM consumer_rules").get()).toEqual({ cursor: 0 });
+    expect(sqlite.query("SELECT cursor FROM consumer_rules").get()).toEqual({
+      cursor: 0,
+    });
 
     sqlite.exec("DROP TRIGGER boom");
     await call("runConsumers", as(owner));
@@ -198,7 +257,10 @@ describe("write safety", () => {
 
   test("another writer's identical entry does not pass for the rule note", async () => {
     const { as, count } = space();
-    await call("createConsumerRule", as(owner), { name: "r", eventTypePattern: "task.created" });
+    await call("createConsumerRule", as(owner), {
+      name: "r",
+      eventTypePattern: "task.created",
+    });
     await newTask(as(owner));
     const db = as(owner).db() as unknown as {
       batch: (statements: PromiseLike<unknown>[]) => Promise<unknown[]>;
@@ -219,41 +281,61 @@ describe("write safety", () => {
     const { as, count } = space();
     const { id } = await newTask(as(owner));
     await call("initChain", as(owner), { taskId: id });
-    await call("createConsumerRule", as(owner), { name: "r", eventTypePattern: "task.created" });
+    await call("createConsumerRule", as(owner), {
+      name: "r",
+      eventTypePattern: "task.created",
+    });
     await call("runConsumers", as(owner));
     expect(count("notes")).toBe(1);
-    expect(await call("verifyChain", as(owner), { taskId: id })).toMatchObject({ ok: true });
+    expect(await call("verifyChain", as(owner), { taskId: id })).toMatchObject({
+      ok: true,
+    });
   });
 
   test("a rule note that cannot be chained is not written and is retried", async () => {
     const { as, sqlite, count } = space();
     const { id } = await newTask(as(owner));
     await call("initChain", as(owner), { taskId: id });
-    await call("createConsumerRule", as(owner), { name: "r", eventTypePattern: "task.created" });
+    await call("createConsumerRule", as(owner), {
+      name: "r",
+      eventTypePattern: "task.created",
+    });
     sqlite.exec(
       "CREATE TRIGGER boom BEFORE UPDATE OF chain_head_hash ON tasks BEGIN SELECT RAISE(ABORT, 'boom'); END",
     );
     await expect(call("runConsumers", as(owner))).rejects.toThrow();
     expect(count("notes")).toBe(0);
-    expect(sqlite.query("SELECT cursor FROM consumer_rules").get()).toEqual({ cursor: 0 });
+    expect(sqlite.query("SELECT cursor FROM consumer_rules").get()).toEqual({
+      cursor: 0,
+    });
 
     sqlite.exec("DROP TRIGGER boom");
     await call("runConsumers", as(owner));
     expect(count("notes")).toBe(1);
-    expect(await call("verifyChain", as(owner), { taskId: id })).toMatchObject({ ok: true });
+    expect(await call("verifyChain", as(owner), { taskId: id })).toMatchObject({
+      ok: true,
+    });
   });
 
   test("a failed restore leaves no half-restored tasks and can be rerun", async () => {
     const { as, sqlite, count } = space();
     await newTask(as(owner));
-    const { backup } = await call<{ backup: { id: number } }>("backupSpaceData", as(owner), {
-      name: "b",
-    });
-    sqlite.exec("DELETE FROM tasks; DELETE FROM waves; DELETE FROM thread_entries;");
+    const { backup } = await call<{ backup: { id: number } }>(
+      "backupSpaceData",
+      as(owner),
+      {
+        name: "b",
+      },
+    );
+    sqlite.exec(
+      "DELETE FROM tasks; DELETE FROM waves; DELETE FROM thread_entries;",
+    );
     sqlite.exec(
       "CREATE TRIGGER boom BEFORE INSERT ON waves BEGIN SELECT RAISE(ABORT, 'boom'); END",
     );
-    await expect(call("restoreBackup", as(owner), { backupId: backup.id })).rejects.toThrow();
+    await expect(
+      call("restoreBackup", as(owner), { backupId: backup.id }),
+    ).rejects.toThrow();
     expect(count("tasks")).toBe(0);
 
     sqlite.exec("DROP TRIGGER boom");

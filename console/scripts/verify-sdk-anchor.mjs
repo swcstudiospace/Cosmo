@@ -63,10 +63,14 @@ if (currentPin === null && pendingPin === null) {
   process.exit(0);
 }
 
-const actual = createHash("sha512").update(readFileSync(tarballPath)).digest("base64");
+const actual = createHash("sha512")
+  .update(readFileSync(tarballPath))
+  .digest("base64");
 
 if (currentPin !== null && actual === currentPin) {
-  console.log("verify-sdk-anchor: tarball matches the anchor pin recorded outside this change.");
+  console.log(
+    "verify-sdk-anchor: tarball matches the anchor pin recorded outside this change.",
+  );
   process.exit(0);
 }
 if (pendingPin !== null && actual === pendingPin) {

@@ -37,7 +37,13 @@ const FEATURE_DEEP = {
     "No cross-feature deep imports (ADR-2): import a feature through its index.",
 };
 const FRAMEWORK = {
-  group: ["react", "react-dom", "@hatch/space-sdk", "@hatch/space-sdk/*", "@tanstack/*"],
+  group: [
+    "react",
+    "react-dom",
+    "@hatch/space-sdk",
+    "@hatch/space-sdk/*",
+    "@tanstack/*",
+  ],
   message: "lib/ is framework-free (ADR-2).",
 };
 
@@ -55,7 +61,12 @@ export default tseslint.config(
 
   // Baseline set — the inherited tree.
   {
-    files: ["client/src/**/*.{ts,tsx}", "server/src/**/*.ts", "client/*.mjs", "*.ts"],
+    files: [
+      "client/src/**/*.{ts,tsx}",
+      "server/src/**/*.ts",
+      "client/*.mjs",
+      "*.ts",
+    ],
     extends: [js.configs.recommended, ...tseslint.configs.recommended],
     rules: {
       // Underscore-prefixed bindings are deliberate (the codebase's own
@@ -116,7 +127,11 @@ export default tseslint.config(
 
   // Boundary rules (ADR-2).
   {
-    files: ["client/src/*.ts", "client/src/*.tsx", "client/src/services/**/*.{ts,tsx}"],
+    files: [
+      "client/src/*.ts",
+      "client/src/*.tsx",
+      "client/src/services/**/*.{ts,tsx}",
+    ],
     rules: {
       "no-restricted-imports": ["error", { patterns: [FEATURE_DEEP] }],
     },
@@ -130,7 +145,10 @@ export default tseslint.config(
       "client/src/state/**/*.{ts,tsx}",
     ],
     rules: {
-      "no-restricted-imports": ["error", { patterns: [TRANSPORT, FEATURE_DEEP] }],
+      "no-restricted-imports": [
+        "error",
+        { patterns: [TRANSPORT, FEATURE_DEEP] },
+      ],
     },
   },
   {

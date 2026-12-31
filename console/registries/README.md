@@ -26,15 +26,15 @@ that way, per source: repo, pinned commit, entry count, extraction date.
 
 ## Projects
 
-| Project | Registry of record | Method |
-| --- | --- | --- |
-| Omega Prime | `omega_prime/grokbot/plugin/commands/*.md` in this repo | frontmatter read at the pin via git |
-| Core (gsd-pstack) | `omp-plugin/registry/tools.json` | `git show` at the pin over the VPS SSH wrapper |
-| Ultrathink | `commands/*.md` in the claude-ultrathink clone | frontmatter read at the pin via git |
-| Agent Realm | the custom.realm connector tool list (37 tools) | connector helper `list-tools`, read live |
-| Agent Substrate | the Substrate MCP server's `tools/list` | connector helper `list-tools`, read live |
-| Agent Swarm | the custom.swarm connector tool list (12 tools) | connector helper `list-tools`, read live |
-| Code Actions | `.github/workflows/*.yml` + `actions/*/action.yml` in swcstudiospace/.github | GitHub API tree + contents at the pin |
+| Project           | Registry of record                                                           | Method                                         |
+| ----------------- | ---------------------------------------------------------------------------- | ---------------------------------------------- |
+| Omega Prime       | `omega_prime/grokbot/plugin/commands/*.md` in this repo                      | frontmatter read at the pin via git            |
+| Core (gsd-pstack) | `omp-plugin/registry/tools.json`                                             | `git show` at the pin over the VPS SSH wrapper |
+| Ultrathink        | `commands/*.md` in the claude-ultrathink clone                               | frontmatter read at the pin via git            |
+| Agent Realm       | the custom.realm connector tool list (37 tools)                              | connector helper `list-tools`, read live       |
+| Agent Substrate   | the Substrate MCP server's `tools/list`                                      | connector helper `list-tools`, read live       |
+| Agent Swarm       | the custom.swarm connector tool list (12 tools)                              | connector helper `list-tools`, read live       |
+| Code Actions      | `.github/workflows/*.yml` + `actions/*/action.yml` in swcstudiospace/.github | GitHub API tree + contents at the pin          |
 
 Recorded gaps and caveats live in each manifest's own provenance (and in
 `pins.json`): Core's registry records carry no descriptions, so none are

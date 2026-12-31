@@ -11,7 +11,12 @@ describe("redactSecrets", () => {
     ["password=hunter2", "hunter2"],
     ["DB_PASSWORD: hunter2", "hunter2"],
     ["DB_PASSWORD hunter2", "hunter2"],
-    ["NATS_TOKEN=abc OPENAI_API_KEY=def client_secret=ghi", "abc", "def", "ghi"],
+    [
+      "NATS_TOKEN=abc OPENAI_API_KEY=def client_secret=ghi",
+      "abc",
+      "def",
+      "ghi",
+    ],
     ["secretKey = abc", "abc"],
     ['token = "two words here"', "two", "words", "here"],
     ["api_key: 'two words'", "two", "words"],
@@ -78,7 +83,9 @@ describe("redactSecrets", () => {
 
   test("keeps the text after a token or a next-line password", () => {
     expect(redactSecrets("token: abc123 expired")).toBe("[redacted] expired");
-    expect(redactSecrets("password: two words\nretry tomorrow")).toBe("[redacted]\nretry tomorrow");
+    expect(redactSecrets("password: two words\nretry tomorrow")).toBe(
+      "[redacted]\nretry tomorrow",
+    );
   });
 
   test("stays linear on long hostile input", () => {

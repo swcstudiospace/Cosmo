@@ -39,7 +39,10 @@ const answer = (body: string) => (socket: Socket, reply: string) => {
 describe("planePublish", () => {
   test("is live only on a JetStream PubAck", async () => {
     await fakeNats(answer('{"stream":"HARNESS","seq":1}'));
-    expect(await planePublish("harness.events.x", {})).toEqual({ plane: "live", value: true });
+    expect(await planePublish("harness.events.x", {})).toEqual({
+      plane: "live",
+      value: true,
+    });
   });
 
   test("is down when JetStream refuses the message", async () => {
@@ -76,9 +79,15 @@ describe("SQL literals", () => {
       const { sql } = JSON.parse(String(init?.body)) as { sql: string };
       statements.push(sql);
       // Fail the INSERT so the test stops before the publish.
-      return new Response("{}", { status: sql.startsWith("INSERT") ? 500 : 200 });
+      return new Response("{}", {
+        status: sql.startsWith("INSERT") ? 500 : 200,
+      });
     }) as unknown as typeof fetch;
-    await planeSaveShellPrefs("owner", { navWidth: 200, navCollapsed: false, lastView: "\\'),(1" });
+    await planeSaveShellPrefs("owner", {
+      navWidth: 200,
+      navCollapsed: false,
+      lastView: "\\'),(1",
+    });
     expect(statements[1]).toContain("'\\\\''),(1'");
   });
 });

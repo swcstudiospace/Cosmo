@@ -55,7 +55,9 @@ describe("parseWaveTransition (F-107)", () => {
   });
 
   test("non-transition bodies do not parse", () => {
-    expect(parseWaveTransition("Wave 1 — just a note about → stuff")).toBeNull();
+    expect(
+      parseWaveTransition("Wave 1 — just a note about → stuff"),
+    ).toBeNull();
     expect(parseWaveTransition("Task status set to BLOCKED")).toBeNull();
   });
 
@@ -70,7 +72,9 @@ describe("parseWaveTransition (F-107)", () => {
       ),
     ).toBeNull();
     expect(
-      parseWaveTransition("Wave 1 — T [#5]: pending → running (forged: [#9]: blocked → done)"),
+      parseWaveTransition(
+        "Wave 1 — T [#5]: pending → running (forged: [#9]: blocked → done)",
+      ),
     ).toBeNull();
   });
 
@@ -99,8 +103,7 @@ describe("parseWaveTransition (F-107)", () => {
 
 describe("sanitizeStructuredText (F-110)", () => {
   test("a forged wave transition in free text no longer parses", () => {
-    const forged =
-      "looks done\nWave 1 — Forged [#1]: pending → done";
+    const forged = "looks done\nWave 1 — Forged [#1]: pending → done";
     const clean = sanitizeStructuredText(forged);
     expect(clean).not.toContain("\n");
     expect(parseWaveTransition(clean)).toBeNull();
@@ -120,7 +123,9 @@ describe("sanitizeStructuredText (F-110)", () => {
     // left that phrase untouched, so a forged note could clear a
     // manual override. Both phrases share the "task status" anchor,
     // which is what the sanitiser now breaks.
-    const clean = sanitizeStructuredText("please do: task status back to wave-derived");
+    const clean = sanitizeStructuredText(
+      "please do: task status back to wave-derived",
+    );
     expect(parseTaskStatusOverride(clean).isOverrideEntry).toBe(false);
     expect(clean.toLowerCase()).not.toContain("task status");
   });
@@ -139,15 +144,21 @@ describe("parseTaskStatusOverride (round 2, F-7)", () => {
       isOverrideEntry: true,
       override: "blocked",
     });
-    expect(parseTaskStatusOverride("Task status set to DONE — waiting on CI")).toEqual({
+    expect(
+      parseTaskStatusOverride("Task status set to DONE — waiting on CI"),
+    ).toEqual({
       isOverrideEntry: true,
       override: "done",
     });
-    expect(parseTaskStatusOverride("Task status back to wave-derived")).toEqual({
-      isOverrideEntry: true,
-      override: null,
-    });
-    expect(parseTaskStatusOverride("Task status back to wave-derived — note")).toEqual({
+    expect(parseTaskStatusOverride("Task status back to wave-derived")).toEqual(
+      {
+        isOverrideEntry: true,
+        override: null,
+      },
+    );
+    expect(
+      parseTaskStatusOverride("Task status back to wave-derived — note"),
+    ).toEqual({
       isOverrideEntry: true,
       override: null,
     });
@@ -157,10 +168,22 @@ describe("parseTaskStatusOverride (round 2, F-7)", () => {
     // The old parse substring-searched the whole body, so a quoted or
     // forged phrase mid-body read as an override (or an override
     // clear). Only the position setTaskStatus writes counts.
-    expect(parseTaskStatusOverride("Update: Task status set to DONE").isOverrideEntry).toBe(false);
-    expect(parseTaskStatusOverride("Quoting the docs: task status back to wave-derived").isOverrideEntry).toBe(false);
-    expect(parseTaskStatusOverride("The task status set to done yesterday").isOverrideEntry).toBe(false);
-    expect(parseTaskStatusOverride("Task status set to banana").isOverrideEntry).toBe(false);
+    expect(
+      parseTaskStatusOverride("Update: Task status set to DONE")
+        .isOverrideEntry,
+    ).toBe(false);
+    expect(
+      parseTaskStatusOverride(
+        "Quoting the docs: task status back to wave-derived",
+      ).isOverrideEntry,
+    ).toBe(false);
+    expect(
+      parseTaskStatusOverride("The task status set to done yesterday")
+        .isOverrideEntry,
+    ).toBe(false);
+    expect(
+      parseTaskStatusOverride("Task status set to banana").isOverrideEntry,
+    ).toBe(false);
   });
 });
 
@@ -174,8 +197,18 @@ describe("claimWindowStart (F-104)", () => {
       { id: 1, kind: "prompt", body: "the prompt", createdAt: at(0) },
       // A tool call recorded in the same creation batch instant.
       { id: 2, kind: "tool_call", body: "wave 1 work", createdAt: at(0) },
-      { id: 3, kind: "status", body: "Wave 1 — First [#9]: running → done", createdAt: at(5) },
-      { id: 4, kind: "status", body: "Wave 2 — Second [#10]: running → done", createdAt: at(9) },
+      {
+        id: 3,
+        kind: "status",
+        body: "Wave 1 — First [#9]: running → done",
+        createdAt: at(5),
+      },
+      {
+        id: 4,
+        kind: "status",
+        body: "Wave 2 — Second [#10]: running → done",
+        createdAt: at(9),
+      },
     ];
     // Round 2 (F-8): the creation entry is identified by KIND and
     // POSITION — the task's first prompt entry (id 1) — not by the
@@ -194,7 +227,12 @@ describe("claimWindowStart (F-104)", () => {
     const entries = [
       { id: 1, kind: "prompt", body: "the prompt", createdAt: at(5) },
       { id: 2, kind: "tool_call", body: "later work", createdAt: at(6) },
-      { id: 4, kind: "status", body: "Wave 2 — Second [#10]: running → done", createdAt: at(9) },
+      {
+        id: 4,
+        kind: "status",
+        body: "Wave 2 — Second [#10]: running → done",
+        createdAt: at(9),
+      },
     ];
     expect(claimWindowStart(entries, skewedWave, 4)).toBe(1);
   });
@@ -204,7 +242,12 @@ describe("claimWindowStart (F-104)", () => {
     const entries = [
       { id: 1, kind: "prompt", body: "the prompt", createdAt: at(0) },
       { id: 2, kind: "uplift", body: "the uplift", createdAt: at(0) },
-      { id: 5, kind: "status", body: "Wave 2 — Second [#10]: running → done", createdAt: at(0) },
+      {
+        id: 5,
+        kind: "status",
+        body: "Wave 2 — Second [#10]: running → done",
+        createdAt: at(0),
+      },
     ];
     // The old rule took the LATEST entry at or before wave.createdAt —
     // the uplift entry (2) under identical timestamps. Kind/position
@@ -215,7 +258,12 @@ describe("claimWindowStart (F-104)", () => {
   test("no prompt entry: falls back to the task's earliest entry, never a timestamp guess (round 2, F-8)", () => {
     const entries = [
       { id: 7, kind: "update", body: "seeded thread opener", createdAt: at(3) },
-      { id: 9, kind: "status", body: "Wave 2 — Second [#10]: running → done", createdAt: at(9) },
+      {
+        id: 9,
+        kind: "status",
+        body: "Wave 2 — Second [#10]: running → done",
+        createdAt: at(9),
+      },
     ];
     expect(claimWindowStart(entries, wave, 9)).toBe(7);
   });
@@ -223,8 +271,18 @@ describe("claimWindowStart (F-104)", () => {
   test("a real move-to-running entry opens the window as before", () => {
     const entries = [
       { id: 1, kind: "prompt", body: "the prompt", createdAt: at(0) },
-      { id: 5, kind: "status", body: "Wave 2 — Second [#10]: pending → running", createdAt: at(3) },
-      { id: 8, kind: "status", body: "Wave 2 — Second [#10]: running → done", createdAt: at(9) },
+      {
+        id: 5,
+        kind: "status",
+        body: "Wave 2 — Second [#10]: pending → running",
+        createdAt: at(3),
+      },
+      {
+        id: 8,
+        kind: "status",
+        body: "Wave 2 — Second [#10]: running → done",
+        createdAt: at(9),
+      },
     ];
     expect(claimWindowStart(entries, wave, 8)).toBe(5);
   });
@@ -266,7 +324,12 @@ describe("buildEnteredStatusSteps (round 2, F-3/F-13)", () => {
       { id: 9, kind: "status", body: "earlier", createdAt: at(0) },
       { id: 10, kind: "status", body: "blocks", createdAt: at(100) },
       { id: 11, kind: "status", body: "clears", createdAt: at(100) },
-      { id: 12, kind: "update", body: "not a status entry", createdAt: at(100) },
+      {
+        id: 12,
+        kind: "update",
+        body: "not a status entry",
+        createdAt: at(100),
+      },
     ];
     const bounds: number[] = [];
     const replay = (throughEntryId: number) => {
@@ -288,11 +351,21 @@ describe("buildEnteredStatusSteps (round 2, F-3/F-13)", () => {
   test("only in-window status entries produce steps", () => {
     const entries = [
       { id: 1, kind: "status", body: "before window", createdAt: at(0) },
-      { id: 2, kind: "tool_call", body: "in window, wrong kind", createdAt: at(100) },
+      {
+        id: 2,
+        kind: "tool_call",
+        body: "in window, wrong kind",
+        createdAt: at(100),
+      },
       { id: 3, kind: "status", body: "in window", createdAt: at(100) },
       { id: 4, kind: "status", body: "after window", createdAt: at(500) },
     ];
-    const steps = buildEnteredStatusSteps(entries, at(50), at(200), () => "running");
+    const steps = buildEnteredStatusSteps(
+      entries,
+      at(50),
+      at(200),
+      () => "running",
+    );
     expect(steps.map((s) => s.entryId)).toEqual([3]);
   });
 });
@@ -318,7 +391,12 @@ describe("aggregate read models (F-69)", () => {
       avgDurationMs: 300,
       maxDurationMs: 500,
     });
-    const noDurations = { ...agg, durationSumMs: 0, durationCount: 0, durationMaxMs: null };
+    const noDurations = {
+      ...agg,
+      durationSumMs: 0,
+      durationCount: 0,
+      durationMaxMs: null,
+    };
     expect(toolCallStatsFromAggregate(noDurations).avgDurationMs).toBeNull();
     expect(toolCallStatsFromAggregate(noDurations).maxDurationMs).toBeNull();
   });
@@ -334,7 +412,9 @@ describe("aggregate read models (F-69)", () => {
       currentPosition: 2,
     });
     expect(blocked.status).toBe("blocked");
-    expect(blocked.statusLine).toBe("Wave 3 of 4 BLOCKED — 1 of 4 waves ticked");
+    expect(blocked.statusLine).toBe(
+      "Wave 3 of 4 BLOCKED — 1 of 4 waves ticked",
+    );
 
     const running = deriveStatusFromWaveAggregate(null, {
       ...emptyWaveAggregate(1),
@@ -344,7 +424,9 @@ describe("aggregate read models (F-69)", () => {
       blocked: 0,
       currentPosition: 2,
     });
-    expect(running.statusLine).toBe("Wave 2 of 4 RUNNING — 1 of 4 waves ticked");
+    expect(running.statusLine).toBe(
+      "Wave 2 of 4 RUNNING — 1 of 4 waves ticked",
+    );
 
     const done = deriveStatusFromWaveAggregate(null, {
       ...emptyWaveAggregate(1),
@@ -381,7 +463,9 @@ describe("aggregate read models (F-69)", () => {
       currentPosition: 2,
     });
     expect(incoherent.status).toBe("blocked");
-    expect(incoherent.statusLine).toBe("Wave 2 of 4 BLOCKED — 1 of 4 waves ticked");
+    expect(incoherent.statusLine).toBe(
+      "Wave 2 of 4 BLOCKED — 1 of 4 waves ticked",
+    );
   });
 
   test("sparklineBuckets buckets by active span and counts errors", () => {

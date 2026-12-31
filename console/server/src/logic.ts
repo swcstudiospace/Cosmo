@@ -237,7 +237,11 @@ export function buildEnteredStatusSteps(
   const inWindow = (d: Date) =>
     d.getTime() > from.getTime() && d.getTime() <= to.getTime();
   const sorted = [...taskEntries].sort((a, b) => a.id - b.id);
-  const steps: { entryId: number; before: TaskStatusLike; after: TaskStatusLike }[] = [];
+  const steps: {
+    entryId: number;
+    before: TaskStatusLike;
+    after: TaskStatusLike;
+  }[] = [];
   for (const e of sorted) {
     if (e.kind !== "status" || !inWindow(e.createdAt)) continue;
     steps.push({
@@ -341,7 +345,11 @@ export function lastActivityFromAggregate(
   agg: EntryAggregate,
 ): Date {
   let latest = taskUpdatedAt;
-  for (const d of [agg.lastCreatedAt, agg.lastCompletedAt, agg.lastHeartbeatAt]) {
+  for (const d of [
+    agg.lastCreatedAt,
+    agg.lastCompletedAt,
+    agg.lastHeartbeatAt,
+  ]) {
     if (d && d > latest) latest = d;
   }
   return latest;
@@ -462,7 +470,10 @@ export function sparklineBuckets(
   const span = end - start;
   calls.forEach((c, i) => {
     const t = times[i] ?? start;
-    const idx = Math.min(buckets - 1, Math.floor(((t - start) / span) * buckets));
+    const idx = Math.min(
+      buckets - 1,
+      Math.floor(((t - start) / span) * buckets),
+    );
     callCounts[idx] = (callCounts[idx] ?? 0) + 1;
     if (c.isError) errorCounts[idx] = (errorCounts[idx] ?? 0) + 1;
   });

@@ -9,12 +9,23 @@
 // unfinished work read as finished.
 
 import {
-defineAction,
-z,
-type ActionsModule,
-type Ctx,
+  defineAction,
+  z,
+  type ActionsModule,
+  type Ctx,
 } from "@hatch/space-sdk";
-import { and, asc, desc, eq, gt, gte, inArray, isNull, lte, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  gt,
+  gte,
+  inArray,
+  isNull,
+  lte,
+  sql,
+} from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import * as schema from "./schema";
 
@@ -48,19 +59,21 @@ const entryKind = z.enum([
   "decision",
 ]);
 
-const currentActivity = z.object({
-  entryId: z.number(),
-  toolName: z.string(),
-  summary: z.string(),
-  startedAt: z.string(),
-  lastHeartbeat: z.string(),
-  // Tool-call visibility fix: freshness is computed at read time from the
-  // call's heartbeat (heartbeatAt ?? startedAt ?? createdAt). "live" only
-  // while the heartbeat is ≤5 minutes old; an open entry older than that
-  // is "quiet" — present on the record, but not evidence of motion.
-  heartbeatAgeMinutes: z.number(),
-  freshness: z.enum(["live", "quiet"]),
-}).nullable();
+const currentActivity = z
+  .object({
+    entryId: z.number(),
+    toolName: z.string(),
+    summary: z.string(),
+    startedAt: z.string(),
+    lastHeartbeat: z.string(),
+    // Tool-call visibility fix: freshness is computed at read time from the
+    // call's heartbeat (heartbeatAt ?? startedAt ?? createdAt). "live" only
+    // while the heartbeat is ≤5 minutes old; an open entry older than that
+    // is "quiet" — present on the record, but not evidence of motion.
+    heartbeatAgeMinutes: z.number(),
+    freshness: z.enum(["live", "quiet"]),
+  })
+  .nullable();
 
 // Per-task activity state (W3-U1 facts contract, DESIGN.md §1.1): one
 // truthful, fact-carrying state per task, computed at read time from
@@ -68,7 +81,19 @@ const currentActivity = z.object({
 // fact on a state (the ages in `facts`), never a kind. The label
 // strings are the owner's required wording and must not drift.
 const activityState = z.object({
-  kind: z.enum(["merged", "merging", "done", "blocked", "paused", "review", "running-wait", "running", "planning-uplift", "planning-queued", "waiting"]),
+  kind: z.enum([
+    "merged",
+    "merging",
+    "done",
+    "blocked",
+    "paused",
+    "review",
+    "running-wait",
+    "running",
+    "planning-uplift",
+    "planning-queued",
+    "waiting",
+  ]),
   label: z.string(),
   detail: z.string().nullable(),
   since: z.string().nullable(),
@@ -130,7 +155,11 @@ const statusLineFigures = z.object({
     .optional(),
   // #5 Batch elapsed (sum of duration_ms over one batch_id group).
   batchElapsed: z
-    .object({ batchId: z.string(), elapsedMs: z.number(), callCount: z.number() })
+    .object({
+      batchId: z.string(),
+      elapsedMs: z.number(),
+      callCount: z.number(),
+    })
     .optional(),
   // #6 Running-lane count (fleet waves running + open tool calls).
   runningLaneCount: z.object({ count: z.number() }),
@@ -248,7 +277,13 @@ function normalizeTrackerSync(value: unknown): TrackerSyncInput | null {
 // waiting_reasons row id. A waiting task with neither is a DEFECT and
 // renders as one ("waiting without a question or a reason"); the save is
 // never refused. waitingReason is the reason text (null for hitl waits).
-const waitingKind = z.enum(["hitl", "dependency", "provider-window", "owner-order", "defect"]);
+const waitingKind = z.enum([
+  "hitl",
+  "dependency",
+  "provider-window",
+  "owner-order",
+  "defect",
+]);
 type WaitingKind = z.infer<typeof waitingKind>;
 
 const hitlOption = z.object({
@@ -329,7 +364,10 @@ function effectiveWaiting(
   if (status !== "waiting") return { kind: null, defect: false };
   const k = task.waitingKind;
   if (
-    (k === "hitl" || k === "dependency" || k === "provider-window" || k === "owner-order") &&
+    (k === "hitl" ||
+      k === "dependency" ||
+      k === "provider-window" ||
+      k === "owner-order") &&
     task.waitingRef !== null
   ) {
     return { kind: k, defect: false };
@@ -362,10 +400,14 @@ type CiSnapshotRow = typeof schema.ciSnapshots.$inferSelect;
 // PR evidence item whose label/text says merged, or a thread entry that
 // names a PR and records it merged. Deliberately textual — the record is
 // the evidence; nothing is fetched from GitHub.
-function hasMergedPrEvidence(entryRows: EntryRow[], evidenceRows: EvidenceRow[]): boolean {
+function hasMergedPrEvidence(
+  entryRows: EntryRow[],
+  evidenceRows: EvidenceRow[],
+): boolean {
   for (const e of evidenceRows) {
     if (e.kind !== "pr") continue;
-    if (/merged/i.test(`${e.label} ${e.textValue ?? ""} ${e.url ?? ""}`)) return true;
+    if (/merged/i.test(`${e.label} ${e.textValue ?? ""} ${e.url ?? ""}`))
+      return true;
   }
   for (const e of entryRows) {
     if (/PR\s*#\d+/i.test(e.body) && /merged/i.test(e.body)) return true;
@@ -505,7 +547,9 @@ function deriveLandingLiveness(composed: ComposedTaskState): LandingLiveness {
   const facts = composed.activityState.facts;
   const lastActivityAgeMinutes = facts.lastActivityAgeMinutes ?? 0;
   const heartbeatAgeMinutes =
-    facts.heartbeatAgeMinutes ?? composed.currentWait?.heartbeatAgeMinutes ?? null;
+    facts.heartbeatAgeMinutes ??
+    composed.currentWait?.heartbeatAgeMinutes ??
+    null;
   const ageText = (m: number) => {
     if (m < 1) return "under a minute";
     if (m < 60) return `${m}m`;
@@ -717,10 +761,7 @@ function deriveStatus(task: TaskRow, waveRows: WaveRow[]) {
       ...counts,
       status: "running" as TaskStatus,
       manual: false,
-      statusLine:
-        total === 0
-          ? "No waves yet"
-          : `RUNNING — ${ticked}`,
+      statusLine: total === 0 ? "No waves yet" : `RUNNING — ${ticked}`,
     };
   }
   return {
@@ -765,7 +806,9 @@ function waitRowLabel(wait: NonNullable<CurrentWait>): string {
     if (wait.currentStepName) parts.push(wait.currentStepName);
     if (wait.elapsedSeconds !== undefined)
       parts.push(formatWaitElapsed(wait.elapsedSeconds));
-    return parts.length > 0 ? `Running CI — ${parts.join(" · ")}` : "Running CI";
+    return parts.length > 0
+      ? `Running CI — ${parts.join(" · ")}`
+      : "Running CI";
   }
   const parts: string[] = [];
   if (wait.snapshotStatus) parts.push(wait.snapshotStatus);
@@ -799,8 +842,9 @@ function computeCurrentWait(
     .sort((a, b) => b.id - a.id)[0];
   if (!waitEntry) return null;
   const toolName = waitEntry.toolName ?? "";
-  const system = (toolName.slice("wait · ".length).trim().split(/\s+/)[0] ?? "")
-    .toLowerCase();
+  const system = (
+    toolName.slice("wait · ".length).trim().split(/\s+/)[0] ?? ""
+  ).toLowerCase();
   const heartbeat =
     waitEntry.heartbeatAt ?? waitEntry.startedAt ?? waitEntry.createdAt;
   const heartbeatAgeMinutes = Math.max(
@@ -813,7 +857,8 @@ function computeCurrentWait(
   const base: NonNullable<CurrentWait> = {
     entryId: waitEntry.id,
     system,
-    summary: rawSummary.length > 180 ? `${rawSummary.slice(0, 180)}…` : rawSummary,
+    summary:
+      rawSummary.length > 180 ? `${rawSummary.slice(0, 180)}…` : rawSummary,
     heartbeatAgeMinutes,
     freshness,
     repo: null,
@@ -844,7 +889,8 @@ function computeCurrentWait(
   if (parsedRunId !== null) {
     handleRows = sorted.filter(
       (r) =>
-        r.runId === parsedRunId && (parsedRepo === null || r.repo === parsedRepo),
+        r.runId === parsedRunId &&
+        (parsedRepo === null || r.repo === parsedRepo),
     );
   } else {
     const latest = sorted[sorted.length - 1];
@@ -870,13 +916,18 @@ function computeCurrentWait(
   if (display.startedAt) {
     const startedMs = Date.parse(display.startedAt);
     if (!Number.isNaN(startedMs)) {
-      base.elapsedSeconds = Math.max(0, Math.floor((now.getTime() - startedMs) / 1000));
+      base.elapsedSeconds = Math.max(
+        0,
+        Math.floor((now.getTime() - startedMs) / 1000),
+      );
     }
   }
   if (latestSuccessful) {
     base.snapshotAgeSeconds = Math.max(
       0,
-      Math.floor((now.getTime() - latestSuccessful.recordedAt.getTime()) / 1000),
+      Math.floor(
+        (now.getTime() - latestSuccessful.recordedAt.getTime()) / 1000,
+      ),
     );
   }
   // Current job: the in-progress job, else the first queued job (its
@@ -889,7 +940,9 @@ function computeCurrentWait(
     null;
   if (currentJob) {
     base.currentJobName = currentJob.name;
-    const step = (currentJob.steps ?? []).find((s) => s.status === "in_progress");
+    const step = (currentJob.steps ?? []).find(
+      (s) => s.status === "in_progress",
+    );
     base.currentStepName = step ? step.name : null;
   }
 
@@ -902,7 +955,8 @@ function computeCurrentWait(
     return base;
   }
   if (latestSuccessful) {
-    const successfulAgeMs = now.getTime() - latestSuccessful.recordedAt.getTime();
+    const successfulAgeMs =
+      now.getTime() - latestSuccessful.recordedAt.getTime();
     if (latestSuccessful.status === "completed") {
       // Degradation path 1 (§9.3.1): the run finished and the seat has
       // not returned — priced only past the bound or on a stale
@@ -912,7 +966,9 @@ function computeCurrentWait(
         handleRows.find((r) => r.status === "completed") ?? latestSuccessful;
       const terminalAgeMinutes = Math.max(
         0,
-        Math.floor((now.getTime() - firstTerminal.recordedAt.getTime()) / 60000),
+        Math.floor(
+          (now.getTime() - firstTerminal.recordedAt.getTime()) / 60000,
+        ),
       );
       if (terminalAgeMinutes * 60000 > boundMs || freshness === "quiet") {
         base.waitState = "finished-unreturned";
@@ -975,7 +1031,9 @@ function mergedPrEvidence(
     const text = `${e.label} ${e.textValue ?? ""} ${e.url ?? ""}`;
     if (!/merged/i.test(text)) continue;
     const m =
-      /PR\s*#(\d+)/i.exec(text) ?? /#(\d+)/.exec(text) ?? /\/pull\/(\d+)/.exec(text);
+      /PR\s*#(\d+)/i.exec(text) ??
+      /#(\d+)/.exec(text) ??
+      /\/pull\/(\d+)/.exec(text);
     return { prNumber: m?.[1] ?? null, createdAt: e.createdAt };
   }
   for (const e of [...entryRows].sort((a, b) => b.id - a.id)) {
@@ -998,7 +1056,9 @@ function prEvidenceOf(
     if (e.kind !== "pr") continue;
     const text = `${e.label} ${e.textValue ?? ""} ${e.url ?? ""}`;
     const m =
-      /PR\s*#(\d+)/i.exec(text) ?? /#(\d+)/.exec(text) ?? /\/pull\/(\d+)/.exec(text);
+      /PR\s*#(\d+)/i.exec(text) ??
+      /#(\d+)/.exec(text) ??
+      /\/pull\/(\d+)/.exec(text);
     return { prNumber: m?.[1] ?? null, text: e.label, createdAt: e.createdAt };
   }
   for (const e of [...entryRows].sort((a, b) => b.id - a.id)) {
@@ -1082,7 +1142,8 @@ function computeCurrentActivity(
     .sort((a, b) => b.id - a.id)[0];
   if (!running) return null;
   const started = running.startedAt ?? running.createdAt;
-  const heartbeat = running.heartbeatAt ?? running.startedAt ?? running.createdAt;
+  const heartbeat =
+    running.heartbeatAt ?? running.startedAt ?? running.createdAt;
   const heartbeatAgeMinutes = Math.max(
     0,
     Math.floor((now.getTime() - heartbeat.getTime()) / 60000),
@@ -1091,11 +1152,13 @@ function computeCurrentActivity(
   return {
     entryId: running.id,
     toolName: running.toolName ?? "tool",
-    summary: rawSummary.length > 180 ? `${rawSummary.slice(0, 180)}…` : rawSummary,
+    summary:
+      rawSummary.length > 180 ? `${rawSummary.slice(0, 180)}…` : rawSummary,
     startedAt: started.toISOString(),
     lastHeartbeat: heartbeat.toISOString(),
     heartbeatAgeMinutes,
-    freshness: heartbeatAgeMinutes <= HEARTBEAT_LIVE_LIMIT_MINUTES ? "live" : "quiet",
+    freshness:
+      heartbeatAgeMinutes <= HEARTBEAT_LIVE_LIMIT_MINUTES ? "live" : "quiet",
   };
 }
 
@@ -1112,7 +1175,10 @@ function computeLastActivity(task: TaskRow, entryRows: EntryRow[]): Date {
 // The task's blocked-on text: the first blocked wave (in position
 // order) that carries a recorded reason. Shared by summarize and the
 // activity-state computation so both read the same truth.
-function computeBlockedOn(waveRows: WaveRow[], entryRows: EntryRow[]): string | null {
+function computeBlockedOn(
+  waveRows: WaveRow[],
+  entryRows: EntryRow[],
+): string | null {
   const blockedWaves = waveRows
     .filter((w) => w.status === "blocked")
     .sort((a, b) => a.position - b.position);
@@ -1168,10 +1234,21 @@ function computeActivityState(args: {
   latestCi: CiSnapshotRow | null;
   evidenceRows: EvidenceRow[];
 }): ActivityState {
-  const { task, status, waveRows, entryRows, current, wait, lastActivityAt, now } =
-    args;
+  const {
+    task,
+    status,
+    waveRows,
+    entryRows,
+    current,
+    wait,
+    lastActivityAt,
+    now,
+  } = args;
   const lastActivityAgeMinutes = ageMinutesFloor(lastActivityAt, now);
-  const openHitlCount = args.openCards.reduce((n, c) => n + c.questions.length, 0);
+  const openHitlCount = args.openCards.reduce(
+    (n, c) => n + c.questions.length,
+    0,
+  );
   const ci = args.latestCi;
   const latestStatus =
     [...entryRows]
@@ -1255,7 +1332,9 @@ function computeActivityState(args: {
         pr.prNumber ? `Merging — PR #${pr.prNumber}` : "Merging",
         ciSubjectOf(ci) ?? (pr.text ? firstClauseOf(pr.text) || null : null),
         ci.startedAt ?? pr.createdAt.toISOString(),
-        failing ? `a green CI run on ${prRef}` : `CI green on ${prRef}, then merge`,
+        failing
+          ? `a green CI run on ${prRef}`
+          : `CI green on ${prRef}, then merge`,
         { evidenceAgeMinutes: ageMinutesFloor(ci.recordedAt, now) },
       );
     }
@@ -1319,7 +1398,8 @@ function computeActivityState(args: {
   // dead code while callers always passed the collapsed defect kind —
   // is reachable again (§1.2 row 5). The GENERIC_WAITING_BODY
   // suppression rule is kept.
-  const noLiveClassification = args.effWaitingKind === null || args.waitingDefect;
+  const noLiveClassification =
+    args.effWaitingKind === null || args.waitingDefect;
   if (args.effWaitingKind === "owner-order" || noLiveClassification) {
     // Collision 2 (§1.4): a CI run still in flight when the owner
     // paused the task stays visible — its age in the facts, a note
@@ -1336,9 +1416,16 @@ function computeActivityState(args: {
         d = d !== null ? `${d} · ${note}` : note;
         evidenceAgeMinutes = ageMinutesFloor(ci.recordedAt, now);
       }
-      return build("paused", "Paused by owner order", d, since, "an owner resume instruction", {
-        evidenceAgeMinutes,
-      });
+      return build(
+        "paused",
+        "Paused by owner order",
+        d,
+        since,
+        "an owner resume instruction",
+        {
+          evidenceAgeMinutes,
+        },
+      );
     };
     if (args.effWaitingKind === "owner-order") {
       return pausedTail(
@@ -1380,7 +1467,9 @@ function computeActivityState(args: {
           ? `${openHitlCount} blocking question(s) on an open HITL card`
           : "an open HITL card is waiting for a ruling";
       const oldest = [...args.openCards].sort((a, b) => a.id - b.id)[0];
-      since = oldest ? oldest.createdAt.toISOString() : lastActivityAt.toISOString();
+      since = oldest
+        ? oldest.createdAt.toISOString()
+        : lastActivityAt.toISOString();
     } else if (ownerAwaited && latestStatus) {
       detail = firstClauseOf(latestStatus.body) || null;
       since = latestStatus.createdAt.toISOString();
@@ -1388,7 +1477,13 @@ function computeActivityState(args: {
       detail = null;
       since = lastActivityAt.toISOString();
     }
-    return build("review", "Waiting on your ruling", detail, since, "your ruling on the card in this thread");
+    return build(
+      "review",
+      "Waiting on your ruling",
+      detail,
+      since,
+      "your ruling on the card in this thread",
+    );
   }
 
   // 7 · running-wait — the represented CI wait, alive, and the wait
@@ -1412,7 +1507,9 @@ function computeActivityState(args: {
       wait.runId ? `CI run ${wait.runId} completing` : "the CI run completing",
       {
         evidenceAgeMinutes:
-          wait.snapshotAgeSeconds !== null ? wait.snapshotAgeSeconds / 60 : null,
+          wait.snapshotAgeSeconds !== null
+            ? wait.snapshotAgeSeconds / 60
+            : null,
         heartbeatAgeMinutes: wait.heartbeatAgeMinutes,
       },
     );
@@ -1437,7 +1534,9 @@ function computeActivityState(args: {
         "the seat returning with the CI result",
         {
           evidenceAgeMinutes:
-            wait.snapshotAgeSeconds !== null ? wait.snapshotAgeSeconds / 60 : null,
+            wait.snapshotAgeSeconds !== null
+              ? wait.snapshotAgeSeconds / 60
+              : null,
           heartbeatAgeMinutes: wait.heartbeatAgeMinutes,
         },
       );
@@ -1493,7 +1592,9 @@ function computeActivityState(args: {
   const handoff =
     [...entryRows]
       .filter(
-        (e) => e.kind === "status" && e.body.startsWith("Commissioned from the Harness"),
+        (e) =>
+          e.kind === "status" &&
+          e.body.startsWith("Commissioned from the Harness"),
       )
       .sort((a, b) => a.id - b.id)[0] ?? null;
   if (status === "waiting" && args.waitingDefect && !hasUplift && handoff) {
@@ -1510,12 +1611,17 @@ function computeActivityState(args: {
   // renders its family with the recorded reason verbatim; a defect
   // wait (§1.5) renders plain waiting with detail null — the defect
   // rides on waitingDefect, never here.
-  if (args.effWaitingKind === "dependency" || args.effWaitingKind === "provider-window") {
+  if (
+    args.effWaitingKind === "dependency" ||
+    args.effWaitingKind === "provider-window"
+  ) {
     const reason = task.waitingReason;
     const stampedAt = latestStatus?.createdAt ?? task.updatedAt;
     return build(
       "waiting",
-      args.effWaitingKind === "dependency" ? "Waiting — dependency" : "Waiting — provider window",
+      args.effWaitingKind === "dependency"
+        ? "Waiting — dependency"
+        : "Waiting — provider window",
       reason,
       stampedAt.toISOString(),
       reason ? firstClauseOf(reason) || null : null,
@@ -1534,7 +1640,9 @@ function computeActivityState(args: {
 // Honest tool-call coverage for one task's thread (tool-call visibility
 // fix): counts from the task's actual tool_call entries only. Nothing
 // stored, nothing backfilled.
-function computeToolCallCoverage(entryRows: EntryRow[]): z.infer<typeof toolCallCoverage> {
+function computeToolCallCoverage(
+  entryRows: EntryRow[],
+): z.infer<typeof toolCallCoverage> {
   const calls = entryRows
     .filter((e) => e.kind === "tool_call")
     .sort((a, b) => a.id - b.id);
@@ -1542,10 +1650,16 @@ function computeToolCallCoverage(entryRows: EntryRow[]): z.infer<typeof toolCall
   const last = calls[calls.length - 1];
   return {
     toolCallCount: calls.length,
-    completedCount: calls.filter((e) => e.toolStatus === "ok" || e.toolStatus === "error").length,
+    completedCount: calls.filter(
+      (e) => e.toolStatus === "ok" || e.toolStatus === "error",
+    ).length,
     openCount: calls.filter((e) => e.toolStatus === "running").length,
-    firstToolCallAt: first ? (first.startedAt ?? first.createdAt).toISOString() : null,
-    lastToolCallAt: last ? (last.startedAt ?? last.createdAt).toISOString() : null,
+    firstToolCallAt: first
+      ? (first.startedAt ?? first.createdAt).toISOString()
+      : null,
+    lastToolCallAt: last
+      ? (last.startedAt ?? last.createdAt).toISOString()
+      : null,
   };
 }
 
@@ -1654,8 +1768,22 @@ export function composeTaskState(
 // no record is omitted from the returned object entirely.
 type StatusLineSnapshotInputs = {
   realmLatest: { sandboxKey: string; state: string; recordedAt: Date } | null;
-  swarmLatest: { swarmState: string; correlationId: string; recordedAt: Date } | null;
-  laneLatest: { queueKey: string; counts: { open: number; claimed: number; done: number; failed: number; total: number }; recordedAt: Date }[];
+  swarmLatest: {
+    swarmState: string;
+    correlationId: string;
+    recordedAt: Date;
+  } | null;
+  laneLatest: {
+    queueKey: string;
+    counts: {
+      open: number;
+      claimed: number;
+      done: number;
+      failed: number;
+      total: number;
+    };
+    recordedAt: Date;
+  }[];
   ciLatestForTask: CiSnapshotRow | null;
   runningLaneCount: number;
 };
@@ -1692,7 +1820,9 @@ function deriveStatusLineFigures(
     taskElapsed: {
       seconds: Math.max(
         0,
-        Math.floor((lastActivityAt.getTime() - task.createdAt.getTime()) / 1000),
+        Math.floor(
+          (lastActivityAt.getTime() - task.createdAt.getTime()) / 1000,
+        ),
       ),
     },
   };
@@ -1702,7 +1832,8 @@ function deriveStatusLineFigures(
     .sort((a, b) => b.id - a.id)[0];
   if (openCall) {
     const started = openCall.startedAt ?? openCall.createdAt;
-    const heartbeat = openCall.heartbeatAt ?? openCall.startedAt ?? openCall.createdAt;
+    const heartbeat =
+      openCall.heartbeatAt ?? openCall.startedAt ?? openCall.createdAt;
     figures.openCall = {
       toolName: openCall.toolName ?? "tool",
       elapsedSeconds: ageSeconds(started),
@@ -1836,9 +1967,7 @@ const railLaneRow = z.object({
   title: z.string(),
   activityKind: z.string(),
   activityLabel: z.string(),
-  currentWave: z
-    .object({ position: z.number(), title: z.string() })
-    .nullable(),
+  currentWave: z.object({ position: z.number(), title: z.string() }).nullable(),
   openCall: z
     .object({
       toolName: z.string(),
@@ -1887,7 +2016,9 @@ function deriveSessionRail(inputs: {
       waveRows,
       entryRows,
       ciForTask,
-      inputs.cardRows.filter((c) => c.taskId === task.id && c.status === "open"),
+      inputs.cardRows.filter(
+        (c) => c.taskId === task.id && c.status === "open",
+      ),
       inputs.now,
       {
         pendingApproval: inputs.pendingApprovalTaskIds.has(task.id),
@@ -1945,7 +2076,11 @@ function deriveSessionRail(inputs: {
       contextLine,
       badge:
         waveRows.length > 0
-          ? { source: "waves", done: composed.wavesDone, total: composed.waveTotal }
+          ? {
+              source: "waves",
+              done: composed.wavesDone,
+              total: composed.waveTotal,
+            }
           : { source: "entries", done: 0, total: entryRows.length },
       activityKind: composed.activityState.kind,
       activityLabel: composed.activityState.label,
@@ -2037,7 +2172,8 @@ function summarize(
     id: task.id,
     followId: task.followId ?? null,
     title: task.title,
-    promptPreview: task.prompt.length > 140 ? `${task.prompt.slice(0, 140)}…` : task.prompt,
+    promptPreview:
+      task.prompt.length > 140 ? `${task.prompt.slice(0, 140)}…` : task.prompt,
     status: composed.status,
     statusManual: composed.statusManual,
     statusLine: composed.statusLine,
@@ -2049,7 +2185,9 @@ function summarize(
     openHitlQuestions: openCards.reduce((n, c) => n + c.questions.length, 0),
     boardColumn: task.boardColumn ?? null,
     boardReason: task.boardReason ?? null,
-    boardUpdatedAt: task.boardUpdatedAt ? task.boardUpdatedAt.toISOString() : null,
+    boardUpdatedAt: task.boardUpdatedAt
+      ? task.boardUpdatedAt.toISOString()
+      : null,
     effectiveBoardColumn: composed.effectiveBoardColumn,
     waveTotal: composed.waveTotal,
     wavesDone: composed.wavesDone,
@@ -2181,12 +2319,16 @@ function deriveReplyDisposition(
       // it (§6g: a paused or bounds-deferred dispatch leaves the reply
       // posted — a visibly queued fact, not a silent backlog).
       if (
-        firstLine.startsWith("Reply dispatch security-stopped for owner reply #")
+        firstLine.startsWith(
+          "Reply dispatch security-stopped for owner reply #",
+        )
       ) {
         securityStopped = true;
       }
       const report =
-        /^Reply dispatch report for owner reply #\d+ \(([a-z-]+)\):/.exec(firstLine);
+        /^Reply dispatch report for owner reply #\d+ \(([a-z-]+)\):/.exec(
+          firstLine,
+        );
       if (report) {
         const recorded = report[1];
         if (recorded === "delivered-live-lane" && dispatchedEntryId === null) {
@@ -2283,7 +2425,9 @@ async function touchTask(ctx: Ctx, taskId: number) {
 // detail view (["task", taskId]), so the list view hears about every task
 // while a detail view only refetches for its own task.
 function invalidateTask(ctx: Ctx, taskId: number) {
-  ctx.invalidateQueries({ queryKeys: [["tasks"], ["task", taskId], ["recent-activity"]] });
+  ctx.invalidateQueries({
+    queryKeys: [["tasks"], ["task", taskId], ["recent-activity"]],
+  });
 }
 
 // — State-change notifications (HITL build) —————————————————————————————————
@@ -2673,7 +2817,13 @@ async function readProbeToolItems(ctx: Ctx): Promise<ToolStatusItemOut[]> {
 // refresh is a re-record from a fresh registry read, never a hand-edit,
 // and the Space never fabricates entries: with no snapshot stored,
 // getSlashLibrary returns { recorded: false }.
-const SLASH_LIBRARY_SOURCE_KEYS = ["omega-prime", "realm", "core", "ultrathink", "claude-code"] as const;
+const SLASH_LIBRARY_SOURCE_KEYS = [
+  "omega-prime",
+  "realm",
+  "core",
+  "ultrathink",
+  "claude-code",
+] as const;
 
 const slashLibraryEntry = z.object({
   name: z.string().trim().min(1, "Every library entry needs a name."),
@@ -2689,7 +2839,10 @@ const slashLibrarySource = z.object({
   kindNote: z.string(),
   entries: z
     .array(slashLibraryEntry)
-    .min(1, "Every library source must carry at least one entry — an empty entries array is rejected."),
+    .min(
+      1,
+      "Every library source must carry at least one entry — an empty entries array is rejected.",
+    ),
   sourceDetail: z.string(),
   generatedNote: z.string(),
 });
@@ -2698,7 +2851,10 @@ const slashLibraryInput = z.object({
   sources: z
     .array(slashLibrarySource)
     .min(1, "A library snapshot needs at least one source."),
-  recordedBy: z.string().trim().min(1, "recordedBy is required — who recorded this snapshot."),
+  recordedBy: z
+    .string()
+    .trim()
+    .min(1, "recordedBy is required — who recorded this snapshot."),
   sourceNote: z.string(),
 });
 
@@ -2758,13 +2914,22 @@ const swarmSnapshotInput = z.object({
   correlationId: z
     .string()
     .trim()
-    .min(1, "correlationId is required — the swarm correlation this snapshot belongs to."),
+    .min(
+      1,
+      "correlationId is required — the swarm correlation this snapshot belongs to.",
+    ),
   seq: z.number().int().nonnegative(),
-  swarmState: z.string().trim().min(1, "swarmState is required — the swarm state as read."),
+  swarmState: z
+    .string()
+    .trim()
+    .min(1, "swarmState is required — the swarm state as read."),
   counts: swarmCounts,
   lanes: z.array(swarmLane),
   tasks: z.array(swarmTaskState),
-  recordedBy: z.string().trim().min(1, "recordedBy is required — who recorded this snapshot."),
+  recordedBy: z
+    .string()
+    .trim()
+    .min(1, "recordedBy is required — who recorded this snapshot."),
   sourceNote: z.string().default(""),
 });
 
@@ -2959,8 +3124,15 @@ type FleetSeatsResponse = z.infer<typeof fleetSeatsResponse>;
 type SwarmSnapshotRow = typeof schema.swarmSnapshots.$inferSelect;
 type SwarmLinkRow = typeof schema.swarmLinks.$inferSelect;
 
-function fleetSnapshotLabel(correlationId: string, recordedAt: Date, now: Date): string {
-  const ageSeconds = Math.max(0, Math.floor((now.getTime() - recordedAt.getTime()) / 1000));
+function fleetSnapshotLabel(
+  correlationId: string,
+  recordedAt: Date,
+  now: Date,
+): string {
+  const ageSeconds = Math.max(
+    0,
+    Math.floor((now.getTime() - recordedAt.getTime()) / 1000),
+  );
   return `Snapshot · recorded ${recordedAt.toISOString()} · correlation ${correlationId} · age ${formatAgeMinutes(Math.floor(ageSeconds / 60))} · NOT LIVE`;
 }
 
@@ -2989,13 +3161,30 @@ function fleetStreamOf(calls: EntryRow[]): {
   const heartbeats: z.infer<typeof fleetSeatHeartbeat>[] = [];
   for (const e of recent) {
     if (e.startedAt)
-      heartbeats.push({ at: e.startedAt.toISOString(), kind: "started", entryId: e.id, toolName: e.toolName ?? null });
+      heartbeats.push({
+        at: e.startedAt.toISOString(),
+        kind: "started",
+        entryId: e.id,
+        toolName: e.toolName ?? null,
+      });
     if (e.heartbeatAt)
-      heartbeats.push({ at: e.heartbeatAt.toISOString(), kind: "heartbeat", entryId: e.id, toolName: e.toolName ?? null });
+      heartbeats.push({
+        at: e.heartbeatAt.toISOString(),
+        kind: "heartbeat",
+        entryId: e.id,
+        toolName: e.toolName ?? null,
+      });
     if (e.completedAt)
-      heartbeats.push({ at: e.completedAt.toISOString(), kind: "completed", entryId: e.id, toolName: e.toolName ?? null });
+      heartbeats.push({
+        at: e.completedAt.toISOString(),
+        kind: "completed",
+        entryId: e.id,
+        toolName: e.toolName ?? null,
+      });
   }
-  heartbeats.sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : b.entryId - a.entryId));
+  heartbeats.sort((a, b) =>
+    a.at < b.at ? 1 : a.at > b.at ? -1 : b.entryId - a.entryId,
+  );
   return { stream, heartbeats: heartbeats.slice(0, 100) };
 }
 
@@ -3005,7 +3194,11 @@ function fleetStreamOf(calls: EntryRow[]): {
 // task id, or the call was logged against the Swarm task id as its tool
 // name / summary handle (the mirrored-ingest convention on the record).
 // Nothing looser — an unmatched seat keeps an empty stream and says so.
-function fleetSeatMatchesEntry(e: EntryRow, agentId: string | null, swarmTaskId: string): boolean {
+function fleetSeatMatchesEntry(
+  e: EntryRow,
+  agentId: string | null,
+  swarmTaskId: string,
+): boolean {
   const a = attributionOf(e);
   if (agentId !== null && a.seat === agentId) return true;
   if (a.seat === swarmTaskId) return true;
@@ -3025,10 +3218,15 @@ function computeFleetSeats(
 ): FleetSeatsResponse {
   const taskById = new Map(taskRows.map((t) => [t.id, t]));
   const wavesOf = (taskId: number) =>
-    waveRows.filter((w) => w.taskId === taskId).sort((a, b) => a.position - b.position);
-  const entriesOf = (taskId: number) => entryRows.filter((e) => e.taskId === taskId);
-  const callsOf = (taskId: number) => entriesOf(taskId).filter((e) => e.kind === "tool_call");
-  const statusOf = (task: TaskRow) => deriveStatus(task, wavesOf(task.id)).status;
+    waveRows
+      .filter((w) => w.taskId === taskId)
+      .sort((a, b) => a.position - b.position);
+  const entriesOf = (taskId: number) =>
+    entryRows.filter((e) => e.taskId === taskId);
+  const callsOf = (taskId: number) =>
+    entriesOf(taskId).filter((e) => e.kind === "tool_call");
+  const statusOf = (task: TaskRow) =>
+    deriveStatus(task, wavesOf(task.id)).status;
 
   // Latest snapshot per correlation + per-seat history (first seen, and
   // when the seat's recorded state last changed) from the full sequence.
@@ -3039,7 +3237,10 @@ function computeFleetSeats(
     snapshotsByCorr.set(row.correlationId, list);
   }
   const latestByCorr = new Map<string, SwarmSnapshotRow>();
-  const seatHistory = new Map<string, { firstSeenAt: Date; state: string; stateSinceAt: Date }>();
+  const seatHistory = new Map<
+    string,
+    { firstSeenAt: Date; state: string; stateSinceAt: Date }
+  >();
   for (const [corr, list] of snapshotsByCorr) {
     const sorted = [...list].sort((a, b) => a.id - b.id);
     const latest = sorted[sorted.length - 1];
@@ -3049,9 +3250,17 @@ function computeFleetSeats(
         const key = `${corr}::${t.taskId}`;
         const prev = seatHistory.get(key);
         if (!prev) {
-          seatHistory.set(key, { firstSeenAt: snap.recordedAt, state: t.state, stateSinceAt: snap.recordedAt });
+          seatHistory.set(key, {
+            firstSeenAt: snap.recordedAt,
+            state: t.state,
+            stateSinceAt: snap.recordedAt,
+          });
         } else if (prev.state !== t.state) {
-          seatHistory.set(key, { firstSeenAt: prev.firstSeenAt, state: t.state, stateSinceAt: snap.recordedAt });
+          seatHistory.set(key, {
+            firstSeenAt: prev.firstSeenAt,
+            state: t.state,
+            stateSinceAt: snap.recordedAt,
+          });
         }
       }
     }
@@ -3072,21 +3281,29 @@ function computeFleetSeats(
   const coverage = computeSeatStats(entryRows, now);
   const seats: FleetSeat[] = [];
 
-  const currentCallOf = (calls: EntryRow[]): z.infer<typeof fleetSeatCurrentCall> => {
+  const currentCallOf = (
+    calls: EntryRow[],
+  ): z.infer<typeof fleetSeatCurrentCall> => {
     const running = calls
       .filter((e) => e.toolStatus === "running")
       .sort((a, b) => b.id - a.id)[0];
     if (!running) return null;
     const started = running.startedAt ?? running.createdAt;
-    const heartbeat = running.heartbeatAt ?? running.startedAt ?? running.createdAt;
-    const ageMinutes = Math.max(0, Math.floor((now.getTime() - heartbeat.getTime()) / 60000));
+    const heartbeat =
+      running.heartbeatAt ?? running.startedAt ?? running.createdAt;
+    const ageMinutes = Math.max(
+      0,
+      Math.floor((now.getTime() - heartbeat.getTime()) / 60000),
+    );
     const raw = running.callSummary ?? running.body;
     return {
       entryId: running.id,
       toolName: running.toolName ?? "tool",
       summary: raw.length > 180 ? `${raw.slice(0, 180)}…` : raw,
       startedAt: started.toISOString(),
-      heartbeatAt: running.heartbeatAt ? running.heartbeatAt.toISOString() : null,
+      heartbeatAt: running.heartbeatAt
+        ? running.heartbeatAt.toISOString()
+        : null,
       freshness: ageMinutes <= HEARTBEAT_LIVE_LIMIT_MINUTES ? "live" : "quiet",
     };
   };
@@ -3095,14 +3312,21 @@ function computeFleetSeats(
     calls: EntryRow[],
     task: TaskRow | null,
     fallback: Date | null,
-  ): { at: Date | null; source: "space-entry" | "task-activity" | "snapshot" | "none" } => {
+  ): {
+    at: Date | null;
+    source: "space-entry" | "task-activity" | "snapshot" | "none";
+  } => {
     let latest: Date | null = null;
     for (const e of calls) {
       const hb = e.heartbeatAt ?? e.startedAt ?? e.createdAt;
       if (!latest || hb > latest) latest = hb;
     }
     if (latest) return { at: latest, source: "space-entry" };
-    if (task) return { at: computeLastActivity(task, entriesOf(task.id)), source: "task-activity" };
+    if (task)
+      return {
+        at: computeLastActivity(task, entriesOf(task.id)),
+        source: "task-activity",
+      };
     if (fallback) return { at: fallback, source: "snapshot" };
     return { at: null, source: "none" };
   };
@@ -3112,23 +3336,37 @@ function computeFleetSeats(
     const label = fleetSnapshotLabel(corr, latest.recordedAt, now);
     const linkedIds = [...(tasksByCorr.get(corr) ?? [])].sort((a, b) => a - b);
     const spaceTaskId = linkedIds[0] ?? null;
-    const spaceTask = spaceTaskId !== null ? (taskById.get(spaceTaskId) ?? null) : null;
+    const spaceTask =
+      spaceTaskId !== null ? (taskById.get(spaceTaskId) ?? null) : null;
     const spaceStatus = spaceTask ? statusOf(spaceTask) : null;
     const taskWaves = spaceTask ? wavesOf(spaceTask.id) : [];
     const currentWave =
-      taskWaves.find((w) => w.status === "running") ?? taskWaves.find((w) => w.status === "blocked") ?? null;
+      taskWaves.find((w) => w.status === "running") ??
+      taskWaves.find((w) => w.status === "blocked") ??
+      null;
     const taskCalls = spaceTask ? callsOf(spaceTask.id) : [];
-    const taskCurrent = spaceTask ? computeCurrentActivity(entriesOf(spaceTask.id), now) : null;
+    const taskCurrent = spaceTask
+      ? computeCurrentActivity(entriesOf(spaceTask.id), now)
+      : null;
     for (const st of latest.tasks) {
       const lane =
-        latest.lanes.find((l) => l.taskId === st.taskId && l.agent === st.agent) ??
+        latest.lanes.find(
+          (l) => l.taskId === st.taskId && l.agent === st.agent,
+        ) ??
         latest.lanes.find((l) => l.taskId === st.taskId) ??
         null;
       const attemptMatch = lane ? /\.a(\d+)$/.exec(lane.runId) : null;
-      const attempt = attemptMatch?.[1] ? Number.parseInt(attemptMatch[1], 10) : null;
+      const attempt = attemptMatch?.[1]
+        ? Number.parseInt(attemptMatch[1], 10)
+        : null;
       const agentId = st.agent.trim() ? st.agent : null;
-      const matched = taskCalls.filter((e) => fleetSeatMatchesEntry(e, agentId, st.taskId));
-      const spaceSeat = matched.length > 0 ? (attributionOf(matched[matched.length - 1]!).seat ?? null) : null;
+      const matched = taskCalls.filter((e) =>
+        fleetSeatMatchesEntry(e, agentId, st.taskId),
+      );
+      const spaceSeat =
+        matched.length > 0
+          ? (attributionOf(matched[matched.length - 1]!).seat ?? null)
+          : null;
       const identity = agentId ?? spaceSeat ?? "unattributed";
       const hist = seatHistory.get(`${corr}::${st.taskId}`) ?? null;
       // A seat with no matched Space calls takes its heartbeat from the
@@ -3138,7 +3376,9 @@ function computeFleetSeats(
         matched.length > 0
           ? heartbeatOf(matched, spaceTask, latest.recordedAt)
           : { at: latest.recordedAt, source: "snapshot" as const };
-      const hbAgeSeconds = hb.at ? Math.max(0, Math.floor((now.getTime() - hb.at.getTime()) / 1000)) : null;
+      const hbAgeSeconds = hb.at
+        ? Math.max(0, Math.floor((now.getTime() - hb.at.getTime()) / 1000))
+        : null;
       const current = currentCallOf(matched);
       const seatKey = `${corr}::${st.taskId}::${agentId ?? "unattributed"}::${attempt ?? 0}`;
       const flags: FleetSeatFlag[] = [];
@@ -3154,7 +3394,10 @@ function computeFleetSeats(
             "The Space record shows this seat already working, but Swarm still records it as PLANNED. Remedy: the seat records its CLAIMED → IN_PROGRESS transition Swarm-side, citing the Space tool-call entry as evidence. Surfaced here only — never auto-merged.",
         });
       }
-      if (SWARM_TERMINAL_STATES.has(st.state.toUpperCase()) && spaceStatus === "running") {
+      if (
+        SWARM_TERMINAL_STATES.has(st.state.toUpperCase()) &&
+        spaceStatus === "running"
+      ) {
         flags.push({
           kind: "orphaned-activity",
           label: "Orphaned activity",
@@ -3188,7 +3431,12 @@ function computeFleetSeats(
         verdicts: st.verdicts,
         missingGates: st.missingGates,
         laneStalled: lane?.stalled ?? false,
-        elapsedSeconds: hist ? Math.max(0, Math.floor((now.getTime() - hist.firstSeenAt.getTime()) / 1000)) : null,
+        elapsedSeconds: hist
+          ? Math.max(
+              0,
+              Math.floor((now.getTime() - hist.firstSeenAt.getTime()) / 1000),
+            )
+          : null,
         firstSeenAt: hist ? hist.firstSeenAt.toISOString() : null,
         stateSinceAt: hist ? hist.stateSinceAt.toISOString() : null,
         heartbeatAt: hb.at ? hb.at.toISOString() : null,
@@ -3219,7 +3467,10 @@ function computeFleetSeats(
     const linkedCorrs = corrsByTask.get(task.id) ?? [];
     const covered = linkedCorrs.some((corr) => {
       const latest = latestByCorr.get(corr);
-      return latest !== undefined && latest.tasks.some((t) => SWARM_ACTIVE_STATES.has(t.state.toUpperCase()));
+      return (
+        latest !== undefined &&
+        latest.tasks.some((t) => SWARM_ACTIVE_STATES.has(t.state.toUpperCase()))
+      );
     });
     if (covered) continue;
     const orphanCorr = linkedCorrs.find((corr) => {
@@ -3227,12 +3478,15 @@ function computeFleetSeats(
       return (
         latest !== undefined &&
         latest.tasks.length > 0 &&
-        latest.tasks.every((t) => SWARM_TERMINAL_STATES.has(t.state.toUpperCase()))
+        latest.tasks.every((t) =>
+          SWARM_TERMINAL_STATES.has(t.state.toUpperCase()),
+        )
       );
     });
     const corr = orphanCorr ?? linkedCorrs[0] ?? null;
     const latest = corr !== null ? (latestByCorr.get(corr) ?? null) : null;
-    const label = latest && corr ? fleetSnapshotLabel(corr, latest.recordedAt, now) : null;
+    const label =
+      latest && corr ? fleetSnapshotLabel(corr, latest.recordedAt, now) : null;
     const calls = callsOf(task.id);
     const groups = new Map<string, EntryRow[]>();
     for (const e of calls) {
@@ -3248,7 +3502,9 @@ function computeFleetSeats(
     // one-call label a long-running task ever collected is not a seat at
     // the table — the Roster keeps that full history.
     const latestCall = [...calls].sort((a, b) => b.id - a.id)[0];
-    const latestKey = latestCall ? (attributionOf(latestCall).seat ?? "unattributed") : null;
+    const latestKey = latestCall
+      ? (attributionOf(latestCall).seat ?? "unattributed")
+      : null;
     for (const [key, groupCalls] of [...groups.entries()]) {
       const hasOpenCall = groupCalls.some((e) => e.toolStatus === "running");
       if (!hasOpenCall && key !== latestKey) groups.delete(key);
@@ -3256,12 +3512,18 @@ function computeFleetSeats(
     if (groups.size === 0) groups.set("unattributed", []);
     const taskWaves = wavesOf(task.id);
     const currentWave =
-      taskWaves.find((w) => w.status === "running") ?? taskWaves.find((w) => w.status === "blocked") ?? null;
+      taskWaves.find((w) => w.status === "running") ??
+      taskWaves.find((w) => w.status === "blocked") ??
+      null;
     for (const [seatLabel, groupCalls] of groups) {
       const hb = heartbeatOf(groupCalls, task, null);
-      const hbAgeSeconds = hb.at ? Math.max(0, Math.floor((now.getTime() - hb.at.getTime()) / 1000)) : null;
+      const hbAgeSeconds = hb.at
+        ? Math.max(0, Math.floor((now.getTime() - hb.at.getTime()) / 1000))
+        : null;
       const first = [...groupCalls].sort((a, b) => a.id - b.id)[0];
-      const firstAt = first ? (first.startedAt ?? first.createdAt) : task.createdAt;
+      const firstAt = first
+        ? (first.startedAt ?? first.createdAt)
+        : task.createdAt;
       const { stream, heartbeats } = fleetStreamOf(groupCalls);
       const spaceSeatKey = `space:${task.id}:${seatLabel}`;
       const spaceCurrent = currentCallOf(groupCalls);
@@ -3290,7 +3552,10 @@ function computeFleetSeats(
         verdicts: {},
         missingGates: [],
         laneStalled: false,
-        elapsedSeconds: Math.max(0, Math.floor((now.getTime() - firstAt.getTime()) / 1000)),
+        elapsedSeconds: Math.max(
+          0,
+          Math.floor((now.getTime() - firstAt.getTime()) / 1000),
+        ),
         firstSeenAt: firstAt.toISOString(),
         stateSinceAt: null,
         heartbeatAt: hb.at ? hb.at.toISOString() : null,
@@ -3342,19 +3607,27 @@ function computeFleetSeats(
     const ageA = a.heartbeatAgeSeconds ?? Number.POSITIVE_INFINITY;
     const ageB = b.heartbeatAgeSeconds ?? Number.POSITIVE_INFINITY;
     if (ageA !== ageB) return ageB - ageA;
-    return (b.elapsedSeconds ?? -1) - (a.elapsedSeconds ?? -1) || a.key.localeCompare(b.key);
+    return (
+      (b.elapsedSeconds ?? -1) - (a.elapsedSeconds ?? -1) ||
+      a.key.localeCompare(b.key)
+    );
   });
 
   // — Headline: Swarm-lifecycle seats only, counted on facts — in a live
   // tool call (the seat's own fact pair), or running with no open call. —
   const headlineSeats = seats.filter((s) => s.inHeadline);
   const inLiveToolCall = headlineSeats.filter((s) => s.inLiveToolCall).length;
-  const runningNoOpenCall = headlineSeats.filter((s) => s.currentToolCall === null).length;
+  const runningNoOpenCall = headlineSeats.filter(
+    (s) => s.currentToolCall === null,
+  ).length;
 
   // — Per-correlation rollups + terminal history. —
   const correlations: FleetCorrelationRollup[] = [];
   const history: FleetHistoryRow[] = [];
-  const allCorrs = new Set<string>([...latestByCorr.keys(), ...tasksByCorr.keys()]);
+  const allCorrs = new Set<string>([
+    ...latestByCorr.keys(),
+    ...tasksByCorr.keys(),
+  ]);
   for (const corr of allCorrs) {
     const latest = latestByCorr.get(corr) ?? null;
     const linkedIds = [...(tasksByCorr.get(corr) ?? [])].sort((a, b) => a - b);
@@ -3362,11 +3635,18 @@ function computeFleetSeats(
       .map((id) => taskById.get(id))
       .filter((t): t is TaskRow => t !== undefined)
       .map((t) => ({ taskId: t.id, title: t.title, status: statusOf(t) }));
-    const corrSeats = seats.filter((s) => s.correlationId === corr && s.swarmTaskId !== null);
+    const corrSeats = seats.filter(
+      (s) => s.correlationId === corr && s.swarmTaskId !== null,
+    );
     const oldestHeartbeatAgeSeconds = seats
       .filter((s) => s.correlationId === corr)
       .reduce<number | null>(
-        (max, s) => (s.heartbeatAgeSeconds === null ? max : max === null ? s.heartbeatAgeSeconds : Math.max(max, s.heartbeatAgeSeconds)),
+        (max, s) =>
+          s.heartbeatAgeSeconds === null
+            ? max
+            : max === null
+              ? s.heartbeatAgeSeconds
+              : Math.max(max, s.heartbeatAgeSeconds),
         null,
       );
     if (!latest) {
@@ -3382,7 +3662,10 @@ function computeFleetSeats(
         seatsRunning: 0,
         seatsTotal: 0,
         countsByState: {},
-        aggregateToolCalls: linkedIds.reduce((n, id) => n + callsOf(id).length, 0),
+        aggregateToolCalls: linkedIds.reduce(
+          (n, id) => n + callsOf(id).length,
+          0,
+        ),
         blockedFailedCount: 0,
         stalledLanes: 0,
         oldestHeartbeatAgeSeconds,
@@ -3392,19 +3675,29 @@ function computeFleetSeats(
       continue;
     }
     const countsByState: Record<string, number> = {};
-    for (const t of latest.tasks) countsByState[t.state] = (countsByState[t.state] ?? 0) + 1;
+    for (const t of latest.tasks)
+      countsByState[t.state] = (countsByState[t.state] ?? 0) + 1;
     const isTerminal =
       latest.tasks.length > 0 &&
-      latest.tasks.every((t) => SWARM_TERMINAL_STATES.has(t.state.toUpperCase()));
-    const ageSeconds = Math.max(0, Math.floor((now.getTime() - latest.recordedAt.getTime()) / 1000));
+      latest.tasks.every((t) =>
+        SWARM_TERMINAL_STATES.has(t.state.toUpperCase()),
+      );
+    const ageSeconds = Math.max(
+      0,
+      Math.floor((now.getTime() - latest.recordedAt.getTime()) / 1000),
+    );
     const label = fleetSnapshotLabel(corr, latest.recordedAt, now);
     if (isTerminal) {
       history.push({
         correlationId: corr,
         swarmState: latest.swarmState,
         seatsTotal: latest.tasks.length,
-        completedCount: latest.tasks.filter((t) => ["DONE", "COMPLETED"].includes(t.state.toUpperCase())).length,
-        failedCount: latest.tasks.filter((t) => t.state.toUpperCase() === "FAILED").length,
+        completedCount: latest.tasks.filter((t) =>
+          ["DONE", "COMPLETED"].includes(t.state.toUpperCase()),
+        ).length,
+        failedCount: latest.tasks.filter(
+          (t) => t.state.toUpperCase() === "FAILED",
+        ).length,
         recordedAt: latest.recordedAt.toISOString(),
         ageSeconds,
         snapshotLabel: label,
@@ -3413,13 +3706,20 @@ function computeFleetSeats(
     }
     // Latest transition: walk the snapshot sequence for the last change
     // of pool state or any task state.
-    const historyRows = [...(snapshotsByCorr.get(corr) ?? [])].sort((a, b) => a.id - b.id);
+    const historyRows = [...(snapshotsByCorr.get(corr) ?? [])].sort(
+      (a, b) => a.id - b.id,
+    );
     let latestTransitionAt: string | null = null;
     let latestTransition: string | null = null;
     let prevSignature: string | null = null;
     for (const snap of historyRows) {
       const signature =
-        snap.swarmState + "|" + snap.tasks.map((t) => `${t.taskId}:${t.state}`).sort().join(",");
+        snap.swarmState +
+        "|" +
+        snap.tasks
+          .map((t) => `${t.taskId}:${t.state}`)
+          .sort()
+          .join(",");
       if (prevSignature !== null && signature !== prevSignature) {
         latestTransitionAt = snap.recordedAt.toISOString();
         latestTransition = `seq ${snap.seq} · state ${snap.swarmState}`;
@@ -3443,7 +3743,10 @@ function computeFleetSeats(
       seatsRunning: corrSeats.filter((s) => s.inHeadline).length,
       seatsTotal: latest.tasks.length,
       countsByState,
-      aggregateToolCalls: linkedIds.reduce((n, id) => n + callsOf(id).length, 0),
+      aggregateToolCalls: linkedIds.reduce(
+        (n, id) => n + callsOf(id).length,
+        0,
+      ),
       blockedFailedCount: latest.tasks.filter((t) =>
         ["BLOCKED", "FAILED"].includes(t.state.toUpperCase()),
       ).length,
@@ -3453,8 +3756,16 @@ function computeFleetSeats(
       latestTransition,
     });
   }
-  correlations.sort((a, b) => b.seatsRunning - a.seatsRunning || a.correlationId.localeCompare(b.correlationId));
-  history.sort((a, b) => b.ageSeconds - a.ageSeconds || a.correlationId.localeCompare(b.correlationId));
+  correlations.sort(
+    (a, b) =>
+      b.seatsRunning - a.seatsRunning ||
+      a.correlationId.localeCompare(b.correlationId),
+  );
+  history.sort(
+    (a, b) =>
+      b.ageSeconds - a.ageSeconds ||
+      a.correlationId.localeCompare(b.correlationId),
+  );
 
   return {
     generatedAt: now.toISOString(),
@@ -3540,9 +3851,15 @@ const laneSnapshotInput = z.object({
   queueKey: z
     .string()
     .trim()
-    .min(1, "queueKey is required — the Session Lane queue this snapshot belongs to."),
+    .min(
+      1,
+      "queueKey is required — the Session Lane queue this snapshot belongs to.",
+    ),
   counts: laneCounts,
-  recordedBy: z.string().trim().min(1, "recordedBy is required — who recorded this snapshot."),
+  recordedBy: z
+    .string()
+    .trim()
+    .min(1, "recordedBy is required — who recorded this snapshot."),
   sourceNote: z.string().default(""),
 });
 
@@ -3597,16 +3914,25 @@ const upliftGraphInput = z.object({
   sessionId: z
     .string()
     .trim()
-    .min(1, "sessionId is required — the ultrathink session/loop id this snapshot belongs to."),
+    .min(
+      1,
+      "sessionId is required — the ultrathink session/loop id this snapshot belongs to.",
+    ),
   taskId: z.number().int().positive().nullable().optional(),
   phase: z
     .string()
     .trim()
-    .min(1, "phase is required — a short label like 'planning', 'answering' or 'planned'."),
+    .min(
+      1,
+      "phase is required — a short label like 'planning', 'answering' or 'planned'.",
+    ),
   nodes: z.array(upliftGraphNode).default([]),
   edges: z.array(upliftGraphEdge).default([]),
   waves: z.array(upliftGraphWave).default([]),
-  recordedBy: z.string().trim().min(1, "recordedBy is required — who recorded this snapshot."),
+  recordedBy: z
+    .string()
+    .trim()
+    .min(1, "recordedBy is required — who recorded this snapshot."),
   sourceNote: z.string().default(""),
 });
 
@@ -3908,7 +4234,9 @@ function toShipRoomSnapshotOut(
 function shipRoomEvidencePrNumber(row: EvidenceRow): number | null {
   const text = `${row.label} ${row.textValue ?? ""} ${row.url ?? ""}`;
   const m =
-    /PR\s*#(\d+)/i.exec(text) ?? /#(\d+)/.exec(text) ?? /\/pull\/(\d+)/.exec(text);
+    /PR\s*#(\d+)/i.exec(text) ??
+    /#(\d+)/.exec(text) ??
+    /\/pull\/(\d+)/.exec(text);
   if (!m || m[1] === undefined) return null;
   const n = Number.parseInt(m[1], 10);
   return Number.isFinite(n) ? n : null;
@@ -3978,7 +4306,9 @@ type DataplaneStatusResponseOut = z.infer<typeof dataplaneStatusResponse>;
 
 type DataplaneSnapshotRow = typeof schema.dataplaneSnapshots.$inferSelect;
 
-function toDataplaneSnapshotOut(row: DataplaneSnapshotRow): DataplaneSnapshotOut {
+function toDataplaneSnapshotOut(
+  row: DataplaneSnapshotRow,
+): DataplaneSnapshotOut {
   return {
     id: row.id,
     storeKey: row.storeKey,
@@ -4527,7 +4857,10 @@ const bridgeEventInput = z.object({
   class: z
     .string()
     .trim()
-    .min(1, "class is required — the bridge event class (job.stage, tool_call, hitl.question, …).")
+    .min(
+      1,
+      "class is required — the bridge event class (job.stage, tool_call, hitl.question, …).",
+    )
     .max(100),
   author: z.string().trim().min(1).max(200),
   payload: bridgePayload,
@@ -4615,8 +4948,7 @@ const bridgeActionRequestOut = z.object({
 });
 type BridgeActionRequestOut = z.infer<typeof bridgeActionRequestOut>;
 
-type BridgeActionRequestRow =
-  typeof schema.bridgeActionRequests.$inferSelect;
+type BridgeActionRequestRow = typeof schema.bridgeActionRequests.$inferSelect;
 
 function toBridgeActionRequestOut(
   row: BridgeActionRequestRow,
@@ -4655,7 +4987,11 @@ const coreOrderInput = z.object({
     .trim()
     .min(1, "orderRef is required — the Core run/order identifier.")
     .max(200),
-  title: z.string().trim().min(1, "title is required — the work order's title.").max(300),
+  title: z
+    .string()
+    .trim()
+    .min(1, "title is required — the work order's title.")
+    .max(300),
   state: coreOrderState,
   detail: z.string().trim().max(1000).default(""),
   taskId: z.number().int().positive().nullable().optional(),
@@ -4764,7 +5100,10 @@ function toBrowserPageOut(row: BrowserPageRow, now: number): BrowserPageOut {
     extract: row.extract,
     recordedBy: row.recordedBy,
     recordedAt: row.recordedAt.toISOString(),
-    ageSeconds: Math.max(0, Math.floor((now - row.recordedAt.getTime()) / 1000)),
+    ageSeconds: Math.max(
+      0,
+      Math.floor((now - row.recordedAt.getTime()) / 1000),
+    ),
   };
 }
 
@@ -4812,9 +5151,15 @@ const routerStatusInput = z.object({
   configSummary: z
     .string()
     .trim()
-    .min(1, "configSummary is required — the router tier policy as recorded by the host-side coordinator, in the recorder's own words."),
+    .min(
+      1,
+      "configSummary is required — the router tier policy as recorded by the host-side coordinator, in the recorder's own words.",
+    ),
   note: z.string().trim().default(""),
-  recordedBy: z.string().trim().min(1, "recordedBy is required — who recorded this router status."),
+  recordedBy: z
+    .string()
+    .trim()
+    .min(1, "recordedBy is required — who recorded this router status."),
 });
 
 const routerStatusRecord = routerStatusInput.extend({
@@ -4973,7 +5318,9 @@ function toIssueTreeOut(row: IssueTreeRow): IssueTreeOut {
   return {
     id: row.id,
     taskId: row.taskId,
-    issues: Array.isArray(row.issues) ? (row.issues as IssueTreeNodeInput[]) : [],
+    issues: Array.isArray(row.issues)
+      ? (row.issues as IssueTreeNodeInput[])
+      : [],
     recordedBy: row.recordedBy,
     sourceNote: row.sourceNote,
     recordedAt: row.recordedAt.toISOString(),
@@ -5429,7 +5776,9 @@ function toConsumerRuleOut(row: ConsumerRuleRow): ConsumerRuleOut {
     actionKind: "thread-note",
     destinationTaskId: row.destinationTaskId,
     destination:
-      row.destinationTaskId !== null ? `task #${row.destinationTaskId}` : "same-task",
+      row.destinationTaskId !== null
+        ? `task #${row.destinationTaskId}`
+        : "same-task",
     cursor: row.cursor,
     enabled: row.enabled,
     createdAt: row.createdAt.toISOString(),
@@ -5487,10 +5836,7 @@ function consumerMatches(consumer: ConsumerRow, type: BusEventType): boolean {
   return types.length === 0 || types.includes("*") || types.includes(type);
 }
 
-function ruleMatches(
-  rule: ConsumerRuleRow,
-  event: BusEventRow,
-): boolean {
+function ruleMatches(rule: ConsumerRuleRow, event: BusEventRow): boolean {
   if (rule.eventTypePattern !== "*" && rule.eventTypePattern !== event.type) {
     return false;
   }
@@ -5626,15 +5972,21 @@ async function computeBusHealth(ctx: Ctx): Promise<BusHealthOut> {
   const lastBus = busRows[busRows.length - 1] ?? null;
   const latestGlobalSeq = lastBus ? lastBus.globalSeq : 0;
   const counts = new Map<BusEventType, number>();
-  for (const row of busRows) counts.set(row.type, (counts.get(row.type) ?? 0) + 1);
+  for (const row of busRows)
+    counts.set(row.type, (counts.get(row.type) ?? 0) + 1);
 
-  const dlqRows = await db.select({ id: schema.deadLetters.id }).from(schema.deadLetters);
+  const dlqRows = await db
+    .select({ id: schema.deadLetters.id })
+    .from(schema.deadLetters);
   const consumerRows = await db
     .select()
     .from(schema.consumers)
     .orderBy(asc(schema.consumers.id));
   const entryRows = await db.select().from(schema.threadEntries);
-  const taskRows = await db.select().from(schema.tasks).orderBy(asc(schema.tasks.id));
+  const taskRows = await db
+    .select()
+    .from(schema.tasks)
+    .orderBy(asc(schema.tasks.id));
   const pendingApprovalRows = await db
     .select({ id: schema.approvals.id })
     .from(schema.approvals)
@@ -5655,7 +6007,10 @@ async function computeBusHealth(ctx: Ctx): Promise<BusHealthOut> {
     if (!sync || typeof sync.checkedAt !== "string") continue;
     const d = new Date(sync.checkedAt);
     if (Number.isNaN(d.getTime())) continue;
-    if (latestTrackerSync === null || d.getTime() > latestTrackerSync.getTime()) {
+    if (
+      latestTrackerSync === null ||
+      d.getTime() > latestTrackerSync.getTime()
+    ) {
       latestTrackerSync = d;
     }
   }
@@ -5688,26 +6043,33 @@ async function computeBusHealth(ctx: Ctx): Promise<BusHealthOut> {
   const linkageTasks = taskRows.map((t) => {
     const taskEvents = busByTask.get(t.id) ?? [];
     const genesis =
-      t.chainGenesisEntryId !== null ? entryById.get(t.chainGenesisEntryId) : undefined;
+      t.chainGenesisEntryId !== null
+        ? entryById.get(t.chainGenesisEntryId)
+        : undefined;
     const head =
-      t.chainHeadEntryId !== null ? entryById.get(t.chainHeadEntryId) : undefined;
+      t.chainHeadEntryId !== null
+        ? entryById.get(t.chainHeadEntryId)
+        : undefined;
     return {
       taskId: t.id,
       title: t.title,
       chainStarted: genesis !== undefined,
       busEventsTotal: taskEvents.length,
       busEventsSinceGenesis: genesis
-        ? taskEvents.filter((ev) => ev.createdAt.getTime() >= genesis.createdAt.getTime())
-            .length
+        ? taskEvents.filter(
+            (ev) => ev.createdAt.getTime() >= genesis.createdAt.getTime(),
+          ).length
         : null,
       busEventsSinceHead: head
-        ? taskEvents.filter((ev) => ev.createdAt.getTime() >= head.createdAt.getTime())
-            .length
+        ? taskEvents.filter(
+            (ev) => ev.createdAt.getTime() >= head.createdAt.getTime(),
+          ).length
         : null,
     };
   });
 
-  const replayFeeder = consumerRows.find((c) => c.name === "replay-feeder") ?? null;
+  const replayFeeder =
+    consumerRows.find((c) => c.name === "replay-feeder") ?? null;
 
   return {
     generatedAt: now.toISOString(),
@@ -5728,13 +6090,18 @@ async function computeBusHealth(ctx: Ctx): Promise<BusHealthOut> {
       latestEntryAt: latestEntry ? latestEntry.toISOString() : null,
       latestEntryAgeSeconds: ageSeconds(latestEntry, now),
       latestBusEventAt: lastBus ? lastBus.createdAt.toISOString() : null,
-      latestBusEventAgeSeconds: ageSeconds(lastBus ? lastBus.createdAt : null, now),
+      latestBusEventAgeSeconds: ageSeconds(
+        lastBus ? lastBus.createdAt : null,
+        now,
+      ),
     },
     hooksEvidencedInSpace: {
       label: "evidenced in-Space",
       note: "The Space cannot read the host's hook files, so this section shows only what is evidenced in-Space: the most recent thread entry time and the most recent tracker-sync record time — the signals the reconcile path itself can see. Host hook state is not claimed here.",
       latestEntryAt: latestEntry ? latestEntry.toISOString() : null,
-      latestTrackerSyncAt: latestTrackerSync ? latestTrackerSync.toISOString() : null,
+      latestTrackerSyncAt: latestTrackerSync
+        ? latestTrackerSync.toISOString()
+        : null,
       latestTrackerSyncAgeSeconds: ageSeconds(latestTrackerSync, now),
     },
     queues: {
@@ -5742,7 +6109,9 @@ async function computeBusHealth(ctx: Ctx): Promise<BusHealthOut> {
       pendingApprovals: pendingApprovalRows.length,
     },
     errorRates: {
-      last24h: rateOf(entryRows.filter((e) => e.createdAt.getTime() >= dayAgo.getTime())),
+      last24h: rateOf(
+        entryRows.filter((e) => e.createdAt.getTime() >= dayAgo.getTime()),
+      ),
       overall: rateOf(entryRows),
     },
     chainLinkage: {
@@ -5751,7 +6120,9 @@ async function computeBusHealth(ctx: Ctx): Promise<BusHealthOut> {
     },
     replay: {
       feederCursor: replayFeeder ? replayFeeder.cursor : null,
-      feederLag: replayFeeder ? Math.max(0, latestGlobalSeq - replayFeeder.cursor) : null,
+      feederLag: replayFeeder
+        ? Math.max(0, latestGlobalSeq - replayFeeder.cursor)
+        : null,
       eventsAvailable: busRows.length,
       busStartSeq: firstBus ? firstBus.globalSeq : null,
       note: "Replay readiness: a W9-style reconstruction can replay every event on the bus from its start point; the replay-feeder's cursor shows how far that replay has been consumed, and its lag is what remains.",
@@ -5794,7 +6165,10 @@ async function computeBusHealth(ctx: Ctx): Promise<BusHealthOut> {
 
 const chainLocks = new Map<number, Promise<void>>();
 
-async function withChainLock<T>(taskId: number, fn: () => Promise<T>): Promise<T> {
+async function withChainLock<T>(
+  taskId: number,
+  fn: () => Promise<T>,
+): Promise<T> {
   const prev = chainLocks.get(taskId) ?? Promise.resolve();
   let release: () => void = () => {};
   const gate = new Promise<void>((resolve) => {
@@ -5932,15 +6306,25 @@ async function computeVerification(
   });
 
   // The stored head pointers must agree with the genesis entry itself.
-  if (task.chainGenesisEntryId !== genesis.id || task.chainCheckpoint !== genesis.prevHash) {
+  if (
+    task.chainGenesisEntryId !== genesis.id ||
+    task.chainCheckpoint !== genesis.prevHash
+  ) {
     return fail("head-mismatch", genesis.id, 0, task.chainHeadHash);
   }
   // Re-derive the checkpoint from the pre-genesis entries (everything with
   // a smaller id). Any pre-genesis entry carrying hashes is itself a break.
   const preEntries = entryRows.filter((e) => e.id < genesis.id);
   if (preEntries.some((e) => e.entryHash !== null || e.prevHash !== null)) {
-    const bad = preEntries.find((e) => e.entryHash !== null || e.prevHash !== null);
-    return fail("pre-chain-entry-hashed", bad?.id ?? genesis.id, 0, task.chainHeadHash);
+    const bad = preEntries.find(
+      (e) => e.entryHash !== null || e.prevHash !== null,
+    );
+    return fail(
+      "pre-chain-entry-hashed",
+      bad?.id ?? genesis.id,
+      0,
+      task.chainHeadHash,
+    );
   }
   if ((await computeCheckpoint(preEntries)) !== genesis.prevHash) {
     return fail("checkpoint-mismatch", genesis.id, 0, task.chainHeadHash);
@@ -5956,7 +6340,10 @@ async function computeVerification(
     if (entry.prevHash !== expectedPrev) {
       return fail("prev-hash-mismatch", entry.id, checked, task.chainHeadHash);
     }
-    const recomputed = await computeEntryHash({ ...entry, prevHash: entry.prevHash });
+    const recomputed = await computeEntryHash({
+      ...entry,
+      prevHash: entry.prevHash,
+    });
     if (recomputed !== entry.entryHash) {
       return fail("entry-hash-mismatch", entry.id, checked, task.chainHeadHash);
     }
@@ -5971,7 +6358,12 @@ async function computeVerification(
     task.chainHeadHash !== walkedHead ||
     (lastChained !== undefined && task.chainHeadEntryId !== lastChained.id)
   ) {
-    return fail("head-mismatch", lastChained?.id ?? genesis.id, checked, walkedHead);
+    return fail(
+      "head-mismatch",
+      lastChained?.id ?? genesis.id,
+      checked,
+      walkedHead,
+    );
   }
   return {
     ok: true,
@@ -5991,12 +6383,21 @@ async function computeVerification(
 // task row's stored head is updated in the same batch. Entries whose
 // content never changes are never touched by this.
 async function resealFromEntry(ctx: Ctx, taskId: number, entryId: number) {
-  return withChainLock(taskId, () => resealFromEntryLocked(ctx, taskId, entryId));
+  return withChainLock(taskId, () =>
+    resealFromEntryLocked(ctx, taskId, entryId),
+  );
 }
 
-async function resealFromEntryLocked(ctx: Ctx, taskId: number, entryId: number) {
+async function resealFromEntryLocked(
+  ctx: Ctx,
+  taskId: number,
+  entryId: number,
+) {
   const db = ctx.db<typeof schema>();
-  const [task] = await db.select().from(schema.tasks).where(eq(schema.tasks.id, taskId));
+  const [task] = await db
+    .select()
+    .from(schema.tasks)
+    .where(eq(schema.tasks.id, taskId));
   if (!task || task.chainGenesisEntryId === null) return;
   const rows = await db
     .select()
@@ -6028,7 +6429,11 @@ async function resealFromEntryLocked(ctx: Ctx, taskId: number, entryId: number) 
   statements.push(
     db
       .update(schema.tasks)
-      .set({ chainHeadHash: headHash, chainHeadEntryId: headEntryId, updatedAt: new Date() })
+      .set({
+        chainHeadHash: headHash,
+        chainHeadEntryId: headEntryId,
+        updatedAt: new Date(),
+      })
       .where(eq(schema.tasks.id, taskId)),
   );
   const [first, ...rest] = statements;
@@ -6052,8 +6457,13 @@ async function appendEntryLocked(
     .from(schema.tasks)
     .where(eq(schema.tasks.id, values.taskId));
   const chainActive =
-    task !== undefined && task.chainGenesisEntryId !== null && task.chainHeadHash !== null;
-  const [entry] = await db.insert(schema.threadEntries).values(values).returning();
+    task !== undefined &&
+    task.chainGenesisEntryId !== null &&
+    task.chainHeadHash !== null;
+  const [entry] = await db
+    .insert(schema.threadEntries)
+    .values(values)
+    .returning();
   if (!entry) throw new Error("appendEntry: insert returned no rows");
   if (!chainActive || !task) {
     await touchTask(ctx, values.taskId);
@@ -6070,7 +6480,11 @@ async function appendEntryLocked(
       .where(eq(schema.threadEntries.id, entry.id)),
     db
       .update(schema.tasks)
-      .set({ chainHeadHash: entryHash, chainHeadEntryId: entry.id, updatedAt: new Date() })
+      .set({
+        chainHeadHash: entryHash,
+        chainHeadEntryId: entry.id,
+        updatedAt: new Date(),
+      })
       .where(eq(schema.tasks.id, values.taskId)),
   ]);
   return entry.id;
@@ -6091,7 +6505,11 @@ async function appendEntryLocked(
 // aggregate.seq is the task's own thread-entry sequence: the entry's
 // 1-based position among the task's entries, which is what per-aggregate
 // ordering on the consumer side keys on.
-async function taskEntrySeq(ctx: Ctx, taskId: number, entryId: number): Promise<number> {
+async function taskEntrySeq(
+  ctx: Ctx,
+  taskId: number,
+  entryId: number,
+): Promise<number> {
   const db = ctx.db<typeof schema>();
   const rows = await db
     .select({ id: schema.threadEntries.id })
@@ -6106,8 +6524,7 @@ async function taskEntrySeq(ctx: Ctx, taskId: number, entryId: number): Promise<
 }
 
 type ToolCallSubject =
-  | "omega.programme.toolcall.started"
-  | "omega.programme.toolcall.completed";
+  "omega.programme.toolcall.started" | "omega.programme.toolcall.completed";
 
 // Mints an outbox envelope for a fact whose entry id is already known
 // (the completion path). The started path builds the same envelope shape
@@ -6167,7 +6584,9 @@ async function appendToolCallEntryWithOutboxLocked(
     .from(schema.tasks)
     .where(eq(schema.tasks.id, values.taskId));
   const chainActive =
-    task !== undefined && task.chainGenesisEntryId !== null && task.chainHeadHash !== null;
+    task !== undefined &&
+    task.chainGenesisEntryId !== null &&
+    task.chainHeadHash !== null;
   const eventId = crypto.randomUUID();
   const occurredAt = new Date().toISOString();
   const subject: ToolCallSubject = "omega.programme.toolcall.started";
@@ -6199,7 +6618,10 @@ async function appendToolCallEntryWithOutboxLocked(
     .where(eq(schema.threadEntries.taskId, values.taskId))
     .orderBy(desc(schema.threadEntries.id))
     .limit(1);
-  if (!entry) throw new Error("appendToolCallEntryWithOutbox: entry insert returned no rows");
+  if (!entry)
+    throw new Error(
+      "appendToolCallEntryWithOutbox: entry insert returned no rows",
+    );
   if (!chainActive || !task) {
     await touchTask(ctx, values.taskId);
     return entry.id;
@@ -6213,7 +6635,11 @@ async function appendToolCallEntryWithOutboxLocked(
       .where(eq(schema.threadEntries.id, entry.id)),
     db
       .update(schema.tasks)
-      .set({ chainHeadHash: entryHash, chainHeadEntryId: entry.id, updatedAt: new Date() })
+      .set({
+        chainHeadHash: entryHash,
+        chainHeadEntryId: entry.id,
+        updatedAt: new Date(),
+      })
       .where(eq(schema.tasks.id, values.taskId)),
   ]);
   return entry.id;
@@ -6282,7 +6708,9 @@ function computeToolCallStats(entryRows: EntryRow[]): ToolCallStats {
     running,
     totalDurationMs,
     avgDurationMs:
-      durations.length > 0 ? Math.round(totalDurationMs / durations.length) : null,
+      durations.length > 0
+        ? Math.round(totalDurationMs / durations.length)
+        : null,
     maxDurationMs: durations.length > 0 ? Math.max(...durations) : null,
   };
 }
@@ -6453,7 +6881,8 @@ function computeFleetHealthRow(
       errorRate !== null ? Math.round(20 * errorRate * 100) / 100 : 0;
     const trackerPenalty = trackerVerdict === "conflict" ? 10 : 0;
     const totalPenalty =
-      Math.round((blockedPenalty + errorRatePenalty + trackerPenalty) * 100) / 100;
+      Math.round((blockedPenalty + errorRatePenalty + trackerPenalty) * 100) /
+      100;
     const raw = 100 - totalPenalty;
     healthScore = Math.max(0, Math.min(100, Math.round(raw)));
     breakdown = {
@@ -6496,7 +6925,10 @@ function computeFleetHealthRow(
     } else {
       // Broader fallback: any status entry mentioning blocked at all.
       const anyBlocked = entryRows
-        .filter((e) => e.kind === "status" && e.body.toLowerCase().includes("blocked"))
+        .filter(
+          (e) =>
+            e.kind === "status" && e.body.toLowerCase().includes("blocked"),
+        )
         .sort((a, b) => b.id - a.id)[0];
       if (anyBlocked) {
         blockAgeMinutes = Math.max(
@@ -6525,7 +6957,10 @@ function computeFleetHealthRow(
   let etaDays: number | null = null;
   if (d.status !== "done" && waveVelocityPerDay > 0) {
     const remaining = d.total - d.done;
-    etaDays = remaining <= 0 ? 0 : Math.round((remaining / waveVelocityPerDay) * 100) / 100;
+    etaDays =
+      remaining <= 0
+        ? 0
+        : Math.round((remaining / waveVelocityPerDay) * 100) / 100;
   }
 
   return {
@@ -6789,7 +7224,6 @@ const exportWave = z.object({
   updatedAt: z.string(),
 });
 
-
 const exportEntry = entryOut.extend({ taskId: z.number() });
 
 const exportNotification = z.object({
@@ -6834,8 +7268,14 @@ type ExportPayload = z.infer<typeof exportPayload>;
 
 async function buildExportPayload(ctx: Ctx): Promise<ExportPayload> {
   const db = ctx.db<typeof schema>();
-  const taskRows = await db.select().from(schema.tasks).orderBy(asc(schema.tasks.id));
-  const waveRows = await db.select().from(schema.waves).orderBy(asc(schema.waves.id));
+  const taskRows = await db
+    .select()
+    .from(schema.tasks)
+    .orderBy(asc(schema.tasks.id));
+  const waveRows = await db
+    .select()
+    .from(schema.waves)
+    .orderBy(asc(schema.waves.id));
   const entryRows = await db
     .select()
     .from(schema.threadEntries)
@@ -6994,7 +7434,9 @@ function summarizeBackup(row: SnapshotRow): BackupSummary {
   let filterCount = 0;
   let countsAvailable = false;
   try {
-    const parsed = exportPayload.safeParse(normalizeExportJson(JSON.parse(row.payload)));
+    const parsed = exportPayload.safeParse(
+      normalizeExportJson(JSON.parse(row.payload)),
+    );
     if (parsed.success) {
       countsAvailable = true;
       taskCount = parsed.data.tasks.length;
@@ -7081,13 +7523,18 @@ const attributionFields = {
 // stored, rather than storing an impossible record. The exit code is
 // recorded only when the completing writer supplies it — never
 // synthesised from tool_status.
-function assertExitCodeConsistent(exitCode: number | undefined, toolStatus: "ok" | "error"): void {
+function assertExitCodeConsistent(
+  exitCode: number | undefined,
+  toolStatus: "ok" | "error",
+): void {
   if (exitCode === undefined) return;
   if (toolStatus === "ok" && exitCode !== 0) {
     throw new Error("Exit code must be 0 when the tool status is ok.");
   }
   if (toolStatus === "error" && exitCode === 0) {
-    throw new Error("Exit code must be non-zero when the tool status is error.");
+    throw new Error(
+      "Exit code must be non-zero when the tool status is error.",
+    );
   }
 }
 
@@ -7100,7 +7547,12 @@ function attributionOf(e: EntryRow): {
   const seat = e.seat?.trim() ? e.seat : null;
   const sessionId = e.sessionId?.trim() ? e.sessionId : null;
   const model = e.model?.trim() ? e.model : null;
-  return { seat, sessionId, model, attributed: seat !== null || sessionId !== null || model !== null };
+  return {
+    seat,
+    sessionId,
+    model,
+    attributed: seat !== null || sessionId !== null || model !== null,
+  };
 }
 
 const modelStat = z.object({
@@ -7144,9 +7596,15 @@ const seatStatsResponse = z.object({
 });
 type SeatStatsResponse = z.infer<typeof seatStatsResponse>;
 
-function aggregateCalls(
-  calls: EntryRow[],
-): { ok: number; error: number; running: number; errorRate: number | null; totalDurationMs: number; avgDurationMs: number | null; tasksTouched: number } {
+function aggregateCalls(calls: EntryRow[]): {
+  ok: number;
+  error: number;
+  running: number;
+  errorRate: number | null;
+  totalDurationMs: number;
+  avgDurationMs: number | null;
+  tasksTouched: number;
+} {
   const ok = calls.filter((e) => e.toolStatus === "ok").length;
   const error = calls.filter((e) => e.toolStatus === "error").length;
   const running = calls.filter((e) => e.toolStatus === "running").length;
@@ -7161,14 +7619,19 @@ function aggregateCalls(
     running,
     errorRate: completed > 0 ? error / completed : null,
     totalDurationMs,
-    avgDurationMs: durations.length > 0 ? Math.round(totalDurationMs / durations.length) : null,
+    avgDurationMs:
+      durations.length > 0
+        ? Math.round(totalDurationMs / durations.length)
+        : null,
     tasksTouched: new Set(calls.map((e) => e.taskId)).size,
   };
 }
 
 function computeSeatStats(entryRows: EntryRow[], now: Date): SeatStatsResponse {
   const calls = entryRows.filter((e) => e.kind === "tool_call");
-  const attributedCalls = calls.filter((e) => attributionOf(e).attributed).length;
+  const attributedCalls = calls.filter(
+    (e) => attributionOf(e).attributed,
+  ).length;
 
   const bySeat = new Map<string, EntryRow[]>();
   for (const e of calls) {
@@ -7189,9 +7652,18 @@ function computeSeatStats(entryRows: EntryRow[], now: Date): SeatStatsResponse {
         bySeatModel.set(model, list);
       }
       const seatModels: ModelStat[] = [...bySeatModel.entries()]
-        .map(([model, mrows]) => ({ model, calls: mrows.length, ...aggregateCalls(mrows) }))
+        .map(([model, mrows]) => ({
+          model,
+          calls: mrows.length,
+          ...aggregateCalls(mrows),
+        }))
         .sort((a, b) => b.calls - a.calls || a.model.localeCompare(b.model));
-      return { seat, calls: rows.length, ...aggregateCalls(rows), models: seatModels };
+      return {
+        seat,
+        calls: rows.length,
+        ...aggregateCalls(rows),
+        models: seatModels,
+      };
     })
     .sort((a, b) => {
       if (a.seat === "unattributed") return 1;
@@ -7208,7 +7680,11 @@ function computeSeatStats(entryRows: EntryRow[], now: Date): SeatStatsResponse {
     byModel.set(model, list);
   }
   const models: ModelStat[] = [...byModel.entries()]
-    .map(([model, rows]) => ({ model, calls: rows.length, ...aggregateCalls(rows) }))
+    .map(([model, rows]) => ({
+      model,
+      calls: rows.length,
+      ...aggregateCalls(rows),
+    }))
     .sort((a, b) => b.calls - a.calls || a.model.localeCompare(b.model));
 
   return {
@@ -7227,11 +7703,27 @@ type SloClassName = z.infer<typeof sloClassName>;
 
 const SLO_TARGETS: Record<
   SloClassName,
-  { noBlockCompletionRate: number; medianBlockMinutes: number; waveRange: string }
+  {
+    noBlockCompletionRate: number;
+    medianBlockMinutes: number;
+    waveRange: string;
+  }
 > = {
-  large: { noBlockCompletionRate: 0.7, medianBlockMinutes: 240, waveRange: "8+ waves" },
-  standard: { noBlockCompletionRate: 0.8, medianBlockMinutes: 120, waveRange: "4–7 waves" },
-  small: { noBlockCompletionRate: 0.9, medianBlockMinutes: 60, waveRange: "3 or fewer waves" },
+  large: {
+    noBlockCompletionRate: 0.7,
+    medianBlockMinutes: 240,
+    waveRange: "8+ waves",
+  },
+  standard: {
+    noBlockCompletionRate: 0.8,
+    medianBlockMinutes: 120,
+    waveRange: "4–7 waves",
+  },
+  small: {
+    noBlockCompletionRate: 0.9,
+    medianBlockMinutes: 60,
+    waveRange: "3 or fewer waves",
+  },
 };
 const SLO_TARGET_NOTE =
   "Initial targets set by Wave 19 — adjustable. Targets are goals to measure against, not facts about the record.";
@@ -7280,10 +7772,17 @@ function computeBlockPeriods(
     if (endEntry) endMs = endEntry.createdAt.getTime();
     else if (derived.status === "blocked") endMs = now.getTime();
     else endMs = lastActivity.getTime();
-    durations.push(Math.max(0, Math.floor((endMs - entry.createdAt.getTime()) / 60000)));
+    durations.push(
+      Math.max(0, Math.floor((endMs - entry.createdAt.getTime()) / 60000)),
+    );
   }
   if (!sawStart && derived.status === "blocked") {
-    durations.push(Math.max(0, Math.floor((now.getTime() - task.createdAt.getTime()) / 60000)));
+    durations.push(
+      Math.max(
+        0,
+        Math.floor((now.getTime() - task.createdAt.getTime()) / 60000),
+      ),
+    );
   }
   const everBlocked =
     sawStart ||
@@ -7324,80 +7823,94 @@ function computeSloStatus(
   entryRows: EntryRow[],
   now: Date,
 ): SloStatusResponse {
-  const classes: SloClassStatus[] = (["large", "standard", "small"] as SloClassName[]).map(
-    (cls) => {
-      const target = SLO_TARGETS[cls];
-      const classTasks = taskRows.filter(
-        (t) => sloClassOf(waveRows.filter((w) => w.taskId === t.id).length) === cls,
+  const classes: SloClassStatus[] = (
+    ["large", "standard", "small"] as SloClassName[]
+  ).map((cls) => {
+    const target = SLO_TARGETS[cls];
+    const classTasks = taskRows.filter(
+      (t) =>
+        sloClassOf(waveRows.filter((w) => w.taskId === t.id).length) === cls,
+    );
+    let completedCount = 0;
+    let everBlockedCount = 0;
+    let completedWithoutBlockCount = 0;
+    const allDurations: number[] = [];
+    for (const task of classTasks) {
+      const taskWaves = waveRows.filter((w) => w.taskId === task.id);
+      const taskEntries = entryRows.filter((e) => e.taskId === task.id);
+      const derived = deriveStatus(task, taskWaves);
+      const periods = computeBlockPeriods(task, taskWaves, taskEntries, now);
+      if (periods.everBlocked) everBlockedCount += 1;
+      if (derived.status === "done") {
+        completedCount += 1;
+        if (!periods.everBlocked) completedWithoutBlockCount += 1;
+      }
+      allDurations.push(...periods.durationsMinutes);
+    }
+    const noBlockCompletionRate =
+      completedCount > 0 ? completedWithoutBlockCount / completedCount : null;
+    const medianBlockMinutes = medianOf(allDurations);
+    const rateBudgetRemaining =
+      noBlockCompletionRate !== null
+        ? Math.round(
+            (noBlockCompletionRate - target.noBlockCompletionRate) * 1000,
+          ) / 1000
+        : null;
+    const medianBudgetRemainingMinutes =
+      medianBlockMinutes !== null
+        ? Math.round((target.medianBlockMinutes - medianBlockMinutes) * 10) / 10
+        : null;
+    const rateBreached =
+      rateBudgetRemaining !== null && rateBudgetRemaining < 0;
+    const medianBreached =
+      medianBudgetRemainingMinutes !== null && medianBudgetRemainingMinutes < 0;
+    const budgetStatus: "within budget" | "budget exhausted" =
+      rateBreached || medianBreached ? "budget exhausted" : "within budget";
+    const parts: string[] = [];
+    if (noBlockCompletionRate === null) {
+      parts.push(
+        "No completed programmes in this class yet, so the completion rate has nothing to measure.",
       );
-      let completedCount = 0;
-      let everBlockedCount = 0;
-      let completedWithoutBlockCount = 0;
-      const allDurations: number[] = [];
-      for (const task of classTasks) {
-        const taskWaves = waveRows.filter((w) => w.taskId === task.id);
-        const taskEntries = entryRows.filter((e) => e.taskId === task.id);
-        const derived = deriveStatus(task, taskWaves);
-        const periods = computeBlockPeriods(task, taskWaves, taskEntries, now);
-        if (periods.everBlocked) everBlockedCount += 1;
-        if (derived.status === "done") {
-          completedCount += 1;
-          if (!periods.everBlocked) completedWithoutBlockCount += 1;
-        }
-        allDurations.push(...periods.durationsMinutes);
-      }
-      const noBlockCompletionRate =
-        completedCount > 0 ? completedWithoutBlockCount / completedCount : null;
-      const medianBlockMinutes = medianOf(allDurations);
-      const rateBudgetRemaining =
-        noBlockCompletionRate !== null
-          ? Math.round((noBlockCompletionRate - target.noBlockCompletionRate) * 1000) / 1000
-          : null;
-      const medianBudgetRemainingMinutes =
-        medianBlockMinutes !== null
-          ? Math.round((target.medianBlockMinutes - medianBlockMinutes) * 10) / 10
-          : null;
-      const rateBreached = rateBudgetRemaining !== null && rateBudgetRemaining < 0;
-      const medianBreached =
-        medianBudgetRemainingMinutes !== null && medianBudgetRemainingMinutes < 0;
-      const budgetStatus: "within budget" | "budget exhausted" =
-        rateBreached || medianBreached ? "budget exhausted" : "within budget";
-      const parts: string[] = [];
-      if (noBlockCompletionRate === null) {
-        parts.push("No completed programmes in this class yet, so the completion rate has nothing to measure.");
-      } else {
-        const points = Math.abs(rateBudgetRemaining ?? 0) * 100;
-        parts.push(
-          `No-block completion ${(noBlockCompletionRate * 100).toFixed(1)}% against a ${(target.noBlockCompletionRate * 100).toFixed(0)}% target — ${rateBreached ? `${points.toFixed(1)} points over` : `${points.toFixed(1)} points inside`} the rate budget.`,
-        );
-      }
-      if (medianBlockMinutes === null) {
-        parts.push("No blocked periods recorded in this class, so there is no median block duration to measure.");
-      } else {
-        parts.push(
-          `Median block ${medianBlockMinutes} min against a ${target.medianBlockMinutes} min target — ${medianBreached ? "over" : "inside"} the duration budget.`,
-        );
-      }
-      parts.push(budgetStatus === "within budget" ? "Within budget." : "Budget exhausted.");
-      return {
-        class: cls,
-        waveRange: target.waveRange,
-        taskCount: classTasks.length,
-        completedCount,
-        everBlockedCount,
-        completedWithoutBlockCount,
-        noBlockCompletionRate,
-        noBlockTarget: target.noBlockCompletionRate,
-        medianBlockMinutes,
-        medianBlockTargetMinutes: target.medianBlockMinutes,
-        rateBudgetRemaining,
-        medianBudgetRemainingMinutes,
-        budgetStatus,
-        budgetNote: parts.join(" "),
-      };
-    },
-  );
-  return { generatedAt: now.toISOString(), targetNote: SLO_TARGET_NOTE, classes };
+    } else {
+      const points = Math.abs(rateBudgetRemaining ?? 0) * 100;
+      parts.push(
+        `No-block completion ${(noBlockCompletionRate * 100).toFixed(1)}% against a ${(target.noBlockCompletionRate * 100).toFixed(0)}% target — ${rateBreached ? `${points.toFixed(1)} points over` : `${points.toFixed(1)} points inside`} the rate budget.`,
+      );
+    }
+    if (medianBlockMinutes === null) {
+      parts.push(
+        "No blocked periods recorded in this class, so there is no median block duration to measure.",
+      );
+    } else {
+      parts.push(
+        `Median block ${medianBlockMinutes} min against a ${target.medianBlockMinutes} min target — ${medianBreached ? "over" : "inside"} the duration budget.`,
+      );
+    }
+    parts.push(
+      budgetStatus === "within budget" ? "Within budget." : "Budget exhausted.",
+    );
+    return {
+      class: cls,
+      waveRange: target.waveRange,
+      taskCount: classTasks.length,
+      completedCount,
+      everBlockedCount,
+      completedWithoutBlockCount,
+      noBlockCompletionRate,
+      noBlockTarget: target.noBlockCompletionRate,
+      medianBlockMinutes,
+      medianBlockTargetMinutes: target.medianBlockMinutes,
+      rateBudgetRemaining,
+      medianBudgetRemainingMinutes,
+      budgetStatus,
+      budgetNote: parts.join(" "),
+    };
+  });
+  return {
+    generatedAt: now.toISOString(),
+    targetNote: SLO_TARGET_NOTE,
+    classes,
+  };
 }
 
 // Block age for a currently-blocked task — the same derivation fleet
@@ -7409,7 +7922,11 @@ function computeBlockAge(
   waveRows: WaveRow[],
   entryRows: EntryRow[],
   now: Date,
-): { ageMinutes: number; basis: "status-entry" | "last-activity"; since: Date } | null {
+): {
+  ageMinutes: number;
+  basis: "status-entry" | "last-activity";
+  since: Date;
+} | null {
   const derived = deriveStatus(task, waveRows);
   if (derived.status !== "blocked") return null;
   const blockedEntries = entryRows
@@ -7427,24 +7944,35 @@ function computeBlockAge(
   const latest = blockedEntries[0];
   if (latest) {
     return {
-      ageMinutes: Math.max(0, Math.floor((now.getTime() - latest.createdAt.getTime()) / 60000)),
+      ageMinutes: Math.max(
+        0,
+        Math.floor((now.getTime() - latest.createdAt.getTime()) / 60000),
+      ),
       basis: "status-entry",
       since: latest.createdAt,
     };
   }
   const anyBlocked = entryRows
-    .filter((e) => e.kind === "status" && e.body.toLowerCase().includes("blocked"))
+    .filter(
+      (e) => e.kind === "status" && e.body.toLowerCase().includes("blocked"),
+    )
     .sort((a, b) => b.id - a.id)[0];
   if (anyBlocked) {
     return {
-      ageMinutes: Math.max(0, Math.floor((now.getTime() - anyBlocked.createdAt.getTime()) / 60000)),
+      ageMinutes: Math.max(
+        0,
+        Math.floor((now.getTime() - anyBlocked.createdAt.getTime()) / 60000),
+      ),
       basis: "status-entry",
       since: anyBlocked.createdAt,
     };
   }
   const lastActivity = computeLastActivity(task, entryRows);
   return {
-    ageMinutes: Math.max(0, Math.floor((now.getTime() - lastActivity.getTime()) / 60000)),
+    ageMinutes: Math.max(
+      0,
+      Math.floor((now.getTime() - lastActivity.getTime()) / 60000),
+    ),
     basis: "last-activity",
     since: lastActivity,
   };
@@ -7493,7 +8021,10 @@ function computeConditionalAlerts(
       blockAgeMinutes: age.ageMinutes,
       blockedSince: age.since.toISOString(),
       blockAgeBasis: age.basis,
-      minutesRemaining: age.ageMinutes >= thresholdMinutes ? null : thresholdMinutes - age.ageMinutes,
+      minutesRemaining:
+        age.ageMinutes >= thresholdMinutes
+          ? null
+          : thresholdMinutes - age.ageMinutes,
     };
     if (age.ageMinutes >= thresholdMinutes) alerting.push(item);
     else pending.push(item);
@@ -7516,7 +8047,13 @@ function computeConditionalAlerts(
 // a past moment cannot be derived from a status entry or from the wave
 // record's own timestamps, it is reported as "unknown" rather than guessed.
 
-const waveStatusAtTime = z.enum(["pending", "running", "done", "blocked", "unknown"]);
+const waveStatusAtTime = z.enum([
+  "pending",
+  "running",
+  "done",
+  "blocked",
+  "unknown",
+]);
 
 const waveAtTime = z.object({
   waveId: z.number(),
@@ -7543,7 +8080,9 @@ const taskAtTimeResponse = z.object({
 });
 type TaskAtTimeResponse = z.infer<typeof taskAtTimeResponse>;
 
-function parseWaveTransition(body: string): { position: number; title: string; from: string; to: string } | null {
+function parseWaveTransition(
+  body: string,
+): { position: number; title: string; from: string; to: string } | null {
   const m = body.match(/Wave\s+(\d+)\s+—\s+(.+?):\s+(\w+)\s+→\s+(\w+)/);
   if (!m) return null;
   const pos = Number(m[1]);
@@ -7551,9 +8090,13 @@ function parseWaveTransition(body: string): { position: number; title: string; f
   return { position: pos, title: m[2] ?? "", from: m[3] ?? "", to: m[4] ?? "" };
 }
 
-function parseTaskStatusOverride(body: string): { isOverrideEntry: boolean; override: TaskStatus | null } {
+function parseTaskStatusOverride(body: string): {
+  isOverrideEntry: boolean;
+  override: TaskStatus | null;
+} {
   const lower = body.toLowerCase();
-  if (lower.includes("task status back to wave-derived")) return { isOverrideEntry: true, override: null };
+  if (lower.includes("task status back to wave-derived"))
+    return { isOverrideEntry: true, override: null };
   const m = body.match(/Task status set to\s+(\w+)/i);
   if (m && m[1]) {
     const v = m[1].toLowerCase();
@@ -7628,7 +8171,8 @@ function computeWaveAtTime(
     title: wave.title,
     statusAtTime: "unknown",
     existed: true,
-    basis: "Unknown at that time — the wave changed after this moment and no status entry records its earlier state",
+    basis:
+      "Unknown at that time — the wave changed after this moment and no status entry records its earlier state",
     sourceEntryId: null,
   };
 }
@@ -7639,9 +8183,13 @@ function computeTaskAtTime(
   entryRows: EntryRow[],
   at: Date,
 ): TaskAtTimeResponse {
-  const entriesUpTo = entryRows.filter((e) => e.createdAt.getTime() <= at.getTime());
+  const entriesUpTo = entryRows.filter(
+    (e) => e.createdAt.getTime() <= at.getTime(),
+  );
   const sortedWaves = [...waveRows].sort((a, b) => a.position - b.position);
-  const wavesAt: WaveAtTime[] = sortedWaves.map((w) => computeWaveAtTime(w, entriesUpTo, at));
+  const wavesAt: WaveAtTime[] = sortedWaves.map((w) =>
+    computeWaveAtTime(w, entriesUpTo, at),
+  );
   const existedWaves = wavesAt.filter((w) => w.existed);
   const hasUnknown = existedWaves.some((w) => w.statusAtTime === "unknown");
 
@@ -7667,14 +8215,23 @@ function computeTaskAtTime(
   // at all for overrides (best available, marked uncertain below).
   let statusManual = overrideSeen && overrideAt !== null;
   let effectiveOverride: TaskStatus | null = overrideSeen ? overrideAt : null;
-  if (!overrideSeen && task.statusOverride !== null && entriesUpTo.length > 0 && at.getTime() >= task.updatedAt.getTime()) {
+  if (
+    !overrideSeen &&
+    task.statusOverride !== null &&
+    entriesUpTo.length > 0 &&
+    at.getTime() >= task.updatedAt.getTime()
+  ) {
     effectiveOverride = task.statusOverride;
     statusManual = true;
   }
 
   const done = existedWaves.filter((w) => w.statusAtTime === "done").length;
-  const running = existedWaves.filter((w) => w.statusAtTime === "running").length;
-  const blocked = existedWaves.filter((w) => w.statusAtTime === "blocked").length;
+  const running = existedWaves.filter(
+    (w) => w.statusAtTime === "running",
+  ).length;
+  const blocked = existedWaves.filter(
+    (w) => w.statusAtTime === "blocked",
+  ).length;
   const total = existedWaves.length;
   const ticked = `${done} of ${total} wave${total === 1 ? "" : "s"} ticked`;
 
@@ -7708,10 +8265,14 @@ function computeTaskAtTime(
   }
   if (hasUnknown && effectiveOverride === null) {
     // Keep the line honest about uncertainty.
-    if (!statusLine.includes("unknown")) statusLine = `${statusLine} · some wave states unknown at that time`;
+    if (!statusLine.includes("unknown"))
+      statusLine = `${statusLine} · some wave states unknown at that time`;
   }
 
-  const lastEntryRow = entriesUpTo.length > 0 ? entriesUpTo[entriesUpTo.length - 1] ?? null : null;
+  const lastEntryRow =
+    entriesUpTo.length > 0
+      ? (entriesUpTo[entriesUpTo.length - 1] ?? null)
+      : null;
   return {
     taskId: task.id,
     title: task.title,
@@ -7778,7 +8339,8 @@ function computeFleetDiff(
   to: Date,
 ): FleetDiff {
   const titles = new Map(taskRows.map((t) => [t.id, t.title]));
-  const inWindow = (d: Date) => d.getTime() > from.getTime() && d.getTime() <= to.getTime();
+  const inWindow = (d: Date) =>
+    d.getTime() > from.getTime() && d.getTime() <= to.getTime();
 
   const wavesTicked: z.infer<typeof diffWaveTicked>[] = [];
   for (const e of allEntries) {
@@ -7814,7 +8376,12 @@ function computeFleetDiff(
         .map((e) => e.id)
         .slice(0, 10);
       // If no status entry in window, cite the last entries at each bound.
-      const ev = evidence.length > 0 ? evidence : [atFrom.lastEntry?.id, atTo.lastEntry?.id].filter((v): v is number => typeof v === "number");
+      const ev =
+        evidence.length > 0
+          ? evidence
+          : [atFrom.lastEntry?.id, atTo.lastEntry?.id].filter(
+              (v): v is number => typeof v === "number",
+            );
       statusChanges.push({
         taskId: task.id,
         taskTitle: task.title,
@@ -7833,8 +8400,15 @@ function computeFleetDiff(
     if (cur.entryIds.length < 50) cur.entryIds.push(e.id);
     perTaskMap.set(e.taskId, cur);
   }
-  const entriesAddedPerTask: z.infer<typeof diffEntriesPerTask>[] = [...perTaskMap.entries()]
-    .map(([taskId, v]) => ({ taskId, taskTitle: titles.get(taskId) ?? "Task", count: v.count, entryIds: v.entryIds }))
+  const entriesAddedPerTask: z.infer<typeof diffEntriesPerTask>[] = [
+    ...perTaskMap.entries(),
+  ]
+    .map(([taskId, v]) => ({
+      taskId,
+      taskTitle: titles.get(taskId) ?? "Task",
+      count: v.count,
+      entryIds: v.entryIds,
+    }))
     .sort((a, b) => b.count - a.count);
 
   const toolCallItems: z.infer<typeof diffToolCallItem>[] = [];
@@ -7885,7 +8459,13 @@ type QueryEvidence = z.infer<typeof queryEvidence>;
 
 const queryResponse = z.object({
   question: z.string(),
-  intent: z.enum(["blocked", "landed_today", "failed_calls", "changed_since", "keyword_evidence"]),
+  intent: z.enum([
+    "blocked",
+    "landed_today",
+    "failed_calls",
+    "changed_since",
+    "keyword_evidence",
+  ]),
   understood: z.boolean(),
   answer: z.string(),
   evidence: z.array(queryEvidence),
@@ -7906,13 +8486,15 @@ function startOfLocalDay(d: Date): Date {
 }
 
 function parseSincePhrase(q: string, now: Date): Date | null {
-  if (q.includes("last week") || q.includes("past week")) return new Date(now.getTime() - 7 * 86400000);
+  if (q.includes("last week") || q.includes("past week"))
+    return new Date(now.getTime() - 7 * 86400000);
   if (q.includes("yesterday")) {
     const y = startOfLocalDay(now);
     y.setDate(y.getDate() - 1);
     return y;
   }
-  if (q.includes("last 24 hours") || q.includes("last day")) return new Date(now.getTime() - 86400000);
+  if (q.includes("last 24 hours") || q.includes("last day"))
+    return new Date(now.getTime() - 86400000);
   if (q.includes("last hour")) return new Date(now.getTime() - 3600000);
   if (q.includes("today")) return startOfLocalDay(now);
   if (q.includes("this week")) {
@@ -7949,28 +8531,29 @@ type AnomalyType = z.infer<typeof anomalyType>;
 // The rule table: the exact statement of each rule, thresholds included,
 // worded to match the checks in computeAnomalies below. The view renders
 // these beside the anomalies each rule produced.
-const ANOMALY_RULES: Record<AnomalyType, { name: string; statement: string }> = {
-  failing_call_type: {
-    name: "Failing call type",
-    statement:
-      "A tool name whose error rate over its last 20 completed calls is at least 25%, with at least 4 completed calls in that window. Checked per task and fleet-wide; the calls it fired on are the evidence.",
-  },
-  velocity_halving: {
-    name: "Velocity halving",
-    statement:
-      "A task still running whose entries in the last 24 hours are fewer than half its entries in the prior 24 hours. The rule stays silent unless both windows hold entries — a quiet window on its own is absence, not signal.",
-  },
-  error_rate_spike: {
-    name: "Error-rate spike",
-    statement:
-      "A task whose error rate over completed calls in the last 24 hours exceeds its all-time error rate by at least 15 points, with at least 5 completed calls in the window.",
-  },
-  long_running_call: {
-    name: "Long-running call",
-    statement:
-      "A tool call still running past twice its task's median completed-call duration — or past 1 hour where the task has no completed-call median to measure against.",
-  },
-};
+const ANOMALY_RULES: Record<AnomalyType, { name: string; statement: string }> =
+  {
+    failing_call_type: {
+      name: "Failing call type",
+      statement:
+        "A tool name whose error rate over its last 20 completed calls is at least 25%, with at least 4 completed calls in that window. Checked per task and fleet-wide; the calls it fired on are the evidence.",
+    },
+    velocity_halving: {
+      name: "Velocity halving",
+      statement:
+        "A task still running whose entries in the last 24 hours are fewer than half its entries in the prior 24 hours. The rule stays silent unless both windows hold entries — a quiet window on its own is absence, not signal.",
+    },
+    error_rate_spike: {
+      name: "Error-rate spike",
+      statement:
+        "A task whose error rate over completed calls in the last 24 hours exceeds its all-time error rate by at least 15 points, with at least 5 completed calls in the window.",
+    },
+    long_running_call: {
+      name: "Long-running call",
+      statement:
+        "A tool call still running past twice its task's median completed-call duration — or past 1 hour where the task has no completed-call median to measure against.",
+    },
+  };
 
 function fmtDurationMs(ms: number): string {
   if (ms < 1000) return `${ms}ms`;
@@ -8102,7 +8685,12 @@ function computeAnomalies(
   const titles = new Map(taskRows.map((t) => [t.id, t.title]));
   const anomalies: AnomalyOut[] = [];
   const push = (a: AnomalyOut) => {
-    if (filterTaskId !== undefined && a.scope === "task" && a.taskId !== filterTaskId) return;
+    if (
+      filterTaskId !== undefined &&
+      a.scope === "task" &&
+      a.taskId !== filterTaskId
+    )
+      return;
     if (filterTaskId !== undefined && a.scope === "fleet") {
       // Fleet anomalies stay visible in a per-task view only when some of
       // their evidence belongs to that task.
@@ -8111,15 +8699,26 @@ function computeAnomalies(
     anomalies.push(a);
   };
   const evOf = (rows: EntryRow[]): AnomalyEvidence[] =>
-    rows.map((e) => ({ entryId: e.id, taskId: e.taskId, taskTitle: titles.get(e.taskId) ?? "Task" }));
+    rows.map((e) => ({
+      entryId: e.id,
+      taskId: e.taskId,
+      taskTitle: titles.get(e.taskId) ?? "Task",
+    }));
 
   const completedCalls = entryRows.filter(
-    (e) => e.kind === "tool_call" && (e.toolStatus === "ok" || e.toolStatus === "error"),
+    (e) =>
+      e.kind === "tool_call" &&
+      (e.toolStatus === "ok" || e.toolStatus === "error"),
   );
 
   // (a) Failing call types — per task and fleet-wide. Last 20 completed
   // calls for the toolName; flag at >=25% errors with at least 4 calls.
-  const checkFailing = (scope: "task" | "fleet", taskId: number | null, toolName: string, calls: EntryRow[]) => {
+  const checkFailing = (
+    scope: "task" | "fleet",
+    taskId: number | null,
+    toolName: string,
+    calls: EntryRow[],
+  ) => {
     const last20 = [...calls].sort((a, b) => b.id - a.id).slice(0, 20);
     if (last20.length < 4) return;
     const errors = last20.filter((e) => e.toolStatus === "error").length;
@@ -8141,7 +8740,12 @@ function computeAnomalies(
       ruleName: ANOMALY_RULES.failing_call_type.name,
       observed: `${errors} of the last ${last20.length} completed calls errored — a ${(rate * 100).toFixed(1)}% error rate.`,
       expected: "An error rate below 25% across the last 20 completed calls.",
-      metrics: { ...emptyMetrics(), totalCalls: last20.length, errorCalls: errors, errorRate: Math.round(rate * 10000) / 10000 },
+      metrics: {
+        ...emptyMetrics(),
+        totalCalls: last20.length,
+        errorCalls: errors,
+        errorRate: Math.round(rate * 10000) / 10000,
+      },
       evidenceEntryIds: ordered.map((e) => e.id),
       evidence: evOf(ordered),
     });
@@ -8164,7 +8768,8 @@ function computeAnomalies(
     const tool = key.slice(sep + 2);
     checkFailing("task", taskId, tool, calls);
   }
-  for (const [tool, calls] of byFleetTool) checkFailing("fleet", null, tool, calls);
+  for (const [tool, calls] of byFleetTool)
+    checkFailing("fleet", null, tool, calls);
 
   const DAY = 86400000;
   const recentStart = now.getTime() - DAY;
@@ -8177,13 +8782,23 @@ function computeAnomalies(
 
     // (b) Velocity halving — running tasks only, both windows must have data.
     if (d.status === "running") {
-      const recent = taskEntries.filter((e) => e.createdAt.getTime() > recentStart && e.createdAt.getTime() <= now.getTime());
-      const prior = taskEntries.filter((e) => e.createdAt.getTime() > priorStart && e.createdAt.getTime() <= recentStart);
+      const recent = taskEntries.filter(
+        (e) =>
+          e.createdAt.getTime() > recentStart &&
+          e.createdAt.getTime() <= now.getTime(),
+      );
+      const prior = taskEntries.filter(
+        (e) =>
+          e.createdAt.getTime() > priorStart &&
+          e.createdAt.getTime() <= recentStart,
+      );
       if (recent.length > 0 && prior.length > 0) {
         const recentRate = recent.length; // entries per day over a 24h window
         const priorRate = prior.length;
         if (recentRate < priorRate / 2) {
-          const evidenceRows = [...prior, ...recent].sort((a, b) => a.id - b.id);
+          const evidenceRows = [...prior, ...recent].sort(
+            (a, b) => a.id - b.id,
+          );
           push({
             id: `velocity_halving:task:${task.id}`,
             type: "velocity_halving",
@@ -8195,7 +8810,13 @@ function computeAnomalies(
             ruleName: ANOMALY_RULES.velocity_halving.name,
             observed: `${recent.length} entries in the last 24h against ${prior.length} in the prior 24h — ${recentRate} entries/day against ${priorRate} entries/day.`,
             expected: `At least half the prior rate while running — ${priorRate / 2} entries/day or more.`,
-            metrics: { ...emptyMetrics(), recentEntries: recent.length, priorEntries: prior.length, recentRatePerDay: recentRate, priorRatePerDay: priorRate },
+            metrics: {
+              ...emptyMetrics(),
+              recentEntries: recent.length,
+              priorEntries: prior.length,
+              recentRatePerDay: recentRate,
+              priorRatePerDay: priorRate,
+            },
             evidenceEntryIds: evidenceRows.map((e) => e.id),
             evidence: evOf(evidenceRows),
           });
@@ -8211,8 +8832,12 @@ function computeAnomalies(
         return when > recentStart && when <= now.getTime();
       });
       if (windowCalls.length >= 5) {
-        const windowErrors = windowCalls.filter((e) => e.toolStatus === "error").length;
-        const allErrors = taskCalls.filter((e) => e.toolStatus === "error").length;
+        const windowErrors = windowCalls.filter(
+          (e) => e.toolStatus === "error",
+        ).length;
+        const allErrors = taskCalls.filter(
+          (e) => e.toolStatus === "error",
+        ).length;
         const windowRate = windowErrors / windowCalls.length;
         const allRate = allErrors / taskCalls.length;
         const spike = windowRate - allRate;
@@ -8229,7 +8854,14 @@ function computeAnomalies(
             ruleName: ANOMALY_RULES.error_rate_spike.name,
             observed: `${(windowRate * 100).toFixed(1)}% errors over ${windowCalls.length} completed calls in the last 24h, against ${(allRate * 100).toFixed(1)}% all-time — a ${(spike * 100).toFixed(1)}-point rise.`,
             expected: "A rise below 15 points over the all-time error rate.",
-            metrics: { ...emptyMetrics(), totalCalls: windowCalls.length, errorCalls: windowErrors, windowErrorRate: Math.round(windowRate * 10000) / 10000, allTimeErrorRate: Math.round(allRate * 10000) / 10000, spikePoints: Math.round(spike * 10000) / 100 },
+            metrics: {
+              ...emptyMetrics(),
+              totalCalls: windowCalls.length,
+              errorCalls: windowErrors,
+              windowErrorRate: Math.round(windowRate * 10000) / 10000,
+              allTimeErrorRate: Math.round(allRate * 10000) / 10000,
+              spikePoints: Math.round(spike * 10000) / 100,
+            },
             evidenceEntryIds: ordered.map((e) => e.id),
             evidence: evOf(ordered),
           });
@@ -8238,10 +8870,14 @@ function computeAnomalies(
     }
 
     // (d) Long-running calls — still running past 2x median (or 1h).
-    const durations = taskCalls.map((e) => e.durationMs).filter((v): v is number => v !== null && v !== undefined);
+    const durations = taskCalls
+      .map((e) => e.durationMs)
+      .filter((v): v is number => v !== null && v !== undefined);
     const median = medianOf(durations);
     const thresholdMs = median !== null ? 2 * median : 3600000;
-    const runningCalls = taskEntries.filter((e) => e.kind === "tool_call" && e.toolStatus === "running");
+    const runningCalls = taskEntries.filter(
+      (e) => e.kind === "tool_call" && e.toolStatus === "running",
+    );
     for (const e of runningCalls) {
       const started = (e.startedAt ?? e.createdAt).getTime();
       const ageMs = now.getTime() - started;
@@ -8263,7 +8899,12 @@ function computeAnomalies(
             median !== null
               ? `Finished within ${fmtDurationMs(thresholdMs)} — twice the task's median completed-call duration of ${fmtDurationMs(median)}.`
               : "Finished within 1 hour — the fallback threshold, because this task has no completed-call median to measure against.",
-          metrics: { ...emptyMetrics(), ageMinutes: Math.floor(ageMs / 60000), thresholdMinutes: Math.round((thresholdMs / 60000) * 10) / 10, medianDurationMs: median },
+          metrics: {
+            ...emptyMetrics(),
+            ageMinutes: Math.floor(ageMs / 60000),
+            thresholdMinutes: Math.round((thresholdMs / 60000) * 10) / 10,
+            medianDurationMs: median,
+          },
           evidenceEntryIds: [e.id],
           evidence: evOf([e]),
         });
@@ -8271,19 +8912,35 @@ function computeAnomalies(
     }
   }
 
-  const typeOrder: Record<AnomalyType, number> = { failing_call_type: 0, velocity_halving: 1, error_rate_spike: 2, long_running_call: 3 };
-  anomalies.sort((a, b) => typeOrder[a.type] - typeOrder[b.type] || (a.taskTitle ?? "￿").localeCompare(b.taskTitle ?? "￿") || a.id.localeCompare(b.id));
+  const typeOrder: Record<AnomalyType, number> = {
+    failing_call_type: 0,
+    velocity_halving: 1,
+    error_rate_spike: 2,
+    long_running_call: 3,
+  };
+  anomalies.sort(
+    (a, b) =>
+      typeOrder[a.type] - typeOrder[b.type] ||
+      (a.taskTitle ?? "￿").localeCompare(b.taskTitle ?? "￿") ||
+      a.id.localeCompare(b.id),
+  );
   const toolCallRows = entryRows.filter((e) => e.kind === "tool_call");
-  const attributedCalls = toolCallRows.filter((e) => attributionOf(e).attributed).length;
+  const attributedCalls = toolCallRows.filter(
+    (e) => attributionOf(e).attributed,
+  ).length;
   return {
     generatedAt: now.toISOString(),
     anomalies,
     counts: {
       total: anomalies.length,
-      failing_call_type: anomalies.filter((a) => a.type === "failing_call_type").length,
-      velocity_halving: anomalies.filter((a) => a.type === "velocity_halving").length,
-      error_rate_spike: anomalies.filter((a) => a.type === "error_rate_spike").length,
-      long_running_call: anomalies.filter((a) => a.type === "long_running_call").length,
+      failing_call_type: anomalies.filter((a) => a.type === "failing_call_type")
+        .length,
+      velocity_halving: anomalies.filter((a) => a.type === "velocity_halving")
+        .length,
+      error_rate_spike: anomalies.filter((a) => a.type === "error_rate_spike")
+        .length,
+      long_running_call: anomalies.filter((a) => a.type === "long_running_call")
+        .length,
     },
     rules: (Object.keys(typeOrder) as AnomalyType[])
       .sort((a, b) => typeOrder[a] - typeOrder[b])
@@ -8441,8 +9098,16 @@ function computeDependencyGraph(
   now: Date,
 ): DependencyGraphResponse {
   const nodes: DepNode[] = taskRows.map((t) => {
-    const d = deriveStatus(t, waveRows.filter((w) => w.taskId === t.id));
-    return { taskId: t.id, title: t.title, status: d.status, statusLine: d.statusLine };
+    const d = deriveStatus(
+      t,
+      waveRows.filter((w) => w.taskId === t.id),
+    );
+    return {
+      taskId: t.id,
+      title: t.title,
+      status: d.status,
+      statusLine: d.statusLine,
+    };
   });
   const titleById = new Map(taskRows.map((t) => [t.id, t.title]));
 
@@ -8450,8 +9115,10 @@ function computeDependencyGraph(
   const issueToTask = new Map<string, number>();
   for (const t of taskRows) {
     const sync = normalizeTrackerSync(t.trackerSync);
-    if (sync?.linear?.issueId) issueToTask.set(sync.linear.issueId.toLowerCase(), t.id);
-    if (sync?.notion?.pageId) issueToTask.set(sync.notion.pageId.toLowerCase(), t.id);
+    if (sync?.linear?.issueId)
+      issueToTask.set(sync.linear.issueId.toLowerCase(), t.id);
+    if (sync?.notion?.pageId)
+      issueToTask.set(sync.notion.pageId.toLowerCase(), t.id);
   }
   // Also learn SPE-style ids mentioned in a task's own prompt/title context:
   // an id that appears in exactly one other task's trackerSync is already
@@ -8467,39 +9134,80 @@ function computeDependencyGraph(
     edges.push(edge);
   };
 
-  const hasDepPhrase = (lower: string) => DEP_PHRASES.some((p) => lower.includes(p));
+  const hasDepPhrase = (lower: string) =>
+    DEP_PHRASES.some((p) => lower.includes(p));
   // Evidence must be local: a dependency phrase (or, in a status entry, the
   // word "blocked") within ~220 chars of the cross-reference itself. A
   // programme named in one paragraph and "blocked" in another paragraph of
   // a long receipt is not a blocking relationship.
-  const hasNearbyEvidence = (lower: string, idx: number, len: number, kinds: string | null): boolean => {
+  const hasNearbyEvidence = (
+    lower: string,
+    idx: number,
+    len: number,
+    kinds: string | null,
+  ): boolean => {
     if (idx < 0) return false;
-    const win = lower.slice(Math.max(0, idx - 220), Math.min(lower.length, idx + len + 220));
+    const win = lower.slice(
+      Math.max(0, idx - 220),
+      Math.min(lower.length, idx + len + 220),
+    );
     if (DEP_PHRASES.some((p) => win.includes(p))) return true;
     if (kinds === "status" && win.includes("blocked")) return true;
     return false;
   };
 
   for (const task of taskRows) {
-    const taskEntries = entryRows.filter((e) => e.taskId === task.id).sort((a, b) => a.id - b.id);
+    const taskEntries = entryRows
+      .filter((e) => e.taskId === task.id)
+      .sort((a, b) => a.id - b.id);
     const promptEntry = taskEntries.find((e) => e.kind === "prompt");
 
     // Sources to scan: each entry (evidence = that entry), the task prompt
     // and uplift (evidence = the prompt/uplift entry when one exists), and
     // the trackerSync record (evidence = null entry, source tracker-sync).
-    const scans: { text: string; entryId: number | null; source: DepEdge["source"]; kinds: string | null }[] = [];
+    const scans: {
+      text: string;
+      entryId: number | null;
+      source: DepEdge["source"];
+      kinds: string | null;
+    }[] = [];
     for (const e of taskEntries) {
-      scans.push({ text: `${e.body} ${e.callSummary ?? ""}`, entryId: e.id, source: "entry", kinds: e.kind });
+      scans.push({
+        text: `${e.body} ${e.callSummary ?? ""}`,
+        entryId: e.id,
+        source: "entry",
+        kinds: e.kind,
+      });
     }
-    scans.push({ text: task.prompt, entryId: promptEntry?.id ?? null, source: "task-prompt", kinds: null });
+    scans.push({
+      text: task.prompt,
+      entryId: promptEntry?.id ?? null,
+      source: "task-prompt",
+      kinds: null,
+    });
     if (task.upliftedPrompt) {
       const upliftEntry = taskEntries.find((e) => e.kind === "uplift");
-      scans.push({ text: task.upliftedPrompt, entryId: upliftEntry?.id ?? promptEntry?.id ?? null, source: "task-prompt", kinds: null });
+      scans.push({
+        text: task.upliftedPrompt,
+        entryId: upliftEntry?.id ?? promptEntry?.id ?? null,
+        source: "task-prompt",
+        kinds: null,
+      });
     }
     const sync = normalizeTrackerSync(task.trackerSync);
     if (sync) {
-      const syncText = [sync.note, sync.linear?.issueId ?? "", sync.linear?.status ?? "", sync.notion?.title ?? ""].join(" ");
-      scans.push({ text: syncText, entryId: null, source: "tracker-sync", kinds: null });
+      const syncText = [
+        sync.note,
+        sync.linear?.issueId ?? "",
+        sync.linear?.status ?? "",
+        sync.notion?.title ?? "",
+      ].join(" ");
+      scans.push({
+        text: syncText,
+        entryId: null,
+        source: "tracker-sync",
+        kinds: null,
+      });
     }
 
     for (const scan of scans) {
@@ -8554,7 +9262,12 @@ function computeDependencyGraph(
     }
   }
 
-  edges.sort((a, b) => a.fromTaskId - b.fromTaskId || a.toTaskId - b.toTaskId || (a.evidenceEntryId ?? 0) - (b.evidenceEntryId ?? 0));
+  edges.sort(
+    (a, b) =>
+      a.fromTaskId - b.fromTaskId ||
+      a.toTaskId - b.toTaskId ||
+      (a.evidenceEntryId ?? 0) - (b.evidenceEntryId ?? 0),
+  );
 
   // Downstream impact: for each blocked task, every task that transitively
   // depends on it (following edges in reverse).
@@ -8571,9 +9284,11 @@ function computeDependencyGraph(
     const queue: number[] = [...(dependentsOf.get(node.taskId) ?? [])];
     while (queue.length > 0) {
       const cur = queue.shift();
-      if (cur === undefined || visited.has(cur) || cur === node.taskId) continue;
+      if (cur === undefined || visited.has(cur) || cur === node.taskId)
+        continue;
       visited.add(cur);
-      for (const nxt of dependentsOf.get(cur) ?? []) if (!visited.has(nxt)) queue.push(nxt);
+      for (const nxt of dependentsOf.get(cur) ?? [])
+        if (!visited.has(nxt)) queue.push(nxt);
     }
     impacts.push({
       blockedTaskId: node.taskId,
@@ -8622,11 +9337,13 @@ function computeDependencies(
     for (const e of graph.edges) {
       if (e.fromTaskId === node.taskId) {
         const ref = refFor(e.toTaskId);
-        if (ref && !dependsOn.some((r) => r.taskId === ref.taskId)) dependsOn.push(ref);
+        if (ref && !dependsOn.some((r) => r.taskId === ref.taskId))
+          dependsOn.push(ref);
       }
       if (e.toTaskId === node.taskId) {
         const ref = refFor(e.fromTaskId);
-        if (ref && !dependedOnBy.some((r) => r.taskId === ref.taskId)) dependedOnBy.push(ref);
+        if (ref && !dependedOnBy.some((r) => r.taskId === ref.taskId))
+          dependedOnBy.push(ref);
       }
     }
     dependsOn.sort((a, b) => a.title.localeCompare(b.title));
@@ -8859,7 +9576,8 @@ function ownerDecisionCandidate(
     .sort((a, b) => a.id - b.id);
   const statusEntries = taskEntries.filter((e) => e.kind === "status");
   const candidate =
-    statusEntries[statusEntries.length - 1] ?? taskEntries[taskEntries.length - 1];
+    statusEntries[statusEntries.length - 1] ??
+    taskEntries[taskEntries.length - 1];
   if (!candidate || !readsAsAwaitingOwnerDecision(candidate.body)) return null;
   return candidate;
 }
@@ -8915,7 +9633,12 @@ function deriveApprovals(
 // lane_action-style dispatch entry stating that the owning lane is to
 // pause and that this Space cannot itself stop another lane's work.
 
-function velocityBasis(task: TaskRow, wavesDone: number, velocity: number, now: Date): {
+function velocityBasis(
+  task: TaskRow,
+  wavesDone: number,
+  velocity: number,
+  now: Date,
+): {
   windowDays: number;
   basis: string;
 } {
@@ -9021,7 +9744,9 @@ function computeBudgetOut(
     (e) => e.toolStatus === "ok" || e.toolStatus === "error",
   ).length;
   const errorRate =
-    completedCalls > 0 ? Math.round((errorCalls / completedCalls) * 10000) / 10000 : null;
+    completedCalls > 0
+      ? Math.round((errorCalls / completedCalls) * 10000) / 10000
+      : null;
   const elapsedMinutes = Math.max(
     0,
     Math.floor((now.getTime() - budget.createdAt.getTime()) / 60000),
@@ -9042,13 +9767,20 @@ function computeBudgetOut(
       detail: `${callCount} tool calls exceeds the call budget of ${budget.maxCalls}`,
     });
   }
-  if (budget.maxErrorRate !== null && errorRate !== null && errorRate > budget.maxErrorRate) {
+  if (
+    budget.maxErrorRate !== null &&
+    errorRate !== null &&
+    errorRate > budget.maxErrorRate
+  ) {
     breaches.push({
       metric: "maxErrorRate",
       detail: `error rate ${(errorRate * 100).toFixed(1)}% (${errorCalls} of ${completedCalls} completed calls) exceeds the budget of ${(budget.maxErrorRate * 100).toFixed(1)}%`,
     });
   }
-  if (budget.maxDurationMinutes !== null && elapsedMinutes > budget.maxDurationMinutes) {
+  if (
+    budget.maxDurationMinutes !== null &&
+    elapsedMinutes > budget.maxDurationMinutes
+  ) {
     breaches.push({
       metric: "maxDurationMinutes",
       detail: `${elapsedMinutes} elapsed minutes since the budget was set exceeds the duration budget of ${budget.maxDurationMinutes} minutes`,
@@ -9068,7 +9800,8 @@ function computeBudgetOut(
     state: breaches.length > 0 ? "tripped" : "within",
     breachedMetric: first ? first.metric : null,
     breachedMetrics: breaches.map((b) => b.metric),
-    breachedDetail: breaches.length > 0 ? breaches.map((b) => b.detail).join("; ") : null,
+    breachedDetail:
+      breaches.length > 0 ? breaches.map((b) => b.detail).join("; ") : null,
   };
 }
 
@@ -9087,7 +9820,9 @@ const acknowledgeBudgetTripResponse = z.object({
   breachedMetric: budgetMetric.nullable(),
   breachedDetail: z.string().nullable(),
 });
-type AcknowledgeBudgetTripResponse = z.infer<typeof acknowledgeBudgetTripResponse>;
+type AcknowledgeBudgetTripResponse = z.infer<
+  typeof acknowledgeBudgetTripResponse
+>;
 
 // — Fleet digest (Wave 13) ————————————————————————————————————————————————
 // getFleetDigest computes a fleet briefing at read time; nothing is
@@ -9273,7 +10008,9 @@ function computeFleetDigest(
       blockAgeMinutes: blockEntry
         ? Math.max(
             0,
-            Math.floor((now.getTime() - blockEntry.createdAt.getTime()) / 60000),
+            Math.floor(
+              (now.getTime() - blockEntry.createdAt.getTime()) / 60000,
+            ),
           )
         : null,
     });
@@ -9318,7 +10055,13 @@ function computeFleetDigest(
   needsYouItems.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   const storedCount = needsYouItems.filter((i) => i.source === "stored").length;
 
-  const counts = { total: taskRows.length, waiting: 0, running: 0, blocked: 0, done: 0 };
+  const counts = {
+    total: taskRows.length,
+    waiting: 0,
+    running: 0,
+    blocked: 0,
+    done: 0,
+  };
   for (const task of taskRows) {
     const status = deriveStatus(
       task,
@@ -9366,14 +10109,19 @@ function formatDigestBody(digest: FleetDigest): string {
     "",
     `Landed (${digest.landed.length}):`,
   ];
-  if (digest.landed.length === 0) lines.push("- Nothing landed in this window.");
+  if (digest.landed.length === 0)
+    lines.push("- Nothing landed in this window.");
   for (const w of digest.landed) {
     lines.push(
       `- ${w.taskTitle} — Wave ${w.position} "${w.waveTitle}" ticked (entry #${w.entryId})`,
     );
   }
-  lines.push("", `Blocked — entered blocked in this window (${digest.blocked.length}):`);
-  if (digest.blocked.length === 0) lines.push("- No task entered blocked in this window.");
+  lines.push(
+    "",
+    `Blocked — entered blocked in this window (${digest.blocked.length}):`,
+  );
+  if (digest.blocked.length === 0)
+    lines.push("- No task entered blocked in this window.");
   for (const b of digest.blocked) {
     lines.push(
       `- ${b.taskTitle}: ${b.excerpt} (evidence entries ${b.evidenceEntryIds.map((id) => `#${id}`).join(", ") || "none recorded"})`,
@@ -9383,7 +10131,8 @@ function formatDigestBody(digest: FleetDigest): string {
     "",
     `Needs you (${digest.needsYou.total} — ${digest.needsYou.storedCount} stored approval${digest.needsYou.storedCount === 1 ? "" : "s"}, ${digest.needsYou.derivedCount} derived):`,
   );
-  if (digest.needsYou.items.length === 0) lines.push("- Nothing is waiting on a decision.");
+  if (digest.needsYou.items.length === 0)
+    lines.push("- Nothing is waiting on a decision.");
   for (const item of digest.needsYou.items) {
     lines.push(
       item.source === "stored"
@@ -9392,7 +10141,8 @@ function formatDigestBody(digest: FleetDigest): string {
     );
   }
   lines.push("", `Completed (${digest.completed.length}):`);
-  if (digest.completed.length === 0) lines.push("- No task completed in this window.");
+  if (digest.completed.length === 0)
+    lines.push("- No task completed in this window.");
   for (const c of digest.completed) {
     lines.push(
       `- ${c.taskTitle} (evidence entries ${c.evidenceEntryIds.map((id) => `#${id}`).join(", ") || "none recorded"})`,
@@ -9499,19 +10249,26 @@ function collectDoneClaims(
     if (deriveStatus(task, taskWaves).status === "done") {
       const manualDone =
         taskEntries
-          .filter((e) => e.kind === "status" && e.body === "Task status set to DONE")
+          .filter(
+            (e) => e.kind === "status" && e.body === "Task status set to DONE",
+          )
           .sort((a, b) => b.id - a.id)[0] ?? null;
       const lastWaveDone =
         taskEntries
           .filter((e) => e.kind === "status" && e.body.endsWith("→ done"))
           .sort((a, b) => b.id - a.id)[0] ?? null;
-      claims.push({ claimType: "task", task, wave: null, doneEntry: manualDone ?? lastWaveDone });
+      claims.push({
+        claimType: "task",
+        task,
+        wave: null,
+        doneEntry: manualDone ?? lastWaveDone,
+      });
     }
   }
   // Most recent claims first (by done entry id, then claim id), so the
   // sample is deterministic and favours the freshest claims.
   const sortKey = (c: DoneClaim) =>
-    c.doneEntry?.id ?? (c.claimType === "wave" ? c.wave?.id ?? 0 : c.task.id);
+    c.doneEntry?.id ?? (c.claimType === "wave" ? (c.wave?.id ?? 0) : c.task.id);
   return claims.sort((a, b) => sortKey(b) - sortKey(a));
 }
 
@@ -9540,7 +10297,8 @@ function verifyClaim(
     }
   }
 
-  const supported = supportingEntryIds.length > 0 || supportingEvidenceIds.length > 0;
+  const supported =
+    supportingEntryIds.length > 0 || supportingEvidenceIds.length > 0;
   const label =
     claim.claimType === "wave"
       ? `Wave ${claim.wave?.position ?? "?"} — ${claim.wave?.title ?? ""} (${claim.task.title})`
@@ -9568,7 +10326,9 @@ function verifyClaim(
   };
 }
 
-function formatVerificationBody(report: Omit<VerificationReport, "recordedEntryId">): string {
+function formatVerificationBody(
+  report: Omit<VerificationReport, "recordedEntryId">,
+): string {
   const lines = [
     `Independent verification — sampled ${report.sampledClaims} of ${report.totalClaims} done claims across the fleet: ${report.supportedCount} supported, ${report.unsupportedCount} UNSUPPORTED.`,
     "The verifier flags only — it never marks anything down or changes a status.",
@@ -9580,7 +10340,9 @@ function formatVerificationBody(report: Omit<VerificationReport, "recordedEntryI
       lines.push(`- ${c.label} — ${c.reason ?? "no supporting record found"}`);
     }
     if (unsupported.length > 50) {
-      lines.push(`…and ${unsupported.length - 50} more (see the Verify panel for the full list).`);
+      lines.push(
+        `…and ${unsupported.length - 50} more (see the Verify panel for the full list).`,
+      );
     }
   }
   return lines.join("\n");
@@ -9624,7 +10386,10 @@ type DecisionOut = z.infer<typeof decisionOut>;
 
 type DecisionRow = typeof schema.decisions.$inferSelect;
 
-function toDecisionOut(row: DecisionRow, taskTitle: string | null): DecisionOut {
+function toDecisionOut(
+  row: DecisionRow,
+  taskTitle: string | null,
+): DecisionOut {
   return {
     id: row.id,
     taskId: row.taskId,
@@ -9697,9 +10462,7 @@ function decisionCitationLinks(
       const id = Number(m[1]);
       if (id !== row.id && knownIds.has(id)) cites.add(id);
     }
-    for (const m of text.matchAll(
-      /supersed\w*\s+(?:decision\s+)?#(\d+)/gi,
-    )) {
+    for (const m of text.matchAll(/supersed\w*\s+(?:decision\s+)?#(\d+)/gi)) {
       const id = Number(m[1]);
       if (id !== row.id && knownIds.has(id)) supersedes.add(id);
     }
@@ -9765,7 +10528,10 @@ function toProbeOut(row: ProbeRow): ProbeOut {
 
 async function computeProbeChecks(ctx: Ctx): Promise<ProbeCheckOut[]> {
   const db = ctx.db<typeof schema>();
-  const taskRows = await db.select().from(schema.tasks).orderBy(asc(schema.tasks.id));
+  const taskRows = await db
+    .select()
+    .from(schema.tasks)
+    .orderBy(asc(schema.tasks.id));
   const waveRows = await db.select().from(schema.waves);
   const entryRows = await db
     .select()
@@ -9843,19 +10609,37 @@ async function computeProbeChecks(ctx: Ctx): Promise<ProbeCheckOut[]> {
   const taskIds = new Set(taskRows.map((t) => t.id));
   const overDone = taskRows.filter((t) => {
     const taskWaves = waveRows.filter((w) => w.taskId === t.id);
-    return taskWaves.filter((w) => w.status === "done").length > taskWaves.length;
+    return (
+      taskWaves.filter((w) => w.status === "done").length > taskWaves.length
+    );
   });
   const orphanEntries = entryRows.filter((e) => !taskIds.has(e.taskId));
   const orphanWaves = waveRows.filter((w) => !taskIds.has(w.taskId));
   const integrityPassed =
-    overDone.length === 0 && orphanEntries.length === 0 && orphanWaves.length === 0;
+    overDone.length === 0 &&
+    orphanEntries.length === 0 &&
+    orphanWaves.length === 0;
   checks.push({
     id: "data_integrity",
     label: "Data integrity",
     passed: integrityPassed,
     evidence: integrityPassed
       ? `Checked ${taskRows.length} task${taskRows.length === 1 ? "" : "s"}, ${waveRows.length} wave${waveRows.length === 1 ? "" : "s"} and ${entryRows.length} entr${entryRows.length === 1 ? "y" : "ies"}: no task has more done waves than total waves, no entry references a missing task, no wave references a missing task.`
-      : `Integrity violations: ${overDone.length} task${overDone.length === 1 ? "" : "s"} with more done waves than total waves${overDone.length > 0 ? ` (${overDone.map((t) => `#${t.id}`).join(", ")})` : ""}, ${orphanEntries.length} entr${orphanEntries.length === 1 ? "y" : "ies"} referencing a missing task${orphanEntries.length > 0 ? ` (entries ${orphanEntries.slice(0, 10).map((e) => `#${e.id}`).join(", ")})` : ""}, ${orphanWaves.length} wave${orphanWaves.length === 1 ? "" : "s"} referencing a missing task${orphanWaves.length > 0 ? ` (waves ${orphanWaves.slice(0, 10).map((w) => `#${w.id}`).join(", ")})` : ""}.`,
+      : `Integrity violations: ${overDone.length} task${overDone.length === 1 ? "" : "s"} with more done waves than total waves${overDone.length > 0 ? ` (${overDone.map((t) => `#${t.id}`).join(", ")})` : ""}, ${orphanEntries.length} entr${orphanEntries.length === 1 ? "y" : "ies"} referencing a missing task${
+          orphanEntries.length > 0
+            ? ` (entries ${orphanEntries
+                .slice(0, 10)
+                .map((e) => `#${e.id}`)
+                .join(", ")})`
+            : ""
+        }, ${orphanWaves.length} wave${orphanWaves.length === 1 ? "" : "s"} referencing a missing task${
+          orphanWaves.length > 0
+            ? ` (waves ${orphanWaves
+                .slice(0, 10)
+                .map((w) => `#${w.id}`)
+                .join(", ")})`
+            : ""
+        }.`,
   });
 
   return checks;
@@ -9900,7 +10684,8 @@ const SECRET_PATTERNS: RegExp[] = [
 
 function redactSecrets(text: string): string {
   let out = text;
-  for (const pattern of SECRET_PATTERNS) out = out.replace(pattern, "[redacted]");
+  for (const pattern of SECRET_PATTERNS)
+    out = out.replace(pattern, "[redacted]");
   return out;
 }
 
@@ -9930,7 +10715,10 @@ function normalizeSubscriptionEvents(value: unknown): SubscriptionEventClass[] {
   );
 }
 
-function toSubscriptionOut(row: SubscriptionRow, taskTitle: string): SubscriptionOut {
+function toSubscriptionOut(
+  row: SubscriptionRow,
+  taskTitle: string,
+): SubscriptionOut {
   return {
     id: row.id,
     taskId: row.taskId,
@@ -9999,13 +10787,17 @@ type BridgeChannelOut = z.infer<typeof bridgeChannelOut>;
 // they have always stood. The additive fields above are DERIVED from the
 // status at read time (see withBridgeStatusBasis), never authored per
 // row, so a row's meaning and basis can never drift from its status.
-type BridgeRegistryRow = Pick<BridgeChannelOut, "id" | "name" | "status" | "note">;
+type BridgeRegistryRow = Pick<
+  BridgeChannelOut,
+  "id" | "name" | "status" | "note"
+>;
 
 const BRIDGE_STATUS_MEANING: Record<BridgeChannelOut["status"], string> = {
   connected: "Connected — recorded as connected by a lane.",
   "host-side": "Host-side — runs outside this Space by design.",
   "not-connected": "Not connected — no connection recorded.",
-  "linked-pending": "Linked, pending — a link is recorded, its connection is not.",
+  "linked-pending":
+    "Linked, pending — a link is recorded, its connection is not.",
 };
 
 const BRIDGE_STATUS_BASIS: Record<BridgeChannelOut["status"], string> = {
@@ -10107,7 +10899,8 @@ function classifyStatusEntry(body: string): SubscriptionEventClass | null {
     return null;
   }
   const override = parseTaskStatusOverride(body);
-  if (override.isOverrideEntry && override.override === "blocked") return "blocks";
+  if (override.isOverrideEntry && override.override === "blocked")
+    return "blocks";
   return null;
 }
 
@@ -10274,7 +11067,12 @@ async function buildPostmortem(
       }
       completedAt = (doneAt ?? w.updatedAt).toISOString();
     }
-    return { position: w.position, title: w.title, status: w.status, completedAt };
+    return {
+      position: w.position,
+      title: w.title,
+      status: w.status,
+      completedAt,
+    };
   });
 
   // Blocks: one item per blocked status period. The period ends at the
@@ -10301,7 +11099,9 @@ async function buildPostmortem(
       endedAt = endEntry.createdAt.toISOString();
       durationMinutes = Math.max(
         0,
-        Math.floor((endEntry.createdAt.getTime() - entry.createdAt.getTime()) / 60000),
+        Math.floor(
+          (endEntry.createdAt.getTime() - entry.createdAt.getTime()) / 60000,
+        ),
       );
     } else if (derived.status === "blocked") {
       ongoing = true;
@@ -10313,7 +11113,9 @@ async function buildPostmortem(
       endedAt = lastActivity.toISOString();
       durationMinutes = Math.max(
         0,
-        Math.floor((lastActivity.getTime() - entry.createdAt.getTime()) / 60000),
+        Math.floor(
+          (lastActivity.getTime() - entry.createdAt.getTime()) / 60000,
+        ),
       );
     }
     blocks.push({
@@ -10322,7 +11124,9 @@ async function buildPostmortem(
       endedAt,
       durationMinutes,
       durationLabel:
-        durationMinutes !== null ? formatDurationMinutesPm(durationMinutes) : null,
+        durationMinutes !== null
+          ? formatDurationMinutesPm(durationMinutes)
+          : null,
       ongoing,
       excerpt: excerptOf(entry.body, 300),
     });
@@ -10348,7 +11152,8 @@ async function buildPostmortem(
   );
   for (const e of sortedEntries) {
     if (e.kind !== "status") continue;
-    if (!e.body.startsWith("Approval #") || !e.body.includes("resolved")) continue;
+    if (!e.body.startsWith("Approval #") || !e.body.includes("resolved"))
+      continue;
     if (loggedEntryIds.has(e.id)) continue;
     const match = e.body.match(
       /^Approval #(\d+) resolved — Question: (.*?) · Ruling: (.*)$/s,
@@ -10366,7 +11171,10 @@ async function buildPostmortem(
   }
   for (const a of approvalRows) {
     if (a.taskId !== task.id || a.status !== "resolved") continue;
-    if (a.resolutionEntryId !== null && loggedEntryIds.has(a.resolutionEntryId)) {
+    if (
+      a.resolutionEntryId !== null &&
+      loggedEntryIds.has(a.resolutionEntryId)
+    ) {
       continue;
     }
     decisions.push({
@@ -10511,7 +11319,9 @@ async function buildPostmortem(
     "Each line below is a verbatim-shortened excerpt of a recorded block or failure entry. No lesson has been authored or inferred.",
   );
   if (lessons.length === 0) {
-    lines.push("- No block or failure excerpts recorded — no lessons can be extracted.");
+    lines.push(
+      "- No block or failure excerpts recorded — no lessons can be extracted.",
+    );
   } else {
     for (const l of lessons) {
       lines.push(`- [entry #${l.entryId} · ${l.kind} · ${l.at}] ${l.excerpt}`);
@@ -10566,14 +11376,26 @@ type PatternCluster = z.infer<typeof patternCluster>;
 const PATTERN_TERMS: { term: string; test: (lower: string) => boolean }[] = [
   { term: "realm", test: (t) => /\brealm\b/.test(t) },
   { term: "pre-flight", test: (t) => /pre[-\s]?flight/.test(t) },
-  { term: "ci", test: (t) => /\bci\b/.test(t) || t.includes("continuous integration") },
+  {
+    term: "ci",
+    test: (t) => /\bci\b/.test(t) || t.includes("continuous integration"),
+  },
   { term: "review", test: (t) => /\breview\b/.test(t) },
-  { term: "disk", test: (t) => /\bdisk\b/.test(t) || t.includes("no space") || t.includes("storage full") },
+  {
+    term: "disk",
+    test: (t) =>
+      /\bdisk\b/.test(t) ||
+      t.includes("no space") ||
+      t.includes("storage full"),
+  },
   { term: "gate", test: (t) => /\bgate\b/.test(t) },
   { term: "sandbox", test: (t) => /\bsandbox/.test(t) },
   { term: "daemon", test: (t) => /\bdaemon\b/.test(t) },
   { term: "merge", test: (t) => /\bmerg/.test(t) },
-  { term: "timeout", test: (t) => t.includes("timeout") || t.includes("timed out") },
+  {
+    term: "timeout",
+    test: (t) => t.includes("timeout") || t.includes("timed out"),
+  },
   { term: "token", test: (t) => /\btoken/.test(t) },
   { term: "build", test: (t) => /\bbuild\b/.test(t) },
   { term: "auth", test: (t) => /\bauth/.test(t) },
@@ -10581,7 +11403,10 @@ const PATTERN_TERMS: { term: string; test: (lower: string) => boolean }[] = [
   { term: "network", test: (t) => /\bnetwork\b/.test(t) },
   { term: "version", test: (t) => /\bversion\b/.test(t) },
   { term: "deploy", test: (t) => /\bdeploy/.test(t) },
-  { term: "permission", test: (t) => t.includes("permission") || t.includes("denied") },
+  {
+    term: "permission",
+    test: (t) => t.includes("permission") || t.includes("denied"),
+  },
 ];
 
 function computePatternClusters(
@@ -10598,7 +11423,8 @@ function computePatternClusters(
   const titles = new Map(taskRows.map((t) => [t.id, t.title]));
   const evidence = entryRows.filter(
     (e) =>
-      (e.kind === "tool_call" && e.toolStatus === "error") || isBlockStartEntry(e),
+      (e.kind === "tool_call" && e.toolStatus === "error") ||
+      isBlockStartEntry(e),
   );
   type Acc = {
     taskIds: Set<number>;
@@ -10607,7 +11433,8 @@ function computePatternClusters(
   };
   const byTerm = new Map<string, Acc>();
   for (const e of evidence) {
-    const lower = `${e.body} ${e.callSummary ?? ""} ${e.toolName ?? ""}`.toLowerCase();
+    const lower =
+      `${e.body} ${e.callSummary ?? ""} ${e.toolName ?? ""}`.toLowerCase();
     for (const { term, test } of PATTERN_TERMS) {
       if (!test(lower)) continue;
       const acc = byTerm.get(term) ?? {
@@ -10622,7 +11449,10 @@ function computePatternClusters(
           entryId: e.id,
           taskId: e.taskId,
           taskTitle: titles.get(e.taskId) ?? `Task #${e.taskId}`,
-          excerpt: excerptOf(e.callSummary ? `${e.callSummary} — ${e.body}` : e.body, 240),
+          excerpt: excerptOf(
+            e.callSummary ? `${e.callSummary} — ${e.body}` : e.body,
+            240,
+          ),
           at: e.createdAt.toISOString(),
         });
       }
@@ -10662,7 +11492,9 @@ function computePatternClusters(
   // never an invented span.
   const logTimes = entryRows.map((e) => e.createdAt.getTime());
   const evidenceTimes = evidence.map((e) => e.createdAt.getTime());
-  const spanOf = (times: number[]): { earliest: string | null; latest: string | null } =>
+  const spanOf = (
+    times: number[],
+  ): { earliest: string | null; latest: string | null } =>
     times.length === 0
       ? { earliest: null, latest: null }
       : {
@@ -10717,16 +11549,26 @@ function normalizeDashboardWidgets(value: unknown): DashboardWidgetInput[] {
     "digestSummary",
     "patterns",
   ];
-  return [...new Set(value.filter((v): v is DashboardWidgetInput =>
-    typeof v === "string" && (allowed as string[]).includes(v),
-  ))];
+  return [
+    ...new Set(
+      value.filter(
+        (v): v is DashboardWidgetInput =>
+          typeof v === "string" && (allowed as string[]).includes(v),
+      ),
+    ),
+  ];
 }
 
 function normalizePinnedTaskIds(value: unknown): number[] {
   if (!Array.isArray(value)) return [];
-  return [...new Set(value.filter((v): v is number =>
-    typeof v === "number" && Number.isInteger(v) && v > 0,
-  ))];
+  return [
+    ...new Set(
+      value.filter(
+        (v): v is number =>
+          typeof v === "number" && Number.isInteger(v) && v > 0,
+      ),
+    ),
+  ];
 }
 
 function toDashboardOut(row: DashboardRow): DashboardOut {
@@ -10846,11 +11688,39 @@ function buildApiSurface(): ApiSurface {
       purpose:
         "Start tracking a new prompt end-to-end: creates the task card, opens its thread with the prompt (and the uplifted prompt when given), and lays out the wave TODO.",
       args: [
-        { name: "title", type: "string (1–160 chars)", required: true, description: "The programme title shown on the card." },
-        { name: "prompt", type: "string (1–8000 chars)", required: true, description: "The user's original prompt, verbatim." },
-        { name: "upliftedPrompt", type: "string (up to 12000 chars)", required: false, description: "The uplifted prompt; opens the thread as the uplift entry when given." },
-        { name: "slaLimitMinutes", type: "number (positive int, up to 10080) or null", required: false, description: "Per-task staleness SLA in minutes; omit or null for the global default of 120." },
-        { name: "waves", type: "array of { title, detail, status } (0–30 items)", required: false, description: "The wave TODO; optional — omit or pass an empty array to create the task with an empty wave TODO and add waves later. Each wave: title (1–200 chars, required), detail (up to 1000 chars, default \"\"), status (pending | running | done | blocked, default running)." },
+        {
+          name: "title",
+          type: "string (1–160 chars)",
+          required: true,
+          description: "The programme title shown on the card.",
+        },
+        {
+          name: "prompt",
+          type: "string (1–8000 chars)",
+          required: true,
+          description: "The user's original prompt, verbatim.",
+        },
+        {
+          name: "upliftedPrompt",
+          type: "string (up to 12000 chars)",
+          required: false,
+          description:
+            "The uplifted prompt; opens the thread as the uplift entry when given.",
+        },
+        {
+          name: "slaLimitMinutes",
+          type: "number (positive int, up to 10080) or null",
+          required: false,
+          description:
+            "Per-task staleness SLA in minutes; omit or null for the global default of 120.",
+        },
+        {
+          name: "waves",
+          type: "array of { title, detail, status } (0–30 items)",
+          required: false,
+          description:
+            'The wave TODO; optional — omit or pass an empty array to create the task with an empty wave TODO and add waves later. Each wave: title (1–200 chars, required), detail (up to 1000 chars, default ""), status (pending | running | done | blocked, default running).',
+        },
       ],
       returns: "{ id } — the new task's id.",
       exampleJson: JSON.stringify(
@@ -10875,12 +11745,36 @@ function buildApiSurface(): ApiSurface {
       purpose:
         "Commission a new programme from inside the Space (Wave 35): creates the task (held at WAITING), writes the handoff status entry ('Commissioned from the Harness — awaiting main-seat pickup', stating that a pickup has been spawned automatically at commission time as a host agent task and that the task stays WAITING until that pickup records the pickup), emits task.commissioned on the bus, and then spawns the pickup via ctx.agent.spawnTask (expectsAction recordCommissionPickupReport). If the spawn fails, the commission still succeeds and a note entry on the thread records the failure verbatim and that the commission awaits main-seat pickup.",
       args: [
-        { name: "title", type: "string (up to 160 chars)", required: false, description: "The programme title; derived from the prompt's first line when omitted." },
-        { name: "prompt", type: "string (1–8000 chars)", required: true, description: "The programme prompt, verbatim." },
-        { name: "upliftedPrompt", type: "string (up to 12000 chars)", required: false, description: "The uplifted prompt; opens the thread as the uplift entry when given." },
-        { name: "waves", type: "array of { title, detail } (0–30 items)", required: false, description: "The wave list; optional — omit or pass an empty array and the host lane adds the waves from the Ultrathink uplift on pickup. Each wave: title (1–200 chars, required), detail (up to 1000 chars, default \"\"). Waves start pending." },
+        {
+          name: "title",
+          type: "string (up to 160 chars)",
+          required: false,
+          description:
+            "The programme title; derived from the prompt's first line when omitted.",
+        },
+        {
+          name: "prompt",
+          type: "string (1–8000 chars)",
+          required: true,
+          description: "The programme prompt, verbatim.",
+        },
+        {
+          name: "upliftedPrompt",
+          type: "string (up to 12000 chars)",
+          required: false,
+          description:
+            "The uplifted prompt; opens the thread as the uplift entry when given.",
+        },
+        {
+          name: "waves",
+          type: "array of { title, detail } (0–30 items)",
+          required: false,
+          description:
+            'The wave list; optional — omit or pass an empty array and the host lane adds the waves from the Ultrathink uplift on pickup. Each wave: title (1–200 chars, required), detail (up to 1000 chars, default ""). Waves start pending.',
+        },
       ],
-      returns: "{ id, handoffEntryId } — the new task's id and the handoff status entry's id.",
+      returns:
+        "{ id, handoffEntryId } — the new task's id and the handoff status entry's id.",
       exampleJson: JSON.stringify(
         {
           action: "commissionTask",
@@ -10898,15 +11792,34 @@ function buildApiSurface(): ApiSurface {
       purpose:
         "Record the main seat's pickup of a Space-commissioned task (Wave 35): appends the pickup status entry, clears the WAITING hold, and emits task.picked_up. Fails when the task has no outstanding commission handoff or was already picked up.",
       args: [
-        { name: "taskId", type: "number (positive int)", required: true, description: "The commissioned task's id." },
-        { name: "pickedUpBy", type: "string (1–200 chars)", required: true, description: "Who picked the commission up (e.g. 'main seat')." },
-        { name: "note", type: "string (up to 1000 chars)", required: false, description: "An optional note appended to the pickup entry." },
+        {
+          name: "taskId",
+          type: "number (positive int)",
+          required: true,
+          description: "The commissioned task's id.",
+        },
+        {
+          name: "pickedUpBy",
+          type: "string (1–200 chars)",
+          required: true,
+          description: "Who picked the commission up (e.g. 'main seat').",
+        },
+        {
+          name: "note",
+          type: "string (up to 1000 chars)",
+          required: false,
+          description: "An optional note appended to the pickup entry.",
+        },
       ],
       returns: "{ id } — the pickup status entry's id.",
       exampleJson: JSON.stringify(
         {
           action: "recordCommissionPickup",
-          args: { taskId: 14, pickedUpBy: "main seat", note: "Tracked parent + wave children created." },
+          args: {
+            taskId: 14,
+            pickedUpBy: "main seat",
+            note: "Tracked parent + wave children created.",
+          },
         },
         null,
         2,
@@ -10917,14 +11830,28 @@ function buildApiSurface(): ApiSurface {
       purpose:
         "Record the Space-spawned commission pickup's report on a commissioned task's thread: appends ONE status entry whose body is the report summary verbatim, prefixed with the line 'Commission pickup report:'. This is the report-back action the pickup spawned by commissionTask calls when it finishes or is blocked. No other side effects.",
       args: [
-        { name: "taskId", type: "number (positive int)", required: true, description: "The commissioned task's id." },
-        { name: "summary", type: "string (up to 4000 chars)", required: true, description: "The pickup report summary, stored verbatim after the 'Commission pickup report:' prefix line." },
+        {
+          name: "taskId",
+          type: "number (positive int)",
+          required: true,
+          description: "The commissioned task's id.",
+        },
+        {
+          name: "summary",
+          type: "string (up to 4000 chars)",
+          required: true,
+          description:
+            "The pickup report summary, stored verbatim after the 'Commission pickup report:' prefix line.",
+        },
       ],
       returns: "{ id } — the report status entry's id.",
       exampleJson: JSON.stringify(
         {
           action: "recordCommissionPickupReport",
-          args: { taskId: 14, summary: "Pickup complete: claimed, scaffolded, uplift planned." },
+          args: {
+            taskId: 14,
+            summary: "Pickup complete: claimed, scaffolded, uplift planned.",
+          },
         },
         null,
         2,
@@ -10950,10 +11877,22 @@ function buildApiSurface(): ApiSurface {
       purpose:
         "Fork a task from a past moment: reconstructs the source task's state at the timestamp exactly as getTaskAtTime does, then creates a NEW task through the commission machinery — held at WAITING with the standard commission handoff entry. The fork's waves carry their at-time statuses (unknown carried as pending and recorded as unknown; not-yet-created waves are not carried), its prompt carries the reconstructed at-time state as recorded fact, and its opening fork entry states plainly that it is a fork of the source task at the chosen timestamp — a new programme seeded from the recorded past state. The source task is never modified and no history is rewritten.",
       args: [
-        { name: "taskId", type: "number (positive int)", required: true, description: "The source task to fork from." },
-        { name: "at", type: "string (ISO timestamp, up to 64 chars)", required: true, description: "The past moment to fork from — the same timestamp the Replay panel reconstructs." },
+        {
+          name: "taskId",
+          type: "number (positive int)",
+          required: true,
+          description: "The source task to fork from.",
+        },
+        {
+          name: "at",
+          type: "string (ISO timestamp, up to 64 chars)",
+          required: true,
+          description:
+            "The past moment to fork from — the same timestamp the Replay panel reconstructs.",
+        },
       ],
-      returns: "{ id, forkEntryId, handoffEntryId } — the new fork task's id and its opening entries.",
+      returns:
+        "{ id, forkEntryId, handoffEntryId } — the new fork task's id and its opening entries.",
       exampleJson: JSON.stringify(
         {
           action: "forkTaskFromTime",
@@ -10968,11 +11907,39 @@ function buildApiSurface(): ApiSurface {
       purpose:
         "Record a code edit into a task's thread (Wave 35): appends a kind 'edit' entry — callSummary carries the file path, body carries the summary plus the unified diff when given — chained into the task's audit hash chain, and emits edit.recorded. Recorded by the working session as edits happen; the Space itself has no file-system access.",
       args: [
-        { name: "taskId", type: "number (positive int)", required: true, description: "The task the edit belongs to." },
-        { name: "filePath", type: "string (1–500 chars)", required: true, description: "The edited file's path, shown prominently on the entry." },
-        { name: "summary", type: "string (1–1000 chars)", required: true, description: "What the edit changed, in one line." },
-        { name: "diffText", type: "string (up to 20000 chars)", required: false, description: "The unified diff; may be empty. Rendered with diff colouring in the thread." },
-        { name: "recordedBy", type: "string (1–200 chars)", required: true, description: "The session recording the edit (e.g. 'main seat', a lane label)." },
+        {
+          name: "taskId",
+          type: "number (positive int)",
+          required: true,
+          description: "The task the edit belongs to.",
+        },
+        {
+          name: "filePath",
+          type: "string (1–500 chars)",
+          required: true,
+          description:
+            "The edited file's path, shown prominently on the entry.",
+        },
+        {
+          name: "summary",
+          type: "string (1–1000 chars)",
+          required: true,
+          description: "What the edit changed, in one line.",
+        },
+        {
+          name: "diffText",
+          type: "string (up to 20000 chars)",
+          required: false,
+          description:
+            "The unified diff; may be empty. Rendered with diff colouring in the thread.",
+        },
+        {
+          name: "recordedBy",
+          type: "string (1–200 chars)",
+          required: true,
+          description:
+            "The session recording the edit (e.g. 'main seat', a lane label).",
+        },
       ],
       returns: "{ id } — the new edit entry's id.",
       exampleJson: JSON.stringify(
@@ -10995,14 +11962,27 @@ function buildApiSurface(): ApiSurface {
       purpose:
         "Add an agent message to a task's thread: a progress report, a receipt, a verdict, or a blocker write-up in the agent's own voice.",
       args: [
-        { name: "taskId", type: "number (positive int)", required: true, description: "The task to log the update on." },
-        { name: "body", type: "string (1–12000 chars)", required: true, description: "The update text." },
+        {
+          name: "taskId",
+          type: "number (positive int)",
+          required: true,
+          description: "The task to log the update on.",
+        },
+        {
+          name: "body",
+          type: "string (1–12000 chars)",
+          required: true,
+          description: "The update text.",
+        },
       ],
       returns: "{ id } — the new thread entry's id.",
       exampleJson: JSON.stringify(
         {
           action: "logUpdate",
-          args: { taskId: 14, body: "Wave 2 landed: PR merged at gate 5/5, CI green." },
+          args: {
+            taskId: 14,
+            body: "Wave 2 landed: PR merged at gate 5/5, CI green.",
+          },
         },
         null,
         2,
@@ -11013,16 +11993,75 @@ function buildApiSurface(): ApiSurface {
       purpose:
         "Log a tool call into a task's thread with a two-phase lifecycle: call with toolStatus 'running' to create the running entry and get its id back; call again with that id as callId plus the result body and final toolStatus (ok/error) to complete the SAME entry with duration. A one-shot call without callId and with ok/error logs a completed call directly.",
       args: [
-        { name: "taskId", type: "number (positive int)", required: true, description: "The task the call belongs to." },
-        { name: "toolName", type: "string (1–120 chars)", required: false, description: "The tool that was called. Required when creating an entry (no callId)." },
-        { name: "body", type: "string (1–12000 chars)", required: false, description: "The call result (on completion) or a description of the call. On creation, body or summary is required." },
-        { name: "summary", type: "string (up to 2000 chars)", required: false, description: "What the tool was called with; kept separate from the result body once the call lands." },
-        { name: "toolStatus", type: "\"ok\" | \"error\" | \"running\"", required: false, description: "Defaults to \"ok\". Use \"running\" to open a call, \"ok\"/\"error\" to complete it." },
-        { name: "callId", type: "number (positive int)", required: false, description: "The entry id returned when the call was opened; completes that entry in place." },
-        { name: "durationMs", type: "number (non-negative int, up to 86400000)", required: false, description: "Call duration; computed from the start time when omitted on completion." },
-        { name: "seat", type: "string (1–120 chars)", required: false, description: "Attribution: the seat that made the call (e.g. 'coordinator', 'main', a lane label). Stored exactly as given; omit to leave the call unattributed." },
-        { name: "sessionId", type: "string (1–120 chars)", required: false, description: "Attribution: a free-text session label for the call. Stored exactly as given." },
-        { name: "model", type: "string (1–120 chars)", required: false, description: "Attribution: a free-text model label for the call. Stored exactly as given." },
+        {
+          name: "taskId",
+          type: "number (positive int)",
+          required: true,
+          description: "The task the call belongs to.",
+        },
+        {
+          name: "toolName",
+          type: "string (1–120 chars)",
+          required: false,
+          description:
+            "The tool that was called. Required when creating an entry (no callId).",
+        },
+        {
+          name: "body",
+          type: "string (1–12000 chars)",
+          required: false,
+          description:
+            "The call result (on completion) or a description of the call. On creation, body or summary is required.",
+        },
+        {
+          name: "summary",
+          type: "string (up to 2000 chars)",
+          required: false,
+          description:
+            "What the tool was called with; kept separate from the result body once the call lands.",
+        },
+        {
+          name: "toolStatus",
+          type: '"ok" | "error" | "running"',
+          required: false,
+          description:
+            'Defaults to "ok". Use "running" to open a call, "ok"/"error" to complete it.',
+        },
+        {
+          name: "callId",
+          type: "number (positive int)",
+          required: false,
+          description:
+            "The entry id returned when the call was opened; completes that entry in place.",
+        },
+        {
+          name: "durationMs",
+          type: "number (non-negative int, up to 86400000)",
+          required: false,
+          description:
+            "Call duration; computed from the start time when omitted on completion.",
+        },
+        {
+          name: "seat",
+          type: "string (1–120 chars)",
+          required: false,
+          description:
+            "Attribution: the seat that made the call (e.g. 'coordinator', 'main', a lane label). Stored exactly as given; omit to leave the call unattributed.",
+        },
+        {
+          name: "sessionId",
+          type: "string (1–120 chars)",
+          required: false,
+          description:
+            "Attribution: a free-text session label for the call. Stored exactly as given.",
+        },
+        {
+          name: "model",
+          type: "string (1–120 chars)",
+          required: false,
+          description:
+            "Attribution: a free-text model label for the call. Stored exactly as given.",
+        },
       ],
       returns: "{ id } — the thread entry's id (the same id on completion).",
       exampleJson: JSON.stringify(
@@ -11044,19 +12083,62 @@ function buildApiSurface(): ApiSurface {
       purpose:
         "Start a realtime tool call under a task: creates its thread entry in the running state with a started-at timestamp and the call summary. Complete it later with completeToolCall (or logToolCall with callId).",
       args: [
-        { name: "taskId", type: "number (positive int)", required: true, description: "The task the call belongs to." },
-        { name: "toolName", type: "string (1–120 chars)", required: true, description: "The tool being called." },
-        { name: "summary", type: "string (1–2000 chars)", required: true, description: "What the tool was called with." },
-        { name: "body", type: "string (up to 12000 chars)", required: false, description: "Optional initial body; defaults to the summary." },
-        { name: "seat", type: "string (1–120 chars)", required: false, description: "Attribution: the seat making the call (e.g. 'coordinator', 'main', a lane label). Stored exactly as given; omit to leave the call unattributed." },
-        { name: "sessionId", type: "string (1–120 chars)", required: false, description: "Attribution: a free-text session label for the call. Stored exactly as given." },
-        { name: "model", type: "string (1–120 chars)", required: false, description: "Attribution: a free-text model label for the call. Stored exactly as given." },
+        {
+          name: "taskId",
+          type: "number (positive int)",
+          required: true,
+          description: "The task the call belongs to.",
+        },
+        {
+          name: "toolName",
+          type: "string (1–120 chars)",
+          required: true,
+          description: "The tool being called.",
+        },
+        {
+          name: "summary",
+          type: "string (1–2000 chars)",
+          required: true,
+          description: "What the tool was called with.",
+        },
+        {
+          name: "body",
+          type: "string (up to 12000 chars)",
+          required: false,
+          description: "Optional initial body; defaults to the summary.",
+        },
+        {
+          name: "seat",
+          type: "string (1–120 chars)",
+          required: false,
+          description:
+            "Attribution: the seat making the call (e.g. 'coordinator', 'main', a lane label). Stored exactly as given; omit to leave the call unattributed.",
+        },
+        {
+          name: "sessionId",
+          type: "string (1–120 chars)",
+          required: false,
+          description:
+            "Attribution: a free-text session label for the call. Stored exactly as given.",
+        },
+        {
+          name: "model",
+          type: "string (1–120 chars)",
+          required: false,
+          description:
+            "Attribution: a free-text model label for the call. Stored exactly as given.",
+        },
       ],
-      returns: "{ id } — the running entry's id, to pass as callId to completeToolCall.",
+      returns:
+        "{ id } — the running entry's id, to pass as callId to completeToolCall.",
       exampleJson: JSON.stringify(
         {
           action: "startToolCall",
-          args: { taskId: 14, toolName: "muse.exec", summary: "Run the test suite" },
+          args: {
+            taskId: 14,
+            toolName: "muse.exec",
+            summary: "Run the test suite",
+          },
         },
         null,
         2,
@@ -11067,17 +12149,48 @@ function buildApiSurface(): ApiSurface {
       purpose:
         "Complete a running tool call in place: sets its result body, final status (ok or error), completed-at timestamp and duration on the same thread entry that startToolCall / logToolCall created.",
       args: [
-        { name: "taskId", type: "number (positive int)", required: true, description: "The task the call belongs to." },
-        { name: "callId", type: "number (positive int)", required: true, description: "The entry id returned by startToolCall / logToolCall." },
-        { name: "body", type: "string (1–12000 chars)", required: true, description: "The call's result." },
-        { name: "toolStatus", type: "\"ok\" | \"error\"", required: false, description: "Final status; defaults to \"ok\"." },
-        { name: "durationMs", type: "number (non-negative int, up to 86400000)", required: false, description: "Call duration; computed from the start time when omitted." },
+        {
+          name: "taskId",
+          type: "number (positive int)",
+          required: true,
+          description: "The task the call belongs to.",
+        },
+        {
+          name: "callId",
+          type: "number (positive int)",
+          required: true,
+          description: "The entry id returned by startToolCall / logToolCall.",
+        },
+        {
+          name: "body",
+          type: "string (1–12000 chars)",
+          required: true,
+          description: "The call's result.",
+        },
+        {
+          name: "toolStatus",
+          type: '"ok" | "error"',
+          required: false,
+          description: 'Final status; defaults to "ok".',
+        },
+        {
+          name: "durationMs",
+          type: "number (non-negative int, up to 86400000)",
+          required: false,
+          description:
+            "Call duration; computed from the start time when omitted.",
+        },
       ],
       returns: "{ id } — the completed entry's id (the same callId).",
       exampleJson: JSON.stringify(
         {
           action: "completeToolCall",
-          args: { taskId: 14, callId: 512, body: "Tests passed: 121/121.", toolStatus: "ok" },
+          args: {
+            taskId: 14,
+            callId: 512,
+            body: "Tests passed: 121/121.",
+            toolStatus: "ok",
+          },
         },
         null,
         2,
@@ -11088,15 +12201,36 @@ function buildApiSurface(): ApiSurface {
       purpose:
         "Set a task's manual status (waiting, running, blocked, or done), or clear it with null to go back to the wave-derived status. The change is recorded as a status entry in the thread, and the status line keeps showing the wave tick counts.",
       args: [
-        { name: "taskId", type: "number (positive int)", required: true, description: "The task to set the status on." },
-        { name: "status", type: "\"waiting\" | \"running\" | \"blocked\" | \"done\" | null", required: true, description: "The manual status, or null to return to the wave-derived status." },
-        { name: "note", type: "string (up to 1000 chars)", required: false, description: "Optional text for the status entry; defaults to a generated line naming the new status." },
+        {
+          name: "taskId",
+          type: "number (positive int)",
+          required: true,
+          description: "The task to set the status on.",
+        },
+        {
+          name: "status",
+          type: '"waiting" | "running" | "blocked" | "done" | null',
+          required: true,
+          description:
+            "The manual status, or null to return to the wave-derived status.",
+        },
+        {
+          name: "note",
+          type: "string (up to 1000 chars)",
+          required: false,
+          description:
+            "Optional text for the status entry; defaults to a generated line naming the new status.",
+        },
       ],
       returns: "{ ok: true }.",
       exampleJson: JSON.stringify(
         {
           action: "setTaskStatus",
-          args: { taskId: 14, status: "blocked", note: "Blocked on the Realm pre-flight — see the latest update." },
+          args: {
+            taskId: 14,
+            status: "blocked",
+            note: "Blocked on the Realm pre-flight — see the latest update.",
+          },
         },
         null,
         2,
@@ -11107,8 +12241,19 @@ function buildApiSurface(): ApiSurface {
       purpose:
         "Move one wave to pending, running, done, or blocked, and record the change as a status entry in the thread. Done ticks the wave; the task completes only when every wave is ticked.",
       args: [
-        { name: "waveId", type: "number (positive int)", required: true, description: "The wave's id (from createTask's layout or getTask's wave list)." },
-        { name: "status", type: "\"pending\" | \"running\" | \"done\" | \"blocked\"", required: true, description: "The wave's new status." },
+        {
+          name: "waveId",
+          type: "number (positive int)",
+          required: true,
+          description:
+            "The wave's id (from createTask's layout or getTask's wave list).",
+        },
+        {
+          name: "status",
+          type: '"pending" | "running" | "done" | "blocked"',
+          required: true,
+          description: "The wave's new status.",
+        },
       ],
       returns: "{ ok: true }.",
       exampleJson: JSON.stringify(
@@ -11138,7 +12283,7 @@ function buildApiSurface(): ApiSurface {
     generatedAt: new Date().toISOString(),
     invocation: {
       envelope:
-        "Every call is a Space action invocation: an envelope naming the action and carrying its arguments object — { \"action\": \"<actionName>\", \"args\": { … } }. There is no separate HTTP webhook endpoint and no webhook secret: the invocation itself is the authenticated channel (see the authentication model).",
+        'Every call is a Space action invocation: an envelope naming the action and carrying its arguments object — { "action": "<actionName>", "args": { … } }. There is no separate HTTP webhook endpoint and no webhook secret: the invocation itself is the authenticated channel (see the authentication model).',
       envelopeExampleJson: JSON.stringify(
         { action: "logUpdate", args: { taskId: 14, body: "…" } },
         null,
@@ -11159,7 +12304,7 @@ function buildApiSurface(): ApiSurface {
     notes: [
       "The catalogue in this payload is generated from the live action schema at read time: its count is the schema's own count at the moment of the read, every description is the schema's own recorded words, and the grouping is computed from the action names (the schema declares no groups). If the catalogue and the schema ever disagree, the schema is right and the catalogue is wrong.",
       "createTask is the entry point: every other ingestion action needs the task id it returns (or an existing task's id from listTasks / getTask).",
-      "Tool calls are two-phase by design: open with startToolCall (or logToolCall with toolStatus \"running\"), complete with completeToolCall (or logToolCall with callId). A running call left uncompleted reads as still running in the live feed.",
+      'Tool calls are two-phase by design: open with startToolCall (or logToolCall with toolStatus "running"), complete with completeToolCall (or logToolCall with callId). A running call left uncompleted reads as still running in the live feed.',
       "Statuses are honest by construction: setTaskStatus sets a manual override, but the status line always carries the wave tick counts, and a task only reads as complete from its waves when every wave is ticked via setWaveStatus.",
       "Writes are append-mostly: logUpdate and the status actions append thread entries; completing a tool call updates its own entry in place. Nothing in this surface deletes a task or rewrites history.",
     ],
@@ -11191,7 +12336,10 @@ function buildApiSurface(): ApiSurface {
 // performed by the coordinator via the spoken-audio path and the audio
 // is attached to the thread there. The script is all this Space returns.
 
-async function buildStatusPage(ctx: Ctx, taskId: number): Promise<StatusPageOut> {
+async function buildStatusPage(
+  ctx: Ctx,
+  taskId: number,
+): Promise<StatusPageOut> {
   const db = ctx.db<typeof schema>();
   const [task] = await db
     .select()
@@ -11292,7 +12440,12 @@ type ProgrammePack = z.infer<typeof programmePack>;
 
 // — Templates ——————————————————————————————————————————————————————————————
 
-const templateShape = z.enum(["takeover", "fix-forward", "migration", "custom"]);
+const templateShape = z.enum([
+  "takeover",
+  "fix-forward",
+  "migration",
+  "custom",
+]);
 type TemplateShapeOut = z.infer<typeof templateShape>;
 
 const templateOut = z.object({
@@ -11444,7 +12597,9 @@ function computeSelfAudit(
   ) => {
     const taskList = [...new Set(affected.taskIds ?? [])].sort((a, b) => a - b);
     const waveList = [...new Set(affected.waveIds ?? [])].sort((a, b) => a - b);
-    const entryList = [...new Set(affected.entryIds ?? [])].sort((a, b) => a - b);
+    const entryList = [...new Set(affected.entryIds ?? [])].sort(
+      (a, b) => a - b,
+    );
     const count = Math.max(taskList.length, waveList.length, entryList.length);
     if (count === 0) return;
     findings.push({
@@ -11463,14 +12618,20 @@ function computeSelfAudit(
   push(
     "orphaned_waves",
     "Orphaned waves (their task no longer exists)",
-    { waveIds: orphanWaves.map((w) => w.id), taskIds: orphanWaves.map((w) => w.taskId) },
+    {
+      waveIds: orphanWaves.map((w) => w.id),
+      taskIds: orphanWaves.map((w) => w.taskId),
+    },
     `${orphanWaves.length} wave${orphanWaves.length === 1 ? "" : "s"} reference a missing task.`,
   );
   const orphanEntries = entryRows.filter((e) => !taskIds.has(e.taskId));
   push(
     "orphaned_entries",
     "Orphaned thread entries (their task no longer exists)",
-    { entryIds: orphanEntries.map((e) => e.id), taskIds: orphanEntries.map((e) => e.taskId) },
+    {
+      entryIds: orphanEntries.map((e) => e.id),
+      taskIds: orphanEntries.map((e) => e.taskId),
+    },
     `${orphanEntries.length} thread entr${orphanEntries.length === 1 ? "y" : "ies"} reference a missing task.`,
   );
 
@@ -11518,7 +12679,9 @@ function computeSelfAudit(
   );
   for (const claim of claims) {
     const taskEntries = entryRows.filter((e) => e.taskId === claim.task.id);
-    const taskEvidence = evidenceRows.filter((ev) => ev.taskId === claim.task.id);
+    const taskEvidence = evidenceRows.filter(
+      (ev) => ev.taskId === claim.task.id,
+    );
     const verdict = verifyClaim(claim, taskEntries, taskEvidence);
     if (verdict.verdict === "unsupported" && claim.wave) {
       unsupportedWaves.waveIds.push(claim.wave.id);
@@ -11539,7 +12702,8 @@ function computeSelfAudit(
     if (task.statusOverride !== "done") continue;
     const taskWaves = waveRows.filter((w) => w.taskId === task.id);
     const done = taskWaves.filter((w) => w.status === "done").length;
-    if (taskWaves.length === 0 || done < taskWaves.length) disagreements.push(task.id);
+    if (taskWaves.length === 0 || done < taskWaves.length)
+      disagreements.push(task.id);
   }
   push(
     "status_line_disagreements",
@@ -11581,7 +12745,9 @@ function computeSelfAudit(
   };
 }
 
-function formatSelfAuditBody(report: Omit<SelfAuditReport, "recordedEntryId">): string {
+function formatSelfAuditBody(
+  report: Omit<SelfAuditReport, "recordedEntryId">,
+): string {
   const lines = [
     `Self-audit — scanned ${report.tasksScanned} tasks, ${report.wavesScanned} waves, ${report.entriesScanned} entries: ${report.totalFindings} finding${report.totalFindings === 1 ? "" : "s"} across ${report.findings.length} check${report.findings.length === 1 ? "" : "s"}.`,
     "Recorded via runSelfAudit. The audit flags data-quality issues only — it changes nothing.",
@@ -11592,9 +12758,12 @@ function formatSelfAuditBody(report: Omit<SelfAuditReport, "recordedEntryId">): 
   for (const f of report.findings) {
     lines.push("", `${f.label} (${f.count}):`);
     lines.push(`- ${f.detail}`);
-    if (f.taskIds.length > 0) lines.push(`- Tasks: ${f.taskIds.map((id) => `#${id}`).join(", ")}`);
-    if (f.waveIds.length > 0) lines.push(`- Waves: ${f.waveIds.map((id) => `#${id}`).join(", ")}`);
-    if (f.entryIds.length > 0) lines.push(`- Entries: ${f.entryIds.map((id) => `#${id}`).join(", ")}`);
+    if (f.taskIds.length > 0)
+      lines.push(`- Tasks: ${f.taskIds.map((id) => `#${id}`).join(", ")}`);
+    if (f.waveIds.length > 0)
+      lines.push(`- Waves: ${f.waveIds.map((id) => `#${id}`).join(", ")}`);
+    if (f.entryIds.length > 0)
+      lines.push(`- Entries: ${f.entryIds.map((id) => `#${id}`).join(", ")}`);
   }
   return lines.join("\n");
 }
@@ -11605,13 +12774,38 @@ function formatSelfAuditBody(report: Omit<SelfAuditReport, "recordedEntryId">): 
 // Digest view uses, so the script can never disagree with the digest.
 
 const NUMBER_WORDS = [
-  "zero", "one", "two", "three", "four", "five", "six", "seven", "eight",
-  "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen",
-  "sixteen", "seventeen", "eighteen", "nineteen",
+  "zero",
+  "one",
+  "two",
+  "three",
+  "four",
+  "five",
+  "six",
+  "seven",
+  "eight",
+  "nine",
+  "ten",
+  "eleven",
+  "twelve",
+  "thirteen",
+  "fourteen",
+  "fifteen",
+  "sixteen",
+  "seventeen",
+  "eighteen",
+  "nineteen",
 ];
 const TENS_WORDS = [
-  "", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy",
-  "eighty", "ninety",
+  "",
+  "",
+  "twenty",
+  "thirty",
+  "forty",
+  "fifty",
+  "sixty",
+  "seventy",
+  "eighty",
+  "ninety",
 ];
 
 function spellNumber(n: number): string {
@@ -11636,7 +12830,8 @@ function spellAge(minutes: number): string {
   const mins = minutes % 60;
   const parts: string[] = [];
   if (days > 0) parts.push(`${spellNumber(days)} day${days === 1 ? "" : "s"}`);
-  if (hours > 0) parts.push(`${spellNumber(hours)} hour${hours === 1 ? "" : "s"}`);
+  if (hours > 0)
+    parts.push(`${spellNumber(hours)} hour${hours === 1 ? "" : "s"}`);
   if (days === 0 && mins > 0) {
     parts.push(`${spellNumber(mins)} minute${mins === 1 ? "" : "s"}`);
   }
@@ -11680,7 +12875,9 @@ function buildVoiceBriefingScript(digest: FleetDigest): string {
       );
     }
     if (digest.landed.length > 12) {
-      lines.push(`And ${spellNumber(digest.landed.length - 12)} more landed waves.`);
+      lines.push(
+        `And ${spellNumber(digest.landed.length - 12)} more landed waves.`,
+      );
     }
   }
   lines.push("");
@@ -11700,7 +12897,9 @@ function buildVoiceBriefingScript(digest: FleetDigest): string {
       lines.push(`${spokenText(b.taskTitle, 120)}${age}`);
     }
     if (digest.blocked.length > 12) {
-      lines.push(`And ${spellNumber(digest.blocked.length - 12)} more blocked programmes.`);
+      lines.push(
+        `And ${spellNumber(digest.blocked.length - 12)} more blocked programmes.`,
+      );
     }
   }
   lines.push("");
@@ -11718,7 +12917,9 @@ function buildVoiceBriefingScript(digest: FleetDigest): string {
       );
     }
     if (digest.needsYou.total > 12) {
-      lines.push(`And ${spellNumber(digest.needsYou.total - 12)} more items need you.`);
+      lines.push(
+        `And ${spellNumber(digest.needsYou.total - 12)} more items need you.`,
+      );
     }
   }
   if (digest.completed.length > 0) {
@@ -11915,7 +13116,8 @@ async function insertTaskWithThread(
       // WAITING has no card and no reason yet, so it is stamped defect —
       // the save stands and the defect renders until a classification
       // is recorded (a pickup clearing the hold clears this too).
-      waitingKind: args.statusOverride === "waiting" ? ("defect" as const) : null,
+      waitingKind:
+        args.statusOverride === "waiting" ? ("defect" as const) : null,
     })
     .returning();
   if (!task) throw new Error("insertTaskWithThread: insert returned no rows");
@@ -11960,7 +13162,8 @@ async function insertTaskWithThread(
 // pickup has been spawned automatically at commission time; the original
 // note (COMMISSION_HANDOFF_NOTE) is kept verbatim for forkTaskFromTime,
 // whose forks spawn nothing and still wait for the main seat.
-const COMMISSION_MARKER = "Commissioned from the Harness — awaiting main-seat pickup";
+const COMMISSION_MARKER =
+  "Commissioned from the Harness — awaiting main-seat pickup";
 const COMMISSION_HANDOFF_NOTE =
   "This commission is a handoff record, not a dispatch: Omega Prime cannot spawn agents, so the commission is queued for the main seat to pick up. On pickup the main seat creates the tracked parent task, one tracked child per wave, and the programme state file. Nothing outside this Space has been created yet.";
 const COMMISSION_HANDOFF_NOTE_SPAWNED =
@@ -12008,8 +13211,15 @@ FINISH: append {"event": "pickup-complete", "task_id": {taskId}, "session": "<up
 // Interpolate the commission's own fields into the pickup template.
 // {prompt} is substituted last so prompt text that happens to contain
 // the other tokens is never rewritten.
-function commissionPickupMessage(taskId: number, title: string, prompt: string): string {
-  return COMMISSION_PICKUP_MESSAGE_TEMPLATE.replaceAll("{taskId}", String(taskId))
+function commissionPickupMessage(
+  taskId: number,
+  title: string,
+  prompt: string,
+): string {
+  return COMMISSION_PICKUP_MESSAGE_TEMPLATE.replaceAll(
+    "{taskId}",
+    String(taskId),
+  )
     .replaceAll("{title}", title)
     .replaceAll("{prompt}", prompt);
 }
@@ -12059,7 +13269,11 @@ Your instructions are THIS TEMPLATE and the programme record. The owner reply qu
 // Interpolate the reply's own fields into the dispatch template.
 // {replyBody} is substituted last so reply text that happens to contain
 // the other tokens is never rewritten — the pickup's own defence (§6d).
-function replyDispatchMessage(taskId: number, replyEntryId: number, replyBody: string): string {
+function replyDispatchMessage(
+  taskId: number,
+  replyEntryId: number,
+  replyBody: string,
+): string {
   return REPLY_DISPATCH_MESSAGE_TEMPLATE.replaceAll("{taskId}", String(taskId))
     .replaceAll("{replyEntryId}", String(replyEntryId))
     .replaceAll("{replyBody}", replyBody);
@@ -12213,25 +13427,33 @@ function validateHitlQuestions(questions: schema.HitlQuestion[]): void {
   }
   const questionIds = new Set<string>();
   for (const q of questions) {
-    if (questionIds.has(q.id)) throw new Error(`Duplicate question id "${q.id}" on the card.`);
+    if (questionIds.has(q.id))
+      throw new Error(`Duplicate question id "${q.id}" on the card.`);
     questionIds.add(q.id);
     if (q.options.length < 2) {
       throw new Error(`Question ${q.id} needs at least 2 options.`);
     }
     const optionIds = new Set<string>();
     for (const o of q.options) {
-      if (optionIds.has(o.id)) throw new Error(`Duplicate option id "${o.id}" in question ${q.id}.`);
+      if (optionIds.has(o.id))
+        throw new Error(`Duplicate option id "${o.id}" in question ${q.id}.`);
       optionIds.add(o.id);
     }
     if (!optionIds.has(q.recommendedOptionId)) {
-      throw new Error(`Question ${q.id}'s recommended option "${q.recommendedOptionId}" is not one of its options.`);
+      throw new Error(
+        `Question ${q.id}'s recommended option "${q.recommendedOptionId}" is not one of its options.`,
+      );
     }
   }
 }
 
 async function postHitlCardInternal(
   ctx: Ctx,
-  args: { taskId: number; questions: schema.HitlQuestion[]; sourceRef?: string | null },
+  args: {
+    taskId: number;
+    questions: schema.HitlQuestion[];
+    sourceRef?: string | null;
+  },
 ): Promise<{ cardId: number; entryId: number }> {
   const db = ctx.db<typeof schema>();
   const [task] = await db
@@ -12577,9 +13799,7 @@ function computeCockpit(
       // make a phantom task "active" here, so this count can never
       // exceed the fleet's own task count.
       tasksActiveInSpan: new Set(
-        spanEntries
-          .filter((e) => taskIdSet.has(e.taskId))
-          .map((e) => e.taskId),
+        spanEntries.filter((e) => taskIdSet.has(e.taskId)).map((e) => e.taskId),
       ).size,
       wavesTickedInSpan,
     },
@@ -12604,7 +13824,7 @@ function computeCockpit(
 export const Actions = {
   listTasks: defineAction({
     description:
-      "Lists every tracked task (programme) newest-activity first, with its status line and wave tick counts, so the agent can see what is running, blocked, waiting, or done. Each task also carries its human-facing followId (000-000-000, 000-000-001, …) assigned in creation order, so a follow ID named in chat (e.g. \"what is blocked on 000-000-037?\") resolves to exactly one task in this list. Each non-done task also carries landingLiveness, the Programmes landing badge computed at read time from its open call's heartbeat age and last-activity age (live ≤5m heartbeat, quiet ≤30m, stalled = a heartbeat on record older than 30m, feed-dark = no heartbeat on record and no activity for over 30m; null for done tasks).",
+      'Lists every tracked task (programme) newest-activity first, with its status line and wave tick counts, so the agent can see what is running, blocked, waiting, or done. Each task also carries its human-facing followId (000-000-000, 000-000-001, …) assigned in creation order, so a follow ID named in chat (e.g. "what is blocked on 000-000-037?") resolves to exactly one task in this list. Each non-done task also carries landingLiveness, the Programmes landing badge computed at read time from its open call\'s heartbeat age and last-activity age (live ≤5m heartbeat, quiet ≤30m, stalled = a heartbeat on record older than 30m, feed-dark = no heartbeat on record and no activity for over 30m; null for done tasks).',
     request: z.object({}),
     response: z.object({ tasks: z.array(taskSummary) }),
     async handler(ctx) {
@@ -12678,7 +13898,14 @@ export const Actions = {
       const entryRows = await db
         .select()
         .from(schema.threadEntries)
-        .where(inArray(schema.threadEntries.kind, ["tool_call", "status", "lane_action", "edit"]))
+        .where(
+          inArray(schema.threadEntries.kind, [
+            "tool_call",
+            "status",
+            "lane_action",
+            "edit",
+          ]),
+        )
         .orderBy(desc(schema.threadEntries.id))
         .limit(30);
       const taskIds = [...new Set(entryRows.map((e) => e.taskId))];
@@ -12781,7 +14008,10 @@ export const Actions = {
         .select()
         .from(schema.approvals)
         .where(
-          and(eq(schema.approvals.taskId, args.taskId), eq(schema.approvals.status, "pending")),
+          and(
+            eq(schema.approvals.taskId, args.taskId),
+            eq(schema.approvals.status, "pending"),
+          ),
         );
       const ciRowsForTask = await db
         .select()
@@ -12789,11 +14019,19 @@ export const Actions = {
         .where(eq(schema.ciSnapshots.taskId, args.taskId))
         .orderBy(asc(schema.ciSnapshots.id));
       const latestCiForTask = ciRowsForTask[ciRowsForTask.length - 1] ?? null;
-      const composed = composeTaskState(task, waveRows, entryRows, ciRowsForTask, openCards, new Date(), {
-        pendingApproval: pendingApprovalRows.length > 0,
-        latestCi: latestCiForTask,
-        evidenceRows,
-      });
+      const composed = composeTaskState(
+        task,
+        waveRows,
+        entryRows,
+        ciRowsForTask,
+        openCards,
+        new Date(),
+        {
+          pendingApproval: pendingApprovalRows.length > 0,
+          latestCi: latestCiForTask,
+          evidenceRows,
+        },
+      );
       // StatusLine figures (Wave 4): the closed whitelist object, derived
       // by the one shared derivation from the composed state plus the
       // latest recorded snapshots. Read-only — nothing here writes.
@@ -12862,7 +14100,9 @@ export const Actions = {
       // itself, never guessed from ordering.
       const cardEntryId = (cardId: number): number | null => {
         const e = entryRows.find(
-          (x) => x.kind === "hitl_card" && x.body.startsWith(`HITL card #${cardId}\n`),
+          (x) =>
+            x.kind === "hitl_card" &&
+            x.body.startsWith(`HITL card #${cardId}\n`),
         );
         return e ? e.id : null;
       };
@@ -12887,10 +14127,15 @@ export const Actions = {
           waitingReason: composed.waitingDefect ? null : task.waitingReason,
           waitingDefect: composed.waitingDefect,
           openHitlCards: openCards.length,
-          openHitlQuestions: openCards.reduce((n, c) => n + c.questions.length, 0),
+          openHitlQuestions: openCards.reduce(
+            (n, c) => n + c.questions.length,
+            0,
+          ),
           boardColumn: task.boardColumn ?? null,
           boardReason: task.boardReason ?? null,
-          boardUpdatedAt: task.boardUpdatedAt ? task.boardUpdatedAt.toISOString() : null,
+          boardUpdatedAt: task.boardUpdatedAt
+            ? task.boardUpdatedAt.toISOString()
+            : null,
           effectiveBoardColumn: composed.effectiveBoardColumn,
           slaLimitMinutes: task.slaLimitMinutes ?? null,
           chain: chainStateOf(task, entryRows),
@@ -12906,7 +14151,9 @@ export const Actions = {
         })),
         entries: entryRows.map((e) => ({
           ...toEntryOut(e),
-          evidence: evidenceRows.filter((ev) => ev.entryId === e.id).map(toEvidenceOut),
+          evidence: evidenceRows
+            .filter((ev) => ev.entryId === e.id)
+            .map(toEvidenceOut),
           // §6b: an owner reply's disposition derives from the entries
           // citing it, computed here at read time — never stored.
           replyDisposition:
@@ -12980,7 +14227,9 @@ export const Actions = {
     async handler(ctx) {
       const db = ctx.db<typeof schema>();
       const BUCKETS = 12;
-      const taskRows = await db.select({ id: schema.tasks.id }).from(schema.tasks);
+      const taskRows = await db
+        .select({ id: schema.tasks.id })
+        .from(schema.tasks);
       const callRows = await db
         .select()
         .from(schema.threadEntries)
@@ -12998,11 +14247,17 @@ export const Actions = {
               callCounts: zeros(),
               errorCounts: zeros(),
               hasData: false,
-              windowStart: only ? (only.startedAt ?? only.createdAt).toISOString() : null,
-              windowEnd: only ? (only.startedAt ?? only.createdAt).toISOString() : null,
+              windowStart: only
+                ? (only.startedAt ?? only.createdAt).toISOString()
+                : null,
+              windowEnd: only
+                ? (only.startedAt ?? only.createdAt).toISOString()
+                : null,
             };
           }
-          const times = calls.map((e) => (e.startedAt ?? e.createdAt).getTime());
+          const times = calls.map((e) =>
+            (e.startedAt ?? e.createdAt).getTime(),
+          );
           const start = Math.min(...times);
           const end = Math.max(...times);
           if (end <= start) {
@@ -13020,9 +14275,13 @@ export const Actions = {
           const errorCounts = zeros();
           calls.forEach((e, i) => {
             const t = times[i] ?? start;
-            const idx = Math.min(BUCKETS - 1, Math.floor(((t - start) / span) * BUCKETS));
+            const idx = Math.min(
+              BUCKETS - 1,
+              Math.floor(((t - start) / span) * BUCKETS),
+            );
             callCounts[idx] = (callCounts[idx] ?? 0) + 1;
-            if (e.toolStatus === "error") errorCounts[idx] = (errorCounts[idx] ?? 0) + 1;
+            if (e.toolStatus === "error")
+              errorCounts[idx] = (errorCounts[idx] ?? 0) + 1;
           });
           return {
             taskId: task.id,
@@ -13206,7 +14465,9 @@ export const Actions = {
           averageScore:
             rows.length > 0
               ? Math.round(
-                  (rows.reduce((sum, r) => sum + r.healthScore, 0) / rows.length) * 10,
+                  (rows.reduce((sum, r) => sum + r.healthScore, 0) /
+                    rows.length) *
+                    10,
                 ) / 10
               : null,
         },
@@ -13223,7 +14484,12 @@ export const Actions = {
     description:
       "Returns the Cockpit's computed command read over the fleet, computed at read time from the task, wave and entry tables with nothing stored: fleet posture by derived status (the same deriveStatus listTasks applies), the whole-record fleet totals exactly as getTelemetry computes them (computeFleetTotals verbatim), activity inside the selected span (spanHours 24, 168 or 720; null means the whole record) — entries by kind, tool-call stats and error rate from the same helper the telemetry reads use, waves ticked in the span — fleet health averaged and ranked from getFleetHealth's own rows, the blocked list with block ages and their basis, calls still running, and the untracked inputs: tokenSpend and gateScore are null (counted per task from the telemetry computation), never zero, because no structured source for them exists.",
     request: z.object({
-      spanHours: z.union([z.literal(24), z.literal(168), z.literal(720), z.null()]),
+      spanHours: z.union([
+        z.literal(24),
+        z.literal(168),
+        z.literal(720),
+        z.null(),
+      ]),
     }),
     response: cockpitResponse,
     handler: async (ctx, args): Promise<CockpitResponse> => {
@@ -13237,7 +14503,13 @@ export const Actions = {
         .select()
         .from(schema.threadEntries)
         .orderBy(asc(schema.threadEntries.id));
-      return computeCockpit(taskRows, waveRows, entryRows, new Date(), args.spanHours);
+      return computeCockpit(
+        taskRows,
+        waveRows,
+        entryRows,
+        new Date(),
+        args.spanHours,
+      );
     },
   }),
 
@@ -13249,13 +14521,28 @@ export const Actions = {
     handler: async (ctx, args): Promise<AnomaliesResponse> => {
       const db = ctx.db<typeof schema>();
       if (args.taskId !== undefined) {
-        const [task] = await db.select().from(schema.tasks).where(eq(schema.tasks.id, args.taskId));
+        const [task] = await db
+          .select()
+          .from(schema.tasks)
+          .where(eq(schema.tasks.id, args.taskId));
         if (!task) throw new Error("That task no longer exists.");
       }
-      const taskRows = await db.select().from(schema.tasks).orderBy(asc(schema.tasks.id));
+      const taskRows = await db
+        .select()
+        .from(schema.tasks)
+        .orderBy(asc(schema.tasks.id));
       const waveRows = await db.select().from(schema.waves);
-      const entryRows = await db.select().from(schema.threadEntries).orderBy(asc(schema.threadEntries.id));
-      return computeAnomalies(taskRows, waveRows, entryRows, new Date(), args.taskId);
+      const entryRows = await db
+        .select()
+        .from(schema.threadEntries)
+        .orderBy(asc(schema.threadEntries.id));
+      return computeAnomalies(
+        taskRows,
+        waveRows,
+        entryRows,
+        new Date(),
+        args.taskId,
+      );
     },
   }),
 
@@ -13266,9 +14553,15 @@ export const Actions = {
     response: dependencyGraphResponse,
     handler: async (ctx): Promise<DependencyGraphResponse> => {
       const db = ctx.db<typeof schema>();
-      const taskRows = await db.select().from(schema.tasks).orderBy(asc(schema.tasks.id));
+      const taskRows = await db
+        .select()
+        .from(schema.tasks)
+        .orderBy(asc(schema.tasks.id));
       const waveRows = await db.select().from(schema.waves);
-      const entryRows = await db.select().from(schema.threadEntries).orderBy(asc(schema.threadEntries.id));
+      const entryRows = await db
+        .select()
+        .from(schema.threadEntries)
+        .orderBy(asc(schema.threadEntries.id));
       return computeDependencyGraph(taskRows, waveRows, entryRows, new Date());
     },
   }),
@@ -13280,11 +14573,23 @@ export const Actions = {
     response: dependenciesResponse,
     handler: async (ctx): Promise<DependenciesResponse> => {
       const db = ctx.db<typeof schema>();
-      const taskRows = await db.select().from(schema.tasks).orderBy(asc(schema.tasks.id));
+      const taskRows = await db
+        .select()
+        .from(schema.tasks)
+        .orderBy(asc(schema.tasks.id));
       const waveRows = await db.select().from(schema.waves);
-      const entryRows = await db.select().from(schema.threadEntries).orderBy(asc(schema.threadEntries.id));
+      const entryRows = await db
+        .select()
+        .from(schema.threadEntries)
+        .orderBy(asc(schema.threadEntries.id));
       const reasonRows = await db.select().from(schema.waitingReasons);
-      return computeDependencies(taskRows, waveRows, entryRows, reasonRows, new Date());
+      return computeDependencies(
+        taskRows,
+        waveRows,
+        entryRows,
+        reasonRows,
+        new Date(),
+      );
     },
   }),
 
@@ -13298,9 +14603,13 @@ export const Actions = {
     response: taskAtTimeResponse,
     handler: async (ctx, args): Promise<TaskAtTimeResponse> => {
       const at = new Date(args.at);
-      if (Number.isNaN(at.getTime())) throw new Error("That time could not be read — use an ISO timestamp.");
+      if (Number.isNaN(at.getTime()))
+        throw new Error("That time could not be read — use an ISO timestamp.");
       const db = ctx.db<typeof schema>();
-      const [task] = await db.select().from(schema.tasks).where(eq(schema.tasks.id, args.taskId));
+      const [task] = await db
+        .select()
+        .from(schema.tasks)
+        .where(eq(schema.tasks.id, args.taskId));
       if (!task) throw new Error("That task no longer exists.");
       const waveRows = await db
         .select()
@@ -13342,7 +14651,9 @@ export const Actions = {
         .nullable(),
       fleet: z.object({
         tasksExisted: z.number(),
-        tasksByStatus: z.array(z.object({ status: taskStatus, count: z.number() })),
+        tasksByStatus: z.array(
+          z.object({ status: taskStatus, count: z.number() }),
+        ),
         wavesTicked: z.number(),
         wavesExisted: z.number(),
         entriesByThen: z.number(),
@@ -13383,7 +14694,8 @@ export const Actions = {
       };
     }> => {
       const at = new Date(args.at);
-      if (Number.isNaN(at.getTime())) throw new Error("That time could not be read — use an ISO timestamp.");
+      if (Number.isNaN(at.getTime()))
+        throw new Error("That time could not be read — use an ISO timestamp.");
       const db = ctx.db<typeof schema>();
       const atMs = at.getTime();
       const completedBy = (e: EntryRow): boolean => {
@@ -13391,7 +14703,10 @@ export const Actions = {
         if (e.toolStatus !== "ok" && e.toolStatus !== "error") return false;
         return (e.completedAt ?? e.createdAt).getTime() <= atMs;
       };
-      const taskRows = await db.select().from(schema.tasks).orderBy(asc(schema.tasks.id));
+      const taskRows = await db
+        .select()
+        .from(schema.tasks)
+        .orderBy(asc(schema.tasks.id));
       const allWaves = await db.select().from(schema.waves);
       const allEntries = await db
         .select()
@@ -13416,8 +14731,13 @@ export const Actions = {
           allEntries.filter((e) => e.taskId === t.id),
           at,
         );
-        byStatus.set(recon.taskStatus, (byStatus.get(recon.taskStatus) ?? 0) + 1);
-        fleetWavesTicked += recon.waves.filter((w) => w.existed && w.statusAtTime === "done").length;
+        byStatus.set(
+          recon.taskStatus,
+          (byStatus.get(recon.taskStatus) ?? 0) + 1,
+        );
+        fleetWavesTicked += recon.waves.filter(
+          (w) => w.existed && w.statusAtTime === "done",
+        ).length;
         fleetWavesExisted += recon.waves.filter((w) => w.existed).length;
         fleetEntries += recon.entryCount;
         for (const e of allEntries) {
@@ -13429,7 +14749,9 @@ export const Actions = {
       const fleetCalls = fleetOk + fleetError;
       const fleet = {
         tasksExisted,
-        tasksByStatus: (["waiting", "running", "blocked", "done"] as TaskStatus[]).map((status) => ({
+        tasksByStatus: (
+          ["waiting", "running", "blocked", "done"] as TaskStatus[]
+        ).map((status) => ({
           status,
           count: byStatus.get(status) ?? 0,
         })),
@@ -13456,7 +14778,10 @@ export const Actions = {
         errorRate: number | null;
       } | null = null;
       if (args.taskId !== undefined) {
-        const [t] = await db.select().from(schema.tasks).where(eq(schema.tasks.id, args.taskId));
+        const [t] = await db
+          .select()
+          .from(schema.tasks)
+          .where(eq(schema.tasks.id, args.taskId));
         if (!t) throw new Error("That task no longer exists.");
         const recon = computeTaskAtTime(
           t,
@@ -13464,7 +14789,9 @@ export const Actions = {
           allEntries.filter((e) => e.taskId === t.id),
           at,
         );
-        const entries = allEntries.filter((e) => e.taskId === t.id && completedBy(e));
+        const entries = allEntries.filter(
+          (e) => e.taskId === t.id && completedBy(e),
+        );
         const ok = entries.filter((e) => e.toolStatus === "ok").length;
         const err = entries.filter((e) => e.toolStatus === "error").length;
         task = {
@@ -13472,7 +14799,9 @@ export const Actions = {
           title: t.title,
           status: recon.taskStatus,
           statusLine: recon.taskStatusLine,
-          wavesTicked: recon.waves.filter((w) => w.existed && w.statusAtTime === "done").length,
+          wavesTicked: recon.waves.filter(
+            (w) => w.existed && w.statusAtTime === "done",
+          ).length,
           wavesExisted: recon.waves.filter((w) => w.existed).length,
           entriesByThen: recon.entryCount,
           callsCompleted: ok + err,
@@ -13554,7 +14883,10 @@ export const Actions = {
       };
     }> => {
       const db = ctx.db<typeof schema>();
-      const taskRows = await db.select().from(schema.tasks).orderBy(asc(schema.tasks.id));
+      const taskRows = await db
+        .select()
+        .from(schema.tasks)
+        .orderBy(asc(schema.tasks.id));
       const waveRows = await db.select().from(schema.waves);
       const entryRows = await db
         .select()
@@ -13563,7 +14895,8 @@ export const Actions = {
       const decisionRows = await db.select().from(schema.decisions);
       const approvalRows = await db.select().from(schema.approvals);
       const titles = new Map(taskRows.map((t) => [t.id, t.title]));
-      const trunc = (s: string, n = 220) => (s.length > n ? `${s.slice(0, n)}…` : s);
+      const trunc = (s: string, n = 220) =>
+        s.length > n ? `${s.slice(0, n)}…` : s;
 
       type Milestone = {
         id: string;
@@ -13663,7 +14996,10 @@ export const Actions = {
       // Completions: a programme whose waves are all ticked now, timed at
       // its last recorded wave landing.
       for (const t of taskRows) {
-        const d = deriveStatus(t, waveRows.filter((w) => w.taskId === t.id));
+        const d = deriveStatus(
+          t,
+          waveRows.filter((w) => w.taskId === t.id),
+        );
         if (d.status !== "done" || d.total === 0) continue;
         const last = lastLandingByTask.get(t.id);
         if (!last) continue;
@@ -13687,9 +15023,14 @@ export const Actions = {
           at: r.createdAt.toISOString(),
           atMs: r.createdAt.getTime(),
           taskId: r.taskId,
-          taskTitle: r.taskId !== null ? (titles.get(r.taskId) ?? `Task #${r.taskId}`) : null,
+          taskTitle:
+            r.taskId !== null
+              ? (titles.get(r.taskId) ?? `Task #${r.taskId}`)
+              : null,
           text: trunc(
-            r.context ? `${r.ruling} — ${r.context} (decided by ${r.decidedBy})` : `${r.ruling} (decided by ${r.decidedBy})`,
+            r.context
+              ? `${r.ruling} — ${r.context} (decided by ${r.decidedBy})`
+              : `${r.ruling} (decided by ${r.decidedBy})`,
           ),
           entryId: r.sourceEntryId,
         });
@@ -13731,12 +15072,15 @@ export const Actions = {
         block_cleared: out.filter((m) => m.kind === "block_cleared").length,
         decision: out.filter((m) => m.kind === "decision").length,
         approval_raised: out.filter((m) => m.kind === "approval_raised").length,
-        approval_resolved: out.filter((m) => m.kind === "approval_resolved").length,
+        approval_resolved: out.filter((m) => m.kind === "approval_resolved")
+          .length,
         commissioned: out.filter((m) => m.kind === "commissioned").length,
         completed: out.filter((m) => m.kind === "completed").length,
       };
       return {
-        milestones: out.slice(0, args.limit).map(({ atMs: _atMs, ...rest }) => rest),
+        milestones: out
+          .slice(0, args.limit)
+          .map(({ atMs: _atMs, ...rest }) => rest),
         counts,
       };
     },
@@ -13761,8 +15105,10 @@ export const Actions = {
       // window (limit + 1 rows, the extra row proving older entries
       // exist) crosses into JS.
       const conds = [];
-      if (args.taskId !== undefined) conds.push(eq(schema.threadEntries.taskId, args.taskId));
-      if (args.kind !== undefined) conds.push(eq(schema.threadEntries.kind, args.kind));
+      if (args.taskId !== undefined)
+        conds.push(eq(schema.threadEntries.taskId, args.taskId));
+      if (args.kind !== undefined)
+        conds.push(eq(schema.threadEntries.kind, args.kind));
       const where = conds.length > 0 ? and(...conds) : undefined;
 
       const matchingRows = await db
@@ -13790,12 +15136,18 @@ export const Actions = {
       // The whole log's recorded span: its first and last entries by id
       // (id order is recorded order), independent of any filter.
       const firstRows = await db
-        .select({ id: schema.threadEntries.id, createdAt: schema.threadEntries.createdAt })
+        .select({
+          id: schema.threadEntries.id,
+          createdAt: schema.threadEntries.createdAt,
+        })
         .from(schema.threadEntries)
         .orderBy(asc(schema.threadEntries.id))
         .limit(1);
       const lastRows = await db
-        .select({ id: schema.threadEntries.id, createdAt: schema.threadEntries.createdAt })
+        .select({
+          id: schema.threadEntries.id,
+          createdAt: schema.threadEntries.createdAt,
+        })
         .from(schema.threadEntries)
         .orderBy(desc(schema.threadEntries.id))
         .limit(1);
@@ -13898,7 +15250,9 @@ export const Actions = {
     request: z.object({
       limit: z.number().int().min(1).max(500).default(100),
       taskId: z.number().int().positive().optional(),
-      spanHours: z.union([z.literal(24), z.literal(168), z.literal(720)]).optional(),
+      spanHours: z
+        .union([z.literal(24), z.literal(168), z.literal(720)])
+        .optional(),
     }),
     response: timelineResponse,
     handler: async (ctx, args): Promise<TimelineResponse> => {
@@ -13934,7 +15288,12 @@ export const Actions = {
         toolName: string | null;
         toolStatus: EntryRow["toolStatus"];
         callSummary: string | null;
-        wave: { position: number; title: string; from: string; to: string } | null;
+        wave: {
+          position: number;
+          title: string;
+          from: string;
+          to: string;
+        } | null;
       };
       const raw: RawEvent[] = [];
       for (const t of taskRows) {
@@ -13959,8 +15318,7 @@ export const Actions = {
       let waveTransitionsTotal = 0;
       for (const e of entryRows) {
         const created = e.createdAt as Date | null;
-        const wave =
-          e.kind === "status" ? parseWaveTransition(e.body) : null;
+        const wave = e.kind === "status" ? parseWaveTransition(e.body) : null;
         if (wave) waveTransitionsTotal++;
         raw.push({
           id: `entry-${e.id}`,
@@ -14022,9 +15380,12 @@ export const Actions = {
         spanHours: args.spanHours ?? null,
         from: spanFromMs !== null ? new Date(spanFromMs).toISOString() : null,
         to: now.toISOString(),
-        tasksCreated: spanEvents.filter((e) => e.category === "task_created").length,
+        tasksCreated: spanEvents.filter((e) => e.category === "task_created")
+          .length,
         entriesRecorded: spanEvents.filter((e) => e.entryId !== null).length,
-        waveTransitions: spanEvents.filter((e) => e.category === "wave_transition").length,
+        waveTransitions: spanEvents.filter(
+          (e) => e.category === "wave_transition",
+        ).length,
         events: spanEvents.length,
         untimedExcluded: spanFromMs === null ? 0 : totals.untimedEvents,
       };
@@ -14149,8 +15510,10 @@ export const Actions = {
       // window (limit + 1 rows, the extra row proving older events
       // exist) crosses into JS for the event list itself.
       const conds = [];
-      if (args.taskId !== undefined) conds.push(eq(schema.busEvents.taskId, args.taskId));
-      if (args.type !== undefined) conds.push(eq(schema.busEvents.type, args.type));
+      if (args.taskId !== undefined)
+        conds.push(eq(schema.busEvents.taskId, args.taskId));
+      if (args.type !== undefined)
+        conds.push(eq(schema.busEvents.type, args.type));
       const where = conds.length > 0 ? and(...conds) : undefined;
 
       const matchingRows = await db
@@ -14363,7 +15726,12 @@ export const Actions = {
           statusLine: z.string(),
           signals: z.array(
             z.object({
-              kind: z.enum(["error_trend", "idle_trajectory", "repeat_block", "failure_cluster"]),
+              kind: z.enum([
+                "error_trend",
+                "idle_trajectory",
+                "repeat_block",
+                "failure_cluster",
+              ]),
               because: z.string(),
               numbers: z.string(),
               evidenceEntryIds: z.array(z.number()),
@@ -14374,7 +15742,11 @@ export const Actions = {
         }),
       ),
       clear: z.array(
-        z.object({ taskId: z.number(), title: z.string(), statusLine: z.string() }),
+        z.object({
+          taskId: z.number(),
+          title: z.string(),
+          statusLine: z.string(),
+        }),
       ),
     }),
     handler: async (
@@ -14393,7 +15765,11 @@ export const Actions = {
         title: string;
         statusLine: string;
         signals: {
-          kind: "error_trend" | "idle_trajectory" | "repeat_block" | "failure_cluster";
+          kind:
+            | "error_trend"
+            | "idle_trajectory"
+            | "repeat_block"
+            | "failure_cluster";
           because: string;
           numbers: string;
           evidenceEntryIds: number[];
@@ -14405,7 +15781,10 @@ export const Actions = {
     }> => {
       const db = ctx.db<typeof schema>();
       const now = new Date();
-      const taskRows = await db.select().from(schema.tasks).orderBy(asc(schema.tasks.id));
+      const taskRows = await db
+        .select()
+        .from(schema.tasks)
+        .orderBy(asc(schema.tasks.id));
       const waveRows = await db.select().from(schema.waves);
       const entryRows = await db
         .select()
@@ -14413,7 +15792,11 @@ export const Actions = {
         .orderBy(asc(schema.threadEntries.id));
 
       type RawSignal = {
-        kind: "error_trend" | "idle_trajectory" | "repeat_block" | "failure_cluster";
+        kind:
+          | "error_trend"
+          | "idle_trajectory"
+          | "repeat_block"
+          | "failure_cluster";
         because: string;
         numbers: string;
         evidenceEntryIds: number[];
@@ -14447,19 +15830,25 @@ export const Actions = {
         const completed = entries
           .filter(
             (e) =>
-              e.kind === "tool_call" && (e.toolStatus === "ok" || e.toolStatus === "error"),
+              e.kind === "tool_call" &&
+              (e.toolStatus === "ok" || e.toolStatus === "error"),
           )
           .sort(
             (a, b) =>
-              (a.completedAt ?? a.createdAt).getTime() - (b.completedAt ?? b.createdAt).getTime(),
+              (a.completedAt ?? a.createdAt).getTime() -
+              (b.completedAt ?? b.createdAt).getTime(),
           );
         if (completed.length >= 10) {
           const recent = completed.slice(-10);
           const earlierPool = completed.slice(0, -10);
           const earlier = earlierPool.slice(-10);
           if (earlier.length >= 5) {
-            const recentErrors = recent.filter((e) => e.toolStatus === "error").length;
-            const earlierErrors = earlier.filter((e) => e.toolStatus === "error").length;
+            const recentErrors = recent.filter(
+              (e) => e.toolStatus === "error",
+            ).length;
+            const earlierErrors = earlier.filter(
+              (e) => e.toolStatus === "error",
+            ).length;
             const recentRate = recentErrors / recent.length;
             const earlierRate = earlierErrors / earlier.length;
             const gapPoints = (recentRate - earlierRate) * 100;
@@ -14468,7 +15857,9 @@ export const Actions = {
                 kind: "error_trend",
                 because: `its tool-call error rate is climbing — ${(recentRate * 100).toFixed(0)}% over the recent window against ${(earlierRate * 100).toFixed(0)}% earlier`,
                 numbers: `Recent window: ${recentErrors} errors / ${recent.length} completed calls (${(recentRate * 100).toFixed(1)}%) · Earlier window: ${earlierErrors} errors / ${earlier.length} calls (${(earlierRate * 100).toFixed(1)}%) · Gap ${gapPoints.toFixed(1)} points (threshold ≥20 points, recent ≥25%, min 5 calls per window)`,
-                evidenceEntryIds: recent.filter((e) => e.toolStatus === "error").map((e) => e.id),
+                evidenceEntryIds: recent
+                  .filter((e) => e.toolStatus === "error")
+                  .map((e) => e.id),
               });
             }
           }
@@ -14480,10 +15871,21 @@ export const Actions = {
         // idle age ≥ ceil((slaLimitMinutes ?? 120) / 2). It is a risk
         // signal about a number, computed from the one facts source —
         // not a state, and never rendered as one.
-        const composed = composeTaskState(task, taskWaves, entries, [], [], now);
-        const idleAgeMinutes = composed.activityState.facts.lastActivityAgeMinutes;
+        const composed = composeTaskState(
+          task,
+          taskWaves,
+          entries,
+          [],
+          [],
+          now,
+        );
+        const idleAgeMinutes =
+          composed.activityState.facts.lastActivityAgeMinutes;
         const limitMinutes = task.slaLimitMinutes ?? GLOBAL_SLA_LIMIT_MINUTES;
-        if (idleAgeMinutes !== null && idleAgeMinutes >= Math.ceil(limitMinutes / 2)) {
+        if (
+          idleAgeMinutes !== null &&
+          idleAgeMinutes >= Math.ceil(limitMinutes / 2)
+        ) {
           signals.push({
             kind: "idle_trajectory",
             because: `Running task with no recorded activity for ${idleAgeMinutes}m — halfway to its SLA limit of ${limitMinutes}m.`,
@@ -14502,7 +15904,8 @@ export const Actions = {
             continue;
           }
           const override = parseTaskStatusOverride(e.body);
-          if (override.isOverrideEntry && override.override === "blocked") blockEntries.push(e);
+          if (override.isOverrideEntry && override.override === "blocked")
+            blockEntries.push(e);
         }
         if (blockEntries.length >= 2) {
           signals.push({
@@ -14523,7 +15926,9 @@ export const Actions = {
           errorsByTool.set(key, list);
         }
         for (const [toolName, errs] of errorsByTool) {
-          const sorted = [...errs].sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
+          const sorted = [...errs].sort(
+            (a, b) => a.createdAt.getTime() - b.createdAt.getTime(),
+          );
           let cluster: EntryRow[] | null = null;
           for (let i = 0; i < sorted.length; i++) {
             const start = sorted[i];
@@ -14570,8 +15975,10 @@ export const Actions = {
           }
           return {
             ...s,
-            newestEvidenceAt: newestMs === null ? null : new Date(newestMs).toISOString(),
-            evidenceStale: newestMs !== null && now.getTime() - newestMs > STALE_EVIDENCE_MS,
+            newestEvidenceAt:
+              newestMs === null ? null : new Date(newestMs).toISOString(),
+            evidenceStale:
+              newestMs !== null && now.getTime() - newestMs > STALE_EVIDENCE_MS,
           };
         });
 
@@ -14583,7 +15990,11 @@ export const Actions = {
             signals: enrichedSignals,
           });
         } else {
-          clear.push({ taskId: task.id, title: task.title, statusLine: d.statusLine });
+          clear.push({
+            taskId: task.id,
+            title: task.title,
+            statusLine: d.statusLine,
+          });
         }
       }
 
@@ -14594,8 +16005,10 @@ export const Actions = {
             "Error-rate trend: recent window (last 10 completed calls) error rate ≥20 points worse than the earlier window (the 10 before), recent rate ≥25%, at least 5 calls in each window.",
           idleTrajectory:
             "Idle trajectory: a running task whose idle age (the shared composeTaskState fact) has reached ≥50% of its SLA limit (per-task limit, or the global 120-minute default).",
-          repeatBlock: "Repeat-block history: ≥2 recorded status entries moving the task or one of its waves into blocked.",
-          failureCluster: "Failure clustering: ≥3 errors of the same toolName within any 60-minute window.",
+          repeatBlock:
+            "Repeat-block history: ≥2 recorded status entries moving the task or one of its waves into blocked.",
+          failureCluster:
+            "Failure clustering: ≥3 errors of the same toolName within any 60-minute window.",
           staleEvidence:
             "Stale evidence: a signal whose newest cited evidence — for idle trajectory, the task's last recorded activity — is more than 24 hours old at read time is labelled stale; the flag rests on older history.",
         },
@@ -14619,15 +16032,21 @@ export const Actions = {
       if (Number.isNaN(from.getTime()) || Number.isNaN(to.getTime())) {
         throw new Error("Those times could not be read — use ISO timestamps.");
       }
-      if (to.getTime() <= from.getTime()) throw new Error("The end time must be after the start time.");
+      if (to.getTime() <= from.getTime())
+        throw new Error("The end time must be after the start time.");
       const db = ctx.db<typeof schema>();
-      const taskRows = await db.select().from(schema.tasks).orderBy(asc(schema.tasks.id));
+      const taskRows = await db
+        .select()
+        .from(schema.tasks)
+        .orderBy(asc(schema.tasks.id));
       const allWaves = await db.select().from(schema.waves);
       const allEntries = await db
         .select()
         .from(schema.threadEntries)
         .orderBy(asc(schema.threadEntries.id));
-      return { diff: computeFleetDiff(taskRows, allWaves, allEntries, from, to) };
+      return {
+        diff: computeFleetDiff(taskRows, allWaves, allEntries, from, to),
+      };
     },
   }),
 
@@ -14638,7 +16057,10 @@ export const Actions = {
     response: queryResponse,
     handler: async (ctx, args): Promise<QueryResponse> => {
       const db = ctx.db<typeof schema>();
-      const taskRows = await db.select().from(schema.tasks).orderBy(asc(schema.tasks.id));
+      const taskRows = await db
+        .select()
+        .from(schema.tasks)
+        .orderBy(asc(schema.tasks.id));
       const allWaves = await db.select().from(schema.waves);
       const allEntries = await db
         .select()
@@ -14653,13 +16075,28 @@ export const Actions = {
         taskTitle: titles.get(e.taskId) ?? "Task",
         kind: e.kind,
         createdAt: e.createdAt.toISOString(),
-        excerpt: excerptOf(e.callSummary && e.kind === "tool_call" ? `${e.toolName ?? "tool"} — ${e.body}` : e.body),
+        excerpt: excerptOf(
+          e.callSummary && e.kind === "tool_call"
+            ? `${e.toolName ?? "tool"} — ${e.body}`
+            : e.body,
+        ),
       });
 
       // Intent: what changed since <phrase> — delegate to diff logic.
-      if (q.includes("what changed") || q.includes("what's changed") || q.includes("changed since")) {
-        const from = parseSincePhrase(q, now) ?? new Date(now.getTime() - 86400000);
-        const diff = computeFleetDiff(taskRows, allWaves, allEntries, from, now);
+      if (
+        q.includes("what changed") ||
+        q.includes("what's changed") ||
+        q.includes("changed since")
+      ) {
+        const from =
+          parseSincePhrase(q, now) ?? new Date(now.getTime() - 86400000);
+        const diff = computeFleetDiff(
+          taskRows,
+          allWaves,
+          allEntries,
+          from,
+          now,
+        );
         const evIds = new Set<number>();
         const evidence: QueryEvidence[] = [];
         const pushEv = (entryId: number) => {
@@ -14670,7 +16107,8 @@ export const Actions = {
           evidence.push(toEvidence(e));
         };
         for (const w of diff.wavesTicked) pushEv(w.entryId);
-        for (const s of diff.statusChanges) for (const id of s.evidenceEntryIds) pushEv(id);
+        for (const s of diff.statusChanges)
+          for (const id of s.evidenceEntryIds) pushEv(id);
         for (const t of diff.toolCallItems) pushEv(t.entryId);
         const answer =
           `Between ${diff.from} and ${diff.to}: ${diff.wavesTicked.length} wave${diff.wavesTicked.length === 1 ? "" : "s"} ticked, ` +
@@ -14695,7 +16133,11 @@ export const Actions = {
       }
 
       // Intent: blocked tasks and why.
-      if (q.includes("blocked") || q.includes("blocker") || q.includes("stuck")) {
+      if (
+        q.includes("blocked") ||
+        q.includes("blocker") ||
+        q.includes("stuck")
+      ) {
         const evidence: QueryEvidence[] = [];
         const lines: string[] = [];
         for (const task of taskRows) {
@@ -14706,18 +16148,34 @@ export const Actions = {
           const blockedEntry =
             [...taskEntries]
               .reverse()
-              .find((e) => e.kind === "status" && e.body.toLowerCase().includes("blocked")) ??
+              .find(
+                (e) =>
+                  e.kind === "status" &&
+                  e.body.toLowerCase().includes("blocked"),
+              ) ??
             [...taskEntries].reverse().find((e) => e.kind === "update") ??
             taskEntries[taskEntries.length - 1];
-          const why = blockedEntry ? excerptOf(blockedEntry.body, 200) : "No reason recorded in the thread.";
-          lines.push(`${task.title} — ${d.statusLine}. Latest block record: ${why}`);
+          const why = blockedEntry
+            ? excerptOf(blockedEntry.body, 200)
+            : "No reason recorded in the thread.";
+          lines.push(
+            `${task.title} — ${d.statusLine}. Latest block record: ${why}`,
+          );
           if (blockedEntry) evidence.push(toEvidence(blockedEntry));
         }
         const answer =
           lines.length > 0
             ? `${lines.length} task${lines.length === 1 ? " is" : "s are"} currently blocked. ${lines.join(" ")}`
             : "No tasks are currently blocked.";
-        return { question: args.question, intent: "blocked", understood: true, answer, evidence, range: null, diff: null };
+        return {
+          question: args.question,
+          intent: "blocked",
+          understood: true,
+          answer,
+          evidence,
+          range: null,
+          diff: null,
+        };
       }
 
       // Intent: what landed today.
@@ -14726,30 +16184,55 @@ export const Actions = {
         q.includes("done today") ||
         q.includes("completed today") ||
         q.includes("finished today") ||
-        (q.includes("today") && (q.includes("landed") || q.includes("done") || q.includes("shipped") || q.includes("completed")))
+        (q.includes("today") &&
+          (q.includes("landed") ||
+            q.includes("done") ||
+            q.includes("shipped") ||
+            q.includes("completed")))
       ) {
         const from = startOfLocalDay(now);
-        const diff = computeFleetDiff(taskRows, allWaves, allEntries, from, now);
+        const diff = computeFleetDiff(
+          taskRows,
+          allWaves,
+          allEntries,
+          from,
+          now,
+        );
         const evidence: QueryEvidence[] = [];
         const seen = new Set<number>();
         for (const w of diff.wavesTicked) {
           const e = allEntries.find((x) => x.id === w.entryId);
-          if (e && !seen.has(e.id)) { seen.add(e.id); evidence.push(toEvidence(e)); }
-        }
-        for (const s of diff.statusChanges.filter((x) => x.toStatus === "done")) {
-          for (const id of s.evidenceEntryIds) {
-            const e = allEntries.find((x) => x.id === id);
-            if (e && !seen.has(e.id)) { seen.add(e.id); evidence.push(toEvidence(e)); }
+          if (e && !seen.has(e.id)) {
+            seen.add(e.id);
+            evidence.push(toEvidence(e));
           }
         }
-        const doneTasks = diff.statusChanges.filter((x) => x.toStatus === "done");
+        for (const s of diff.statusChanges.filter(
+          (x) => x.toStatus === "done",
+        )) {
+          for (const id of s.evidenceEntryIds) {
+            const e = allEntries.find((x) => x.id === id);
+            if (e && !seen.has(e.id)) {
+              seen.add(e.id);
+              evidence.push(toEvidence(e));
+            }
+          }
+        }
+        const doneTasks = diff.statusChanges.filter(
+          (x) => x.toStatus === "done",
+        );
         const answer =
           diff.wavesTicked.length === 0 && doneTasks.length === 0
             ? `Nothing has landed since local midnight (${from.toISOString()}): no waves were ticked and no tasks completed in that window.`
             : `Since local midnight: ${diff.wavesTicked.length} wave${diff.wavesTicked.length === 1 ? "" : "s"} ticked` +
-              (diff.wavesTicked.length > 0 ? ` (${diff.wavesTicked.map((w) => `${w.taskTitle} — Wave ${w.position}`).join("; ")})` : "") +
+              (diff.wavesTicked.length > 0
+                ? ` (${diff.wavesTicked.map((w) => `${w.taskTitle} — Wave ${w.position}`).join("; ")})`
+                : "") +
               ` and ${doneTasks.length} task${doneTasks.length === 1 ? "" : "s"} completed` +
-              (doneTasks.length > 0 ? ` (${doneTasks.map((t) => t.taskTitle).join("; ")})` : "") + `.`;
+              (doneTasks.length > 0
+                ? ` (${doneTasks.map((t) => t.taskTitle).join("; ")})`
+                : "") +
+              `.`;
         return {
           question: args.question,
           intent: "landed_today",
@@ -14762,7 +16245,7 @@ export const Actions = {
       }
 
       // Intent: which calls failed.
-      if (q.includes("fail") || q.includes("error") && q.includes("call")) {
+      if (q.includes("fail") || (q.includes("error") && q.includes("call"))) {
         const failed = allEntries
           .filter((e) => e.kind === "tool_call" && e.toolStatus === "error")
           .sort((a, b) => b.id - a.id)
@@ -14772,19 +16255,67 @@ export const Actions = {
           failed.length === 0
             ? "No failed tool calls are recorded."
             : `${failed.length} failed tool call${failed.length === 1 ? "" : "s"} (most recent first): ` +
-              failed.map((e) => `${titles.get(e.taskId) ?? "Task"} — ${e.toolName ?? "tool"} (entry #${e.id})`).join("; ") + ".";
-        return { question: args.question, intent: "failed_calls", understood: true, answer, evidence, range: null, diff: null };
+              failed
+                .map(
+                  (e) =>
+                    `${titles.get(e.taskId) ?? "Task"} — ${e.toolName ?? "tool"} (entry #${e.id})`,
+                )
+                .join("; ") +
+              ".";
+        return {
+          question: args.question,
+          intent: "failed_calls",
+          understood: true,
+          answer,
+          evidence,
+          range: null,
+          diff: null,
+        };
       }
 
       // Fallback: keyword evidence — plainly not understood as a query.
-      const stopwords = new Set(["what", "which", "when", "where", "who", "how", "many", "much", "the", "a", "an", "is", "are", "was", "were", "did", "do", "does", "show", "me", "tell", "about", "please", "this", "that", "with", "from", "have", "has", "been", "were", "whats"]);
+      const stopwords = new Set([
+        "what",
+        "which",
+        "when",
+        "where",
+        "who",
+        "how",
+        "many",
+        "much",
+        "the",
+        "a",
+        "an",
+        "is",
+        "are",
+        "was",
+        "were",
+        "did",
+        "do",
+        "does",
+        "show",
+        "me",
+        "tell",
+        "about",
+        "please",
+        "this",
+        "that",
+        "with",
+        "from",
+        "have",
+        "has",
+        "been",
+        "were",
+        "whats",
+      ]);
       const tokens = q
         .replace(/[^a-z0-9\s]/g, " ")
         .split(/\s+/)
         .filter((t) => t.length >= 3 && !stopwords.has(t));
       const scored: { e: EntryRow; score: number }[] = [];
       for (const e of allEntries) {
-        const hay = `${e.body} ${e.callSummary ?? ""} ${e.toolName ?? ""}`.toLowerCase();
+        const hay =
+          `${e.body} ${e.callSummary ?? ""} ${e.toolName ?? ""}`.toLowerCase();
         let score = 0;
         for (const t of tokens) if (hay.includes(t)) score += 1;
         if (score > 0) scored.push({ e, score });
@@ -14796,7 +16327,15 @@ export const Actions = {
         top.length === 0
           ? "This question was answered by keyword evidence, not understood as a query — and no entries matched its keywords, so there is no evidence to cite."
           : `This question was answered by keyword evidence, not understood as a query. The ${top.length} closest matching entr${top.length === 1 ? "y is" : "ies are"} cited below as evidence.`;
-      return { question: args.question, intent: "keyword_evidence", understood: false, answer, evidence, range: null, diff: null };
+      return {
+        question: args.question,
+        intent: "keyword_evidence",
+        understood: false,
+        answer,
+        evidence,
+        range: null,
+        diff: null,
+      };
     },
   }),
 
@@ -14842,14 +16381,24 @@ export const Actions = {
       }
       const taskById = new Map(taskRows.map((t) => [t.id, t]));
       const statusByTask = new Map(
-        taskRows.map((t) => [t.id, deriveStatus(t, wavesByTask.get(t.id) ?? []).status]),
+        taskRows.map((t) => [
+          t.id,
+          deriveStatus(t, wavesByTask.get(t.id) ?? []).status,
+        ]),
       );
       const q = args.query.toLowerCase();
-      const fromMs = args.dateFrom !== undefined ? parseSearchDateBound(args.dateFrom, "from") : null;
-      const toMs = args.dateTo !== undefined ? parseSearchDateBound(args.dateTo, "to") : null;
+      const fromMs =
+        args.dateFrom !== undefined
+          ? parseSearchDateBound(args.dateFrom, "from")
+          : null;
+      const toMs =
+        args.dateTo !== undefined
+          ? parseSearchDateBound(args.dateTo, "to")
+          : null;
       const taskPasses = (taskId: number): boolean =>
         (args.taskId === undefined || taskId === args.taskId) &&
-        (args.taskStatus === undefined || statusByTask.get(taskId) === args.taskStatus);
+        (args.taskStatus === undefined ||
+          statusByTask.get(taskId) === args.taskStatus);
       // The scan is pushed into SQLite: every composable filter and the
       // text match itself are WHERE conditions, the total is a COUNT(*),
       // and only the page of rows the UI will render (at most `limit`)
@@ -14864,9 +16413,12 @@ export const Actions = {
       const statusTaskIds =
         args.taskStatus === undefined
           ? null
-          : taskRows.filter((t) => statusByTask.get(t.id) === args.taskStatus).map((t) => t.id);
+          : taskRows
+              .filter((t) => statusByTask.get(t.id) === args.taskStatus)
+              .map((t) => t.id);
       const conds = [];
-      if (args.taskId !== undefined) conds.push(eq(schema.threadEntries.taskId, args.taskId));
+      if (args.taskId !== undefined)
+        conds.push(eq(schema.threadEntries.taskId, args.taskId));
       if (statusTaskIds !== null) {
         conds.push(
           statusTaskIds.length > 0
@@ -14874,10 +16426,14 @@ export const Actions = {
             : sql`1 = 0`,
         );
       }
-      if (args.kind !== undefined) conds.push(eq(schema.threadEntries.kind, args.kind));
-      if (args.toolStatus !== undefined) conds.push(eq(schema.threadEntries.toolStatus, args.toolStatus));
-      if (fromMs !== null) conds.push(gte(schema.threadEntries.createdAt, new Date(fromMs)));
-      if (toMs !== null) conds.push(lte(schema.threadEntries.createdAt, new Date(toMs)));
+      if (args.kind !== undefined)
+        conds.push(eq(schema.threadEntries.kind, args.kind));
+      if (args.toolStatus !== undefined)
+        conds.push(eq(schema.threadEntries.toolStatus, args.toolStatus));
+      if (fromMs !== null)
+        conds.push(gte(schema.threadEntries.createdAt, new Date(fromMs)));
+      if (toMs !== null)
+        conds.push(lte(schema.threadEntries.createdAt, new Date(toMs)));
       if (q !== "") {
         conds.push(
           sql`(instr(lower(${schema.threadEntries.body}), lower(${q})) > 0 OR instr(lower(coalesce(${schema.threadEntries.callSummary}, '')), lower(${q})) > 0 OR instr(lower(coalesce(${schema.threadEntries.toolName}, '')), lower(${q})) > 0)`,
@@ -14914,8 +16470,12 @@ export const Actions = {
           matchedField = "body";
         } else {
           const bodyHit = makeExcerpt(e.body, q);
-          const summaryHit = e.callSummary ? makeExcerpt(e.callSummary, q) : { excerpt: "", matched: false };
-          const toolHit = e.toolName ? makeExcerpt(e.toolName, q) : { excerpt: "", matched: false };
+          const summaryHit = e.callSummary
+            ? makeExcerpt(e.callSummary, q)
+            : { excerpt: "", matched: false };
+          const toolHit = e.toolName
+            ? makeExcerpt(e.toolName, q)
+            : { excerpt: "", matched: false };
           if (bodyHit.matched) {
             excerpt = bodyHit.excerpt;
             matchedField = "body";
@@ -14950,7 +16510,10 @@ export const Actions = {
       if (q !== "") {
         for (const t of taskRows) {
           if (!taskPasses(t.id)) continue;
-          const fields: { field: SearchTaskResult["matchedField"]; text: string | null }[] = [
+          const fields: {
+            field: SearchTaskResult["matchedField"];
+            text: string | null;
+          }[] = [
             { field: "title", text: t.title },
             { field: "prompt", text: t.prompt },
             { field: "upliftedPrompt", text: t.upliftedPrompt },
@@ -15085,7 +16648,13 @@ export const Actions = {
       title: z.string().trim().min(1).max(160),
       prompt: z.string().trim().min(1).max(8000),
       upliftedPrompt: z.string().trim().max(12000).optional(),
-      slaLimitMinutes: z.number().int().positive().max(10080).nullable().optional(),
+      slaLimitMinutes: z
+        .number()
+        .int()
+        .positive()
+        .max(10080)
+        .nullable()
+        .optional(),
       waves: z
         .array(
           z.object({
@@ -15127,16 +16696,30 @@ export const Actions = {
         .max(30)
         .default([]),
     }),
-    response: z.object({ id: z.number(), followId: z.string().nullable(), handoffEntryId: z.number() }),
+    response: z.object({
+      id: z.number(),
+      followId: z.string().nullable(),
+      handoffEntryId: z.number(),
+    }),
     async handler(ctx, args) {
-      const firstLine = args.prompt.split("\n").map((l) => l.trim()).find((l) => l.length > 0) ?? "Commissioned programme";
-      const title = args.title?.trim() ? args.title.trim() : firstLine.slice(0, 160);
+      const firstLine =
+        args.prompt
+          .split("\n")
+          .map((l) => l.trim())
+          .find((l) => l.length > 0) ?? "Commissioned programme";
+      const title = args.title?.trim()
+        ? args.title.trim()
+        : firstLine.slice(0, 160);
       const task = await insertTaskWithThread(ctx, {
         title,
         prompt: args.prompt,
         upliftedPrompt: args.upliftedPrompt,
         statusOverride: "waiting",
-        waves: args.waves.map((w) => ({ title: w.title, detail: w.detail, status: "pending" as WaveStatus })),
+        waves: args.waves.map((w) => ({
+          title: w.title,
+          detail: w.detail,
+          status: "pending" as WaveStatus,
+        })),
       });
       const handoffEntryId = await appendEntry(ctx, {
         taskId: task.id,
@@ -15169,7 +16752,9 @@ export const Actions = {
       let spawnFailure: string | null = null;
       try {
         if (!ctx.agent || typeof ctx.agent.spawnTask !== "function") {
-          throw new Error("ctx.agent.spawnTask is unavailable in this runtime.");
+          throw new Error(
+            "ctx.agent.spawnTask is unavailable in this runtime.",
+          );
         }
         const spawned = await ctx.agent.spawnTask(
           commissionPickupMessage(task.id, title, args.prompt),
@@ -15217,11 +16802,16 @@ export const Actions = {
         (e) => e.kind === "status" && e.body.startsWith(COMMISSION_MARKER),
       );
       if (handoffIdx < 0) {
-        throw new Error("This task has no commission handoff to pick up — it was not commissioned from the Space.");
+        throw new Error(
+          "This task has no commission handoff to pick up — it was not commissioned from the Space.",
+        );
       }
       const alreadyPickedUp = entries
         .slice(handoffIdx + 1)
-        .some((e) => e.kind === "status" && e.body.startsWith(COMMISSION_PICKUP_MARKER));
+        .some(
+          (e) =>
+            e.kind === "status" && e.body.startsWith(COMMISSION_PICKUP_MARKER),
+        );
       if (alreadyPickedUp) {
         throw new Error("This commission has already been picked up.");
       }
@@ -15234,7 +16824,13 @@ export const Actions = {
       if (task.statusOverride === "waiting") {
         await db
           .update(schema.tasks)
-          .set({ statusOverride: null, waitingKind: null, waitingRef: null, waitingReason: null, updatedAt: new Date() })
+          .set({
+            statusOverride: null,
+            waitingKind: null,
+            waitingRef: null,
+            waitingReason: null,
+            updatedAt: new Date(),
+          })
           .where(eq(schema.tasks.id, args.taskId));
       }
       await emitEvent(ctx, args.taskId, "task.picked_up", {
@@ -15358,7 +16954,9 @@ export const Actions = {
             : null,
         });
       }
-      commissions.sort((a, b) => b.commissionedAt.localeCompare(a.commissionedAt));
+      commissions.sort((a, b) =>
+        b.commissionedAt.localeCompare(a.commissionedAt),
+      );
       return { commissions };
     },
   }),
@@ -15379,7 +16977,12 @@ export const Actions = {
     handler: async (
       ctx,
       args,
-    ): Promise<{ id: number; followId: string | null; forkEntryId: number; handoffEntryId: number }> => {
+    ): Promise<{
+      id: number;
+      followId: string | null;
+      forkEntryId: number;
+      handoffEntryId: number;
+    }> => {
       const at = new Date(args.at);
       if (Number.isNaN(at.getTime())) {
         throw new Error("That time could not be read — use an ISO timestamp.");
@@ -15433,7 +17036,8 @@ export const Actions = {
         `reconstructed from its thread record:\n${stateSummary}\n` +
         `This fork is a new programme seeded from that recorded past state; the source task continues untouched.`;
       const titleBase = `Fork of ${task.title}`;
-      const title = titleBase.length > 160 ? titleBase.slice(0, 160) : titleBase;
+      const title =
+        titleBase.length > 160 ? titleBase.slice(0, 160) : titleBase;
       const fork = await insertTaskWithThread(ctx, {
         title,
         prompt: forkPrompt,
@@ -15470,7 +17074,12 @@ export const Actions = {
         note: COMMISSION_HANDOFF_NOTE,
       });
       invalidateTask(ctx, fork.id);
-      return { id: fork.id, followId: fork.followId ?? null, forkEntryId, handoffEntryId };
+      return {
+        id: fork.id,
+        followId: fork.followId ?? null,
+        forkEntryId,
+        handoffEntryId,
+      };
     },
   }),
 
@@ -15544,7 +17153,9 @@ export const Actions = {
       let spawnFailure: string | null = null;
       try {
         if (!ctx.agent || typeof ctx.agent.spawnTask !== "function") {
-          throw new Error("ctx.agent.spawnTask is unavailable in this runtime.");
+          throw new Error(
+            "ctx.agent.spawnTask is unavailable in this runtime.",
+          );
         }
         const spawned = await ctx.agent.spawnTask(
           replyDispatchMessage(args.taskId, id, args.body),
@@ -15670,10 +17281,15 @@ export const Actions = {
           .select()
           .from(schema.threadEntries)
           .where(eq(schema.threadEntries.id, args.callId));
-        if (!existing || existing.taskId !== args.taskId || existing.kind !== "tool_call") {
+        if (
+          !existing ||
+          existing.taskId !== args.taskId ||
+          existing.kind !== "tool_call"
+        ) {
           throw new Error("That tool call no longer exists.");
         }
-        if (args.toolStatus === "running") throw new Error("A completion must be ok or error.");
+        if (args.toolStatus === "running")
+          throw new Error("A completion must be ok or error.");
         assertExitCodeConsistent(args.exitCode, args.toolStatus);
         const started = existing.startedAt ?? existing.createdAt;
         await db
@@ -15687,7 +17303,8 @@ export const Actions = {
             model: args.model ?? existing.model,
             toolStatus: args.toolStatus,
             completedAt: now,
-            durationMs: args.durationMs ?? Math.max(0, now.getTime() - started.getTime()),
+            durationMs:
+              args.durationMs ?? Math.max(0, now.getTime() - started.getTime()),
             heartbeatAt: now,
             ...(args.exitCode !== undefined ? { exitCode: args.exitCode } : {}),
           })
@@ -15700,7 +17317,8 @@ export const Actions = {
           entryId: args.callId,
           toolName: args.toolName ?? existing.toolName,
           toolStatus: args.toolStatus,
-          durationMs: args.durationMs ?? Math.max(0, now.getTime() - started.getTime()),
+          durationMs:
+            args.durationMs ?? Math.max(0, now.getTime() - started.getTime()),
         });
         await touchTask(ctx, args.taskId);
         invalidateTask(ctx, args.taskId);
@@ -15708,11 +17326,18 @@ export const Actions = {
       }
       // Creation path.
       if (!args.toolName) throw new Error("Name the tool that was called.");
-      if (!args.body && !args.summary) throw new Error("Describe the tool call.");
+      if (!args.body && !args.summary)
+        throw new Error("Describe the tool call.");
       const isRunning = args.toolStatus === "running";
       if (args.exitCode !== undefined) {
-        if (isRunning) throw new Error("An exit code can only be recorded when a call completes.");
-        assertExitCodeConsistent(args.exitCode, args.toolStatus as "ok" | "error");
+        if (isRunning)
+          throw new Error(
+            "An exit code can only be recorded when a call completes.",
+          );
+        assertExitCodeConsistent(
+          args.exitCode,
+          args.toolStatus as "ok" | "error",
+        );
       }
       const id = await appendEntry(ctx, {
         taskId: args.taskId,
@@ -15789,7 +17414,11 @@ export const Actions = {
           batchId: args.batchId ?? null,
           exitCode: null,
         },
-        { toolName: args.toolName, summary: args.summary, actor: args.seat ?? "agent" },
+        {
+          toolName: args.toolName,
+          summary: args.summary,
+          actor: args.seat ?? "agent",
+        },
       );
       await emitEvent(ctx, args.taskId, "call.started", {
         taskId: args.taskId,
@@ -15820,7 +17449,11 @@ export const Actions = {
         .select()
         .from(schema.threadEntries)
         .where(eq(schema.threadEntries.id, args.callId));
-      if (!existing || existing.taskId !== args.taskId || existing.kind !== "tool_call") {
+      if (
+        !existing ||
+        existing.taskId !== args.taskId ||
+        existing.kind !== "tool_call"
+      ) {
         throw new Error("That tool call no longer exists.");
       }
       assertExitCodeConsistent(args.exitCode, args.toolStatus);
@@ -15933,7 +17566,11 @@ export const Actions = {
         .select()
         .from(schema.outbox)
         .where(isNull(schema.outbox.publishedAt))
-        .orderBy(asc(schema.outbox.occurredAt), asc(schema.outbox.aggregateSeq), asc(schema.outbox.eventId))
+        .orderBy(
+          asc(schema.outbox.occurredAt),
+          asc(schema.outbox.aggregateSeq),
+          asc(schema.outbox.eventId),
+        )
         .limit(args.limit);
       if (rows.length > 0) {
         const statements: BatchItem<"sqlite">[] = rows.map((row) =>
@@ -16065,7 +17702,13 @@ export const Actions = {
             });
           }
           if (taskStatusBefore !== null) {
-            await notifyTaskTransition(ctx, taskBefore, taskStatusBefore, taskStatusAfter, statusEntryId);
+            await notifyTaskTransition(
+              ctx,
+              taskBefore,
+              taskStatusBefore,
+              taskStatusAfter,
+              statusEntryId,
+            );
           }
           // Waiting law: a wave move that drives the task into WAITING
           // without a live classification stamps the defect (the save
@@ -16080,7 +17723,12 @@ export const Actions = {
             if (!hasLive) {
               await db
                 .update(schema.tasks)
-                .set({ waitingKind: "defect", waitingRef: null, waitingReason: null, updatedAt: new Date() })
+                .set({
+                  waitingKind: "defect",
+                  waitingRef: null,
+                  waitingReason: null,
+                  updatedAt: new Date(),
+                })
                 .where(eq(schema.tasks.id, before.taskId));
             }
           }
@@ -16142,7 +17790,10 @@ export const Actions = {
       // classification (an open card or a recorded reason); a waiting
       // task with neither is stamped "defect" — the save is never
       // refused, the defect renders. Leaving waiting clears the fields.
-      const updates: Partial<TaskRow> = { statusOverride: args.status, updatedAt: new Date() };
+      const updates: Partial<TaskRow> = {
+        statusOverride: args.status,
+        updatedAt: new Date(),
+      };
       if (args.status === "waiting") {
         const hasLive =
           (task.waitingKind === "hitl" ||
@@ -16174,8 +17825,17 @@ export const Actions = {
             ? `Task status set to ${args.status.toUpperCase()}`
             : "Task status back to wave-derived"),
       });
-      const statusAfter = deriveStatus({ ...task, statusOverride: args.status }, waveRowsBefore).status;
-      await notifyTaskTransition(ctx, task, statusBefore, statusAfter, statusEntryId);
+      const statusAfter = deriveStatus(
+        { ...task, statusOverride: args.status },
+        waveRowsBefore,
+      ).status;
+      await notifyTaskTransition(
+        ctx,
+        task,
+        statusBefore,
+        statusAfter,
+        statusEntryId,
+      );
       if (task.statusOverride !== args.status) {
         await emitEvent(ctx, args.taskId, "task.status_changed", {
           taskId: args.taskId,
@@ -16214,7 +17874,10 @@ export const Actions = {
       reason: z.string().trim().min(1).max(500),
     }),
     response: setBoardStateResponse,
-    handler: async (ctx, args): Promise<z.infer<typeof setBoardStateResponse>> => {
+    handler: async (
+      ctx,
+      args,
+    ): Promise<z.infer<typeof setBoardStateResponse>> => {
       const db = ctx.db<typeof schema>();
       const [task] = await db
         .select()
@@ -16427,7 +18090,8 @@ export const Actions = {
           updatedAt: at("2026-12-15T21:30:00Z"),
         })
         .returning();
-      if (!migration) throw new Error("seedProgrammes: migration insert returned no rows");
+      if (!migration)
+        throw new Error("seedProgrammes: migration insert returned no rows");
       const migrationWaves: {
         title: string;
         detail: string;
@@ -16436,31 +18100,36 @@ export const Actions = {
       }[] = [
         {
           title: "Ultrathink redeploy",
-          detail: "W1 ruling (A) executed end to end: push to main, then redeploy so the server runs current code.",
+          detail:
+            "W1 ruling (A) executed end to end: push to main, then redeploy so the server runs current code.",
           status: "done",
           when: "2026-12-15T15:00:00Z",
         },
         {
           title: "Omega leverage proof",
-          detail: "SPE-49739 — the gates run through the connector against current main.",
+          detail:
+            "SPE-49739 — the gates run through the connector against current main.",
           status: "done",
           when: "2026-12-15T16:30:00Z",
         },
         {
           title: "Realm launcher fix",
-          detail: "Launcher-exec fix merged as realm PR #380 at a genuine 5/5, all CI green. Merged is not live-proven: a live forced-session proof is still outstanding.",
+          detail:
+            "Launcher-exec fix merged as realm PR #380 at a genuine 5/5, all CI green. Merged is not live-proven: a live forced-session proof is still outstanding.",
           status: "done",
           when: "2026-12-15T17:30:00Z",
         },
         {
           title: "Swarm registry + Ultrathink SDLC binding",
-          detail: "Registry half landed in full. The SDLC leg (session↔PR binding, PR #515) is stopped at the Realm pre-flight — no coding past a FAIL, no silent fallback.",
+          detail:
+            "Registry half landed in full. The SDLC leg (session↔PR binding, PR #515) is stopped at the Realm pre-flight — no coding past a FAIL, no silent fallback.",
           status: "blocked",
           when: "2026-12-15T21:00:00Z",
         },
         {
           title: "Full circuit proof",
-          detail: "Slash → Ultrathink → Core → registry subagents → verdict, run as one circuit. Queued behind Wave 4.",
+          detail:
+            "Slash → Ultrathink → Core → registry subagents → verdict, run as one circuit. Queued behind Wave 4.",
           status: "pending",
           when: "2026-12-15T21:30:00Z",
         },
@@ -16546,7 +18215,8 @@ export const Actions = {
           updatedAt: at("2026-12-15T22:05:00Z"),
         })
         .returning();
-      if (!substrate) throw new Error("seedProgrammes: substrate insert returned no rows");
+      if (!substrate)
+        throw new Error("seedProgrammes: substrate insert returned no rows");
       const substrateWaves: {
         title: string;
         detail: string;
@@ -16555,19 +18225,22 @@ export const Actions = {
       }[] = [
         {
           title: "Discover the banks from the deployment",
-          detail: "Enumerate the banks that actually exist — from the Hindsight container itself and the writers' configuration, reconciled.",
+          detail:
+            "Enumerate the banks that actually exist — from the Hindsight container itself and the writers' configuration, reconciled.",
           status: "done",
           when: "2026-12-15T21:50:00Z",
         },
         {
           title: "Set HINDSIGHT_BANKS and verify recall",
-          detail: "One line appended to /etc/substrate/substrate.env (backup kept), only substrate-mcp restarted, recall verified bank-attributed.",
+          detail:
+            "One line appended to /etc/substrate/substrate.env (backup kept), only substrate-mcp restarted, recall verified bank-attributed.",
           status: "done",
           when: "2026-12-15T22:00:00Z",
         },
         {
           title: "Raise the recall budget",
-          detail: "HINDSIGHT_RECALL_BUDGET_MS, sized from the code's documented maximum against the observed 6.6s cold recall. Ordered by Ove; dispatched with the same backup-first procedure.",
+          detail:
+            "HINDSIGHT_RECALL_BUDGET_MS, sized from the code's documented maximum against the observed 6.6s cold recall. Ordered by Ove; dispatched with the same backup-first procedure.",
           status: "running",
           when: "2026-12-15T22:05:00Z",
         },
@@ -16599,7 +18272,7 @@ export const Actions = {
           author: "agent",
           toolName: "Set HINDSIGHT_BANKS + recall verification",
           toolStatus: "ok",
-          body: "Before → after, same query path. Before: degraded: true — 'no recall bank for surface unattributed: configure HINDSIGHT_BANKS'. After: the stored fact returned with \"bank\": \"sub-claude-code\" attribution, degraded: false; memory_brief and docs_search spot checks healthy. One line appended to /etc/substrate/substrate.env (backup kept alongside; the legacy singular variable untouched); only substrate-mcp restarted. Caveat noted, not silently fixed: the first recall after a long idle took ~6.6s cold against a 1.5s default budget, degraded once, then self-healed warm (~0.75s).",
+          body: 'Before → after, same query path. Before: degraded: true — \'no recall bank for surface unattributed: configure HINDSIGHT_BANKS\'. After: the stored fact returned with "bank": "sub-claude-code" attribution, degraded: false; memory_brief and docs_search spot checks healthy. One line appended to /etc/substrate/substrate.env (backup kept alongside; the legacy singular variable untouched); only substrate-mcp restarted. Caveat noted, not silently fixed: the first recall after a long idle took ~6.6s cold against a 1.5s default budget, degraded once, then self-healed warm (~0.75s).',
           when: "2026-12-15T22:00:00Z",
         },
         {
@@ -16731,7 +18404,10 @@ export const Actions = {
           })
           .returning();
         if (!genesis) throw new Error("initChain: insert returned no rows");
-        const entryHash = await computeEntryHash({ ...genesis, prevHash: checkpoint });
+        const entryHash = await computeEntryHash({
+          ...genesis,
+          prevHash: checkpoint,
+        });
         await db.batch([
           db
             .update(schema.threadEntries)
@@ -16829,7 +18505,10 @@ export const Actions = {
       const verification = await computeVerification(task, entryRows);
       const genesis =
         task.chainGenesisEntryId !== null && task.chainCheckpoint !== null
-          ? { entryId: task.chainGenesisEntryId, checkpoint: task.chainCheckpoint }
+          ? {
+              entryId: task.chainGenesisEntryId,
+              checkpoint: task.chainCheckpoint,
+            }
           : null;
       return {
         receipt: {
@@ -16888,7 +18567,8 @@ export const Actions = {
         previous !== null &&
         ((previous.notion?.title ?? null) !== (next.notion?.title ?? null) ||
           (previous.notion?.pageId ?? null) !== (next.notion?.pageId ?? null));
-      const statusChanged = linearStatusChanged || linearIssueChanged || notionStatusChanged;
+      const statusChanged =
+        linearStatusChanged || linearIssueChanged || notionStatusChanged;
       const shouldLog = next.verdict === "conflict" || statusChanged;
 
       await db
@@ -17068,11 +18748,15 @@ export const Actions = {
       }
       let payload: ExportPayload;
       try {
-        const parsed = exportPayload.safeParse(normalizeExportJson(JSON.parse(snapshot.payload)));
+        const parsed = exportPayload.safeParse(
+          normalizeExportJson(JSON.parse(snapshot.payload)),
+        );
         if (!parsed.success) throw new Error("unparseable");
         payload = parsed.data;
       } catch {
-        throw new Error("That backup's stored data could not be read, so nothing was restored.");
+        throw new Error(
+          "That backup's stored data could not be read, so nothing was restored.",
+        );
       }
 
       const existingTasks = await db.select().from(schema.tasks);
@@ -17291,13 +18975,21 @@ export const Actions = {
           rules: [
             {
               severity: "high",
-              events: ["block-entered", "chain-mismatch", "tracker-conflict", "store-down"],
+              events: [
+                "block-entered",
+                "chain-mismatch",
+                "tracker-conflict",
+                "store-down",
+              ],
               destinations: ["Space thread", "Main chat"],
               deferredDuringQuietHours: false,
             },
             {
               severity: "medium",
-              events: ["task idle over 2h (sentinel-reported fact)", "error-rate over 25%"],
+              events: [
+                "task idle over 2h (sentinel-reported fact)",
+                "error-rate over 25%",
+              ],
               destinations: ["Space thread", "Main chat"],
               deferredDuringQuietHours: true,
             },
@@ -17418,7 +19110,11 @@ export const Actions = {
             statusOverride: "waiting",
             ...(pauseHasLive
               ? {}
-              : { waitingKind: "defect" as const, waitingRef: null, waitingReason: null }),
+              : {
+                  waitingKind: "defect" as const,
+                  waitingRef: null,
+                  waitingReason: null,
+                }),
             updatedAt: new Date(),
           })
           .where(eq(schema.tasks.id, args.taskId));
@@ -17428,7 +19124,8 @@ export const Actions = {
           author: "user",
           body: `Task status set to WAITING — paused from the Space (lane action entry #${entryId})`,
         });
-        effect = "paused — manual status set to waiting in this Space, dispatch queued for the lane";
+        effect =
+          "paused — manual status set to waiting in this Space, dispatch queued for the lane";
         await emitEvent(ctx, args.taskId, "lane_action.dispatched", {
           taskId: args.taskId,
           entryId,
@@ -17445,10 +19142,12 @@ export const Actions = {
           effect = "resume queued — task is blocked, manual status unchanged";
         } else if (task.statusOverride === "waiting") {
           body = `Lane action dispatched: RESUME.${note ? ` Note: ${note}.` : ""} ${queued} The manual WAITING status has been cleared in this Space, so the task reads from its waves again.`;
-          effect = "resumed — manual waiting status cleared in this Space, dispatch queued for the lane";
+          effect =
+            "resumed — manual waiting status cleared in this Space, dispatch queued for the lane";
         } else {
           body = `Lane action dispatched: RESUME.${note ? ` Note: ${note}.` : ""} ${queued} No manual WAITING status was set in this Space, so there was nothing to clear here.`;
-          effect = "recorded — no manual waiting status to clear, dispatch queued for the lane";
+          effect =
+            "recorded — no manual waiting status to clear, dispatch queued for the lane";
         }
         const entryId = await appendEntry(ctx, {
           taskId: args.taskId,
@@ -17459,7 +19158,13 @@ export const Actions = {
         if (derived.status !== "blocked" && task.statusOverride === "waiting") {
           await db
             .update(schema.tasks)
-            .set({ statusOverride: null, waitingKind: null, waitingRef: null, waitingReason: null, updatedAt: new Date() })
+            .set({
+              statusOverride: null,
+              waitingKind: null,
+              waitingRef: null,
+              waitingReason: null,
+              updatedAt: new Date(),
+            })
             .where(eq(schema.tasks.id, args.taskId));
           await appendEntry(ctx, {
             taskId: args.taskId,
@@ -17531,7 +19236,9 @@ export const Actions = {
         args.recommendedOption !== undefined &&
         args.recommendedOption >= args.options.length
       ) {
-        throw new Error("The recommended option index is outside the options provided.");
+        throw new Error(
+          "The recommended option index is outside the options provided.",
+        );
       }
       const [row] = await db
         .insert(schema.approvals)
@@ -17610,14 +19317,20 @@ export const Actions = {
       const decisionRows = await db.select().from(schema.decisions);
       const deciderByEntryId = new Map<number, string>();
       for (const d of decisionRows) {
-        if (d.sourceEntryId !== null && !deciderByEntryId.has(d.sourceEntryId)) {
+        if (
+          d.sourceEntryId !== null &&
+          !deciderByEntryId.has(d.sourceEntryId)
+        ) {
           deciderByEntryId.set(d.sourceEntryId, d.decidedBy);
         }
       }
       const statusOf = (taskId: number): z.infer<typeof taskStatus> => {
         const task = taskById.get(taskId);
         if (!task) return "waiting";
-        return deriveStatus(task, waveRows.filter((w) => w.taskId === taskId)).status;
+        return deriveStatus(
+          task,
+          waveRows.filter((w) => w.taskId === taskId),
+        ).status;
       };
       const stored: ApprovalDetailOut[] = storedRows.map((r) => ({
         ...toApprovalOut(r, titles.get(r.taskId) ?? "Task"),
@@ -17735,13 +19448,17 @@ export const Actions = {
       if (args.chosenOptionIndex !== undefined) {
         const picked = options[args.chosenOptionIndex];
         if (!picked) {
-          throw new Error("The chosen option index is outside the options on this approval.");
+          throw new Error(
+            "The chosen option index is outside the options on this approval.",
+          );
         }
         chosenOption = picked.label;
         chosenOptionIndex = args.chosenOptionIndex;
       } else if (args.chosenOptionLabel !== undefined) {
         chosenOption = args.chosenOptionLabel;
-        const idx = options.findIndex((o) => o.label === args.chosenOptionLabel);
+        const idx = options.findIndex(
+          (o) => o.label === args.chosenOptionLabel,
+        );
         chosenOptionIndex = idx >= 0 ? idx : null;
       } else {
         throw new Error("Choose an option to record the ruling.");
@@ -17818,7 +19535,9 @@ export const Actions = {
     handler: async (ctx, args): Promise<z.infer<typeof simulationResponse>> => {
       const totalDelayDays = args.pauseDays + args.slipDays;
       if (totalDelayDays <= 0) {
-        throw new Error("Set a pause or a slip of at least one day to simulate.");
+        throw new Error(
+          "Set a pause or a slip of at least one day to simulate.",
+        );
       }
       const db = ctx.db<typeof schema>();
       const [task] = await db
@@ -17826,7 +19545,10 @@ export const Actions = {
         .from(schema.tasks)
         .where(eq(schema.tasks.id, args.taskId));
       if (!task) throw new Error("That task no longer exists.");
-      const taskRows = await db.select().from(schema.tasks).orderBy(asc(schema.tasks.id));
+      const taskRows = await db
+        .select()
+        .from(schema.tasks)
+        .orderBy(asc(schema.tasks.id));
       const allWaves = await db.select().from(schema.waves);
       const allEntries = await db
         .select()
@@ -17834,11 +19556,23 @@ export const Actions = {
         .orderBy(asc(schema.threadEntries.id));
       const now = new Date();
       const wavesOf = (id: number) => allWaves.filter((w) => w.taskId === id);
-      const entriesOf = (id: number) => allEntries.filter((e) => e.taskId === id);
+      const entriesOf = (id: number) =>
+        allEntries.filter((e) => e.taskId === id);
 
-      const health = computeFleetHealthRow(task, wavesOf(task.id), entriesOf(task.id), now);
-      const basis = velocityBasis(task, health.wavesDone, health.waveVelocityPerDay, now);
-      const etaBefore: number | null = health.status === "done" ? 0 : health.etaDays;
+      const health = computeFleetHealthRow(
+        task,
+        wavesOf(task.id),
+        entriesOf(task.id),
+        now,
+      );
+      const basis = velocityBasis(
+        task,
+        health.wavesDone,
+        health.waveVelocityPerDay,
+        now,
+      );
+      const etaBefore: number | null =
+        health.status === "done" ? 0 : health.etaDays;
       const etaAfter: number | null =
         etaBefore === null
           ? null
@@ -17846,7 +19580,9 @@ export const Actions = {
             ? 0
             : Math.round((etaBefore + totalDelayDays) * 100) / 100;
       const etaDate = (eta: number | null): string | null =>
-        eta === null ? null : new Date(now.getTime() + eta * 86400000).toISOString();
+        eta === null
+          ? null
+          : new Date(now.getTime() + eta * 86400000).toISOString();
 
       // Downstream: transitive dependents over evidenced edges only.
       const graph = computeDependencyGraph(taskRows, allWaves, allEntries, now);
@@ -17956,7 +19692,13 @@ export const Actions = {
       taskId: z.number().int().positive(),
       maxCalls: z.number().int().positive().max(1000000).nullable().optional(),
       maxErrorRate: z.number().min(0).max(1).nullable().optional(),
-      maxDurationMinutes: z.number().int().positive().max(525600).nullable().optional(),
+      maxDurationMinutes: z
+        .number()
+        .int()
+        .positive()
+        .max(525600)
+        .nullable()
+        .optional(),
     }),
     response: setBudgetResponse,
     handler: async (ctx, args): Promise<z.infer<typeof setBudgetResponse>> => {
@@ -17965,7 +19707,9 @@ export const Actions = {
         args.maxErrorRate === undefined &&
         args.maxDurationMinutes === undefined
       ) {
-        throw new Error("Set at least one budget limit: calls, error rate, or duration.");
+        throw new Error(
+          "Set at least one budget limit: calls, error rate, or duration.",
+        );
       }
       const db = ctx.db<typeof schema>();
       const [task] = await db
@@ -17978,9 +19722,14 @@ export const Actions = {
         .from(schema.budgets)
         .where(eq(schema.budgets.taskId, args.taskId));
       const merged = {
-        maxCalls: args.maxCalls !== undefined ? args.maxCalls : (existing?.maxCalls ?? null),
+        maxCalls:
+          args.maxCalls !== undefined
+            ? args.maxCalls
+            : (existing?.maxCalls ?? null),
         maxErrorRate:
-          args.maxErrorRate !== undefined ? args.maxErrorRate : (existing?.maxErrorRate ?? null),
+          args.maxErrorRate !== undefined
+            ? args.maxErrorRate
+            : (existing?.maxErrorRate ?? null),
         maxDurationMinutes:
           args.maxDurationMinutes !== undefined
             ? args.maxDurationMinutes
@@ -17991,7 +19740,9 @@ export const Actions = {
         merged.maxErrorRate === null &&
         merged.maxDurationMinutes === null
       ) {
-        throw new Error("At least one budget limit must be set: calls, error rate, or duration.");
+        throw new Error(
+          "At least one budget limit must be set: calls, error rate, or duration.",
+        );
       }
       let row: BudgetRow;
       if (existing) {
@@ -18014,7 +19765,9 @@ export const Actions = {
         .select()
         .from(schema.threadEntries)
         .where(eq(schema.threadEntries.taskId, args.taskId));
-      ctx.invalidateQueries({ queryKeys: [["budgets"], ["task", args.taskId], ["tasks"]] });
+      ctx.invalidateQueries({
+        queryKeys: [["budgets"], ["task", args.taskId], ["tasks"]],
+      });
       return { budget: computeBudgetOut(row, task, entryRows) };
     },
   }),
@@ -18075,7 +19828,9 @@ export const Actions = {
         .orderBy(asc(schema.threadEntries.id));
       const out = computeBudgetOut(budget, task, entryRows);
       if (out.state !== "tripped") {
-        throw new Error("This budget is not currently tripped, so there is no trip to acknowledge.");
+        throw new Error(
+          "This budget is not currently tripped, so there is no trip to acknowledge.",
+        );
       }
       const u = out.usage;
       const numbers =
@@ -18111,13 +19866,23 @@ export const Actions = {
     handler: async (ctx, args): Promise<{ ok: true }> => {
       const db = ctx.db<typeof schema>();
       await db.batch([
-        db.delete(schema.threadEntries).where(eq(schema.threadEntries.taskId, args.taskId)),
+        db
+          .delete(schema.threadEntries)
+          .where(eq(schema.threadEntries.taskId, args.taskId)),
         db.delete(schema.waves).where(eq(schema.waves.taskId, args.taskId)),
-        db.delete(schema.approvals).where(eq(schema.approvals.taskId, args.taskId)),
+        db
+          .delete(schema.approvals)
+          .where(eq(schema.approvals.taskId, args.taskId)),
         db.delete(schema.budgets).where(eq(schema.budgets.taskId, args.taskId)),
-        db.delete(schema.hitlCards).where(eq(schema.hitlCards.taskId, args.taskId)),
-        db.delete(schema.waitingReasons).where(eq(schema.waitingReasons.taskId, args.taskId)),
-        db.delete(schema.notifications).where(eq(schema.notifications.taskId, args.taskId)),
+        db
+          .delete(schema.hitlCards)
+          .where(eq(schema.hitlCards.taskId, args.taskId)),
+        db
+          .delete(schema.waitingReasons)
+          .where(eq(schema.waitingReasons.taskId, args.taskId)),
+        db
+          .delete(schema.notifications)
+          .where(eq(schema.notifications.taskId, args.taskId)),
         db.delete(schema.tasks).where(eq(schema.tasks.id, args.taskId)),
       ]);
       invalidateTask(ctx, args.taskId);
@@ -18134,7 +19899,10 @@ export const Actions = {
     response: z.object({ digest: fleetDigest }),
     handler: async (ctx, args): Promise<{ digest: FleetDigest }> => {
       const db = ctx.db<typeof schema>();
-      const taskRows = await db.select().from(schema.tasks).orderBy(asc(schema.tasks.id));
+      const taskRows = await db
+        .select()
+        .from(schema.tasks)
+        .orderBy(asc(schema.tasks.id));
       const waveRows = await db.select().from(schema.waves);
       const entryRows = await db
         .select()
@@ -18172,7 +19940,10 @@ export const Actions = {
         .from(schema.tasks)
         .where(eq(schema.tasks.id, args.taskId));
       if (!task) throw new Error("That task no longer exists.");
-      const taskRows = await db.select().from(schema.tasks).orderBy(asc(schema.tasks.id));
+      const taskRows = await db
+        .select()
+        .from(schema.tasks)
+        .orderBy(asc(schema.tasks.id));
       const waveRows = await db.select().from(schema.waves);
       const entryRows = await db
         .select()
@@ -18213,7 +19984,9 @@ export const Actions = {
       const url = args.url?.trim() ? args.url.trim() : null;
       const textValue = args.textValue?.trim() ? args.textValue.trim() : null;
       if (url === null && textValue === null) {
-        throw new Error("Evidence needs a URL or a text value — attach one (or both).");
+        throw new Error(
+          "Evidence needs a URL or a text value — attach one (or both).",
+        );
       }
       const db = ctx.db<typeof schema>();
       const [entry] = await db
@@ -18259,8 +20032,10 @@ export const Actions = {
         .select()
         .from(schema.evidence)
         .orderBy(asc(schema.evidence.id));
-      if (args.entryId !== undefined) rows = rows.filter((r) => r.entryId === args.entryId);
-      if (args.taskId !== undefined) rows = rows.filter((r) => r.taskId === args.taskId);
+      if (args.entryId !== undefined)
+        rows = rows.filter((r) => r.entryId === args.entryId);
+      if (args.taskId !== undefined)
+        rows = rows.filter((r) => r.taskId === args.taskId);
       return { evidence: rows.map(toEvidenceOut) };
     },
   }),
@@ -18273,10 +20048,7 @@ export const Actions = {
       taskId: z.number().int().positive().optional(),
     }),
     response: z.object({ report: verificationReport }),
-    handler: async (
-      ctx,
-      args,
-    ): Promise<{ report: VerificationReport }> => {
+    handler: async (ctx, args): Promise<{ report: VerificationReport }> => {
       const db = ctx.db<typeof schema>();
       let hostTask: TaskRow | undefined;
       if (args.taskId !== undefined) {
@@ -18287,7 +20059,10 @@ export const Actions = {
         if (!task) throw new Error("That task no longer exists.");
         hostTask = task;
       }
-      const taskRows = await db.select().from(schema.tasks).orderBy(asc(schema.tasks.id));
+      const taskRows = await db
+        .select()
+        .from(schema.tasks)
+        .orderBy(asc(schema.tasks.id));
       const waveRows = await db.select().from(schema.waves);
       const entryRows = await db
         .select()
@@ -18303,7 +20078,9 @@ export const Actions = {
           evidenceRows.filter((ev) => ev.taskId === claim.task.id),
         ),
       );
-      const supportedCount = claims.filter((c) => c.verdict === "supported").length;
+      const supportedCount = claims.filter(
+        (c) => c.verdict === "supported",
+      ).length;
       const baseReport: Omit<VerificationReport, "recordedEntryId"> = {
         sampleSize: args.sampleSize,
         totalClaims: allClaims.length,
@@ -18407,7 +20184,10 @@ export const Actions = {
       }
       return {
         decisions: rows.map((r) =>
-          toDecisionOut(r, r.taskId !== null ? (titles.get(r.taskId) ?? null) : null),
+          toDecisionOut(
+            r,
+            r.taskId !== null ? (titles.get(r.taskId) ?? null) : null,
+          ),
         ),
       };
     },
@@ -18467,8 +20247,7 @@ export const Actions = {
           fleetWide: decisions.filter((d) => d.taskId === null).length,
           withSourceEntry: decisions.filter((d) => d.sourceEntryId !== null)
             .length,
-          citing: decisions.filter((d) => d.citesDecisionIds.length > 0)
-            .length,
+          citing: decisions.filter((d) => d.citesDecisionIds.length > 0).length,
           superseding: decisions.filter(
             (d) => d.supersedesDecisionIds.length > 0,
           ).length,
@@ -18610,8 +20389,10 @@ export const Actions = {
           total: channels.length,
           connected: channels.filter((c) => c.status === "connected").length,
           hostSide: channels.filter((c) => c.status === "host-side").length,
-          notConnected: channels.filter((c) => c.status === "not-connected").length,
-          linkedPending: channels.filter((c) => c.status === "linked-pending").length,
+          notConnected: channels.filter((c) => c.status === "not-connected")
+            .length,
+          linkedPending: channels.filter((c) => c.status === "linked-pending")
+            .length,
         },
       };
     },
@@ -18649,7 +20430,10 @@ export const Actions = {
       "Lists subscriptions, newest first, optionally filtered to one task. Each row carries the task title, the subscriber label, the event classes followed, and when the subscription was created.",
     request: z.object({ taskId: z.number().int().positive().optional() }),
     response: z.object({ subscriptions: z.array(subscriptionOut) }),
-    handler: async (ctx, args): Promise<{ subscriptions: SubscriptionOut[] }> => {
+    handler: async (
+      ctx,
+      args,
+    ): Promise<{ subscriptions: SubscriptionOut[] }> => {
       const db = ctx.db<typeof schema>();
       const rows = args.taskId
         ? await db
@@ -18732,7 +20516,10 @@ export const Actions = {
         });
       }
       return {
-        subscription: toSubscriptionOut(sub, task ? task.title : `Task #${sub.taskId}`),
+        subscription: toSubscriptionOut(
+          sub,
+          task ? task.title : `Task #${sub.taskId}`,
+        ),
         events,
       };
     },
@@ -18854,7 +20641,10 @@ export const Actions = {
       generatedAt: string;
     }> => {
       const db = ctx.db<typeof schema>();
-      const taskRows = await db.select().from(schema.tasks).orderBy(asc(schema.tasks.id));
+      const taskRows = await db
+        .select()
+        .from(schema.tasks)
+        .orderBy(asc(schema.tasks.id));
       const entryRows = await db
         .select()
         .from(schema.threadEntries)
@@ -18907,7 +20697,13 @@ export const Actions = {
         if (!existing) throw new Error("That dashboard no longer exists.");
         const [row] = await db
           .update(schema.dashboards)
-          .set({ name: args.name, category: args.category.trim() ? args.category : "Uncategorised", pinnedTaskIds, widgets, updatedAt: new Date() })
+          .set({
+            name: args.name,
+            category: args.category.trim() ? args.category : "Uncategorised",
+            pinnedTaskIds,
+            widgets,
+            updatedAt: new Date(),
+          })
           .where(eq(schema.dashboards.id, args.id))
           .returning();
         if (!row) throw new Error("saveDashboard: update returned no rows");
@@ -18916,7 +20712,12 @@ export const Actions = {
       }
       const [row] = await db
         .insert(schema.dashboards)
-        .values({ name: args.name, category: args.category.trim() ? args.category : "Uncategorised", pinnedTaskIds, widgets })
+        .values({
+          name: args.name,
+          category: args.category.trim() ? args.category : "Uncategorised",
+          pinnedTaskIds,
+          widgets,
+        })
         .returning();
       if (!row) throw new Error("saveDashboard: insert returned no rows");
       ctx.invalidateQueries({ queryKeys: [["dashboards"]] });
@@ -18973,7 +20774,10 @@ export const Actions = {
       if (!task) throw new Error("That task no longer exists.");
       const statusPage = await buildStatusPage(ctx, args.taskId);
       const waveRows = (
-        await db.select().from(schema.waves).where(eq(schema.waves.taskId, args.taskId))
+        await db
+          .select()
+          .from(schema.waves)
+          .where(eq(schema.waves.taskId, args.taskId))
       ).sort((a, b) => a.position - b.position);
       const entryRows = await db
         .select()
@@ -18992,7 +20796,9 @@ export const Actions = {
       const completedByPosition = new Map(
         postmortem.timeline.waves.map((w) => [w.position, w.completedAt]),
       );
-      const titleByPosition = new Map(statusPage.waves.map((w) => [w.position, w.title]));
+      const titleByPosition = new Map(
+        statusPage.waves.map((w) => [w.position, w.title]),
+      );
       const waves: PackWave[] = waveRows.map((w) => ({
         position: w.position,
         title: titleByPosition.get(w.position) ?? redactSecrets(w.title),
@@ -19247,14 +21053,23 @@ export const Actions = {
           .where(eq(schema.tasks.id, args.taskId));
         if (!task) throw new Error("That task no longer exists.");
       }
-      const taskRows = await db.select().from(schema.tasks).orderBy(asc(schema.tasks.id));
+      const taskRows = await db
+        .select()
+        .from(schema.tasks)
+        .orderBy(asc(schema.tasks.id));
       const waveRows = await db.select().from(schema.waves);
       const entryRows = await db
         .select()
         .from(schema.threadEntries)
         .orderBy(asc(schema.threadEntries.id));
       const evidenceRows = await db.select().from(schema.evidence);
-      const base = computeSelfAudit(taskRows, waveRows, entryRows, evidenceRows, new Date());
+      const base = computeSelfAudit(
+        taskRows,
+        waveRows,
+        entryRows,
+        evidenceRows,
+        new Date(),
+      );
       let recordedEntryId: number | null = null;
       if (args.taskId !== undefined) {
         recordedEntryId = await appendEntry(ctx, {
@@ -19289,7 +21104,10 @@ export const Actions = {
       audioNote: string;
     }> => {
       const db = ctx.db<typeof schema>();
-      const taskRows = await db.select().from(schema.tasks).orderBy(asc(schema.tasks.id));
+      const taskRows = await db
+        .select()
+        .from(schema.tasks)
+        .orderBy(asc(schema.tasks.id));
       const waveRows = await db.select().from(schema.waves);
       const entryRows = await db
         .select()
@@ -19324,7 +21142,10 @@ export const Actions = {
     handler: async (ctx, args): Promise<DigestViewResponse> => {
       const db = ctx.db<typeof schema>();
       const now = new Date();
-      const taskRows = await db.select().from(schema.tasks).orderBy(asc(schema.tasks.id));
+      const taskRows = await db
+        .select()
+        .from(schema.tasks)
+        .orderBy(asc(schema.tasks.id));
       const waveRows = await db.select().from(schema.waves);
       const entryRows = await db
         .select()
@@ -19381,7 +21202,11 @@ export const Actions = {
     handler: async (
       ctx,
       args,
-    ): Promise<{ events: BusEventOut[]; nextCursor: number | null; hasMore: boolean }> => {
+    ): Promise<{
+      events: BusEventOut[];
+      nextCursor: number | null;
+      hasMore: boolean;
+    }> => {
       const db = ctx.db<typeof schema>();
       const conditions = [];
       if (args.taskId !== undefined) {
@@ -19391,9 +21216,8 @@ export const Actions = {
         conditions.push(gt(schema.busEvents.globalSeq, args.afterGlobalSeq));
       }
       const base = db.select().from(schema.busEvents);
-      const rows = await (conditions.length > 0
-        ? base.where(and(...conditions))
-        : base
+      const rows = await (
+        conditions.length > 0 ? base.where(and(...conditions)) : base
       )
         .orderBy(asc(schema.busEvents.globalSeq))
         .limit(args.limit + 1);
@@ -19478,9 +21302,12 @@ export const Actions = {
         .select()
         .from(schema.busEvents)
         .orderBy(asc(schema.busEvents.globalSeq));
-      const dlqRows = await db.select({ id: schema.deadLetters.id }).from(schema.deadLetters);
+      const dlqRows = await db
+        .select({ id: schema.deadLetters.id })
+        .from(schema.deadLetters);
       const counts = new Map<BusEventType, number>();
-      for (const row of rows) counts.set(row.type, (counts.get(row.type) ?? 0) + 1);
+      for (const row of rows)
+        counts.set(row.type, (counts.get(row.type) ?? 0) + 1);
       const first = rows[0];
       const last = rows[rows.length - 1];
       return {
@@ -19585,7 +21412,9 @@ export const Actions = {
     response: z.object({ tool: toolStatusItem }),
     handler: async (ctx, args): Promise<{ tool: ToolStatusItemOut }> => {
       const db = ctx.db<typeof schema>();
-      const registryEntry = TOOL_REGISTRY.find((t) => t.toolKey === args.toolKey);
+      const registryEntry = TOOL_REGISTRY.find(
+        (t) => t.toolKey === args.toolKey,
+      );
       if (!registryEntry) {
         throw new Error(
           `"${args.toolKey}" is not a registered stack tool. The registry is: ${TOOL_REGISTRY.map((t) => t.toolKey).join(", ")}.`,
@@ -19627,7 +21456,10 @@ export const Actions = {
         .select()
         .from(schema.toolRefreshRequests)
         .where(eq(schema.toolRefreshRequests.id, 1));
-      if (refreshRow && refreshRow.requestedAt.getTime() <= checkedAt.getTime()) {
+      if (
+        refreshRow &&
+        refreshRow.requestedAt.getTime() <= checkedAt.getTime()
+      ) {
         await db
           .delete(schema.toolRefreshRequests)
           .where(eq(schema.toolRefreshRequests.id, 1));
@@ -19812,7 +21644,11 @@ export const Actions = {
       // still leaves an honest, visible request behind.
       await db
         .insert(schema.toolRefreshRequests)
-        .values({ id: 1, requestedBy: "view-open probe", requestedAt: startedAt })
+        .values({
+          id: 1,
+          requestedBy: "view-open probe",
+          requestedAt: startedAt,
+        })
         .onConflictDoUpdate({
           target: schema.toolRefreshRequests.id,
           set: { requestedBy: "view-open probe", requestedAt: startedAt },
@@ -19820,7 +21656,9 @@ export const Actions = {
       let spawnFailure: string | null = null;
       try {
         if (!ctx.agent || typeof ctx.agent.spawnTask !== "function") {
-          throw new Error("ctx.agent.spawnTask is unavailable in this runtime.");
+          throw new Error(
+            "ctx.agent.spawnTask is unavailable in this runtime.",
+          );
         }
         const spawned = await ctx.agent.spawnTask(PROBE_MESSAGE, {
           expectsAction: "recordtoolstatus",
@@ -19867,10 +21705,7 @@ export const Actions = {
       taskId: z.number().int().positive().optional(),
     }),
     response: z.object({ library: slashLibraryRecord }),
-    handler: async (
-      ctx,
-      args,
-    ): Promise<{ library: SlashLibraryRecordOut }> => {
+    handler: async (ctx, args): Promise<{ library: SlashLibraryRecordOut }> => {
       const db = ctx.db<typeof schema>();
       if (args.taskId !== undefined) {
         const [task] = await db
@@ -19950,8 +21785,11 @@ export const Actions = {
         .from(schema.slashLibrary)
         .where(eq(schema.slashLibrary.id, 1));
       const sources = libRow?.payload.sources ?? [];
-      let hit: { sourceKey: string; sourceTitle: string; kindNote: string } | null =
-        null;
+      let hit: {
+        sourceKey: string;
+        sourceTitle: string;
+        kindNote: string;
+      } | null = null;
       for (const source of sources) {
         if (source.entries.some((e) => e.name === args.name)) {
           hit = {
@@ -19974,7 +21812,10 @@ export const Actions = {
           `Unknown slash command ${args.name} — not in the recorded slash library. The refusal has been recorded on this thread.`,
         );
       }
-      const isAct = hit.sourceKey === "omega-prime" || hit.sourceKey === "ultrathink" || hit.sourceKey === "claude-code";
+      const isAct =
+        hit.sourceKey === "omega-prime" ||
+        hit.sourceKey === "ultrathink" ||
+        hit.sourceKey === "claude-code";
       if (!isAct) {
         await appendEntry(ctx, {
           taskId: args.taskId,
@@ -20048,10 +21889,7 @@ export const Actions = {
       taskId: z.number().int().positive().optional(),
     }),
     response: z.object({ snapshot: swarmSnapshotOut }),
-    handler: async (
-      ctx,
-      args,
-    ): Promise<{ snapshot: SwarmSnapshotOut }> => {
+    handler: async (ctx, args): Promise<{ snapshot: SwarmSnapshotOut }> => {
       const db = ctx.db<typeof schema>();
       if (args.taskId !== undefined) {
         const [task] = await db
@@ -20225,10 +22063,7 @@ export const Actions = {
       correlationId: z.string().trim().min(1),
     }),
     response: z.object({ ok: z.literal(true), removed: z.boolean() }),
-    handler: async (
-      ctx,
-      args,
-    ): Promise<{ ok: true; removed: boolean }> => {
+    handler: async (ctx, args): Promise<{ ok: true; removed: boolean }> => {
       const db = ctx.db<typeof schema>();
       const existing = await db
         .select()
@@ -20263,16 +22098,17 @@ export const Actions = {
     response: z.object({ links: z.array(swarmLinkOut) }),
     handler: async (ctx, args): Promise<{ links: SwarmLinkOut[] }> => {
       const db = ctx.db<typeof schema>();
-      const rows = args.taskId !== undefined
-        ? await db
-            .select()
-            .from(schema.swarmLinks)
-            .where(eq(schema.swarmLinks.taskId, args.taskId))
-            .orderBy(asc(schema.swarmLinks.id))
-        : await db
-            .select()
-            .from(schema.swarmLinks)
-            .orderBy(asc(schema.swarmLinks.id));
+      const rows =
+        args.taskId !== undefined
+          ? await db
+              .select()
+              .from(schema.swarmLinks)
+              .where(eq(schema.swarmLinks.taskId, args.taskId))
+              .orderBy(asc(schema.swarmLinks.id))
+          : await db
+              .select()
+              .from(schema.swarmLinks)
+              .orderBy(asc(schema.swarmLinks.id));
       return {
         links: rows.map((r) => ({
           id: r.id,
@@ -20291,15 +22127,31 @@ export const Actions = {
     response: fleetSeatsResponse,
     handler: async (ctx): Promise<FleetSeatsResponse> => {
       const db = ctx.db<typeof schema>();
-      const taskRows = await db.select().from(schema.tasks).orderBy(asc(schema.tasks.id));
+      const taskRows = await db
+        .select()
+        .from(schema.tasks)
+        .orderBy(asc(schema.tasks.id));
       const waveRows = await db.select().from(schema.waves);
-      const entryRows = await db.select().from(schema.threadEntries).orderBy(asc(schema.threadEntries.id));
+      const entryRows = await db
+        .select()
+        .from(schema.threadEntries)
+        .orderBy(asc(schema.threadEntries.id));
       const snapshotRows = await db
         .select()
         .from(schema.swarmSnapshots)
         .orderBy(asc(schema.swarmSnapshots.id));
-      const linkRows = await db.select().from(schema.swarmLinks).orderBy(asc(schema.swarmLinks.id));
-      return computeFleetSeats(taskRows, waveRows, entryRows, snapshotRows, linkRows, new Date());
+      const linkRows = await db
+        .select()
+        .from(schema.swarmLinks)
+        .orderBy(asc(schema.swarmLinks.id));
+      return computeFleetSeats(
+        taskRows,
+        waveRows,
+        entryRows,
+        snapshotRows,
+        linkRows,
+        new Date(),
+      );
     },
   }),
 
@@ -20308,7 +22160,13 @@ export const Actions = {
       "Links a task to Substrate (Wave 31): stores the task's single substrate_links row — substrateRef is a free-text ref naming the Substrate repo key / session lane / bank the task works against. One link per task: linking an already-linked task replaces its ref/note in place and returns the updated link.",
     request: z.object({
       taskId: z.number().int().positive(),
-      substrateRef: z.string().trim().min(1, "substrateRef is required — the Substrate repo key, session lane or bank this task works against."),
+      substrateRef: z
+        .string()
+        .trim()
+        .min(
+          1,
+          "substrateRef is required — the Substrate repo key, session lane or bank this task works against.",
+        ),
       note: z.string().default(""),
       createdBy: z.string().default(""),
     }),
@@ -20348,7 +22206,9 @@ export const Actions = {
               .returning()
           )[0];
       if (!row) throw new Error("The substrate link could not be stored.");
-      ctx.invalidateQueries({ queryKeys: [["substrate-links"], ["substrate-events"]] });
+      ctx.invalidateQueries({
+        queryKeys: [["substrate-links"], ["substrate-events"]],
+      });
       invalidateTask(ctx, args.taskId);
       return {
         link: {
@@ -20370,10 +22230,7 @@ export const Actions = {
       taskId: z.number().int().positive(),
     }),
     response: z.object({ ok: z.literal(true), removed: z.boolean() }),
-    handler: async (
-      ctx,
-      args,
-    ): Promise<{ ok: true; removed: boolean }> => {
+    handler: async (ctx, args): Promise<{ ok: true; removed: boolean }> => {
       const db = ctx.db<typeof schema>();
       const [existing] = await db
         .select()
@@ -20383,7 +22240,9 @@ export const Actions = {
       await db
         .delete(schema.substrateLinks)
         .where(eq(schema.substrateLinks.id, existing.id));
-      ctx.invalidateQueries({ queryKeys: [["substrate-links"], ["substrate-events"]] });
+      ctx.invalidateQueries({
+        queryKeys: [["substrate-links"], ["substrate-events"]],
+      });
       invalidateTask(ctx, args.taskId);
       return { ok: true, removed: true };
     },
@@ -20398,16 +22257,17 @@ export const Actions = {
     response: z.object({ links: z.array(substrateLinkOut) }),
     handler: async (ctx, args): Promise<{ links: SubstrateLinkOut[] }> => {
       const db = ctx.db<typeof schema>();
-      const rows = args.taskId !== undefined
-        ? await db
-            .select()
-            .from(schema.substrateLinks)
-            .where(eq(schema.substrateLinks.taskId, args.taskId))
-            .orderBy(asc(schema.substrateLinks.id))
-        : await db
-            .select()
-            .from(schema.substrateLinks)
-            .orderBy(asc(schema.substrateLinks.id));
+      const rows =
+        args.taskId !== undefined
+          ? await db
+              .select()
+              .from(schema.substrateLinks)
+              .where(eq(schema.substrateLinks.taskId, args.taskId))
+              .orderBy(asc(schema.substrateLinks.id))
+          : await db
+              .select()
+              .from(schema.substrateLinks)
+              .orderBy(asc(schema.substrateLinks.id));
       return {
         links: rows.map((r) => ({
           id: r.id,
@@ -20427,9 +22287,24 @@ export const Actions = {
     request: z.object({
       taskId: z.number().int().positive(),
       kind: substrateEventKind,
-      summary: z.string().trim().min(1, "summary is required — what was accessed and the headline result."),
-      sourceTool: z.string().trim().min(1, "sourceTool is required — the substrate tool name, e.g. memory_brief."),
-      recordedBy: z.string().trim().min(1, "recordedBy is required — who recorded this event."),
+      summary: z
+        .string()
+        .trim()
+        .min(
+          1,
+          "summary is required — what was accessed and the headline result.",
+        ),
+      sourceTool: z
+        .string()
+        .trim()
+        .min(
+          1,
+          "sourceTool is required — the substrate tool name, e.g. memory_brief.",
+        ),
+      recordedBy: z
+        .string()
+        .trim()
+        .min(1, "recordedBy is required — who recorded this event."),
     }),
     response: z.object({ event: substrateEventOut }),
     handler: async (ctx, args): Promise<{ event: SubstrateEventOut }> => {
@@ -20607,7 +22482,11 @@ export const Actions = {
     handler: async (
       ctx,
       args,
-    ): Promise<{ ok: boolean; globalSeq: number | null; error: string | null }> => {
+    ): Promise<{
+      ok: boolean;
+      globalSeq: number | null;
+      error: string | null;
+    }> => {
       const db = ctx.db<typeof schema>();
       const [row] = await db
         .select()
@@ -20627,7 +22506,12 @@ export const Actions = {
         retriedFrom: row.id,
       };
       try {
-        const appended = await appendBusEvent(ctx, row.taskId, typeResult.data, payload);
+        const appended = await appendBusEvent(
+          ctx,
+          row.taskId,
+          typeResult.data,
+          payload,
+        );
         await db
           .delete(schema.deadLetters)
           .where(eq(schema.deadLetters.id, row.id));
@@ -20637,7 +22521,11 @@ export const Actions = {
         const message = e instanceof Error ? e.message : String(e);
         await db
           .update(schema.deadLetters)
-          .set({ attempts: row.attempts + 1, error: message, updatedAt: new Date() })
+          .set({
+            attempts: row.attempts + 1,
+            error: message,
+            updatedAt: new Date(),
+          })
           .where(eq(schema.deadLetters.id, row.id));
         ctx.invalidateQueries({ queryKeys: [["bus"]] });
         return { ok: false, globalSeq: null, error: message };
@@ -20670,7 +22558,9 @@ export const Actions = {
         .from(schema.consumers)
         .where(eq(schema.consumers.name, args.name));
       if (existing) {
-        throw new Error(`A consumer named "${args.name}" is already registered.`);
+        throw new Error(
+          `A consumer named "${args.name}" is already registered.`,
+        );
       }
       // "*" subscribes to everything — the canonical stored form of that
       // is the empty list (every type).
@@ -20695,7 +22585,9 @@ export const Actions = {
         .from(schema.busEvents)
         .orderBy(desc(schema.busEvents.globalSeq))
         .limit(1);
-      ctx.invalidateQueries({ queryKeys: [["bus"], ["consumers"], ["bus-health"]] });
+      ctx.invalidateQueries({
+        queryKeys: [["bus"], ["consumers"], ["bus-health"]],
+      });
       return { consumer: toConsumerOut(row, lastBus?.globalSeq ?? 0) };
     },
   }),
@@ -20736,19 +22628,23 @@ export const Actions = {
         .select()
         .from(schema.consumers)
         .where(eq(schema.consumers.name, args.name));
-      if (!row) throw new Error(`No consumer named "${args.name}" is registered.`);
+      if (!row)
+        throw new Error(`No consumer named "${args.name}" is registered.`);
       const [updated] = await db
         .update(schema.consumers)
         .set({ enabled: args.enabled, updatedAt: new Date() })
         .where(eq(schema.consumers.id, row.id))
         .returning();
-      if (!updated) throw new Error("setConsumerEnabled: update returned no rows");
+      if (!updated)
+        throw new Error("setConsumerEnabled: update returned no rows");
       const [lastBus] = await db
         .select({ globalSeq: schema.busEvents.globalSeq })
         .from(schema.busEvents)
         .orderBy(desc(schema.busEvents.globalSeq))
         .limit(1);
-      ctx.invalidateQueries({ queryKeys: [["bus"], ["consumers"], ["bus-health"]] });
+      ctx.invalidateQueries({
+        queryKeys: [["bus"], ["consumers"], ["bus-health"]],
+      });
       return { consumer: toConsumerOut(updated, lastBus?.globalSeq ?? 0) };
     },
   }),
@@ -20756,7 +22652,9 @@ export const Actions = {
   runConsumers: defineAction({
     description:
       "The generic consume step — the ONLY action that advances consumer cursors. For each enabled consumer (or the one named consumer), it reads events after the consumer's cursor via the readEvents interface, counts the events its subscription matches, and advances the cursor to the last event scanned; disabled consumers are reported with processed 0 and an unmoved cursor. In the same pass, each enabled subscription rule is evaluated against events after the rule's own cursor and fires at most one thread-note per matching event. Idempotent: re-running with no new events processes nothing and reports zero. Processing never mutates the bus. Returns per-consumer processed counts with cursor before/after, plus every rule note fired.",
-    request: z.object({ consumerName: z.string().trim().min(1).max(80).optional() }),
+    request: z.object({
+      consumerName: z.string().trim().min(1).max(80).optional(),
+    }),
     response: z.object({
       results: z.array(
         z.object({
@@ -20810,11 +22708,15 @@ export const Actions = {
       if (args.consumerName !== undefined) {
         const found = allConsumers.find((c) => c.name === args.consumerName);
         if (!found) {
-          throw new Error(`No consumer named "${args.consumerName}" is registered.`);
+          throw new Error(
+            `No consumer named "${args.consumerName}" is registered.`,
+          );
         }
         targets = [found];
       }
-      const taskRows = await db.select({ id: schema.tasks.id }).from(schema.tasks);
+      const taskRows = await db
+        .select({ id: schema.tasks.id })
+        .from(schema.tasks);
       const taskIds = new Set(taskRows.map((t) => t.id));
 
       const results: {
@@ -20943,7 +22845,13 @@ export const Actions = {
       }
 
       ctx.invalidateQueries({
-        queryKeys: [["bus"], ["consumers"], ["consumer-rules"], ["bus-health"], ["tasks"]],
+        queryKeys: [
+          ["bus"],
+          ["consumers"],
+          ["consumer-rules"],
+          ["bus-health"],
+          ["tasks"],
+        ],
       });
       return { results, rulesFired, totalProcessed };
     },
@@ -20990,7 +22898,9 @@ export const Actions = {
         })
         .returning();
       if (!row) throw new Error("createConsumerRule: insert returned no rows");
-      ctx.invalidateQueries({ queryKeys: [["consumer-rules"], ["bus-health"]] });
+      ctx.invalidateQueries({
+        queryKeys: [["consumer-rules"], ["bus-health"]],
+      });
       return { rule: toConsumerRuleOut(row) };
     },
   }),
@@ -21025,7 +22935,9 @@ export const Actions = {
       await db
         .delete(schema.consumerRules)
         .where(eq(schema.consumerRules.id, args.ruleId));
-      ctx.invalidateQueries({ queryKeys: [["consumer-rules"], ["bus-health"]] });
+      ctx.invalidateQueries({
+        queryKeys: [["consumer-rules"], ["bus-health"]],
+      });
       return { ok: true };
     },
   }),
@@ -21050,8 +22962,11 @@ export const Actions = {
         .set({ enabled: args.enabled })
         .where(eq(schema.consumerRules.id, args.ruleId))
         .returning();
-      if (!updated) throw new Error("setConsumerRuleEnabled: update returned no rows");
-      ctx.invalidateQueries({ queryKeys: [["consumer-rules"], ["bus-health"]] });
+      if (!updated)
+        throw new Error("setConsumerRuleEnabled: update returned no rows");
+      ctx.invalidateQueries({
+        queryKeys: [["consumer-rules"], ["bus-health"]],
+      });
       return { rule: toConsumerRuleOut(updated) };
     },
   }),
@@ -21083,10 +22998,7 @@ export const Actions = {
       snapshot: upliftGraphInput,
     }),
     response: z.object({ snapshot: upliftGraphOut }),
-    handler: async (
-      ctx,
-      args,
-    ): Promise<{ snapshot: UpliftGraphOut }> => {
+    handler: async (ctx, args): Promise<{ snapshot: UpliftGraphOut }> => {
       const db = ctx.db<typeof schema>();
       const snap = args.snapshot;
       if (snap.nodes.length === 0 && snap.waves.length === 0) {
@@ -21116,7 +23028,8 @@ export const Actions = {
           recordedAt,
         })
         .returning();
-      if (!row) throw new Error("The uplift graph snapshot could not be recorded.");
+      if (!row)
+        throw new Error("The uplift graph snapshot could not be recorded.");
       ctx.invalidateQueries({
         queryKeys: [["uplift-graph"], ["uplift-sessions"]],
       });
@@ -21153,16 +23066,17 @@ export const Actions = {
         }
         sessionId = latestForTask.sessionId;
       }
-      const rows = sessionId !== undefined
-        ? await db
-            .select()
-            .from(schema.upliftGraphs)
-            .where(eq(schema.upliftGraphs.sessionId, sessionId))
-            .orderBy(asc(schema.upliftGraphs.id))
-        : await db
-            .select()
-            .from(schema.upliftGraphs)
-            .orderBy(asc(schema.upliftGraphs.id));
+      const rows =
+        sessionId !== undefined
+          ? await db
+              .select()
+              .from(schema.upliftGraphs)
+              .where(eq(schema.upliftGraphs.sessionId, sessionId))
+              .orderBy(asc(schema.upliftGraphs.id))
+          : await db
+              .select()
+              .from(schema.upliftGraphs)
+              .orderBy(asc(schema.upliftGraphs.id));
       if (rows.length === 0) {
         return {
           recorded: false,
@@ -21317,7 +23231,11 @@ export const Actions = {
         })
         .returning();
       if (!row) throw new Error("The CI snapshot could not be recorded.");
-      if (taskId !== null && snap.status === "completed" && !priorTerminalForRun) {
+      if (
+        taskId !== null &&
+        snap.status === "completed" &&
+        !priorTerminalForRun
+      ) {
         await appendEntry(ctx, {
           taskId,
           kind: "status",
@@ -21325,7 +23243,9 @@ export const Actions = {
           body:
             `CI run completed — ${snap.workflowName} · ${snap.repo} run ${String(snap.runId)} · ` +
             `PR #${prNumber !== null ? prNumber : "—"} · conclusion: ${conclusion ?? "—"}` +
-            (snap.driverVerdict ? ` · driver verdict: ${snap.driverVerdict}` : "") +
+            (snap.driverVerdict
+              ? ` · driver verdict: ${snap.driverVerdict}`
+              : "") +
             (snap.driverNote ? `\n${snap.driverNote}` : ""),
         });
         invalidateTask(ctx, taskId);
@@ -21519,9 +23439,18 @@ export const Actions = {
     description:
       "Records one repo tree snapshot (Wave 34) browsed host-side by the coordinator over the existing SSH channel and APPENDS it to repo_trees — snapshots are never replaced, so getRepoTree reads the latest per rootLabel. rootLabel names the tree root (e.g. 'vps:~/src/repos'); entries is a flat list of { path, kind: 'dir'|'file', sizeBytes? } — the client builds the tree. recordedAt is stamped server-side. This Space reads no filesystem itself.",
     request: z.object({
-      rootLabel: z.string().trim().min(1, "rootLabel is required — the tree root, e.g. 'vps:~/src/repos'."),
+      rootLabel: z
+        .string()
+        .trim()
+        .min(
+          1,
+          "rootLabel is required — the tree root, e.g. 'vps:~/src/repos'.",
+        ),
       entries: z.array(repoTreeEntry),
-      recordedBy: z.string().trim().min(1, "recordedBy is required — who recorded this snapshot."),
+      recordedBy: z
+        .string()
+        .trim()
+        .min(1, "recordedBy is required — who recorded this snapshot."),
       sourceNote: z.string().default(""),
     }),
     response: z.object({ tree: repoTreeOut }),
@@ -21538,7 +23467,8 @@ export const Actions = {
           recordedAt,
         })
         .returning();
-      if (!row) throw new Error("The repo tree snapshot could not be recorded.");
+      if (!row)
+        throw new Error("The repo tree snapshot could not be recorded.");
       ctx.invalidateQueries({ queryKeys: [["repo-tree"]] });
       return {
         tree: {
@@ -21557,11 +23487,20 @@ export const Actions = {
     description:
       "Records one file's content (Wave 34) read host-side by the coordinator over the existing SSH channel, read-only. One row per (rootLabel, path): recording the same path again replaces the stored content (latest record wins). Content over 100 KB is rejected with a clear error — truncate host-side and set truncated: true instead. recordedAt is stamped server-side. This Space reads no filesystem itself.",
     request: z.object({
-      rootLabel: z.string().trim().min(1, "rootLabel is required — the tree root this file belongs to."),
-      path: z.string().trim().min(1, "path is required — the file path within the root."),
+      rootLabel: z
+        .string()
+        .trim()
+        .min(1, "rootLabel is required — the tree root this file belongs to."),
+      path: z
+        .string()
+        .trim()
+        .min(1, "path is required — the file path within the root."),
       content: z.string(),
       truncated: z.boolean().default(false),
-      recordedBy: z.string().trim().min(1, "recordedBy is required — who recorded this file."),
+      recordedBy: z
+        .string()
+        .trim()
+        .min(1, "recordedBy is required — who recorded this file."),
     }),
     response: z.object({
       file: z.object({
@@ -21700,7 +23639,13 @@ export const Actions = {
     description:
       "Queues a terminal command request (Wave 34). This Space executes NOTHING — the request is stored with status 'queued' and is executed by a Muse session over the existing SSH channel under the normal approval gates; destructive commands keep their gates. There is no interactive PTY in this runtime. Validates a non-empty command; cwd is optional.",
     request: z.object({
-      command: z.string().trim().min(1, "command is required — the command to queue for execution by a Muse session."),
+      command: z
+        .string()
+        .trim()
+        .min(
+          1,
+          "command is required — the command to queue for execution by a Muse session.",
+        ),
       cwd: z.string().trim().min(1).nullable().optional(),
       requestedBy: z.string().trim().default(""),
     }),
@@ -21729,7 +23674,10 @@ export const Actions = {
       id: z.number().int().positive(),
       status: z.enum(["done", "error", "refused"]),
       output: z.string().nullable().optional(),
-      recordedBy: z.string().trim().min(1, "recordedBy is required — who executed the command."),
+      recordedBy: z
+        .string()
+        .trim()
+        .min(1, "recordedBy is required — who executed the command."),
     }),
     response: z.object({ request: terminalRequestOut }),
     handler: async (ctx, args): Promise<{ request: TerminalRequestOut }> => {
@@ -21777,18 +23725,19 @@ export const Actions = {
     response: z.object({ requests: z.array(terminalRequestOut) }),
     handler: async (ctx, args): Promise<{ requests: TerminalRequestOut[] }> => {
       const db = ctx.db<typeof schema>();
-      const rows = args.status !== undefined
-        ? await db
-            .select()
-            .from(schema.terminalRequests)
-            .where(eq(schema.terminalRequests.status, args.status))
-            .orderBy(desc(schema.terminalRequests.id))
-            .limit(args.limit)
-        : await db
-            .select()
-            .from(schema.terminalRequests)
-            .orderBy(desc(schema.terminalRequests.id))
-            .limit(args.limit);
+      const rows =
+        args.status !== undefined
+          ? await db
+              .select()
+              .from(schema.terminalRequests)
+              .where(eq(schema.terminalRequests.status, args.status))
+              .orderBy(desc(schema.terminalRequests.id))
+              .limit(args.limit)
+          : await db
+              .select()
+              .from(schema.terminalRequests)
+              .orderBy(desc(schema.terminalRequests.id))
+              .limit(args.limit);
       return { requests: rows.map(toTerminalRequestOut) };
     },
   }),
@@ -21800,13 +23749,24 @@ export const Actions = {
       taskId: z.number().int().positive(),
       title: z.string().trim().min(1, "Give the task a title.").max(160),
     }),
-    response: z.object({ ok: z.literal(true), oldTitle: z.string(), newTitle: z.string() }),
-    handler: async (ctx, args): Promise<{ ok: true; oldTitle: string; newTitle: string }> => {
+    response: z.object({
+      ok: z.literal(true),
+      oldTitle: z.string(),
+      newTitle: z.string(),
+    }),
+    handler: async (
+      ctx,
+      args,
+    ): Promise<{ ok: true; oldTitle: string; newTitle: string }> => {
       const db = ctx.db<typeof schema>();
-      const [task] = await db.select().from(schema.tasks).where(eq(schema.tasks.id, args.taskId));
+      const [task] = await db
+        .select()
+        .from(schema.tasks)
+        .where(eq(schema.tasks.id, args.taskId));
       if (!task) throw new Error("That task no longer exists.");
       const oldTitle = task.title;
-      if (oldTitle === args.title) return { ok: true, oldTitle, newTitle: args.title };
+      if (oldTitle === args.title)
+        return { ok: true, oldTitle, newTitle: args.title };
       await db
         .update(schema.tasks)
         .set({ title: args.title, updatedAt: new Date() })
@@ -21846,9 +23806,17 @@ export const Actions = {
     handler: async (
       ctx,
       args,
-    ): Promise<{ ok: true; entryId: number; approvalId: number | null; newWaveId: number | null }> => {
+    ): Promise<{
+      ok: true;
+      entryId: number;
+      approvalId: number | null;
+      newWaveId: number | null;
+    }> => {
       const db = ctx.db<typeof schema>();
-      const [task] = await db.select().from(schema.tasks).where(eq(schema.tasks.id, args.taskId));
+      const [task] = await db
+        .select()
+        .from(schema.tasks)
+        .where(eq(schema.tasks.id, args.taskId));
       if (!task) throw new Error("That task no longer exists.");
       const waveRows = await db
         .select()
@@ -21870,10 +23838,13 @@ export const Actions = {
 
       if (args.action === "split") {
         if (wave.status === "done") {
-          throw new Error("A done wave cannot be split — its work is already recorded as landed.");
+          throw new Error(
+            "A done wave cannot be split — its work is already recorded as landed.",
+          );
         }
         const newTitle = payload.newTitle?.trim();
-        if (!newTitle) throw new Error("Split needs the new wave's title in the payload.");
+        if (!newTitle)
+          throw new Error("Split needs the new wave's title in the payload.");
         const now = new Date();
         const originalTitle = wave.title;
         const markedTitle = /\(part 1\)$/i.test(originalTitle)
@@ -21882,7 +23853,8 @@ export const Actions = {
         // Orderless: the new wave joins the set under the next free wave
         // label (max position + 1). No other wave is renumbered or moved —
         // labels are stable and carry no sequence.
-        const nextPosition = waveRows.reduce((max, w) => Math.max(max, w.position), 0) + 1;
+        const nextPosition =
+          waveRows.reduce((max, w) => Math.max(max, w.position), 0) + 1;
         await db
           .update(schema.waves)
           .set({ title: markedTitle, updatedAt: now })
@@ -21897,7 +23869,8 @@ export const Actions = {
             status: "pending",
           })
           .returning();
-        if (!newWave) throw new Error("The split could not create the new wave.");
+        if (!newWave)
+          throw new Error("The split could not create the new wave.");
         const entryId = await appendEntry(ctx, {
           taskId: args.taskId,
           kind: "status",
@@ -21917,16 +23890,23 @@ export const Actions = {
 
       // owner-switch: raise the decision, decide nothing.
       const question = payload.question?.trim();
-      if (!question) throw new Error("Owner-switch needs the decision question in the payload.");
+      if (!question)
+        throw new Error(
+          "Owner-switch needs the decision question in the payload.",
+        );
       const options = payload.options ?? [];
       if (options.length < 1) {
-        throw new Error("Owner-switch needs at least one option for the owner to choose between.");
+        throw new Error(
+          "Owner-switch needs at least one option for the owner to choose between.",
+        );
       }
       if (
         payload.recommendedOption !== undefined &&
         payload.recommendedOption >= options.length
       ) {
-        throw new Error("The recommended option index is outside the options provided.");
+        throw new Error(
+          "The recommended option index is outside the options provided.",
+        );
       }
       const context =
         payload.context?.trim() ||
@@ -21972,7 +23952,10 @@ export const Actions = {
       "Records a snapshot of a task's Linear / Notion issue tree (Wave 36), as read host-side via the tracking gateway by a Muse session — the Space has no live connector access. Snapshots are append-only; the latest snapshot for a task is what the Issues panel renders. Issues are nested: each node carries its Linear key, title and url, an optional Notion url, an optional status, and children in the same shape. URLs are stored exactly as given and never fetched.",
     request: z.object({
       taskId: z.number().int().positive(),
-      recordedBy: z.string().trim().min(1, "recordedBy is required — who recorded this snapshot."),
+      recordedBy: z
+        .string()
+        .trim()
+        .min(1, "recordedBy is required — who recorded this snapshot."),
       sourceNote: z.string().trim().max(1000).default(""),
       issues: z.array(issueTreeNode).max(200),
     }),
@@ -21985,7 +23968,9 @@ export const Actions = {
         .where(eq(schema.tasks.id, args.taskId));
       if (!task) throw new Error("That task no longer exists.");
       if (countIssueNodes(args.issues as IssueTreeNodeInput[]) > 500) {
-        throw new Error("That issue tree is too large to record (over 500 issues including children).");
+        throw new Error(
+          "That issue tree is too large to record (over 500 issues including children).",
+        );
       }
       const [row] = await db
         .insert(schema.issueTrees)
@@ -22013,7 +23998,9 @@ export const Actions = {
     handler: async (
       ctx,
       args,
-    ): Promise<{ recorded: false } | { recorded: true; tree: IssueTreeOut }> => {
+    ): Promise<
+      { recorded: false } | { recorded: true; tree: IssueTreeOut }
+    > => {
       const db = ctx.db<typeof schema>();
       const [row] = await db
         .select()
@@ -22033,10 +24020,7 @@ export const Actions = {
       snapshot: dataplaneSnapshotInput,
     }),
     response: z.object({ snapshot: dataplaneSnapshotOut }),
-    handler: async (
-      ctx,
-      args,
-    ): Promise<{ snapshot: DataplaneSnapshotOut }> => {
+    handler: async (ctx, args): Promise<{ snapshot: DataplaneSnapshotOut }> => {
       const db = ctx.db<typeof schema>();
       const snap = args.snapshot;
       const [row] = await db
@@ -22050,7 +24034,8 @@ export const Actions = {
           recordedAt: new Date(),
         })
         .returning();
-      if (!row) throw new Error("The data plane snapshot could not be recorded.");
+      if (!row)
+        throw new Error("The data plane snapshot could not be recorded.");
       ctx.invalidateQueries({ queryKeys: [["dataplane-status"]] });
       return { snapshot: toDataplaneSnapshotOut(row) };
     },
@@ -22165,7 +24150,9 @@ export const Actions = {
           ),
         });
       }
-      sandboxes.sort((a, b) => b.latest.recordedAt.localeCompare(a.latest.recordedAt));
+      sandboxes.sort((a, b) =>
+        b.latest.recordedAt.localeCompare(a.latest.recordedAt),
+      );
       return { recorded: rows.length > 0, sandboxes };
     },
   }),
@@ -22253,7 +24240,9 @@ export const Actions = {
           history: list.map(toCoreOrderRecordOut),
         });
       }
-      orders.sort((a, b) => b.latest.recordedAt.localeCompare(a.latest.recordedAt));
+      orders.sort((a, b) =>
+        b.latest.recordedAt.localeCompare(a.latest.recordedAt),
+      );
       return { recorded: rows.length > 0, orders };
     },
   }),
@@ -22262,10 +24251,19 @@ export const Actions = {
     description:
       "Records one page read by a host-side browser session: url, title, a text extract of the page, and recordedBy. The extract is capped at 20 KB (20480 bytes) — a larger extract is rejected with a clear error. Append-only: recording the same URL again adds a newer record; nothing is overwritten. This Space does not browse — it only stores what a host-side session read and recorded.",
     request: z.object({
-      url: z.string().trim().min(1, "url is required — the page URL as read by the host-side browser session."),
+      url: z
+        .string()
+        .trim()
+        .min(
+          1,
+          "url is required — the page URL as read by the host-side browser session.",
+        ),
       title: z.string().trim().default(""),
       extract: z.string(),
-      recordedBy: z.string().trim().min(1, "recordedBy is required — who recorded this page."),
+      recordedBy: z
+        .string()
+        .trim()
+        .min(1, "recordedBy is required — who recorded this page."),
     }),
     response: z.object({ page: browserPageOut }),
     handler: async (ctx, args): Promise<{ page: BrowserPageOut }> => {
@@ -22324,7 +24322,10 @@ export const Actions = {
           recordedAt: latest.recordedAt.toISOString(),
           recordedBy: latest.recordedBy,
           recordCount: list.length,
-          ageSeconds: Math.max(0, Math.floor((now - latest.recordedAt.getTime()) / 1000)),
+          ageSeconds: Math.max(
+            0,
+            Math.floor((now - latest.recordedAt.getTime()) / 1000),
+          ),
         });
       }
       pages.sort((a, b) => b.recordedAt.localeCompare(a.recordedAt));
@@ -22333,7 +24334,12 @@ export const Actions = {
         const list = byUrl.get(args.url) ?? [];
         records = [...list].reverse().map((r) => toBrowserPageOut(r, now));
       }
-      return { pages, records, totalRecords: rows.length, generatedAt: new Date(now).toISOString() };
+      return {
+        pages,
+        records,
+        totalRecords: rows.length,
+        generatedAt: new Date(now).toISOString(),
+      };
     },
   }),
 
@@ -22350,7 +24356,10 @@ export const Actions = {
         .select()
         .from(schema.substrateEvents)
         .where(
-          inArray(schema.substrateEvents.kind, ["memory-search", "memory-recall"]),
+          inArray(schema.substrateEvents.kind, [
+            "memory-search",
+            "memory-recall",
+          ]),
         )
         .orderBy(desc(schema.substrateEvents.id));
       const taskRows = await db.select().from(schema.tasks);
@@ -22372,14 +24381,18 @@ export const Actions = {
           sourceTool: r.sourceTool,
           recordedBy: r.recordedBy,
           recordedAt: r.recordedAt.toISOString(),
-          ageSeconds: Math.max(0, Math.floor((now - r.recordedAt.getTime()) / 1000)),
+          ageSeconds: Math.max(
+            0,
+            Math.floor((now - r.recordedAt.getTime()) / 1000),
+          ),
         })),
         total: rows.length,
         generatedAt: new Date(now).toISOString(),
         counts: {
           searches: rows.filter((r) => r.kind === "memory-search").length,
           recalls: rows.filter((r) => r.kind === "memory-recall").length,
-          degraded: rows.filter((r) => verdictOf(r.summary) === "degraded").length,
+          degraded: rows.filter((r) => verdictOf(r.summary) === "degraded")
+            .length,
         },
         span: {
           earliest: last ? last.recordedAt.toISOString() : null,
@@ -22475,7 +24488,8 @@ export const Actions = {
           }));
         return {
           analysisKey: key,
-          title: "Fleet calls by day — tool calls recorded in the entry log (Australia/Sydney days)",
+          title:
+            "Fleet calls by day — tool calls recorded in the entry log (Australia/Sydney days)",
           rows,
           generatedAt,
         };
@@ -22483,7 +24497,8 @@ export const Actions = {
       if (key === "bus-events-by-type") {
         const events = await db.select().from(schema.busEvents);
         const counts = new Map<string, number>();
-        for (const ev of events) counts.set(ev.type, (counts.get(ev.type) ?? 0) + 1);
+        for (const ev of events)
+          counts.set(ev.type, (counts.get(ev.type) ?? 0) + 1);
         const rows: LocalAnalyticsRow[] = [...counts.entries()]
           .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
           .map(([type, n]) => ({ label: type, value: n, detail: "" }));
@@ -22495,7 +24510,10 @@ export const Actions = {
         };
       }
       if (key === "waves-ticked-by-programme") {
-        const taskRows = await db.select().from(schema.tasks).orderBy(asc(schema.tasks.id));
+        const taskRows = await db
+          .select()
+          .from(schema.tasks)
+          .orderBy(asc(schema.tasks.id));
         const waveRows = await db.select().from(schema.waves);
         const rows: LocalAnalyticsRow[] = taskRows.map((t) => {
           const ws = waveRows.filter((w) => w.taskId === t.id);
@@ -22506,7 +24524,9 @@ export const Actions = {
             detail: `${done} of ${ws.length} waves ticked`,
           };
         });
-        rows.sort((a, b) => b.value - a.value || a.label.localeCompare(b.label));
+        rows.sort(
+          (a, b) => b.value - a.value || a.label.localeCompare(b.label),
+        );
         return {
           analysisKey: key,
           title: "Waves ticked by programme — waves recorded done, per task",
@@ -22516,7 +24536,8 @@ export const Actions = {
       }
       const approvalRows = await db.select().from(schema.approvals);
       const counts = new Map<string, number>();
-      for (const a of approvalRows) counts.set(a.status, (counts.get(a.status) ?? 0) + 1);
+      for (const a of approvalRows)
+        counts.set(a.status, (counts.get(a.status) ?? 0) + 1);
       const rows: LocalAnalyticsRow[] = [...counts.entries()]
         .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
         .map(([status, n]) => ({ label: status, value: n, detail: "" }));
@@ -22533,10 +24554,18 @@ export const Actions = {
     description:
       "Records the result of a BendSQL query that was executed host-side against Databend OUTSIDE this Space: the query text, column names, result rows and who recorded it (recordedBy) are appended to bendsql_results — rows are never replaced. Caps: at most 200 result rows and at most 100 KB total payload (query text + columns + rows as JSON); larger payloads are rejected with a clear error. This Space holds no Databend credentials and runs no SQL.",
     request: z.object({
-      queryText: z.string().trim().min(1, "queryText is required — the BendSQL query as run host-side."),
-      columns: z.array(z.string()).min(1, "columns is required — at least one column name."),
+      queryText: z
+        .string()
+        .trim()
+        .min(1, "queryText is required — the BendSQL query as run host-side."),
+      columns: z
+        .array(z.string())
+        .min(1, "columns is required — at least one column name."),
       rows: z.array(z.array(bendsqlCell)),
-      recordedBy: z.string().trim().min(1, "recordedBy is required — who recorded this result."),
+      recordedBy: z
+        .string()
+        .trim()
+        .min(1, "recordedBy is required — who recorded this result."),
     }),
     response: z.object({ result: bendsqlResultOut }),
     handler: async (ctx, args): Promise<{ result: BendsqlResultOut }> => {
@@ -22585,7 +24614,11 @@ export const Actions = {
     }),
     handler: async (
       ctx,
-    ): Promise<{ results: BendsqlResultOut[]; count: number; generatedAt: string }> => {
+    ): Promise<{
+      results: BendsqlResultOut[];
+      count: number;
+      generatedAt: string;
+    }> => {
       const db = ctx.db<typeof schema>();
       const generatedAt = new Date().toISOString();
       const rows = await db
@@ -22610,7 +24643,10 @@ export const Actions = {
         .orderBy(desc(schema.bendsqlResults.id));
       const match = rows.find((row) => {
         const q = row.queryText.toLowerCase();
-        return q.includes("projection_checkpoints") && q.includes("projection-toolcalls");
+        return (
+          q.includes("projection_checkpoints") &&
+          q.includes("projection-toolcalls")
+        );
       });
       if (!match) {
         return {
@@ -22626,7 +24662,8 @@ export const Actions = {
         c.toLowerCase().includes("applied"),
       );
       const firstRow = match.rows[0];
-      const cell = appliedIdx >= 0 && firstRow ? firstRow[appliedIdx] : undefined;
+      const cell =
+        appliedIdx >= 0 && firstRow ? firstRow[appliedIdx] : undefined;
       const appliedAt =
         typeof cell === "string" && cell.trim().length > 0 ? cell.trim() : null;
       if (!appliedAt) {
@@ -22889,7 +24926,10 @@ export const Actions = {
           "That task has no audit chain yet, so there is no chain head to anchor.",
         );
       }
-      if (args.chainHead !== task.chainHeadHash || args.genesisDigest !== task.chainCheckpoint) {
+      if (
+        args.chainHead !== task.chainHeadHash ||
+        args.genesisDigest !== task.chainCheckpoint
+      ) {
         throw new Error(
           "The chain head / genesis digest supplied do not match the task's current chain — refresh the receipt and prepare again so the anchor carries the current head.",
         );
@@ -22950,7 +24990,10 @@ export const Actions = {
     handler: async (
       ctx,
       args,
-    ): Promise<{ targets: AnchorTargetOut[]; attempts: AnchorAttemptOut[] }> => {
+    ): Promise<{
+      targets: AnchorTargetOut[];
+      attempts: AnchorAttemptOut[];
+    }> => {
       const db = ctx.db<typeof schema>();
       const taskRows = await db
         .select()
@@ -23060,7 +25103,11 @@ export const Actions = {
     handler: async (
       ctx,
       args,
-    ): Promise<{ ok: true; decisionEntryId: number; laneActionEntryId: number }> => {
+    ): Promise<{
+      ok: true;
+      decisionEntryId: number;
+      laneActionEntryId: number;
+    }> => {
       const db = ctx.db<typeof schema>();
       const [task] = await db
         .select()
@@ -23087,7 +25134,9 @@ export const Actions = {
         }
         const option = q.options.find((o) => o.id === optionId);
         if (!option) {
-          throw new Error(`"${optionId}" is not an option on question ${q.id}.`);
+          throw new Error(
+            `"${optionId}" is not an option on question ${q.id}.`,
+          );
         }
         items.push({
           questionId: q.id,
@@ -23117,14 +25166,15 @@ export const Actions = {
         author: "user",
         body:
           `Ruling recorded — HITL card #${card.id} answered by ${args.answeredBy}:\n` +
-          items.map((i) => `${i.questionId} "${i.question}" → ${i.optionLabel}`).join("\n"),
+          items
+            .map((i) => `${i.questionId} "${i.question}" → ${i.optionLabel}`)
+            .join("\n"),
       });
       const laneActionEntryId = await appendEntry(ctx, {
         taskId: args.taskId,
         kind: "lane_action",
         author: "user",
-        body:
-          `Lane action dispatched: RESUME. Note: HITL card #${card.id} was answered in this Space — the ruling is recorded on this thread (decision entry #${decisionEntryId}) and the lane resumes on it. ${LANE_QUEUED_WORDING}`,
+        body: `Lane action dispatched: RESUME. Note: HITL card #${card.id} was answered in this Space — the ruling is recorded on this thread (decision entry #${decisionEntryId}) and the lane resumes on it. ${LANE_QUEUED_WORDING}`,
       });
       await db
         .update(schema.tasks)
@@ -23178,7 +25228,10 @@ export const Actions = {
       notifications: z.array(notificationOut),
       unreadCount: z.number(),
     }),
-    handler: async (ctx, args): Promise<{ notifications: NotificationOut[]; unreadCount: number }> => {
+    handler: async (
+      ctx,
+      args,
+    ): Promise<{ notifications: NotificationOut[]; unreadCount: number }> => {
       const db = ctx.db<typeof schema>();
       const rows = await db
         .select()
@@ -23189,7 +25242,9 @@ export const Actions = {
         .select({ id: schema.tasks.id, title: schema.tasks.title })
         .from(schema.tasks);
       const titleById = new Map(taskRows.map((t) => [t.id, t.title]));
-      const visible = args.unreadOnly ? rows.filter((n) => n.readAt === null) : rows;
+      const visible = args.unreadOnly
+        ? rows.filter((n) => n.readAt === null)
+        : rows;
       return {
         unreadCount,
         notifications: visible.map((n) => ({
@@ -23209,7 +25264,8 @@ export const Actions = {
   }),
 
   markNotificationRead: defineAction({
-    description: "Marks one notification read (stamps readAt). Already-read records keep their original readAt.",
+    description:
+      "Marks one notification read (stamps readAt). Already-read records keep their original readAt.",
     request: z.object({ id: z.number().int().positive() }),
     response: z.object({ ok: z.literal(true) }),
     handler: async (ctx, args): Promise<{ ok: true }> => {
@@ -23231,7 +25287,8 @@ export const Actions = {
   }),
 
   markAllNotificationsRead: defineAction({
-    description: "Marks every unread notification read in one pass (stamps readAt on all records where it is null).",
+    description:
+      "Marks every unread notification read in one pass (stamps readAt on all records where it is null).",
     request: z.object({}),
     response: z.object({ ok: z.literal(true), marked: z.number() }),
     handler: async (ctx): Promise<{ ok: true; marked: number }> => {
@@ -23264,7 +25321,11 @@ export const Actions = {
       const applied: string[] = [];
       const skipped: string[] = [];
       const SRC40 = "data-architecture-plan.md §7 / commission entry 2101";
-      const opt = (id: string, label: string, consequence: string): schema.HitlOption => ({
+      const opt = (
+        id: string,
+        label: string,
+        consequence: string,
+      ): schema.HitlOption => ({
         id,
         label,
         consequence,
@@ -23274,8 +25335,16 @@ export const Actions = {
           id: "OD-1",
           question: "Add a task.deleted event to the taxonomy?",
           options: [
-            opt("a", "Yes — add omega.programme.task.deleted by event-plan amendment; interim tombstoning stays reconcile-driven.", "Deletion becomes a first-class fact; D8's tombstone drill rides a real event instead of a per-pass guess."),
-            opt("b", "No — keep reconcile-only tombstoning.", "Deletions are only ever detected on a reconcile pass, never in real time, and the taxonomy gap stays on record."),
+            opt(
+              "a",
+              "Yes — add omega.programme.task.deleted by event-plan amendment; interim tombstoning stays reconcile-driven.",
+              "Deletion becomes a first-class fact; D8's tombstone drill rides a real event instead of a per-pass guess.",
+            ),
+            opt(
+              "b",
+              "No — keep reconcile-only tombstoning.",
+              "Deletions are only ever detected on a reconcile pass, never in real time, and the taxonomy gap stays on record.",
+            ),
           ],
           recommendedOptionId: "a",
         },
@@ -23283,8 +25352,16 @@ export const Actions = {
           id: "OD-2",
           question: "Search corpus depth?",
           options: [
-            opt("a", "Metadata-only in Databend; full text stays in the store.", "Warehouse search answers 'which task / where decided'; bodies resolve by id from the store; no content is copied into the warehouse."),
-            opt("b", "Full text in Databend too.", "Needs an event-plan amendment (its §7.4 no-content rule) and duplicates every thread body into the warehouse."),
+            opt(
+              "a",
+              "Metadata-only in Databend; full text stays in the store.",
+              "Warehouse search answers 'which task / where decided'; bodies resolve by id from the store; no content is copied into the warehouse.",
+            ),
+            opt(
+              "b",
+              "Full text in Databend too.",
+              "Needs an event-plan amendment (its §7.4 no-content rule) and duplicates every thread body into the warehouse.",
+            ),
           ],
           recommendedOptionId: "a",
         },
@@ -23292,8 +25369,16 @@ export const Actions = {
           id: "OD-3",
           question: "Materialised aggregates?",
           options: [
-            opt("a", "On-the-fly; materialise only on a measured drill result.", "Zero extra tables until a measurement proves one is needed; the escape hatch is a plan amendment with the measurement attached."),
-            opt("b", "Pre-emptive materialised aggregates.", "Extra tables and freshness machinery bought before any measurement says they earn their keep."),
+            opt(
+              "a",
+              "On-the-fly; materialise only on a measured drill result.",
+              "Zero extra tables until a measurement proves one is needed; the escape hatch is a plan amendment with the measurement attached.",
+            ),
+            opt(
+              "b",
+              "Pre-emptive materialised aggregates.",
+              "Extra tables and freshness machinery bought before any measurement says they earn their keep.",
+            ),
           ],
           recommendedOptionId: "a",
         },
@@ -23301,9 +25386,21 @@ export const Actions = {
           id: "OD-4",
           question: "Pre-bus backfill?",
           options: [
-            opt("a", "Current state only, marked source='backfill'.", "Projections start truthful about the present; no history is invented; backfilled rows are visibly distinguishable forever."),
-            opt("b", "No backfill — projections start empty at bus go-live.", "Cheaper, and honest; the board's warehouse view is blank for everything pre-bus until real events accumulate."),
-            opt("c", "Backfill history too.", "Retro-invented event history with synthetic provenance — the plan recommends against this in substance."),
+            opt(
+              "a",
+              "Current state only, marked source='backfill'.",
+              "Projections start truthful about the present; no history is invented; backfilled rows are visibly distinguishable forever.",
+            ),
+            opt(
+              "b",
+              "No backfill — projections start empty at bus go-live.",
+              "Cheaper, and honest; the board's warehouse view is blank for everything pre-bus until real events accumulate.",
+            ),
+            opt(
+              "c",
+              "Backfill history too.",
+              "Retro-invented event history with synthetic provenance — the plan recommends against this in substance.",
+            ),
           ],
           recommendedOptionId: "a",
         },
@@ -23313,9 +25410,17 @@ export const Actions = {
           id: "OD-5",
           question: "terminal_output retention?",
           options: [
-            opt("a", "30-day rolling cap.", "Bounded growth; the Space store keeps the session record, the archive keeps the session facts."),
+            opt(
+              "a",
+              "30-day rolling cap.",
+              "Bounded growth; the Space store keeps the session record, the archive keeps the session facts.",
+            ),
             opt("b", "Uncapped.", "The one unbounded table grows forever."),
-            opt("c", "7-day cap.", "Tighter bound; terminal output older than a week is unrecoverable from the warehouse."),
+            opt(
+              "c",
+              "7-day cap.",
+              "Tighter bound; terminal output older than a week is unrecoverable from the warehouse.",
+            ),
           ],
           recommendedOptionId: "a",
         },
@@ -23323,8 +25428,16 @@ export const Actions = {
           id: "OD-6",
           question: "Direct-write exceptions?",
           options: [
-            opt("a", "Consumers-only writes, with the plan's recorded exceptions.", "Single-writer discipline holds; every projection has exactly one accountable writer."),
-            opt("b", "Open direct writes.", "Projections can diverge silently and no writer is accountable for a wrong number."),
+            opt(
+              "a",
+              "Consumers-only writes, with the plan's recorded exceptions.",
+              "Single-writer discipline holds; every projection has exactly one accountable writer.",
+            ),
+            opt(
+              "b",
+              "Open direct writes.",
+              "Projections can diverge silently and no writer is accountable for a wrong number.",
+            ),
           ],
           recommendedOptionId: "a",
         },
@@ -23332,9 +25445,21 @@ export const Actions = {
           id: "OD-7",
           question: "Reconciliation cadence?",
           options: [
-            opt("a", "Both — counts every reconcile pass + full comparison daily.", "Cheap drift caught every pass, deep drift caught daily."),
-            opt("b", "Counts only.", "Cheaper; deep drift waits for someone to notice."),
-            opt("c", "Full comparison every pass.", "The strongest guarantee at the heaviest cost, every pass."),
+            opt(
+              "a",
+              "Both — counts every reconcile pass + full comparison daily.",
+              "Cheap drift caught every pass, deep drift caught daily.",
+            ),
+            opt(
+              "b",
+              "Counts only.",
+              "Cheaper; deep drift waits for someone to notice.",
+            ),
+            opt(
+              "c",
+              "Full comparison every pass.",
+              "The strongest guarantee at the heaviest cost, every pass.",
+            ),
           ],
           recommendedOptionId: "a",
         },
@@ -23342,8 +25467,16 @@ export const Actions = {
           id: "OD-8",
           question: "Freshness-SLA enforcement?",
           options: [
-            opt("a", "Data-quality failures wake the main seat via the sentinel family.", "A freshness failure reaches Ove like a block does — same turn, not on his next Dashboard visit."),
-            opt("b", "Dashboard-only surfacing.", "A freshness failure can sit unseen until someone opens the Dashboard."),
+            opt(
+              "a",
+              "Data-quality failures wake the main seat via the sentinel family.",
+              "A freshness failure reaches Ove like a block does — same turn, not on his next Dashboard visit.",
+            ),
+            opt(
+              "b",
+              "Dashboard-only surfacing.",
+              "A freshness failure can sit unseen until someone opens the Dashboard.",
+            ),
           ],
           recommendedOptionId: "a",
         },
@@ -23357,8 +25490,16 @@ export const Actions = {
       if (existing40.some((c) => c.sourceRef === SRC40)) {
         skipped.push("task40-cards");
       } else {
-        await postHitlCardInternal(ctx, { taskId: 40, questions: cardA, sourceRef: SRC40 });
-        await postHitlCardInternal(ctx, { taskId: 40, questions: cardB, sourceRef: SRC40 });
+        await postHitlCardInternal(ctx, {
+          taskId: 40,
+          questions: cardA,
+          sourceRef: SRC40,
+        });
+        await postHitlCardInternal(ctx, {
+          taskId: 40,
+          questions: cardB,
+          sourceRef: SRC40,
+        });
         applied.push("task40-cards");
       }
 
@@ -23375,14 +25516,34 @@ export const Actions = {
         skipped.push("task39-archived-card");
       } else {
         const defaults: { id: string; question: string; accepted: string }[] = [
-          { id: "Q1", question: "Stream topology", accepted: "Split OMEGA / OMEGA_TELEMETRY / OMEGA_DLQ" },
-          { id: "Q2", question: "HARNESS stream", accepted: "Keep, bridge in W3" },
+          {
+            id: "Q1",
+            question: "Stream topology",
+            accepted: "Split OMEGA / OMEGA_TELEMETRY / OMEGA_DLQ",
+          },
+          {
+            id: "Q2",
+            question: "HARNESS stream",
+            accepted: "Keep, bridge in W3",
+          },
           { id: "Q3", question: "Databend schema", accepted: "54 tables" },
-          { id: "Q4", question: "Tool-call heartbeats", accepted: "To telemetry" },
+          {
+            id: "Q4",
+            question: "Tool-call heartbeats",
+            accepted: "To telemetry",
+          },
           { id: "Q5", question: "Drainer", accepted: "Agent-mediated now" },
           { id: "Q6", question: "Event archive", accepted: "Permanent" },
-          { id: "Q7", question: "Notifications dispatcher", accepted: "Wave 6" },
-          { id: "Q8", question: "Consumer host", accepted: "One supervised process" },
+          {
+            id: "Q7",
+            question: "Notifications dispatcher",
+            accepted: "Wave 6",
+          },
+          {
+            id: "Q8",
+            question: "Consumer host",
+            accepted: "One supervised process",
+          },
         ];
         const questions39: schema.HitlQuestion[] = defaults.map((d) => ({
           id: d.id,
@@ -23391,7 +25552,8 @@ export const Actions = {
             {
               id: "accepted",
               label: d.accepted,
-              consequence: "Accepted by Ove 2026-12-19 23:04 AEDT (entry 2113).",
+              consequence:
+                "Accepted by Ove 2026-12-19 23:04 AEDT (entry 2113).",
             },
           ],
           recommendedOptionId: "accepted",
@@ -23416,7 +25578,10 @@ export const Actions = {
             answeredBy: "Ove",
           })
           .returning();
-        if (!card39) throw new Error("applyHitlRetrofit: task 39 card insert returned no rows");
+        if (!card39)
+          throw new Error(
+            "applyHitlRetrofit: task 39 card insert returned no rows",
+          );
         await appendEntry(ctx, {
           taskId: 39,
           kind: "hitl_card",
@@ -23431,7 +25596,9 @@ export const Actions = {
           author: "user",
           body:
             `Ruling recorded — HITL card #${card39.id} answered by Ove (2026-12-19 23:04 AEDT, entry 2113):\n` +
-            ruling39.items.map((i) => `${i.questionId} "${i.question}" → ${i.optionLabel}`).join("\n"),
+            ruling39.items
+              .map((i) => `${i.questionId} "${i.question}" → ${i.optionLabel}`)
+              .join("\n"),
         });
         applied.push("task39-archived-card");
       }
@@ -23440,23 +25607,80 @@ export const Actions = {
       // carrying the same kind + reason text is skipped.
       const PAUSE_REASON =
         "PAUSED-BY-OWNER-ORDER — estate pause in force (Ove, 2026-12-19 13:07 AEDT; all VPS programme work halted whilst he fixes the Code Review). Resume only on Ove's word.";
-      const reasons: { taskId: number; kind: "dependency" | "provider-window" | "owner-order"; reason: string }[] = [
-        { taskId: 39, kind: "dependency", reason: "W-waves sequence through this lane's own execution; task 40's D-waves ride them by the dependency law (Dn rides Wn, may lag, never precedes)." },
-        { taskId: 31, kind: "provider-window", reason: "Uplift queue hard-stopped rate_limited at a-planner-thread (one-shot resume 2026-12-19 23:35 AEDT, exit 2); 9 of 54 PLANNED, 45 remain. Resume condition: Sentinel (task 41) live, or owner word." },
-        { taskId: 38, kind: "provider-window", reason: "Uplift session 4d33dfd8 resumable at the tot-select submission; provider still limited at 23:35 AEDT. Designated first proof case for the Rate-Limit Resume Sentinel (task 41)." },
-        { taskId: 41, kind: "provider-window", reason: "Own pickup completed to a recorded rate_limited hard stop; uplift session resumable. One bounded resume dispatched by the board bump; its own design forbids retry loops." },
-        { taskId: 18, kind: "dependency", reason: "Sequenced behind pilot Lane A landing PR #140 (fix round dispatched 2026-12-20); then PR #152 rebases → fresh CI + review → gate." },
-        { taskId: 7, kind: "owner-order", reason: "Waiting on owner actions only: Ove's GitHub App setup click for Sandchest (SPE-47685) and his human merges of detections PRs #1/#2/#5 under the human-merge law. Resume condition: those owner actions land." },
-        { taskId: 10, kind: "dependency", reason: "Armed on the PR #538 merge event (driver-ledger fix, task 12's lane); on the merge, main merges into PR #503's branch and its review re-runs under the fixed driver, then PR #536, then PR #505. Estate pause overlays the lane meanwhile." },
-        { taskId: 13, kind: "dependency", reason: "Build lane queued behind the driver-ledger-fix programme (paused by owner order 2026-12-19 13:07 AEDT); TREX build (SPE-51264–51268) remains queued at sandbox position 5, proceed condition unmet. Resume condition: the #515 repair lane concludes and a fresh Realm pre-flight PASS files." },
-        { taskId: 19, kind: "owner-order", reason: "Wave 5 of 6 complete; Wave 6 (P5/P6) pending on Ove's word." },
-        { taskId: 22, kind: "owner-order", reason: "Wave 2 HELD by owner ruling 2026-12-18 14:07 AEDT — PR #545 held for a future driver generation; resume only on Ove's word." },
+      const reasons: {
+        taskId: number;
+        kind: "dependency" | "provider-window" | "owner-order";
+        reason: string;
+      }[] = [
+        {
+          taskId: 39,
+          kind: "dependency",
+          reason:
+            "W-waves sequence through this lane's own execution; task 40's D-waves ride them by the dependency law (Dn rides Wn, may lag, never precedes).",
+        },
+        {
+          taskId: 31,
+          kind: "provider-window",
+          reason:
+            "Uplift queue hard-stopped rate_limited at a-planner-thread (one-shot resume 2026-12-19 23:35 AEDT, exit 2); 9 of 54 PLANNED, 45 remain. Resume condition: Sentinel (task 41) live, or owner word.",
+        },
+        {
+          taskId: 38,
+          kind: "provider-window",
+          reason:
+            "Uplift session 4d33dfd8 resumable at the tot-select submission; provider still limited at 23:35 AEDT. Designated first proof case for the Rate-Limit Resume Sentinel (task 41).",
+        },
+        {
+          taskId: 41,
+          kind: "provider-window",
+          reason:
+            "Own pickup completed to a recorded rate_limited hard stop; uplift session resumable. One bounded resume dispatched by the board bump; its own design forbids retry loops.",
+        },
+        {
+          taskId: 18,
+          kind: "dependency",
+          reason:
+            "Sequenced behind pilot Lane A landing PR #140 (fix round dispatched 2026-12-20); then PR #152 rebases → fresh CI + review → gate.",
+        },
+        {
+          taskId: 7,
+          kind: "owner-order",
+          reason:
+            "Waiting on owner actions only: Ove's GitHub App setup click for Sandchest (SPE-47685) and his human merges of detections PRs #1/#2/#5 under the human-merge law. Resume condition: those owner actions land.",
+        },
+        {
+          taskId: 10,
+          kind: "dependency",
+          reason:
+            "Armed on the PR #538 merge event (driver-ledger fix, task 12's lane); on the merge, main merges into PR #503's branch and its review re-runs under the fixed driver, then PR #536, then PR #505. Estate pause overlays the lane meanwhile.",
+        },
+        {
+          taskId: 13,
+          kind: "dependency",
+          reason:
+            "Build lane queued behind the driver-ledger-fix programme (paused by owner order 2026-12-19 13:07 AEDT); TREX build (SPE-51264–51268) remains queued at sandbox position 5, proceed condition unmet. Resume condition: the #515 repair lane concludes and a fresh Realm pre-flight PASS files.",
+        },
+        {
+          taskId: 19,
+          kind: "owner-order",
+          reason: "Wave 5 of 6 complete; Wave 6 (P5/P6) pending on Ove's word.",
+        },
+        {
+          taskId: 22,
+          kind: "owner-order",
+          reason:
+            "Wave 2 HELD by owner ruling 2026-12-18 14:07 AEDT — PR #545 held for a future driver generation; resume only on Ove's word.",
+        },
         ...[1, 6, 12, 16, 23, 24, 26, 27, 33].map((taskId) => ({
           taskId,
           kind: "owner-order" as const,
           reason: PAUSE_REASON,
         })),
-        { taskId: 21, kind: "owner-order", reason: `${PAUSE_REASON} PR #546 OPEN under formal hold.` },
+        {
+          taskId: 21,
+          kind: "owner-order",
+          reason: `${PAUSE_REASON} PR #546 OPEN under formal hold.`,
+        },
       ];
       for (const r of reasons) {
         const [t] = await db
@@ -23467,7 +25691,11 @@ export const Actions = {
           skipped.push(`reason-task-${r.taskId}-missing`);
           continue;
         }
-        if (t.waitingKind === r.kind && t.waitingReason === r.reason && t.waitingRef !== null) {
+        if (
+          t.waitingKind === r.kind &&
+          t.waitingReason === r.reason &&
+          t.waitingRef !== null
+        ) {
           skipped.push(`reason-task-${r.taskId}`);
           continue;
         }
@@ -23507,10 +25735,7 @@ export const Actions = {
         .max(200),
     }),
     response: z.object({ id: z.number(), recordedAt: z.string() }),
-    handler: async (
-      ctx,
-      args,
-    ): Promise<{ id: number; recordedAt: string }> => {
+    handler: async (ctx, args): Promise<{ id: number; recordedAt: string }> => {
       const db = ctx.db<typeof schema>();
       const recordedAt = new Date();
       const sessions: schema.HerdrSession[] = args.sessions.map(
@@ -23583,7 +25808,10 @@ export const Actions = {
       sessionKey: z
         .string()
         .trim()
-        .min(1, "sessionKey is required — the herdr session these chunks belong to.")
+        .min(
+          1,
+          "sessionKey is required — the herdr session these chunks belong to.",
+        )
         .max(300),
       chunks: z.array(terminalChunkInput).max(500),
       recordedBy: z
@@ -23785,7 +26013,8 @@ export const Actions = {
           createdAt: new Date(),
         })
         .returning();
-      if (!row) throw new Error("The terminal input request could not be recorded.");
+      if (!row)
+        throw new Error("The terminal input request could not be recorded.");
       ctx.invalidateQueries({ queryKeys: [["terminal-input-requests"]] });
       return { id: row.id, status: "pending" };
     },
@@ -23833,7 +26062,10 @@ export const Actions = {
       detail: z
         .string()
         .trim()
-        .min(1, "detail is required — the dispatcher's outcome note or the bridge error verbatim.")
+        .min(
+          1,
+          "detail is required — the dispatcher's outcome note or the bridge error verbatim.",
+        )
         .max(2000),
     }),
     response: terminalInputRequestOut,
@@ -23881,19 +26113,22 @@ export const Actions = {
       conflictsSource: z
         .string()
         .trim()
-        .min(1, "conflictsSource is required — where the lane read the conflicts from (e.g. the bridge's Databend table kanbanos_bridge.conflicts).")
+        .min(
+          1,
+          "conflictsSource is required — where the lane read the conflicts from (e.g. the bridge's Databend table kanbanos_bridge.conflicts).",
+        )
         .max(500),
       recordedBy: z
         .string()
         .trim()
-        .min(1, "recordedBy is required — who recorded this projection snapshot.")
+        .min(
+          1,
+          "recordedBy is required — who recorded this projection snapshot.",
+        )
         .max(200),
     }),
     response: z.object({ id: z.number(), recordedAt: z.string() }),
-    handler: async (
-      ctx,
-      args,
-    ): Promise<{ id: number; recordedAt: string }> => {
+    handler: async (ctx, args): Promise<{ id: number; recordedAt: string }> => {
       const db = ctx.db<typeof schema>();
       const recordedAt = new Date();
       const [row] = await db
@@ -23909,7 +26144,10 @@ export const Actions = {
           recordedAt,
         })
         .returning();
-      if (!row) throw new Error("The bridge projection snapshot could not be recorded.");
+      if (!row)
+        throw new Error(
+          "The bridge projection snapshot could not be recorded.",
+        );
       ctx.invalidateQueries({ queryKeys: [["bridge-projection"]] });
       return { id: row.id, recordedAt: recordedAt.toISOString() };
     },
@@ -24152,7 +26390,8 @@ export const Actions = {
           createdAt: new Date(),
         })
         .returning();
-      if (!row) throw new Error("The bridge action request could not be recorded.");
+      if (!row)
+        throw new Error("The bridge action request could not be recorded.");
       ctx.invalidateQueries({ queryKeys: [["bridge-action-requests"]] });
       return { id: row.id, status: "pending" };
     },
@@ -24194,7 +26433,10 @@ export const Actions = {
       detail: z
         .string()
         .trim()
-        .min(1, "detail is required — the relay outcome note or the bridge error verbatim.")
+        .min(
+          1,
+          "detail is required — the relay outcome note or the bridge error verbatim.",
+        )
         .max(2000),
     }),
     response: bridgeActionRequestOut,

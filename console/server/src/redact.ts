@@ -58,7 +58,10 @@ const WHOLE_PATTERNS: RegExp[] = [
 // key=value pattern: `api_key: Bearer …` must not leave the token behind.
 const BEARER = /(?=\S)(?<=\bbearer\s+["']?)[^\s"']+/gi;
 // key=value and "key": "value".
-const ASSIGNMENT = new RegExp(`${NAME}(?:\\\\?["'])?\\s*[:=]\\s*${VALUE}`, "gi");
+const ASSIGNMENT = new RegExp(
+  `${NAME}(?:\\\\?["'])?\\s*[:=]\\s*${VALUE}`,
+  "gi",
+);
 // An unquoted password may hold spaces, so it runs to the end of the line,
 // also under a longer name: password_confirmation, passwordValue, PASSWORD_1.
 // Other credentials cannot, and keep the text that follows them.
@@ -93,7 +96,8 @@ function redactNamedWord(value: string): string {
 
 export function redactSecrets(text: string): string {
   let out = text;
-  for (const pattern of WHOLE_PATTERNS) out = out.replace(pattern, "[redacted]");
+  for (const pattern of WHOLE_PATTERNS)
+    out = out.replace(pattern, "[redacted]");
   return out
     .replace(BEARER, redactBearerValue)
     .replace(SPACED_VALUE, "[redacted]")
