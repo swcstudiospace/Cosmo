@@ -228,7 +228,13 @@ try {
       let ancestor = targetRoot;
       for (let i = 0; i < parts.length - 1; i++) {
         ancestor = join(ancestor, parts[i]);
-        if (existsSync(ancestor) && !lstatSync(ancestor).isDirectory()) {
+        let ancStat = null;
+        try {
+          ancStat = lstatSync(ancestor);
+        } catch {
+          ancStat = null; // does not exist yet — mkdir will create it
+        }
+        if (ancStat !== null && !ancStat.isDirectory()) {
           throw new SyncRefusal(
             `destination ancestor is not a directory: ${parts.slice(0, i + 1).join("/")}`,
           );
