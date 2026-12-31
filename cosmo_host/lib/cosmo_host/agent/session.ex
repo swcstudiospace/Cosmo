@@ -8,14 +8,16 @@ defmodule CosmoHost.Agent.Session do
   again; nothing is acknowledged to the kernel before it is in the journal.
 
   The journal holds the transcript entries and, beside them, the records a
-  restart needs: `session`, `queued`, `prepared`, `turn_start`, `started`,
-  `approval`, `approval_answer`, `outcome`, `mode`, `plan`, `question`,
+  restart needs: `session`, `queued` (with its entry `version`), `prepared`,
+  `input_updated`, `input_reordered`, `input_promoted`, `requeued`, `turn_start`,
+  `started`, `approval`, `approval_answer`, `outcome`, `mode`, `plan`, `question`,
   `answer`, `usage`, `dispatch` (the model request in flight) and
   `dispatch_failed`, `link`, `job_start` and `job_end`, `halted`, `resumed`,
   `delegation_receipt`, `delegation_continuation`, `checkpoint`,
-  `checkpoint_undo` and `checkpoint_pruned`, `withdrawn`, `provider` (the one
-  switched to), `quota_park` and `quota_resume`, and the `summary` records of
-  compaction. A `memory_snapshot` record freezes the notes a session renders.
+  `checkpoint_undo` and `checkpoint_pruned`, `withdrawn`, `inbox` and
+  `inbox_ack`, `provider` (the one switched to), `quota_park` and
+  `quota_resume`, and the `summary` records of compaction. A `memory_snapshot`
+  record freezes the notes a session renders.
 
   Every call is checked by `CosmoHost.Agent.Verifier` before it runs and before
   its result is journalled; the verdict is kept as the outcome's `verify`.
@@ -33,10 +35,15 @@ defmodule CosmoHost.Agent.Session do
   use GenServer, restart: :temporary
 
   alias CosmoHost.Agent.{
+    Admission,
     Compaction,
+    DelegationReceipts,
     Effort,
     Frame,
+    Guards,
     Hooks,
+    Inbox,
+    InputQueue,
     Memory,
     Preparation,
     Provider,
@@ -67,9 +74,9 @@ defmodule CosmoHost.Agent.Session do
   @max_queued 256
   @max_questions 50
   @public ["input", "assistant", "tool_result", "note", "turn_end", "event"]
-  # The kernel admits these only where a turn would otherwise end: until then
-  # they stay with the host, which can still withdraw them.
-  @waiting_lanes ["follow_up", "continuation"]
+  # Built-in stop gates evaluated after the configured stop hooks.
+  @builtin_stop_gates [Guards.OwedJobs, Guards.OwedSubagents]
+  @default_max_stop_nudges 3
   @history ["input", "assistant", "tool_result", "note"]
   @stops ["end", "tool_use", "length", "other"]
   @compaction_window_ms 35 * 60 * 1_000
@@ -118,6 +125,12 @@ defmodule CosmoHost.Agent.Session do
     :retry_turn,
     :set_provider,
     :withdraw,
+    :withdraw_input,
+    :update_input,
+    :reorder_input,
+    :promote_input,
+    :inbox_notice,
+    :inbox_flush,
     :halt,
     :resume,
     :job_started,
@@ -145,6 +158,7 @@ defmodule CosmoHost.Agent.Session do
   def handle_continue(:load, {:loading, id, opts} = loading) do
     CosmoHost.Agent.Reviver.watch(id, opts)
     CosmoHost.Agent.Jobs.watch(id)
+    _ = Phoenix.PubSub.subscribe(CosmoHost.PubSub, "agent:turns")
     Process.send_after(self(), :idle_check, idle_stop_ms())
 
     case load(id, opts) do
@@ -245,7 +259,10 @@ defmodule CosmoHost.Agent.Session do
   def handle_call({:job_ended, id, content}, _from, state) do
     cond do
       job_recorded?(state, id, ["job_end"]) ->
-        {:reply, :ok, state}
+        # A retry after the notice was journalled delivers what is still pending.
+        if content == nil,
+          do: {:reply, :ok, state},
+          else: reply_delivered(state)
 
       content != nil and length(state.queue) >= @max_queued ->
         state = if state.turn, do: state, else: push(state, :maybe_start)
@@ -254,7 +271,7 @@ defmodule CosmoHost.Agent.Session do
       true ->
         case end_job(state, id, content) do
           {:ok, state} -> {:reply, :ok, state, {:continue, :drain}}
-          {error, state} -> {:reply, error, state}
+          {:error, reason, state} -> {:reply, {:error, reason}, state}
         end
     end
   end
@@ -315,13 +332,38 @@ defmodule CosmoHost.Agent.Session do
       else: {:reply, {:error, :not_queued}, state}
   end
 
+  def handle_call({:withdraw_input, id, version}, _from, state),
+    do: withdraw(state, id, version)
+
+  def handle_call({:update_input, id, version, changes}, _from, state),
+    do: update_input(state, id, version, changes)
+
+  def handle_call({:reorder_input, id, version, position}, _from, state),
+    do: reorder_input(state, id, version, position, false)
+
+  def handle_call({:promote_input, id, version}, _from, state),
+    do: reorder_input(state, id, version, 0, true)
+
+  def handle_call({:inbox_notice, notice}, _from, state),
+    do: inbox_notice_call(state, notice)
+
+  def handle_call({:inbox_flush}, _from, state), do: inbox_flush_call(state)
+
+  def handle_call(:inbox, _from, state), do: {:reply, {:ok, state.inbox}, state}
+
   def handle_call({:halt, drop?}, _from, state) do
     running? = state.turn != nil and not state.turn.cancelled
     dropped = if drop?, do: Enum.map(state.queue, & &1["id"]), else: []
 
+    requeue =
+      if running? and not drop?,
+        do: requeue_record(state),
+        else: []
+
     entries =
       if(state.halted, do: [], else: [%{"kind" => "halted"}]) ++
         if(running?, do: [%{"kind" => "cancel"}], else: []) ++
+        requeue ++
         Enum.map(dropped, &%{"kind" => "withdrawn", "id" => &1})
 
     recorded = if entries == [], do: {:ok, state}, else: record(state, entries)
@@ -461,8 +503,10 @@ defmodule CosmoHost.Agent.Session do
 
   def handle_call(:cancel, _from, state) do
     # Journalled before it is acknowledged, so a restart cannot resume the turn.
+    entries = [%{"kind" => "cancel"} | requeue_record(state)]
+
     {reply, state} =
-      case record(state, [%{"kind" => "cancel"}]) do
+      case record(state, entries) do
         {:ok, state} -> {:ok, state}
         {{:error, reason}, state} -> {{:error, {:cancel_not_recorded, reason}}, state}
       end
@@ -650,6 +694,59 @@ defmodule CosmoHost.Agent.Session do
     end
   end
 
+  # A child session that named this one its parent ended a turn: its notice
+  # joins the durable inbox and is delivered like any other notice.
+  def handle_info({:agent_turn, child_id, %{"parent" => parent} = summary}, %{id: id} = state)
+      when parent == id and child_id != id do
+    # A delegated child already delivered its result through the synchronous
+    # delegate call; only a synthetic child without a receipt gets a notice.
+    # Receipts are appended to the journal by the delegate tool, which the
+    # session's in-memory records need not include yet, so read both.
+    journal_records =
+      case safe_journal_load(state.journal, state.id) do
+        {:ok, records} -> records
+        _other -> []
+      end
+
+    if Enum.any?(
+         DelegationReceipts.receipts(state.records ++ journal_records),
+         &(&1["child_id"] == child_id)
+       ) do
+      {:noreply, state}
+    else
+      content =
+        "Subagent #{child_id} ended turn #{summary["turn"]}: #{summary["reason"]} " <>
+          "(completed: #{summary["completed"]})."
+
+      key = "subagent:#{child_id}:#{summary["turn"]}"
+
+      notice =
+        Inbox.notice("subagent", content, %{
+          key: key,
+          source: "runtime",
+          lane: "continuation",
+          child_id: child_id,
+          turn: summary["turn"]
+        })
+
+      state =
+        case ensure_inbox_notice(state, notice) do
+          {:ok, state, _delivered} ->
+            case deliver_pending_sync(state) do
+              {:ok, state, _ids} -> state
+              {:error, _reason, state} -> state
+            end
+
+          {:error, _reason, state} ->
+            state
+        end
+
+      {:noreply, drain(state)}
+    end
+  end
+
+  def handle_info({:agent_turn, _session_id, _summary}, state), do: {:noreply, state}
+
   def handle_info(_stale, state), do: {:noreply, state}
 
   # What a crash report shows: no transcript, queue or output, and no secrets.
@@ -671,6 +768,7 @@ defmodule CosmoHost.Agent.Session do
       running: state.turn != nil,
       records: length(state.records),
       queue: Enum.map(state.queue, & &1["id"]),
+      inbox: length(state.inbox),
       stalled: state.stall != nil
     }
   end
@@ -775,6 +873,7 @@ defmodule CosmoHost.Agent.Session do
         "models" => facts.usage_models
       },
       "queued" => length(CosmoHost.Agent.Reviver.queued(records)),
+      "inbox_pending" => Inbox.count(records),
       "halted" => facts.halted,
       "links" => facts.links,
       "quota_park" => quota_view(nil, facts.quota_park),
@@ -890,6 +989,9 @@ defmodule CosmoHost.Agent.Session do
       records: Enum.reverse(records),
       seq: Enum.reduce(records, 0, &max(&1["seq"], &2)) + 1,
       queue: [],
+      inbox: Inbox.pending(records),
+      inbox_threshold: stored["inbox_threshold"] || opts[:inbox_threshold],
+      max_stop_nudges: stored["max_stop_nudges"] || opts[:max_stop_nudges],
       outcomes: %{},
       turn: nil,
       turn_no: 0,
@@ -994,6 +1096,16 @@ defmodule CosmoHost.Agent.Session do
     entry = if state.workspace, do: Map.put(entry, "workspace", state.workspace), else: entry
     entry = if is_binary(state.model), do: Map.put(entry, "model", state.model), else: entry
 
+    entry =
+      if is_integer(state.inbox_threshold),
+        do: Map.put(entry, "inbox_threshold", state.inbox_threshold),
+        else: entry
+
+    entry =
+      if is_integer(state.max_stop_nudges),
+        do: Map.put(entry, "max_stop_nudges", state.max_stop_nudges),
+        else: entry
+
     snapshot = %{
       "kind" => "memory_snapshot",
       "digest" => state.memory_digest,
@@ -1017,7 +1129,7 @@ defmodule CosmoHost.Agent.Session do
           into: %{},
           do: {id, content}
 
-    queued = records |> CosmoHost.Agent.Reviver.queued() |> Enum.map(&queue_item/1)
+    queued = records |> InputQueue.replay() |> Enum.map(&queue_item/1)
 
     # Planning does not survive a restart: the input starts without its plan.
     {queue, unplanned} =
@@ -1039,6 +1151,7 @@ defmodule CosmoHost.Agent.Session do
       end)
 
     state = recover_turn(%{state | queue: queue}, records)
+    state = if state.inbox == [], do: state, else: push(state, :deliver_inbox)
 
     case Enum.reverse(unplanned) do
       [] -> state
@@ -1340,6 +1453,20 @@ defmodule CosmoHost.Agent.Session do
   defp act(:release, state),
     do: Enum.reduce(ready(state.queue), state, &push(&2, {:input, &1["id"]}))
 
+  # Pending inbox notices are delivered as inline rows or one coalesced row.
+  defp act(:deliver_inbox, state) do
+    case deliver_pending(state) do
+      {:ok, state, actions, _ids} ->
+        push_front(state, actions)
+
+      {:error, :queue_full, state} ->
+        state
+
+      {:error, reason, state} ->
+        stall(state, :deliver_inbox, "journal unavailable: " <> describe(reason))
+    end
+  end
+
   defp act(:open_node, %{turn: %{n: n}} = state) do
     case state.graph.open_turn(state.id, n, state.title, state.owner) do
       {:ok, node_id} ->
@@ -1442,15 +1569,17 @@ defmodule CosmoHost.Agent.Session do
     end
   end
 
-  # A kernel that has asked the model takes a waiting input with the reply that
-  # would end the turn (`model_replied/2`); one that has not may be idle.
-  defp act({:input, input_id}, %{turn: %{calls: calls}} = state) when calls > 0 do
-    if Enum.any?(state.queue, &(&1["id"] == input_id and &1["lane"] in @waiting_lanes)),
-      do: state,
-      else: act({:feed, input_id}, state)
+  # Admission while a turn runs: steering immediately, follow_up at turn end,
+  # continuation only when the ready set holds nothing else.
+  defp act({:input, input_id}, %{turn: %{calls: calls}} = state) do
+    item = Enum.find(ready(state.queue), &(&1["id"] == input_id))
+
+    if item && Admission.admit_during_turn?(item, calls, ready(state.queue)),
+      do: act({:feed, input_id}, state),
+      else: state
   end
 
-  defp act({:input, input_id}, state), do: act({:feed, input_id}, state)
+  defp act({:input, _input_id}, state), do: state
 
   defp act({:feed, input_id}, %{halted: false, turn: %{kernel: kernel, sent: sent}} = state)
        when kernel != nil do
@@ -1520,17 +1649,9 @@ defmodule CosmoHost.Agent.Session do
   # Left over from a turn that has ended or been cancelled.
   defp act(_stale, state), do: state
 
-  # What a kernel admits as it opens: steering and asides, else (unless it
-  # resumes, which admits no more) the first wave that waits.
-  defp opening(items, resume) do
-    {waiting, now} = Enum.split_with(items, &(&1["lane"] in @waiting_lanes))
-
-    cond do
-      resume or now != [] -> now
-      (follow = Enum.filter(waiting, &(&1["lane"] == "follow_up"))) != [] -> follow
-      true -> waiting
-    end
-  end
+  # What a kernel admits as it opens or at turn end: the explicit rules of
+  # `CosmoHost.Agent.Admission`.
+  defp opening(items, resume), do: Admission.opening(items, resume)
 
   defp kernel_mode("plan"), do: "plan"
   defp kernel_mode(_execute), do: "work"
@@ -1752,9 +1873,10 @@ defmodule CosmoHost.Agent.Session do
 
     with true <- stopping?(state) and ready(state.queue) == [],
          true <- state.turn.calls < max_model_calls(state),
+         true <- nudges_used(state) < stop_nudge_limit(state),
          :cont <- Hooks.before_model(state.hooks, context),
          {:continue, note, guard} when length(state.queue) < @max_queued <-
-           Hooks.stop(state.hooks, context) do
+           Hooks.stop(stop_hooks(state), context) do
       id = new_id("in-nudge-")
       entry = Map.put(queued(id, "continuation", "runtime", note), "guard", guard)
 
@@ -1943,13 +2065,65 @@ defmodule CosmoHost.Agent.Session do
       nudged: for(%{"guard" => guard} <- turn_records, into: MapSet.new(), do: guard),
       tools: state.tools,
       budgets: budgets(state),
-      elapsed_ms: elapsed_ms(turn_records)
+      elapsed_ms: elapsed_ms(turn_records),
+      jobs: owed_jobs(state),
+      subagents: owed_subagents(state)
     }
   end
 
   defp budgets(state) do
     configured = Map.new(Application.get_env(:cosmo_host, :agent_budgets) || [])
     Map.merge(configured, state.budgets)
+  end
+
+  # Work the session still owes: jobs the journal says were started and the
+  # runner no longer holds (lost, or an end never delivered), plus pending job
+  # inbox notices. A job the runner still holds is live, not owed.
+  defp owed_jobs(state) do
+    open = state.records |> Enum.reverse() |> CosmoHost.Agent.Reviver.open_jobs()
+
+    live =
+      case CosmoHost.Agent.Jobs.known(state.id) do
+        {:ok, ids} -> MapSet.new(ids)
+        _error -> MapSet.new()
+      end
+
+    owed = Enum.reject(open, &MapSet.member?(live, &1))
+    pending = for %{"type" => "job"} = notice <- state.inbox, do: notice["job_id"] || notice["id"]
+    Enum.uniq(owed ++ pending)
+  end
+
+  defp owed_subagents(state) do
+    receipts =
+      state.records
+      |> Enum.reverse()
+      |> DelegationReceipts.receipts()
+      |> Enum.filter(&(&1["status"] == "started"))
+      |> Enum.map(& &1["child_id"])
+
+    pending =
+      for %{"type" => "subagent"} = notice <- state.inbox,
+          do: notice["child_id"] || notice["id"]
+
+    Enum.uniq(receipts ++ pending)
+  end
+
+  # Ordered stop gates: the configured hooks first, then the owed-work gates.
+  defp stop_hooks(state), do: Enum.uniq(state.hooks ++ @builtin_stop_gates)
+
+  defp nudges_used(state) do
+    n = if state.turn, do: state.turn.n, else: state.turn_no
+    Enum.count(state.records, &(&1["turn"] == n and Map.has_key?(&1, "guard")))
+  end
+
+  defp stop_nudge_limit(state) do
+    configured =
+      state.max_stop_nudges ||
+        Application.get_env(:cosmo_host, :agent_max_stop_nudges, @default_max_stop_nudges)
+
+    if is_integer(configured) and configured >= 0,
+      do: configured,
+      else: @default_max_stop_nudges
   end
 
   # What planning one input may spend: a turn's limit, within what is left of
@@ -2035,7 +2209,8 @@ defmodule CosmoHost.Agent.Session do
       "id" => id,
       "lane" => lane,
       "source" => source,
-      "content" => Frame.cap_input(content)
+      "content" => Frame.cap_input(content),
+      "version" => 1
     }
   end
 
@@ -2046,47 +2221,405 @@ defmodule CosmoHost.Agent.Session do
 
   defp keyed_input(records, key) do
     Enum.find_value(records, fn
-      %{"kind" => "queued", "key" => ^key, "id" => id} -> id
-      _ -> nil
+      %{"kind" => "queued", "key" => ^key, "id" => id} ->
+        id
+
+      %{"kind" => "queued", "notice_keys" => keys, "id" => id} when is_list(keys) ->
+        if key in keys, do: id
+
+      _ ->
+        nil
     end)
   end
+
+  # ------------------------------------------------------------------
+  # Inbox and cancel requeue
+
+  defp inbox_notice_call(state, notice) do
+    case Inbox.normalize(notice) do
+      {:ok, attrs} ->
+        notice_record = Inbox.new(attrs)
+
+        case ensure_inbox_notice(state, notice_record) do
+          {:ok, state, _delivered} ->
+            case deliver_pending_sync(state) do
+              {:ok, state, ids} ->
+                {:reply, {:ok, %{"input_ids" => ids}}, state, {:continue, :drain}}
+
+              {:error, reason, state} ->
+                {:reply, {:error, reason}, state}
+            end
+
+          {:error, reason, state} ->
+            {:reply, {:error, reason}, state}
+        end
+
+      {:error, reason} ->
+        {:reply, {:error, reason}, state}
+    end
+  end
+
+  defp inbox_flush_call(state) do
+    case deliver_pending_sync(state) do
+      {:ok, state, ids} ->
+        {:reply, {:ok, %{"input_ids" => ids}}, state, {:continue, :drain}}
+
+      {:error, reason, state} ->
+        {:reply, {:error, reason}, state}
+    end
+  end
+
+  defp reply_delivered(state) do
+    case deliver_pending_sync(state) do
+      {:ok, state, _ids} -> {:reply, :ok, state, {:continue, :drain}}
+      {:error, reason, state} -> {:reply, {:error, reason}, state}
+    end
+  end
+
+  defp ensure_inbox_notice(state, notice) do
+    key = notice["key"]
+    id = if key != nil, do: keyed_input(state.records, key)
+
+    cond do
+      id != nil ->
+        {:ok, state, id}
+
+      key != nil and Enum.any?(state.inbox, &(&1["key"] == key)) ->
+        {:ok, state, nil}
+
+      true ->
+        case record(state, [notice]) do
+          {:ok, state} -> {:ok, state, nil}
+          {{:error, _reason}, state} -> {:error, :journal_unavailable, state}
+        end
+    end
+  end
+
+  defp deliver_pending_sync(state) do
+    case deliver_pending(state) do
+      {:ok, state, actions, ids} -> {:ok, push_front(state, actions), ids}
+      {:error, reason, state} -> {:error, reason, state}
+    end
+  end
+
+  defp deliver_pending(state) do
+    pending = state.inbox
+    capacity = @max_queued - length(state.queue)
+
+    cond do
+      pending == [] ->
+        {:ok, state, [], []}
+
+      capacity <= 0 ->
+        {:error, :queue_full, state}
+
+      true ->
+        notices = Enum.take(pending, capacity)
+
+        {entries, ids} =
+          case Inbox.delivery(notices, inbox_threshold(state)) do
+            {:coalesced, batch} -> coalesced_entries(batch)
+            {:inline, batch} -> inline_entries(batch)
+          end
+
+        ack = Inbox.ack_entries(notices)
+
+        case record(state, entries ++ ack) do
+          {:ok, state} ->
+            {:ok, state, input_actions(state, ids), ids}
+
+          {{:error, _reason}, state} ->
+            {:error, :journal_unavailable, state}
+        end
+    end
+  end
+
+  defp coalesced_entries(notices) do
+    id = new_id("in-")
+    content = Inbox.coalesce(notices)
+
+    entry =
+      queued(id, "continuation", "runtime", content)
+      |> Map.merge(%{
+        "coalesced" => true,
+        "notices" => Enum.map(notices, & &1["id"])
+      })
+
+    keys = notices |> Enum.map(& &1["key"]) |> Enum.reject(&is_nil/1)
+    entry = if keys == [], do: entry, else: Map.put(entry, "notice_keys", keys)
+
+    {[entry], [id]}
+  end
+
+  defp inline_entries(notices) do
+    {entries, ids} =
+      Enum.map_reduce(notices, [], fn notice, ids ->
+        id = new_id("in-")
+        lane = notice["lane"] || "continuation"
+        source = notice["source"] || "runtime"
+        entry = queued(id, lane, source, notice["content"])
+
+        entry = if key = notice["key"], do: Map.put(entry, "key", key), else: entry
+
+        entry =
+          if effort = notice["effort"],
+            do: Map.put(entry, "effort", effort),
+            else: entry
+
+        entry =
+          if original = notice["original"],
+            do: Map.put(entry, "original", Frame.cap_input(original)),
+            else: entry
+
+        entry = if meta = notice["meta"], do: Map.put(entry, "meta", meta), else: entry
+        {entry, [id | ids]}
+      end)
+
+    {entries, Enum.reverse(ids)}
+  end
+
+  defp input_actions(_state, []), do: []
+  defp input_actions(%{turn: nil}, _ids), do: [:maybe_start, :prepare]
+
+  defp input_actions(_state, ids),
+    do: Enum.map(ids, &{:input, &1}) ++ [:prepare]
+
+  defp inbox_threshold(state),
+    do: Inbox.threshold(inbox_threshold: state.inbox_threshold)
+
+  defp requeue_record(state),
+    do: requeue_entry(InputQueue.requeue_order(state.queue, sent_ids(state)))
+
+  defp requeue_record(state, exclude) do
+    queue = Enum.reject(state.queue, &(&1["id"] == exclude))
+
+    queue
+    |> InputQueue.requeue_order(sent_ids(state))
+    |> requeue_entry()
+  end
+
+  defp requeue_entry([]), do: []
+
+  defp requeue_entry(queue) do
+    [%{"kind" => "requeued", "entries" => InputQueue.requeue_entries(queue)}]
+  end
+
+  defp sent_ids(%{turn: %{sent: sent}}), do: sent
+  defp sent_ids(_state), do: MapSet.new()
 
   # ------------------------------------------------------------------
   # Cancel, retry and halt
 
   # Takes a queued input back. One the kernel already holds cannot be removed
-  # from it, so the turn is cancelled with it.
-  defp withdraw(state, id) do
-    held? =
-      state.turn != nil and not state.turn.cancelled and MapSet.member?(state.turn.sent, id)
+  # from it, so the turn is cancelled with it. The versioned call needs the
+  # caller's expected version and answers with the withdrawn entry's new
+  # version; the legacy call keeps answering `:ok`.
+  defp withdraw(state, id), do: withdraw(state, id, nil)
 
-    # Only an input being planned holds others back. Those that waited through a
-    # failed turn still do: they are started by a submit or a retry.
-    release? =
-      Enum.any?(state.queue, &(&1["id"] == id and &1["prepare"])) and
-        (state.turn != nil or not failure_hold?(state, id))
+  defp withdraw(state, id, expected_version) do
+    case find_queue_item(state, id, expected_version) do
+      {:ok, item, _index} ->
+        version = item["version"] || 1
 
-    entries = [%{"kind" => "withdrawn", "id" => id}]
-    entries = if held?, do: entries ++ [%{"kind" => "cancel"}], else: entries
+        held? =
+          state.turn != nil and not state.turn.cancelled and
+            MapSet.member?(state.turn.sent, id)
 
-    case record(state, entries) do
-      {:ok, state} ->
-        notify(state, "withdrawn", %{"input_id" => id})
-        state = drop_prep(state, [id])
+        # Only an input being planned holds others back. Those that waited through a
+        # failed turn still do: they are started by a submit or a retry.
+        release? =
+          item["prepare"] and (state.turn != nil or not failure_hold?(state, id))
 
-        state =
-          cond do
-            held? -> cancel_turn(state)
-            release? -> push(state, :release)
-            true -> state
-          end
+        new_version = version + 1
+        entries = [%{"kind" => "withdrawn", "id" => id, "version" => new_version}]
 
-        {:reply, :ok, push(state, :prepare), {:continue, :drain}}
+        entries =
+          if held?,
+            do: entries ++ [%{"kind" => "cancel"} | requeue_record(state, id)],
+            else: entries
 
-      {error, state} ->
-        {:reply, error, state}
+        case record(state, entries) do
+          {:ok, state} ->
+            notify(state, "withdrawn", %{"input_id" => id, "version" => new_version})
+            state = drop_prep(state, [id])
+
+            state =
+              cond do
+                held? -> cancel_turn(state)
+                release? -> push(state, :release)
+                true -> state
+              end
+
+            reply =
+              if expected_version == nil,
+                do: :ok,
+                else: {:ok, Map.put(item, "version", new_version)}
+
+            {:reply, reply, push(state, :prepare), {:continue, :drain}}
+
+          {error, state} ->
+            {:reply, error, state}
+        end
+
+      {:error, reason} ->
+        {:reply, {:error, reason}, state}
     end
   end
+
+  defp update_input(state, id, expected_version, changes) do
+    with {:ok, changes} <- normalize_changes(changes),
+         {:ok, item, _index} <- find_queue_item(state, id, expected_version) do
+      if admitted?(state, id) do
+        {:reply, {:error, :already_admitted}, state}
+      else
+        version = item["version"] || 1
+        changes = apply_preparation(state, item, changes)
+        new_version = version + 1
+
+        entry = %{
+          "kind" => "input_updated",
+          "id" => id,
+          "version" => new_version,
+          "changes" => changes
+        }
+
+        case record(state, [entry]) do
+          {:ok, state} ->
+            state = if state.prep && state.prep.id == id, do: drop_prep(state, [id]), else: state
+            updated = Enum.find(state.queue, &(&1["id"] == id))
+            {:reply, {:ok, updated}, push(state, :prepare), {:continue, :drain}}
+
+          {error, state} ->
+            {:reply, error, state}
+        end
+      end
+    else
+      {:error, reason} -> {:reply, {:error, reason}, state}
+    end
+  end
+
+  defp reorder_input(state, id, expected_version, position, promote?) do
+    cond do
+      not promote? and not (is_integer(position) and position >= 0) ->
+        {:reply, {:error, :invalid_position}, state}
+
+      true ->
+        case find_queue_item(state, id, expected_version) do
+          {:ok, item, _index} ->
+            if admitted?(state, id) do
+              {:reply, {:error, :already_admitted}, state}
+            else
+              version = item["version"] || 1
+              new_version = version + 1
+              kind = if promote?, do: "input_promoted", else: "input_reordered"
+
+              entry = %{
+                "kind" => kind,
+                "id" => id,
+                "version" => new_version,
+                "position" => if(promote?, do: 0, else: position)
+              }
+
+              case record(state, [entry]) do
+                {:ok, state} ->
+                  updated = Enum.find(state.queue, &(&1["id"] == id))
+                  {:reply, {:ok, updated}, state}
+
+                {error, state} ->
+                  {:reply, error, state}
+              end
+            end
+
+          {:error, reason} ->
+            {:reply, {:error, reason}, state}
+        end
+    end
+  end
+
+  defp find_queue_item(state, id, expected_version) do
+    item = Enum.find(state.queue, &(&1["id"] == id))
+    version = if item, do: item["version"] || 1
+
+    cond do
+      item == nil ->
+        {:error, :not_queued}
+
+      expected_version != nil and not valid_version?(expected_version) ->
+        {:error, :invalid_version}
+
+      expected_version != nil and expected_version != version ->
+        {:error, {:stale_version, version}}
+
+      true ->
+        {:ok, item, 0}
+    end
+  end
+
+  defp valid_version?(version), do: is_integer(version) and version >= 1
+
+  defp admitted?(state, id),
+    do:
+      state.turn != nil and not state.turn.cancelled and
+        MapSet.member?(state.turn.sent, id)
+
+  defp normalize_changes(changes) when is_list(changes),
+    do: changes |> Map.new(fn {key, value} -> {to_string(key), value} end) |> normalize_changes()
+
+  defp normalize_changes(changes) when is_map(changes) do
+    changes =
+      for {key, value} <- changes, into: %{} do
+        {to_string(key), value}
+      end
+
+    allowed = ["content", "effort", "meta", "original"]
+    content? = Map.has_key?(changes, "content")
+    content = changes["content"]
+
+    cond do
+      map_size(changes) == 0 ->
+        {:error, :invalid_changes}
+
+      Enum.any?(Map.keys(changes), &(&1 not in allowed)) ->
+        {:error, :invalid_changes}
+
+      content? and (not is_binary(content) or content == "" or not String.valid?(content)) ->
+        {:error, :invalid_content}
+
+      true ->
+        validate_change_values(changes)
+    end
+  end
+
+  defp normalize_changes(_changes), do: {:error, :invalid_changes}
+
+  defp validate_change_values(changes) do
+    cond do
+      Map.has_key?(changes, "effort") and
+          changes["effort"] not in [nil | Map.keys(@efforts)] ->
+        {:error, :invalid_effort}
+
+      Map.has_key?(changes, "meta") and changes["meta"] != nil and
+          not is_map(changes["meta"]) ->
+        {:error, :invalid_changes}
+
+      Map.has_key?(changes, "original") and
+          not (changes["original"] == nil or is_binary(changes["original"])) ->
+        {:error, :invalid_changes}
+
+      true ->
+        {:ok, changes}
+    end
+  end
+
+  defp apply_preparation(state, item, %{"content" => content} = changes) do
+    prepare? = item["source"] == "operator" and state.preparation.needed?(content)
+
+    changes
+    |> Map.put("content", Frame.cap_input(content))
+    |> Map.put("prepare", prepare?)
+  end
+
+  defp apply_preparation(_state, _item, changes), do: changes
 
   # Whether an input other than `id` was queued before a turn that ended holding
   # the queue (`starts_next?/2`). Records are newest first.
@@ -2217,20 +2750,36 @@ defmodule CosmoHost.Agent.Session do
   defp job_recorded?(state, id, kinds),
     do: Enum.any?(state.records, &(&1["id"] == id and &1["kind"] in kinds))
 
-  # The end and the input that tells of it are one append: told once or not at all.
+  # The end and the notice that tells of it are one append: told once or not at all.
   defp end_job(state, id, content) do
     ended = %{"kind" => "job_end", "id" => id}
 
     case content do
       nil ->
-        record(state, [ended])
+        case record(state, [ended]) do
+          {:ok, state} -> {:ok, state}
+          {{:error, reason}, state} -> {:error, reason, state}
+        end
 
       content ->
-        input_id = new_id("in-")
-        input = queued(input_id, "continuation", "runtime", content)
+        notice =
+          Inbox.notice("job", content, %{
+            key: "job_end:" <> id,
+            source: "runtime",
+            lane: "continuation",
+            job_id: id
+          })
 
-        with {:ok, state} <- record(state, [ended, input]),
-             do: {:ok, submitted(state, input_id)}
+        case record(state, [ended, notice]) do
+          {:ok, state} ->
+            case deliver_pending_sync(state) do
+              {:ok, state, _ids} -> {:ok, state}
+              {:error, reason, state} -> {:error, reason, state}
+            end
+
+          {{:error, reason}, state} ->
+            {:error, reason, state}
+        end
     end
   end
 
@@ -2257,9 +2806,36 @@ defmodule CosmoHost.Agent.Session do
       "Background job #{id} was lost (a restart, or its result was not delivered); " <>
         "its outcome is unknown."
 
-    if length(state.queue) < @max_queued,
-      do: state |> end_job(id, content) |> elem(1),
-      else: state
+    if length(state.queue) < @max_queued do
+      ended = %{"kind" => "job_end", "id" => id}
+
+      notice =
+        Inbox.notice("job", content, %{
+          key: "job_end:" <> id,
+          source: "runtime",
+          lane: "continuation",
+          job_id: id
+        })
+
+      case record(state, [ended, notice]) do
+        {:ok, state} ->
+          # While work is already queued or running, keep the notice pending:
+          # the owed-jobs guard raises it in this turn and it delivers later.
+          if state.turn == nil and ready(state.queue) == [] do
+            case deliver_pending_sync(state) do
+              {:ok, state, _ids} -> state
+              {:error, _reason, state} -> state
+            end
+          else
+            state
+          end
+
+        {{:error, _reason}, state} ->
+          state
+      end
+    else
+      state
+    end
   end
 
   # The inputs a turn may take now. While one is being planned, the operator's
@@ -3632,6 +4208,30 @@ defmodule CosmoHost.Agent.Session do
   defp apply_entry(state, %{"kind" => "queued"} = entry),
     do: %{state | queue: state.queue ++ [queue_item(entry)]}
 
+  defp apply_entry(state, %{"kind" => kind} = record)
+       when kind in ["input_updated", "input_reordered", "input_promoted", "requeued"] do
+    %{state | queue: InputQueue.apply_record(state.queue, record)}
+  end
+
+  defp apply_entry(state, %{"kind" => "inbox"} = notice) do
+    notice = Inbox.from_record(notice)
+
+    if Enum.any?(state.inbox, &(&1["id"] == notice["id"])),
+      do: state,
+      else: %{state | inbox: state.inbox ++ [notice]}
+  end
+
+  defp apply_entry(state, %{"kind" => "inbox_ack"} = ack) do
+    ids =
+      cond do
+        is_list(ack["ids"]) -> ack["ids"]
+        is_binary(ack["id"]) -> [ack["id"]]
+        true -> []
+      end
+
+    %{state | inbox: Enum.reject(state.inbox, &(&1["id"] in ids))}
+  end
+
   defp apply_entry(state, %{"kind" => "prepared", "id" => id, "content" => content}) do
     queue =
       Enum.map(state.queue, fn
@@ -3725,14 +4325,7 @@ defmodule CosmoHost.Agent.Session do
   defp add_links(links, more), do: Enum.uniq_by(links ++ more, &CosmoHost.Agent.link_key/1)
 
   # `original` is what was asked, before a plan is appended to `content`.
-  defp queue_item(entry) do
-    entry
-    |> Map.take(["id", "lane", "source", "content", "effort"])
-    |> Map.merge(%{
-      "original" => entry["original"] || entry["content"],
-      "prepare" => entry["prepare"] == true
-    })
-  end
+  defp queue_item(entry), do: InputQueue.item(entry)
 
   defp status(state) do
     turn = state.turn
@@ -3765,6 +4358,7 @@ defmodule CosmoHost.Agent.Session do
       "turn" => state.turn_no,
       "pending_approvals" => if(turn, do: shown_approvals(turn.pending), else: []),
       "queued" => length(state.queue),
+      "inbox_pending" => length(state.inbox),
       "last_reason" => state.last_reason,
       "node_id" => state.node_id,
       "mode" => state.mode,

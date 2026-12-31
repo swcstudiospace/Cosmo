@@ -23,7 +23,9 @@ defmodule CosmoHost.Agent.Hooks do
       Guards.Stall,
       Guards.Budget,
       Guards.Verify,
-      Guards.PlanOpen
+      Guards.PlanOpen,
+      Guards.OwedJobs,
+      Guards.OwedSubagents
     ]
   end
 
