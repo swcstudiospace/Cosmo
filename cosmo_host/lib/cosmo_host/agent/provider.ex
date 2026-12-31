@@ -26,18 +26,26 @@ defmodule CosmoHost.Agent.Provider do
 
   A `{:capacity, message}` reason means "try later": the engine holds the turn
   and retries with backoff, for at most `:agent_capacity_max_ms`. `message` may
-  be `%{message: text, retry_after_ms: ms}` to set the least wait. A transient
-  failure (`:timeout`, `:unavailable`, `{:submit_failed, :transport |
-  :token_unreadable}` or a 408 or 5xx `{:submit_failed | :http_error, status}`)
-  is waited out the same way for at most `:agent_outage_max_ms`. A
-  `{:dispatch_failed, id, status}` that was not cancelled is asked again once.
-  Any other reason is a model error.
+  be `%{message: text, retry_after_ms: ms}` to set the least wait. Transient
+  failures (`:rate_limit`, `:overloaded`, `:stream_drop`, `:timeout`,
+  `:unavailable`, `{:submit_failed, :transport | :token_unreadable}` or a 408
+  or 5xx `{:submit_failed | :http_error, status}`) are retried by the bounded
+  retry policy (`:agent_retry_base_ms`, `:agent_retry_max_ms`,
+  `:agent_retry_max_attempts`, `:agent_retry_jitter`) with any `Retry-After`
+  floor and at most `:agent_outage_max_ms`. `{:quota, detail}` parks the turn
+  until `detail`'s `reset_at` (or a bounded default); `:context_overflow`
+  routes to compaction recovery; `:auth`, `:invalid_request` and
+  `{:webhook_unconfigured, detail}` are permanent. A
+  `{:dispatch_failed, id, status}` that was not cancelled is asked again once
+  under the same idempotent dispatch. Any other reason is a model error.
 
   A `purpose: :planning` request carries only `system` and `user` texts, which
   go to the model as they are.
   """
 
   require Logger
+
+  alias CosmoHost.Agent.Provider.Usage
 
   @type call :: %{id: String.t(), name: String.t(), args: map()}
 
@@ -155,27 +163,136 @@ defmodule CosmoHost.Agent.Provider do
   def refusal(status, body) do
     text = inspect(body)
 
-    if status == 429 or bound_text?(text),
-      do: {:capacity, capacity_message(status, body, text)},
-      else: {:submit_failed, status}
+    cond do
+      quota_refusal?(status, text) ->
+        {:quota, quota_message(status, body, text)}
+
+      status == 429 or bound_text?(text) ->
+        {:capacity, capacity_message(status, body, text)}
+
+      status in [503, 529] ->
+        case retry_after_ms(body) do
+          nil ->
+            {:submit_failed, status}
+
+          ms ->
+            {:overloaded, %{message: "provider overloaded (HTTP #{status})", retry_after_ms: ms}}
+        end
+
+      true ->
+        {:submit_failed, status}
+    end
   end
 
   @doc false
   def bound_text?(text),
     do: Regex.match?(~r/(in[ _-]?flight|hourly|rate)[ _-](dispatch[ _-])?(bound|limit)/i, text)
 
+  @doc false
+  # A Retry-After header/field on a refusal or failed dispatch, in milliseconds.
+  def retry_after_ms(body) when is_map(body) do
+    direct = body[:retry_after_ms] || body["retry_after_ms"]
+
+    cond do
+      is_number(direct) ->
+        max(round(direct), 0)
+
+      true ->
+        seconds = body[:retry_after] || body["retry_after"]
+
+        cond do
+          is_number(seconds) ->
+            max(round(seconds * 1_000), 0)
+
+          is_binary(seconds) ->
+            parse_retry_after(seconds)
+
+          true ->
+            header_retry_after_ms(body)
+        end
+    end
+  end
+
+  def retry_after_ms(_body), do: nil
+
+  defp header_retry_after_ms(body) do
+    case body[:headers] || body["headers"] do
+      %{} = headers ->
+        value =
+          headers[:retry_after] || headers["retry_after"] || headers[:"retry-after"] ||
+            headers["retry-after"]
+
+        cond do
+          is_number(value) -> max(round(value * 1_000), 0)
+          is_binary(value) -> parse_retry_after(value)
+          true -> nil
+        end
+
+      _other ->
+        nil
+    end
+  end
+
+  defp parse_retry_after(value) do
+    text = String.trim(value)
+
+    case Integer.parse(text) do
+      {seconds, ""} when seconds >= 0 ->
+        seconds * 1_000
+
+      _ ->
+        case Float.parse(text) do
+          {seconds, ""} when seconds >= 0.0 -> round(seconds * 1_000)
+          _ -> nil
+        end
+    end
+  end
+
+  defp quota_refusal?(status, text) do
+    status == 402 or
+      Regex.match?(
+        ~r/insufficient[_ ]?quota|quota[_ ]?(?:exceeded|exhausted|reached|limit)|payment[_ ]required|credit[_ ]balance/i,
+        text
+      )
+  end
+
+  defp quota_message(status, body, text) do
+    message = "bridge refused the dispatch: quota reached (HTTP #{status})"
+
+    %{message: message}
+    |> maybe_put_retry_after(body)
+    |> maybe_put_reset_at(body, text)
+  end
+
+  defp maybe_put_retry_after(message, body) do
+    case retry_after_ms(body) do
+      nil -> message
+      ms -> Map.put(message, :retry_after_ms, ms)
+    end
+  end
+
+  defp maybe_put_reset_at(message, body, _text) when is_map(body) do
+    value =
+      body[:reset_at_ms] || body["reset_at_ms"] || body[:reset_at] || body["reset_at"] ||
+        body[:resetAtMs] || body["resetAtMs"] || body[:resetAt] || body["resetAt"]
+
+    if is_nil(value), do: message, else: Map.put(message, :reset_at, value)
+  end
+
+  defp maybe_put_reset_at(message, _body, _text), do: message
+
   defp capacity_message(status, body, text) do
     message = "bridge refused the dispatch (HTTP #{status})"
 
-    case body do
-      %{"retry_after" => seconds} when is_integer(seconds) and seconds > 0 ->
-        %{message: message, retry_after_ms: seconds * 1_000}
-
-      # An hourly bound does not clear in seconds.
-      _ ->
+    case retry_after_ms(body) do
+      nil ->
+        # An hourly bound does not clear in seconds.
         if text =~ ~r/hourly/i,
           do: %{message: message, retry_after_ms: 5 * 60_000},
           else: message
+
+      ms ->
+        %{message: message, retry_after_ms: ms}
     end
   end
 
@@ -209,23 +326,30 @@ defmodule CosmoHost.Agent.Provider do
 
   @doc """
   The `usage` record of one reply: the provider's count, else about a token for
-  every four bytes.
+  every four bytes. Cache read/write, reasoning and cost fields are carried
+  when the provider supplies them.
   """
   @spec usage_record(map(), non_neg_integer(), non_neg_integer()) :: map()
   def usage_record(response, request_bytes, reply_bytes) do
-    usage = Map.get(response, :usage) || %{}
-    input = usage[:input_tokens] || usage["input_tokens"]
-    output = usage[:output_tokens] || usage["output_tokens"]
+    usage =
+      if is_map(response),
+        do: Map.get(response, :usage) || Map.get(response, "usage") || %{},
+        else: %{}
 
-    if is_integer(input) and is_integer(output) do
-      %{"kind" => "usage", "input" => input, "output" => output, "estimated" => false}
+    counts = Usage.normalize(usage)
+
+    if Usage.provided?(usage, "input") and Usage.provided?(usage, "output") do
+      counts
+      |> Map.put("kind", "usage")
+      |> Map.put("estimated", false)
     else
-      %{
-        "kind" => "usage",
+      counts
+      |> Map.merge(%{
         "input" => div(request_bytes, 4),
         "output" => div(reply_bytes, 4),
+        "kind" => "usage",
         "estimated" => true
-      }
+      })
     end
   end
 end

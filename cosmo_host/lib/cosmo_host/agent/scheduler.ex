@@ -241,6 +241,27 @@ defmodule CosmoHost.Agent.Scheduler do
   @spec remove_tagged(String.t(), String.t()) :: :ok | {:error, term()}
   def remove_tagged(session_id, tag), do: call({:remove_tagged, session_id, tag})
 
+  @doc """
+  Schedule one durable wake of a running session at `at` (a UTC DateTime or
+  epoch milliseconds). A wake does not submit an input: it calls the session
+  with `{:quota_wake, id, instant}` when it is due, so a parked turn resumes.
+  At most one active wake per session and `:tag` exists; asking again returns
+  the existing schedule instead of adding a duplicate.
+  """
+  @spec wake(String.t(), DateTime.t() | integer(), keyword()) :: {:ok, map()} | {:error, term()}
+  def wake(session_id, at, opts \\ []) do
+    at_ms =
+      case at do
+        %DateTime{} = datetime -> DateTime.to_unix(datetime, :millisecond)
+        ms when is_integer(ms) -> ms
+        _other -> nil
+      end
+
+    if is_integer(at_ms),
+      do: call({:wake, session_id, at_ms, opts[:tag]}),
+      else: {:error, :invalid_time}
+  end
+
   # A scheduler that is down or busy is an error tuple for the caller, not an exit.
   defp call(request) do
     GenServer.call(__MODULE__, request)
@@ -287,6 +308,21 @@ defmodule CosmoHost.Agent.Scheduler do
         {:ok, state} -> {:reply, {:ok, view(schedule)}, arm(state)}
         {:error, reason} -> {:reply, {:error, {:store, reason}}, state}
       end
+    end
+  end
+
+  def handle_call({:wake, session_id, at_ms, tag}, _from, state) do
+    case existing_wake(state, session_id, tag) do
+      %{} = existing ->
+        {:reply, {:ok, view(existing)}, state}
+
+      nil ->
+        schedule = new_wake_schedule(session_id, at_ms, tag)
+
+        case save(state, schedule) do
+          {:ok, state} -> {:reply, {:ok, view(schedule)}, arm(state)}
+          {:error, reason} -> {:reply, {:error, {:store, reason}}, state}
+        end
     end
   end
 
@@ -486,6 +522,8 @@ defmodule CosmoHost.Agent.Scheduler do
     state |> dispatch() |> arm()
   end
 
+  defp submit(%{"wake" => true} = schedule), do: wake_session(schedule)
+
   # A heartbeat does not pile up behind an input still queued.
   defp submit(%{"every_ms" => every, "session_id" => session_id} = schedule)
        when is_integer(every) do
@@ -498,6 +536,32 @@ defmodule CosmoHost.Agent.Scheduler do
   end
 
   defp submit(schedule), do: send_prompt(schedule)
+
+  defp wake_session(%{"session_id" => session_id} = schedule) do
+    %{"id" => id, "occurrences" => [%{"instant" => instant} | _]} = schedule
+
+    pid =
+      case Agent.whereis(session_id) do
+        nil ->
+          case Agent.revive(session_id) do
+            {:ok, pid} -> pid
+            _other -> nil
+          end
+
+        pid ->
+          pid
+      end
+
+    if pid do
+      try do
+        GenServer.call(pid, {:quota_wake, id, instant}, 5_000)
+      catch
+        :exit, _reason -> {:error, :session_unavailable}
+      end
+    else
+      {:error, :session_unavailable}
+    end
+  end
 
   defp send_prompt(%{"session_id" => session_id, "prompt" => prompt} = schedule) do
     %{"id" => id, "occurrences" => [%{"instant" => instant} | _]} = schedule
@@ -528,6 +592,7 @@ defmodule CosmoHost.Agent.Scheduler do
     end
   end
 
+  defp outcome(%{"wake" => true} = schedule, _instant, :ok), do: {"woke", succeeded(schedule)}
   defp outcome(schedule, _instant, :ok), do: {"submitted", succeeded(schedule)}
 
   defp outcome(schedule, _instant, {:error, :input_queued}),
@@ -649,6 +714,38 @@ defmodule CosmoHost.Agent.Scheduler do
     end
   end
 
+  defp existing_wake(state, session_id, tag) do
+    Enum.find_value(state.schedules, fn
+      {_id,
+       %{
+         "session_id" => ^session_id,
+         "wake" => true,
+         "tag" => ^tag,
+         "state" => state
+       } = schedule}
+      when state in ["active", "firing"] ->
+        schedule
+
+      _other ->
+        nil
+    end)
+  end
+
+  defp new_wake_schedule(session_id, at_ms, tag) do
+    %{
+      "id" => "sch-" <> (:crypto.strong_rand_bytes(8) |> Base.encode16(case: :lower)),
+      "session_id" => session_id,
+      "every_ms" => nil,
+      "next_at" => at_ms,
+      "prompt" => nil,
+      "wake" => true,
+      "tag" => tag,
+      "state" => "active",
+      "occurrences" => [],
+      "created_at" => now()
+    }
+  end
+
   defp new_schedule(session_id, spec, prompt, tag) do
     now = now()
 
@@ -681,13 +778,21 @@ defmodule CosmoHost.Agent.Scheduler do
   defp future(%{"next_at" => at}, _now), do: at
 
   defp view(schedule) do
+    kind =
+      cond do
+        schedule["wake"] == true -> "wake"
+        schedule["every_ms"] -> "every"
+        true -> "once"
+      end
+
     %{
       "id" => schedule["id"],
       "session_id" => schedule["session_id"],
-      "kind" => if(schedule["every_ms"], do: "every", else: "once"),
+      "kind" => kind,
       "every_seconds" => schedule["every_ms"] && div(schedule["every_ms"], 1000),
       "next_at" => iso(schedule["next_at"]),
       "prompt" => schedule["prompt"],
+      "wake" => schedule["wake"] == true,
       "tag" => schedule["tag"],
       "state" => schedule["state"],
       "occurrences" =>

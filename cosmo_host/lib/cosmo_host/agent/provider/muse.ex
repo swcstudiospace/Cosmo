@@ -27,7 +27,7 @@ defmodule CosmoHost.Agent.Provider.Muse do
   @behaviour CosmoHost.Agent.Provider
 
   alias CosmoHost.Agent.Provider
-  alias CosmoHost.Agent.Provider.{Prompt, Slots}
+  alias CosmoHost.Agent.Provider.{Failure, Prompt, Slots}
   alias CosmoHost.{DispatchWait, SessionProvider}
 
   @window_ms 30 * 60 * 1_000
@@ -196,7 +196,7 @@ defmodule CosmoHost.Agent.Provider.Muse do
       {:ok, meta} when is_map(meta) ->
         case DispatchWait.classify(meta) do
           :completed -> completed(job, id, meta)
-          :failed -> {:error, {:dispatch_failed, id, meta["status"]}}
+          :failed -> failure_from_meta(id, meta)
           _ -> :pending
         end
 
@@ -213,6 +213,37 @@ defmodule CosmoHost.Agent.Provider.Muse do
     _ -> {:read_error, :raised}
   catch
     _kind, _reason -> {:read_error, :raised}
+  end
+
+  # A failed dispatch carries any provider Retry-After / error class through.
+  defp failure_from_meta(id, meta) do
+    failure = Failure.classify(meta)
+    details = failure_details(failure)
+
+    cond do
+      failure.class == :quota ->
+        {:error, {:quota, details}}
+
+      failure.class in [:rate_limit, :overloaded, :stream_drop, :context_overflow] ->
+        {:error, {failure.class, details}}
+
+      failure.class in [:auth, :invalid_request] ->
+        {:error, {failure.class, details}}
+
+      true ->
+        {:error, {:dispatch_failed, id, meta["status"]}}
+    end
+  end
+
+  defp failure_details(failure) do
+    details = %{message: failure.message || "bridge dispatch failed"}
+
+    details =
+      if failure.retry_after_ms,
+        do: Map.put(details, :retry_after_ms, failure.retry_after_ms),
+        else: details
+
+    if failure.reset_at, do: Map.put(details, :reset_at, failure.reset_at), else: details
   end
 
   defp completed(job, id, meta) do

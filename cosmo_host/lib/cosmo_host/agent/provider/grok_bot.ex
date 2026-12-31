@@ -21,7 +21,7 @@ defmodule CosmoHost.Agent.Provider.GrokBot do
   @behaviour CosmoHost.Agent.Provider
 
   alias CosmoHost.Agent.Provider
-  alias CosmoHost.Agent.Provider.{Prompt, Slots}
+  alias CosmoHost.Agent.Provider.{Failure, Prompt, Slots}
   alias CosmoHost.{DispatchWait, SessionProvider}
 
   @window_ms 30 * 60 * 1_000
@@ -205,9 +205,44 @@ defmodule CosmoHost.Agent.Provider.GrokBot do
     {:error, {:webhook_unconfigured, meta["error"] || "Grok Bot webhook is not configured"}}
   end
 
-  defp classify_failure(_id, %{"transient" => true}), do: {:error, :unavailable}
+  defp classify_failure(_id, %{"transient" => true} = meta) do
+    failure = Failure.classify(meta)
 
-  defp classify_failure(id, meta), do: {:error, {:dispatch_failed, id, meta["status"]}}
+    if failure.retryable? and
+         (failure.retry_after_ms != nil or
+            failure.class in [:rate_limit, :overloaded, :stream_drop]) do
+      {:error, {failure.class, failure_details(failure)}}
+    else
+      {:error, :unavailable}
+    end
+  end
+
+  defp classify_failure(id, meta) do
+    failure = Failure.classify(meta)
+
+    cond do
+      failure.class == :quota ->
+        {:error, {:quota, failure_details(failure)}}
+
+      failure.class in [:rate_limit, :overloaded, :stream_drop, :context_overflow] and
+          (failure.retry_after_ms != nil or failure.class == :context_overflow) ->
+        {:error, {failure.class, failure_details(failure)}}
+
+      true ->
+        {:error, {:dispatch_failed, id, meta["status"]}}
+    end
+  end
+
+  defp failure_details(failure) do
+    details = %{message: failure.message || "Grok Bot dispatch failed"}
+
+    details =
+      if failure.retry_after_ms,
+        do: Map.put(details, :retry_after_ms, failure.retry_after_ms),
+        else: details
+
+    if failure.reset_at, do: Map.put(details, :reset_at, failure.reset_at), else: details
+  end
 
   defp completed(job, id, meta) do
     case SessionProvider.extract_reply(meta, call_fetch_events(job.session, id)) do

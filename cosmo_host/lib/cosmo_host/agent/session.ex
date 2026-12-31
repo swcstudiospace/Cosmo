@@ -12,8 +12,9 @@ defmodule CosmoHost.Agent.Session do
   `approval`, `approval_answer`, `outcome`, `mode`, `plan`, `question`,
   `answer`, `usage`, `dispatch` (the model request in flight) and
   `dispatch_failed`, `link`, `job_start` and `job_end`, `halted`, `resumed`,
-  `withdrawn` and `provider` (the one switched to), and the `summary` records of
-  compaction. A `memory_snapshot` record freezes the notes a session renders.
+  `withdrawn`, `provider` (the one switched to), `quota_park` and
+  `quota_resume`, and the `summary` records of compaction. A
+  `memory_snapshot` record freezes the notes a session renders.
 
   Every call is checked by `CosmoHost.Agent.Verifier` before it runs and before
   its result is journalled; the verdict is kept as the outcome's `verify`.
@@ -48,6 +49,7 @@ defmodule CosmoHost.Agent.Session do
     Drain,
     Policy,
     Redact,
+    Scheduler,
     Shown,
     Verifier,
     Warden,
@@ -55,7 +57,7 @@ defmodule CosmoHost.Agent.Session do
     Workspaces
   }
 
-  alias CosmoHost.Agent.Provider.{ModelRules, Prompt, Slots}
+  alias CosmoHost.Agent.Provider.{Failure, ModelRules, Prompt, Retry, Slots, Usage}
 
   require Logger
 
@@ -91,7 +93,18 @@ defmodule CosmoHost.Agent.Session do
   @edit_tools ["workspace_edit", "workspace_write"]
   @budget_keys [:max_turn_tokens, :max_session_tokens, :max_turn_ms]
   @efforts %{"low" => :low, "medium" => :medium, "high" => :high}
-  @no_tokens %{"input" => 0, "output" => 0}
+  @no_tokens %{
+    "input" => 0,
+    "output" => 0,
+    "cache_read_tokens" => 0,
+    "cache_write_tokens" => 0,
+    "reasoning_tokens" => 0,
+    "cost_usd" => 0
+  }
+  @quota_tag "quota_park"
+  @quota_default_ms 5 * 60 * 1_000
+  @quota_max_ms 7 * 24 * 60 * 60 * 1_000
+  @retry_max_attempts 5
   # Records that change what status shows without being part of the transcript.
   @announced ["mode", "plan", "question", "answer", "link", "halted", "resumed", "provider"]
   @max_links 10
@@ -108,7 +121,8 @@ defmodule CosmoHost.Agent.Session do
     :resume,
     :job_started,
     :job_ended,
-    :reconcile_jobs
+    :reconcile_jobs,
+    :quota_wake
   ]
 
   @spec start_link({String.t(), keyword()}) :: GenServer.on_start()
@@ -455,6 +469,20 @@ defmodule CosmoHost.Agent.Session do
     {:reply, reply, cancel_turn(state), {:continue, :drain}}
   end
 
+  def handle_call({:quota_wake, _id, _instant}, _from, %{turn: %{quota_parked: parked}} = state)
+      when is_map(parked) do
+    if state.halted or state.turn.cancelled do
+      {:reply, :ok, state}
+    else
+      case resume_quota(state) do
+        {:ok, state} -> {:reply, :ok, state, {:continue, :drain}}
+        {:error, reason} -> {:reply, {:error, reason}, state}
+      end
+    end
+  end
+
+  def handle_call({:quota_wake, _id, _instant}, _from, state), do: {:reply, :ok, state}
+
   def handle_call(:status, _from, state), do: {:reply, {:ok, status(state)}, state}
 
   def handle_call(:transcript, _from, state),
@@ -479,8 +507,15 @@ defmodule CosmoHost.Agent.Session do
   end
 
   # Marked, so that it counts for the session and not for a running turn.
-  def handle_info({:planning_usage, used}, state),
-    do: {:noreply, state |> push({:persist, [Map.put(used, "off_turn", true)]}) |> drain()}
+  def handle_info({:planning_usage, used}, state) do
+    used =
+      used
+      |> Map.put("off_turn", true)
+      |> put_provider(Provider.name(state.provider))
+      |> put_usage_model(state.model)
+
+    {:noreply, state |> push({:persist, [used]}) |> drain()}
+  end
 
   def handle_info({:agent_model, ref, result}, %{turn: %{model_ref: ref}} = state)
       when is_reference(ref) do
@@ -683,6 +718,8 @@ defmodule CosmoHost.Agent.Session do
       plan: [],
       questions: [],
       usage: @no_tokens,
+      usage_models: %{},
+      quota_park: nil,
       effort: nil,
       links: [],
       halted: false,
@@ -731,19 +768,43 @@ defmodule CosmoHost.Agent.Session do
       "questions" => shown_questions(facts.questions),
       "effort" => facts.effort,
       "workspace" => session["workspace"] || Workspace.root(),
-      "usage" => %{"turn" => turn_usage(records, turn), "session" => facts.usage},
+      "usage" => %{
+        "turn" => turn_usage(records, turn),
+        "session" => facts.usage,
+        "models" => facts.usage_models
+      },
       "queued" => length(CosmoHost.Agent.Reviver.queued(records)),
       "halted" => facts.halted,
       "links" => facts.links,
+      "quota_park" => quota_view(nil, facts.quota_park),
       "stall" => nil,
-      "held_reason" => if(name == "held", do: "not running: work left unfinished"),
-      "held_since" => nil,
+      "held_reason" => summary_held_reason(name, facts),
+      "held_since" => summary_held_since(name, facts),
       "last_error" => last_error(ended),
       "give_up_reason" => given_up && given_up["reason"],
       "updated_at" => List.last(records)["at"],
       "planning" => false
     }
   end
+
+  defp quota_view(turn, fact) do
+    parked = if is_map(turn), do: Map.get(turn, :quota_parked), else: nil
+
+    cond do
+      is_map(parked) -> parked
+      is_map(fact) -> Map.take(fact, ["turn", "reset_at", "reason"])
+      true -> nil
+    end
+  end
+
+  defp summary_held_reason("held", %{quota_park: %{"reason" => reason}}) when is_binary(reason),
+    do: reason
+
+  defp summary_held_reason("held", _facts), do: "not running: work left unfinished"
+  defp summary_held_reason(_name, _facts), do: nil
+
+  defp summary_held_since("held", %{quota_park: %{"at" => at}}) when is_binary(at), do: at
+  defp summary_held_since(_name, _facts), do: nil
 
   defp shown_approvals(pending),
     do: pending |> Enum.map(&Map.take(&1, ["id", "name", "args", "reason"])) |> Redact.deep()
@@ -808,6 +869,8 @@ defmodule CosmoHost.Agent.Session do
       plan: [],
       questions: [],
       usage: @no_tokens,
+      usage_models: %{},
+      quota_park: nil,
       effort: nil,
       model: stored["model"] || opts[:model],
       memory_snapshot: frozen.text,
@@ -1033,15 +1096,24 @@ defmodule CosmoHost.Agent.Session do
 
     state = %{state | turn: %{state.turn | spent: spent}}
 
-    # The gate of the old process is closed; asking again opens a new one.
-    settled = ids(records, ["started", "tool_result"])
+    parked = active_quota_park(records, state.turn.n)
 
-    if Enum.any?(records, &(&1["kind"] == "approval" and not MapSet.member?(settled, &1["id"]))),
-      do: on_node(state, :answer_gate, ["reject"])
+    if is_map(parked) and not cancelled? do
+      restore_quota_park(state, parked)
+    else
+      # The gate of the old process is closed; asking again opens a new one.
+      settled = ids(records, ["started", "tool_result"])
 
-    if not cancelled? and pending_approvals(records) != [],
-      do: replay(state, records),
-      else: resume_history(state, records, history, cancelled?)
+      if Enum.any?(
+           records,
+           &(&1["kind"] == "approval" and not MapSet.member?(settled, &1["id"]))
+         ),
+         do: on_node(state, :answer_gate, ["reject"])
+
+      if not cancelled? and pending_approvals(records) != [],
+        do: replay(state, records),
+        else: resume_history(state, records, history, cancelled?)
+    end
   end
 
   # The calls still waiting for the operator: asked about, neither started nor
@@ -2044,6 +2116,23 @@ defmodule CosmoHost.Agent.Session do
     state = %{state | turn: turn}
 
     cond do
+      turn.quota_parked != nil ->
+        state = %{
+          state
+          | turn: %{
+              turn
+              | quota_parked: nil,
+                quota_reset_at_ms: nil,
+                held_reason: nil,
+                held_since: nil,
+                capacity_held: false
+            }
+        }
+
+        on_node(state, :resume, [])
+        state = push(state, {:persist, [%{"kind" => "quota_resume", "turn" => turn.n}]})
+        push(state, :reask)
+
       turn.capacity_timer != nil ->
         Process.cancel_timer(turn.capacity_timer)
         timer = Process.send_after(self(), {:capacity_retry, turn.n}, 0)
@@ -2473,6 +2562,7 @@ defmodule CosmoHost.Agent.Session do
       Provider.usage_record(response, byte_size(plan.prompt), byte_size(text))
       |> Map.put("bytes", byte_size(plan.prompt))
       |> put_provider(Provider.name(state.provider))
+      |> put_usage_model(state.model)
 
     case record(state, [Compaction.record(plan, text), Map.put(usage, "off_turn", true)]) do
       {:ok, state} ->
@@ -2569,6 +2659,7 @@ defmodule CosmoHost.Agent.Session do
       )
       |> Map.put("bytes", state.turn.request_bytes)
       |> put_provider(Provider.name(state.provider))
+      |> put_usage_model(state.model)
 
     turn = %{
       state.turn
@@ -2602,6 +2693,11 @@ defmodule CosmoHost.Agent.Session do
   defp put_provider(usage, nil), do: usage
   defp put_provider(usage, name), do: Map.put(usage, "provider", name)
 
+  defp put_usage_model(usage, model) when is_binary(model) and model != "",
+    do: Map.put(usage, "model", model)
+
+  defp put_usage_model(usage, _model), do: usage
+
   # An empty reply or a refusal is compacted and the turn asked again. When
   # nothing can be compacted, it is asked again once; after that it is taken as
   # the model's answer.
@@ -2613,6 +2709,7 @@ defmodule CosmoHost.Agent.Session do
         Provider.usage_record(response, state.turn.request_bytes, byte_size(text))
         |> Map.put("bytes", state.turn.request_bytes)
         |> put_provider(Provider.name(state.provider))
+        |> put_usage_model(state.model)
 
       turn = %{
         state.turn
@@ -2693,15 +2790,9 @@ defmodule CosmoHost.Agent.Session do
     for %{"kind" => "usage", "turn" => ^turn} = used <- records,
         not Map.get(used, "off_turn", false),
         reduce: @no_tokens do
-      total -> add_tokens(total, used)
+      total -> Usage.add(total, used)
     end
   end
-
-  defp add_tokens(total, used),
-    do: %{
-      "input" => total["input"] + used["input"],
-      "output" => total["output"] + used["output"]
-    }
 
   # Call ids are unique in the session: a provider may reuse them on a later
   # reply, and an approval must only ever reach the call it was asked about.
@@ -2724,7 +2815,7 @@ defmodule CosmoHost.Agent.Session do
   defp model_failed(state, {:capacity, refusal}) do
     {message, floor} =
       case refusal do
-        %{message: message, retry_after_ms: ms} -> {message, ms}
+        %{message: message} = map -> {message, Map.get(map, :retry_after_ms) || 0}
         message -> {message, 0}
       end
 
@@ -2732,12 +2823,13 @@ defmodule CosmoHost.Agent.Session do
     state = put_in(state.turn.outage_since, nil) |> end_model_span("capacity")
     now = monotonic()
     since = state.turn.capacity_since || now
+    opts = retry_opts(state)
     # Added to the floor, not replaced by it: held sessions still spread out.
-    wait = floor + delay(state, state.turn.attempt)
+    wait = floor + Retry.delay(state.turn.attempt, opts)
     longest = Application.get_env(:cosmo_host, :agent_capacity_max_ms, @capacity_max_ms)
     reason = "provider capacity: " <> Frame.cap_input(to_string(message))
 
-    if now - since + wait <= longest,
+    if Retry.within_attempts?(state.turn.attempt, opts) and now - since + wait <= longest,
       do: park(put_in(state.turn.capacity_since, since), reason, wait),
       else: provider_failed(state, reason)
   end
@@ -2747,7 +2839,12 @@ defmodule CosmoHost.Agent.Session do
   defp model_failed(%{turn: %{reasks: reasks}} = state, :unparseable_reply)
        when reasks < @max_reasks do
     state = end_model_span(state, "error")
-    usage = Provider.usage_record(%{}, state.turn.request_bytes, 0)
+
+    usage =
+      Provider.usage_record(%{}, state.turn.request_bytes, 0)
+      |> put_provider(Provider.name(state.provider))
+      |> put_usage_model(state.model)
+
     turn = %{state.turn | reasks: reasks + 1, outage_since: nil, capacity_since: nil}
 
     %{state | turn: turn}
@@ -2755,33 +2852,260 @@ defmodule CosmoHost.Agent.Session do
     |> push(:reask)
   end
 
-  # An outage is waited out like capacity, but not for ever. A dispatch that
-  # failed, and was not cancelled, is asked again once.
+  # Overflow/empty/refusal route to compaction. Quota parks durably. Only
+  # transient classes go through the bounded retry policy; permanent failures
+  # end the turn without a retry (the idempotent re-dispatch of a failed
+  # dispatch stays, as the bridge's dispatch may simply have been lost).
   defp model_failed(state, reason) do
     case Compaction.failure_arm(reason) do
       arm when arm != nil ->
         recover_failure(state, reason, arm)
 
       _other ->
-        state = state |> end_model_span("error") |> spend_dispatch(reason)
-        now = monotonic()
-        since = state.turn.outage_since || now
-        longest = Application.get_env(:cosmo_host, :agent_outage_max_ms, @outage_max_ms)
-        wait = delay(state, state.turn.attempt)
+        case Failure.classify(reason) do
+          %{kind: :quota} = failure ->
+            quota_parked(state, reason, failure)
 
-        cond do
-          redispatch?(state, reason) ->
-            state = update_in(state.turn.redispatched, &(&1 + 1))
-            park(state, "provider dispatch failed: " <> describe(reason), wait)
+          %{retryable?: true} = failure ->
+            transient_failed(state, reason, failure)
 
-          transient?(reason) and now - since + wait <= longest ->
-            state = %{state | turn: %{state.turn | outage_since: since}}
-            park(state, "provider unavailable: " <> describe(reason), wait)
-
-          true ->
-            provider_failed(state, describe(reason))
+          _permanent ->
+            permanent_failed(state, reason)
         end
     end
+  end
+
+  defp transient_failed(state, reason, failure) do
+    state = state |> end_model_span("error") |> spend_dispatch(reason)
+    now = monotonic()
+    since = state.turn.outage_since || now
+    longest = Application.get_env(:cosmo_host, :agent_outage_max_ms, @outage_max_ms)
+    opts = retry_opts(state, failure.retry_after_ms)
+    wait = Retry.delay(state.turn.attempt, opts)
+
+    cond do
+      not Retry.within_attempts?(state.turn.attempt, opts) ->
+        provider_failed(state, describe(reason))
+
+      now - since + wait <= longest ->
+        state = %{state | turn: %{state.turn | outage_since: since}}
+        park(state, "provider unavailable: " <> describe(reason), wait)
+
+      true ->
+        provider_failed(state, describe(reason))
+    end
+  end
+
+  defp permanent_failed(state, reason) do
+    state = state |> end_model_span("error") |> spend_dispatch(reason)
+    wait = Retry.delay(state.turn.attempt, retry_opts(state))
+
+    cond do
+      redispatch?(state, reason) ->
+        state = update_in(state.turn.redispatched, &(&1 + 1))
+        park(state, "provider dispatch failed: " <> describe(reason), wait)
+
+      true ->
+        provider_failed(state, describe(reason))
+    end
+  end
+
+  defp quota_parked(state, reason, failure) do
+    state = state |> end_model_span("error") |> spend_dispatch(reason)
+    now_os = System.os_time(:millisecond)
+    reset_ms = quota_reset_ms(failure, now_os)
+    reset_iso = iso_ms(reset_ms)
+    text = "provider quota: " <> describe(reason)
+
+    case ensure_quota_record(state, text, reset_ms, reset_iso) do
+      {:ok, state} ->
+        state = hold_quota(state, text, reset_ms, reset_iso)
+
+        case ensure_quota_wake(state.id, reset_ms) do
+          :ok ->
+            state
+
+          {:error, err} ->
+            Logger.warning("agent #{state.id}: quota wake not scheduled: #{describe(err)}")
+            state
+        end
+
+      {{:error, err}, state} ->
+        Logger.warning("agent #{state.id}: quota park not recorded: #{describe(err)}")
+        provider_failed(state, text <> " (park not recorded)")
+    end
+  end
+
+  defp ensure_quota_record(state, text, _reset_ms, reset_iso) do
+    if quota_parked_for?(state, state.turn.n) do
+      {:ok, state}
+    else
+      entry = %{
+        "kind" => "quota_park",
+        "turn" => state.turn.n,
+        "reset_at" => reset_iso,
+        "reason" => text
+      }
+
+      record(state, [entry])
+    end
+  end
+
+  defp quota_parked_for?(%{turn: %{quota_parked: parked}}, _turn) when is_map(parked), do: true
+
+  defp quota_parked_for?(%{quota_park: %{"turn" => parked_turn}}, turn),
+    do: parked_turn == turn
+
+  defp quota_parked_for?(_state, _turn), do: false
+
+  defp hold_quota(state, text, reset_ms, reset_iso) do
+    case state.turn.quota_parked do
+      parked when is_map(parked) ->
+        state
+
+      _other ->
+        on_node(state, :hold, [text])
+        notify(state, "held", %{"reason" => text, "reset_at" => reset_iso})
+        emit(state.id, :held, text)
+        park = %{"turn" => state.turn.n, "reset_at" => reset_iso, "reason" => text}
+
+        turn = %{
+          state.turn
+          | quota_parked: park,
+            quota_reset_at_ms: reset_ms,
+            held_reason: text,
+            held_since: state.turn.held_since || now()
+        }
+
+        %{state | turn: turn}
+    end
+  end
+
+  defp restore_quota_park(state, entry) do
+    reset_iso =
+      if is_binary(entry["reset_at"]),
+        do: entry["reset_at"],
+        else: iso_ms(System.os_time(:millisecond) + quota_default_ms())
+
+    reset_ms = parse_iso_ms(reset_iso) || System.os_time(:millisecond)
+    reason = entry["reason"] || "provider quota"
+    park = %{"turn" => entry["turn"] || state.turn.n, "reset_at" => reset_iso, "reason" => reason}
+    on_node(state, :hold, [reason])
+
+    turn = %{
+      state.turn
+      | quota_parked: park,
+        quota_reset_at_ms: reset_ms,
+        held_reason: reason,
+        held_since: entry["at"] || now()
+    }
+
+    state = %{state | turn: turn}
+
+    case ensure_quota_wake(state.id, reset_ms) do
+      :ok ->
+        state
+
+      {:error, err} ->
+        Logger.warning("agent #{state.id}: quota wake not restored: #{describe(err)}")
+        state
+    end
+  end
+
+  defp resume_quota(state) do
+    n = state.turn.n
+    entry = %{"kind" => "quota_resume", "turn" => n}
+
+    case record(state, [entry]) do
+      {:ok, state} ->
+        turn = %{
+          state.turn
+          | quota_parked: nil,
+            quota_reset_at_ms: nil,
+            held_reason: nil,
+            held_since: nil,
+            capacity_held: false,
+            outage_since: nil,
+            capacity_since: nil,
+            attempt: 0,
+            redispatched: 0,
+            reasks: 0
+        }
+
+        state = %{state | turn: turn}
+        on_node(state, :resume, [])
+
+        if state.turn.kernel == nil do
+          records = state.records |> Enum.reverse() |> Enum.filter(&(&1["turn"] == n))
+          {:ok, resume_turn(state, records)}
+        else
+          {:ok, push(state, :reask)}
+        end
+
+      {{:error, reason}, _state} ->
+        {:error, reason}
+    end
+  end
+
+  defp active_quota_park(records, turn) do
+    Enum.reduce(records, nil, fn
+      %{"kind" => "quota_park", "turn" => ^turn} = entry, _acc -> entry
+      %{"kind" => "quota_resume", "turn" => ^turn}, _acc -> nil
+      %{"kind" => "turn_end", "turn" => ^turn}, _acc -> nil
+      _record, acc -> acc
+    end)
+  end
+
+  defp quota_reset_ms(failure, now_os) do
+    target =
+      cond do
+        is_integer(failure.reset_at) -> failure.reset_at
+        is_integer(failure.retry_after_ms) -> now_os + failure.retry_after_ms
+        true -> now_os + quota_default_ms()
+      end
+
+    max_ms = Application.get_env(:cosmo_host, :agent_quota_max_park_ms, @quota_max_ms)
+    target |> max(now_os) |> min(now_os + max_ms)
+  end
+
+  defp quota_default_ms,
+    do: Application.get_env(:cosmo_host, :agent_quota_default_park_ms, @quota_default_ms)
+
+  defp ensure_quota_wake(session_id, reset_ms) do
+    at = DateTime.from_unix!(reset_ms, :millisecond)
+
+    case Scheduler.wake(session_id, at, tag: @quota_tag) do
+      {:ok, _schedule} -> :ok
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp iso_ms(ms), do: ms |> DateTime.from_unix!(:millisecond) |> DateTime.to_iso8601()
+
+  defp parse_iso_ms(iso) when is_binary(iso) do
+    case DateTime.from_iso8601(iso) do
+      {:ok, datetime, _offset} -> DateTime.to_unix(datetime, :millisecond)
+      _other -> nil
+    end
+  end
+
+  defp parse_iso_ms(ms) when is_integer(ms), do: ms
+  defp parse_iso_ms(_other), do: nil
+
+  defp retry_opts(state, retry_after_ms \\ nil) do
+    {base_fallback, max_fallback} = state.backoff
+
+    opts = [
+      base_ms: Application.get_env(:cosmo_host, :agent_retry_base_ms, base_fallback),
+      max_ms: Application.get_env(:cosmo_host, :agent_retry_max_ms, max_fallback),
+      max_attempts:
+        Application.get_env(:cosmo_host, :agent_retry_max_attempts, @retry_max_attempts),
+      jitter: Application.get_env(:cosmo_host, :agent_retry_jitter, 0.5)
+    ]
+
+    if is_integer(retry_after_ms),
+      do: Keyword.put(opts, :retry_after_ms, retry_after_ms),
+      else: opts
   end
 
   defp provider_failed(state, message) do
@@ -2802,6 +3126,15 @@ defmodule CosmoHost.Agent.Session do
   defp spend_dispatch(state, {:webhook_unconfigured, _} = reason),
     do: dispatch_spent(state, reason)
 
+  defp spend_dispatch(state, {:quota, _} = reason), do: dispatch_spent(state, reason)
+  defp spend_dispatch(state, {:rate_limit, _} = reason), do: dispatch_spent(state, reason)
+  defp spend_dispatch(state, {:overloaded, _} = reason), do: dispatch_spent(state, reason)
+  defp spend_dispatch(state, {:stream_drop, _} = reason), do: dispatch_spent(state, reason)
+
+  defp spend_dispatch(state, reason)
+       when reason in [:quota, :rate_limit, :overloaded, :stream_drop],
+       do: dispatch_spent(state, reason)
+
   defp spend_dispatch(state, reason) do
     if Compaction.failure_arm(reason) != nil,
       do: dispatch_spent(state, reason),
@@ -2815,17 +3148,6 @@ defmodule CosmoHost.Agent.Session do
     do: String.downcase(to_string(status)) != "cancelled"
 
   defp redispatch?(_state, _reason), do: false
-
-  defp transient?(reason) when reason in [:timeout, :unavailable], do: true
-  defp transient?({kind, _}) when kind in [:timeout, :unavailable], do: true
-
-  defp transient?({:submit_failed, reason}) when reason in [:transport, :token_unreadable],
-    do: true
-
-  defp transient?({kind, status}) when kind in [:submit_failed, :http_error],
-    do: is_integer(status) and (status >= 500 or status == 408)
-
-  defp transient?(_reason), do: false
 
   defp park(state, reason, wait) do
     attempt = state.turn.attempt
@@ -2857,12 +3179,21 @@ defmodule CosmoHost.Agent.Session do
     %{state | turn: turn}
   end
 
-  defp stop_capacity_hold(%{turn: %{capacity_timer: nil}} = state), do: state
+  defp stop_capacity_hold(%{turn: %{capacity_timer: nil, quota_parked: nil}} = state), do: state
 
   defp stop_capacity_hold(state) do
-    Process.cancel_timer(state.turn.capacity_timer)
+    if state.turn.capacity_timer, do: Process.cancel_timer(state.turn.capacity_timer)
     on_node(state, :resume, [])
-    turn = %{state.turn | capacity_timer: nil, capacity_held: false, held_reason: nil}
+
+    turn = %{
+      state.turn
+      | capacity_timer: nil,
+        capacity_held: false,
+        held_reason: nil,
+        quota_parked: nil,
+        quota_reset_at_ms: nil
+    }
+
     %{state | turn: turn}
   end
 
@@ -3258,7 +3589,10 @@ defmodule CosmoHost.Agent.Session do
       redacted: MapSet.new(),
       # Compaction recoveries (overflow, empty reply, refusal) in this turn.
       recoveries: 0,
-      recover: nil
+      recover: nil,
+      # Set while the provider quota exhausted the turn's window.
+      quota_parked: nil,
+      quota_reset_at_ms: nil
     }
   end
 
@@ -3333,11 +3667,37 @@ defmodule CosmoHost.Agent.Session do
   defp apply_meta(facts, %{"kind" => "answer", "id" => id}),
     do: %{facts | questions: Enum.reject(facts.questions, &(&1["id"] == id))}
 
-  defp apply_meta(facts, %{"kind" => "usage"} = used),
-    do: %{facts | usage: add_tokens(facts.usage, used)}
+  defp apply_meta(facts, %{"kind" => "usage"} = used) do
+    facts = %{facts | usage: Usage.add(facts.usage, used)}
+
+    case used["model"] do
+      model when is_binary(model) and model != "" ->
+        models =
+          Map.update(
+            Map.get(facts, :usage_models) || %{},
+            model,
+            Usage.add(Usage.empty(), used),
+            &Usage.add(&1, used)
+          )
+
+        %{facts | usage_models: models}
+
+      _other ->
+        facts
+    end
+  end
 
   defp apply_meta(facts, %{"kind" => "turn_start"} = start),
-    do: %{facts | effort: start["effort"]}
+    do: %{facts | effort: start["effort"], quota_park: nil}
+
+  defp apply_meta(facts, %{"kind" => "quota_park"} = entry),
+    do: %{facts | quota_park: entry}
+
+  defp apply_meta(facts, %{"kind" => "quota_resume"}),
+    do: %{facts | quota_park: nil}
+
+  defp apply_meta(facts, %{"kind" => "turn_end"}), do: %{facts | quota_park: nil}
+  defp apply_meta(facts, %{"kind" => "cancel"}), do: %{facts | quota_park: nil}
 
   defp apply_meta(facts, %{"kind" => "session", "links" => links}),
     do: %{facts | links: add_links(facts.links, links)}
@@ -3380,6 +3740,7 @@ defmodule CosmoHost.Agent.Session do
       cond do
         state.stall != nil -> "held"
         turn != nil and turn.capacity_timer != nil -> "held"
+        turn != nil and turn.quota_parked != nil -> "held"
         turn != nil and turn.pending != [] -> "awaiting_approval"
         turn != nil -> "running"
         state.halted -> "halted"
@@ -3416,10 +3777,12 @@ defmodule CosmoHost.Agent.Session do
           state.records
           |> Enum.take_while(&(&1["turn"] >= state.turn_no))
           |> turn_usage(state.turn_no),
-        "session" => state.usage
+        "session" => state.usage,
+        "models" => state.usage_models
       },
       "halted" => state.halted,
       "links" => state.links,
+      "quota_park" => quota_view(turn, state.quota_park),
       "stall" => held,
       "held_reason" => held && held["reason"],
       "held_since" => held && held["since"],
