@@ -1,50 +1,36 @@
-<!-- openwiki:v1 {"module":"cosmo_host/deploy","sourcesHash":"16a5722b892b29f10867c475fdaa97a0e7d31a1fe2e1853606ffe98862ee5ec7","sourceSha":"e3a59c692bacca7c1dcbf77c7f4ec6fb5aceb0b7","sources":["cosmo_host/deploy/cosmo-host-alert.sh","cosmo_host/deploy/cosmo-host-health.sh","cosmo_host/deploy/distro/build.sh","cosmo_host/deploy/distro/manifest.py","cosmo_host/deploy/guests/install.sh","cosmo_host/deploy/nomad/migrate-databend.sh","cosmo_host/deploy/nomad/net/apply.sh","cosmo_host/deploy/nomad/net/revert.sh","cosmo_host/deploy/nomad/preflight.sh","cosmo_host/deploy/nomad/vm/build.sh","cosmo_host/deploy/nomad/vm/entrypoint.sh","cosmo_host/deploy/release.sh"]} -->
+<!-- openwiki:v1 {"module":"cosmo_host/deploy","sourcesHash":"cb3079c1f2572caee2e989fcbb7df2bda07814920a0e21e3e75be13526018d7f","sourceSha":"c64337cc524ab95e623ff8c91858c65088b56ea2","sources":["cosmo_host/deploy/cosmo-host-alert.sh","cosmo_host/deploy/cosmo-host-health.sh","cosmo_host/deploy/distro/build.sh","cosmo_host/deploy/distro/manifest.py","cosmo_host/deploy/guests/install.sh","cosmo_host/deploy/nomad/migrate-databend.sh","cosmo_host/deploy/nomad/net/apply.sh","cosmo_host/deploy/nomad/net/revert.sh","cosmo_host/deploy/nomad/net/tailnet-only-revert.sh","cosmo_host/deploy/nomad/net/tailnet-only.sh","cosmo_host/deploy/nomad/preflight.sh","cosmo_host/deploy/nomad/vm/build.sh","cosmo_host/deploy/nomad/vm/entrypoint.sh","cosmo_host/deploy/release.sh"]} -->
 # cosmo_host/deploy
 
 > Written by a model from the files listed below. Whoever can change those files can influence this text: check a claim in the code before relying on it.
 
-`cosmo_host/deploy` contains shell and Python tooling to release, run, monitor, and migrate the Cosmo host and its guest, Nomad, Kata VM, and distro artefacts.
+This part of the codebase contains deployment, provisioning, health-checking, migration, networking, and release scripts for the Cosmo host, its guests, its Kata VM, and its guest distribution image.
 
 ## Interface
 
-- `cosmo_host/deploy/cosmo-host-alert.sh` takes one required `UNIT` argument and posts JSON with `unit`, `host`, and UTC `time` to `$COSMO_ALERT_WEBHOOK_URL`.
-- `cosmo_host/deploy/cosmo-host-health.sh` probes `${HEALTH_URL:-[link removed]` and the derived `/ready` URL, using `HEALTH_FAILS` and `STATE_DIRECTORY`; it restarts `cosmo-host.service` via `${RESTART_CMD:-systemctl try-restart cosmo-host.service}` or `reset-failed` plus `start`.
-- `cosmo_host/deploy/release.sh` takes an optional git ref, honours `COSMO_HOST_ROOT`, `COSMO_HOST_SOURCE`, `HEALTH_URL`, `COSMO_HOST_ENV`, and `COSMO_RELEASE_NO_RESTART`, switches `$root/current`, and restarts `cosmo-host`.
-- `cosmo_host/deploy/distro/build.sh` honours `OUT`, `BUILD_DIR`, `MKOSI`, `LOAD_MAX`, and `ALLOW_HIGH_LOAD`; it calls `cosmo_host/deploy/distro/manifest.py` `render` and `measure`.
-- `cosmo_host/deploy/distro/manifest.py` exposes CLI modes `render definition build_dir`, `measure root out [--name NAME]`, and `judge --port BIN --definition PATH --measured PATH`, returning `0`, `1`, or `2` from `main()`.
-- `cosmo_host/deploy/guests/install.sh` accepts `--user NAME` and `--uninstall`; `cosmo_host/deploy/nomad/migrate-databend.sh` accepts `--dry-run`, `--source-url`, `--target-url`, `--database`, `--password-file`, `--source-user`, `--target-user`, `--force`, and `-h/--help`.
-- `cosmo_host/deploy/nomad/net/apply.sh` takes no positional arguments and uses `CONFIRM_PUBLIC_IP` and `AUTO_REVERT_SECONDS`; `cosmo_host/deploy/nomad/net/revert.sh` takes no arguments shown; `cosmo_host/deploy/nomad/preflight.sh` takes no arguments.
-- `cosmo_host/deploy/nomad/vm/build.sh` uses `COSMO_RELEASE_DIR` and `COSMO_KATA_IMAGE`; `cosmo_host/deploy/nomad/vm/entrypoint.sh` uses `COSMO_VM_ADDR`, `COSMO_VM_GATEWAY`, `COSMO_TAILSCALE_AUTHKEY_FILE`, `COSMO_TAILSCALE_STATE`, `COSMO_TAILSCALE_REQUIRED`, `COSMO_VM_OMEGA_DATABEND_URL`, and `COSMO_BIN`.
+- `cosmo_host/deploy/cosmo-host-alert.sh` takes a required `UNIT` argument and posts JSON containing the unit, `uname -n` hostname, and UTC time to `$COSMO_ALERT_WEBHOOK_URL`. `cosmo_host/deploy/cosmo-host-health.sh` probes `${HEALTH_URL:-[link removed]`, tracks consecutive failures in `${STATE_DIRECTORY:-/var/lib/cosmo-host-health}/failures`, and restarts at `${HEALTH_FAILS:-3}` failures using `${RESTART_CMD:-systemctl try-restart cosmo-host.service}`.
+- `cosmo_host/deploy/release.sh` takes an optional git ref (default `main`) and honours `COSMO_HOST_ROOT`, `COSMO_HOST_SOURCE`, `HEALTH_URL`, `COSMO_HOST_ENV`, and `COSMO_RELEASE_NO_RESTART`.
+- `cosmo_host/deploy/distro/manifest.py` provides `render`, `measure`, and `judge` subcommands. `cosmo_host/deploy/distro/build.sh` calls `render` and `measure`, honours `OUT`, `BUILD_DIR`, `MKOSI`, `LOAD_MAX`, and `ALLOW_HIGH_LOAD`.
+- `cosmo_host/deploy/guests/install.sh` accepts `--user NAME` or `--uninstall`. `cosmo_host/deploy/nomad/migrate-databend.sh` accepts `--dry-run`, `--force`, source/target URL, database, credential-file, and user options. `cosmo_host/deploy/nomad/vm/build.sh` accepts `COSMO_RELEASE_DIR` and `COSMO_KATA_IMAGE`. `cosmo_host/deploy/nomad/vm/entrypoint.sh` is configured through `COSMO_VM_ADDR`, `COSMO_VM_GATEWAY`, `COSMO_TAILSCALE_*`, `COSMO_VM_OMEGA_DATABEND_URL`, and `COSMO_BIN`.
+- `cosmo_host/deploy/nomad/preflight.sh` takes no arguments and prints `PASS`/`FAIL`/`WARN`. `cosmo_host/deploy/nomad/net/apply.sh` requires `CONFIRM_PUBLIC_IP=1` and honours `AUTO_REVERT_SECONDS`; `cosmo_host/deploy/nomad/net/revert.sh`, `cosmo_host/deploy/nomad/net/tailnet-only.sh`, and `cosmo_host/deploy/nomad/net/tailnet-only-revert.sh` take no arguments.
 
 ## Contracts
 
-- `cosmo_host/deploy/cosmo-host-alert.sh` exits `0` without posting when the webhook variable is empty; otherwise it runs `curl -fsS -m 10`.
-- `cosmo_host/deploy/cosmo-host-health.sh` clears the failure count only when `/health` contains `"status":"ok"` and `"native":"loaded"` and `/ready` contains `"agent_supervisor":"ok"` without `"turn_core":"down"`; it increments the count otherwise and restarts only after reaching the limit.
-- `cosmo_host/deploy/release.sh` verifies the ref with `git rev-parse --verify`, builds with `MIX_ENV=prod`, polls health for 90 attempts at 2-second intervals, and symlinks back to the previous release on restart or health failure.
-- `cosmo_host/deploy/distro/manifest.py` `validate_definition()` enforces token, text, absolute-path, user-name, service-name, and optional `executor_sha256` hex patterns; `render()` rejects symlinked or out-of-root build directories outside `/data/administrator/scratch/` and `/tmp/`, deletes an existing resolved directory, and regenerates `mkosi.conf`, `mkosi.extra/`, sysusers lines, and service symlinks.
-- `cosmo_host/deploy/distro/manifest.py` `measure()` includes only non-symlink regular files, hashes contents with SHA-256, and sorts entries by UTF-8 path bytes; `judge()` enforces frame bounds, requires `verified` verdicts and 64-hex digests, and compares independently derived chunk-digest lists through `SEAL`.
-- `cosmo_host/deploy/distro/build.sh` exits `1` when `mkosi` is missing, when load is at or above the limit without override, when no executor source exists, when a sourced executor fails the ELF/non-empty check, or when an image-sourced executor mismatches the pin; it also exits `1` when the output tree is absent.
-- `cosmo_host/deploy/guests/install.sh` requires root, required tools, Wanda files, active `wanda-nomad`, a non-root owner, and both Kata runtimes; uninstall purges jobs, deletes tokens and policy, deletes the namespace, removes images, and removes `/etc/cosmo-guest`.
-- `cosmo_host/deploy/nomad/migrate-databend.sh` validates the database identifier, reads the password from file, batches inserts at 500 rows or 900,000 bytes, refuses non-empty target tables without `--force`, and fails if any final row count differs.
-- `cosmo_host/deploy/nomad/net/apply.sh` refuses without `CONFIRM_PUBLIC_IP=1`, expected `eno1` address `69.30.247.163/25`, default route via `69.30.247.129`, and no existing `69.30.247.196/` elsewhere; `cosmo_host/deploy/nomad/net/revert.sh` deletes `cosmo-vm0` if present and fails if `eno1`, the route, or the recorded baseline does not match.
-- `cosmo_host/deploy/nomad/preflight.sh` prints `PASS`/`FAIL`/`WARN`, exits `1` if any required check fails, and exits `0` otherwise.
-- `cosmo_host/deploy/nomad/vm/entrypoint.sh` requires root, mountpoints, ownership `1000:1000`, writable source, readable `/data/dev/env.sh`, complete release copy, and state directory; it drops to `administrator` via `setpriv` before `exec`.
+- Most scripts use `set -euo pipefail`; `cosmo_host/deploy/cosmo-host-alert.sh` and `cosmo_host/deploy/cosmo-host-health.sh` use `set -u`. When the webhook URL is unset, the alert script exits `0` without posting.
+- The health script requires `"status":"ok"` and `"native":"loaded"` from `/health`, plus `"agent_supervisor":"ok"` and no `"turn_core":"down"` in `/ready`; success deletes the failure counter. At the limit it uses `reset-failed` plus `start` for a failed unit, otherwise `try-restart`.
+- `cosmo_host/deploy/distro/manifest.py` validates definition tokens, user names, absolute paths, service names, and an optional 64-hex `executor_sha256`. `render` rejects symlinked or out-of-root build directories outside `/data/administrator/scratch/` and `/tmp/` before deleting and recreating them. `measure` includes only regular non-symlink files, sorted by UTF-8 path bytes. `judge` enforces frame bounds and requires verified chunk and seal replies with 64-hex digests.
+- `cosmo_host/deploy/distro/build.sh` refuses to build when the 1-minute load average is at least `LOAD_MAX` unless `ALLOW_HIGH_LOAD=1`. A pre-existing or image-sourced `cosmo-executor` must be a non-empty ELF and match the definition pin when one is set; the cargo fallback is checked only for ELF shape.
+- `cosmo_host/deploy/guests/install.sh` requires root, required tools, pre-existing Wanda Nomad files, an active `wanda-nomad`, both Kata runtimes, and a non-root owner. Verification fails unless each dispatched guest starts, has only `lo`, has an unwritable `/usr/local/bin`, runs `cosmo-executor --sole --wipe`, and ends.
+- `cosmo_host/deploy/nomad/migrate-databend.sh` requires a simple-identifier database name, reads credentials from the password file, warns on modes other than `600`/`400`, refuses non-empty target tables without `--force`, and fails on any post-insert row-count mismatch.
+- `cosmo_host/deploy/nomad/net/apply.sh` refuses unless `eno1` has `69.30.247.163/25`, the default route is via `69.30.247.129 dev eno1`, and `69.30.247.196` is not assigned elsewhere. `cosmo_host/deploy/nomad/net/revert.sh` deletes `cosmo-vm0` idempotently and fails if `eno1` differs from the recorded baseline.
+- `cosmo_host/deploy/nomad/preflight.sh` exits `1` if any required check fails; `WARN` results do not affect the exit code. `cosmo_host/deploy/nomad/vm/entrypoint.sh` refuses to start unless it runs as root and the source mount, ownership, writability, toolchain, release copy, and state directory checks pass; it then `exec`s the host as `administrator` via `setpriv`. `cosmo_host/deploy/release.sh` builds only a verified commit, polls health for up to 90 attempts, and rolls `current` back on restart or health failure unless restart is skipped.
 
 ## Connections
 
-- Host services depend on `systemd` (`systemctl`, `systemd-run`), `curl`, `uname`, and HTTP `/health` and `/ready` endpoints.
-- Distro tooling depends on `python3`, `mkosi`, `docker`, `cargo`, `sha256sum`, `od`, `/proc/loadavg`, and a distro port binary speaking 4-byte big-endian length-prefixed JSON over stdio.
-- Guest and Nomad tooling depends on `docker`, `nomad`, `curl`, `openssl`, `python3`, Wanda files under `/etc/wanda`, Nomad at `[link removed]`, and Kata runtimes `kata-linux` and `kata-asterinas`.
-- Migration depends on Databend HTTP `/v1/query` endpoints and a password file.
-- VM tooling depends on Docker BuildKit, `/data/opt/cosmo-host/current/cosmo_host`, `ip`, `mountpoint`, `setpriv`, `tailscaled`/`tailscale`, and files under `/home/administrator/.omega-host` and `/data/dev`.
+These scripts depend on `systemctl`, `curl`, `docker`, `nomad`, `openssl`, `python3`, `cargo`, `mkosi`, `tailscale`/`tailscaled`, `nft`, `iptables`, `ip`, and `ss`. They reference host paths under `/data`, `/etc/cosmo-guest`, `/etc/wanda`, `/opt/kata/bin`, `/run`, and the release layout under `/data/opt/cosmo-host`. `cosmo_host/deploy/guests/install.sh` talks to Nomad at `[link removed]`; `cosmo_host/deploy/nomad/vm/build.sh` prints a next step using `[link removed]`. `cosmo_host/deploy/nomad/migrate-databend.sh` embeds a Python Databend HTTP client.
 
 ## Review notes
 
-- Check changes to health substrings, failure-count persistence, restart commands, and rollback conditions, since they decide when a live host is restarted or reverted.
-- Check defaults for URLs, addresses, ports, paths, image names, and the public addresses `69.30.247.163/25`, `69.30.247.196/25`, and gateway `69.30.247.129`, which are hardcoded in several scripts.
-- Check validation in `cosmo_host/deploy/distro/manifest.py` before generated files, symlink targets, deletion roots, executor pinning, and frame-size limits.
-- Check credential handling in `cosmo_host/deploy/guests/install.sh` and `cosmo_host/deploy/nomad/migrate-databend.sh`, including file modes, token replacement, certificate renewal, and process-argument exposure.
-- Check destructive paths: namespace/job/token deletion, target-table truncation, `rmtree` in `render()`, macvlan deletion, and symlink switching in `cosmo_host/deploy/release.sh`.
+Check exact JSON substring matching in health and release gating when endpoint payloads change, and keep health criteria consistent between `cosmo_host/deploy/cosmo-host-health.sh` and `cosmo_host/deploy/release.sh`. Review changes to defaults, state-file locations, and restart commands for operator-stopped units. In the distro pipeline, check pin handling separately for pre-existing, image-sourced, and cargo-built executors, and treat build-directory deletion and overlay copying as destructive surfaces. In guest, VM, and network scripts, check hardcoded addresses, ports, paths, usernames, and certificate/token file modes together across apply, revert, preflight, install, and entrypoint files.
 
 <!-- openwiki:generated -->
 
@@ -58,6 +44,8 @@
 - `cosmo_host/deploy/nomad/migrate-databend.sh`
 - `cosmo_host/deploy/nomad/net/apply.sh`
 - `cosmo_host/deploy/nomad/net/revert.sh`
+- `cosmo_host/deploy/nomad/net/tailnet-only-revert.sh`
+- `cosmo_host/deploy/nomad/net/tailnet-only.sh`
 - `cosmo_host/deploy/nomad/preflight.sh`
 - `cosmo_host/deploy/nomad/vm/build.sh`
 - `cosmo_host/deploy/nomad/vm/entrypoint.sh`
