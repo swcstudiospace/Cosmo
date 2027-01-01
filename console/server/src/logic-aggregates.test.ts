@@ -1,6 +1,6 @@
-// Regression tests for the pure read-model logic (Wave 74.1, PR #135
-// follow-up hardening). Run with `bun test` in console/.
-// Aggregate read models, split from logic.test.ts (FU-1).
+// Aggregate read-model regression tests (Wave 74.1, PR #135 follow-up
+// hardening), split from logic.test.ts under FU-1. Run with `bun test`
+// in console/.
 import { describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import {
