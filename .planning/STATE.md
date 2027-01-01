@@ -4,9 +4,9 @@ milestone: v27
 milestone_name: Agent basics
 current_phase: 231
 current_phase_name: Model dispatch reliability
-status: v27 planned; wave A in progress; merges wait on billing-locked CI
+status: v27 merged and deployed 2027-01-01 (release 219a507796b0, alloc 2001f23c); CI billing-locked
 stopped_at: v27 phase plans written
-last_updated: "2026-12-30T09:00:00Z"
+last_updated: "2027-01-01T02:20:00Z"
 state_head: eef03afc
 progress:
   total_phases: 15
@@ -20,12 +20,16 @@ last_activity_desc: v27 audit, requirements and phase plans written
 
 # Project State
 
-## Current Position — v27 (2026-12-30)
+## Current Position — v27 (2026-12-30; deployed 2027-01-01)
 
-v27 Agent basics is merged and not deployed (Phases 231–245): session durability, unblocking and 50
+v27 Agent basics is merged and deployed (Phases 231–245): session durability, unblocking and 50
 verified agent-basics gaps are on `main` (PRs #440–#444). The owner had them merged on local test
-results because GitHub Actions is billing-locked, so no check ran (HTIL htil-bd3262a06fb5). Deploys
-stay owner-gated (HTIL htil-fdf97e31b422). Audit: `milestones/v27-MILESTONE-AUDIT.md`.
+results because GitHub Actions is billing-locked, so no check ran (HTIL htil-bd3262a06fb5).
+Deployed live 2027-01-01 in release `219a507796b0` (main `219a5077`, Nomad alloc `2001f23c`, image
+`f5984dab`, `/ready` 8/8) on the owner's deploy go-ahead; the earlier 2026-12-31 release `48ae6d41`
+had not rebuilt the Kata image, so the VM had kept running `21beb324`. The live release also carries
+the 8 harness phases (PRs #471, #475, #482, #486, #488, #490, #491) and the Cosmo-50 A-series
+fixes A-03/A-11 (#492) and A-06/A-07/A-09 (#496). Audit: `milestones/v27-MILESTONE-AUDIT.md`.
 
 ## Previous Position — v26 (2026-12-29)
 
