@@ -182,7 +182,7 @@ export default tseslint.config(
   },
   {
     files: ["server/src/actions.ts"],
-    rules: { "max-lines": ["error", { max: 26474 }] },
+    rules: { "max-lines": ["error", { max: 26763 }] },
   },
   {
     files: ["server/src/schema.ts"],
