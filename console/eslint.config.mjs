@@ -188,11 +188,4 @@ export default tseslint.config(
     files: ["server/src/schema.ts"],
     rules: { "max-lines": ["error", { max: 1663 }] },
   },
-  {
-    // Temporary format-adoption exception (see size-exceptions.md): the
-    // Prettier pass pushed this test file over the cap; it is split under
-    // the cap when FU-1 discharges, and the exception expires there.
-    files: ["server/src/logic.test.ts"],
-    rules: { "max-lines": ["error", { max: 566 }] },
-  },
 );
