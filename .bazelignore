@@ -8,8 +8,6 @@ __pycache__
 # the TypeScript workspaces is listed explicitly.
 console/node_modules
 console/dist
-packages/eventstream-ts/node_modules
-packages/eventstream-ts/dist
 **/node_modules
 **/dist
 **/.venv
