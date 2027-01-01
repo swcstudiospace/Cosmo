@@ -1,5 +1,12 @@
 # The Upgrade Register — Cosmo 50 logic upgrades (W1, 2026-12-29)
 
+**Deploy update (2027-01-01):** A-06, A-07 and A-09 landed via PR #496 (merge `219a5077`), clearing
+the last stamp-held lane; the register now stands at 40 landed of 51 units (29 L + A-01, A-03, A-04,
+A-05, A-06, A-07, A-08, A-09, A-10, A-11, A-12). Release `219a507796b0` (main `219a5077`, alloc
+`2001f23c`, image `f5984dab`, `/ready` 8/8) is live since 2027-01-01 with all landed A-series code
+baked into the VM image (the 2026-12-31 release `48ae6d41` never rebuilt the image; the VM ran
+`21beb324`).
+
 ## The count, stated honestly
 
 Ove commissioned **50** logic upgrades. The evidenced sources yield
@@ -408,10 +415,10 @@ Appended at the Wave 10 close (2026-12-31, Card 16 continuation). Source: AGENT-
 | A-03 | Memory provider interface | **LANDED** — PR #492 merged `70103616` (lane a3, owner stamp 2026-12-31 16:07 AEDT); `agent/memory_provider.ex` behaviour (store/recall/scope contract; facade enforces the built-in refusal before delegating; provider selectable via `:agent_memory_provider`, validated, built-in fallback) with `agent/memory.ex` as first provider (@behaviour + @impl, behaviour unchanged); tools, prompt live read and session freeze recall through the facade; second stub provider in tests proves the seam; review 3/5 recorded as achieved, findings F-1...F-12 fixed or dispositioned on the PR; host CI dialyzer red is the standing main baseline (red on main at the base, zero errors in touched files) |
 | A-04 | Delegation auto-resume + dispatch receipts | **LANDED** — PR #470 merged `c71098bd`; `agent/delegation_receipts.ex`; kill-and-continue test green; findings F-1...F-34 dispositioned |
 | A-05 | Goal continuation driver | **LANDED** — PR #493 merged `69216c55` (lane a5, owner stamp 2026-12-31 16:09 AEDT); `agent/goal_driver.ex` — goal lifecycle transitions as append-only `goal_phase` journal records folded through the continuum transition table; `land` refuses without evidence; `record/4` refuses gate answers (operator-only); `Goals` drives it from its task supervisor, best-effort; targeted suites 40/40; review 3/5 incumbent / 2/5 driver recorded as achieved, round-1 findings F-1…F-9 fixed (F-1/F-2/F-8/F-9) or dispositioned with evidence on the PR; host CI dialyzer red is the standing main baseline (red on main at the base) |
-| A-06 | Compaction supervision + auto-refine gate | **NOT BUILT** — execution-risk stamp-held (lane a6) |
-| A-07 | Tool-output spill with reference re-injection | **NOT BUILT** — execution-risk stamp-held (lane a6) |
+| A-06 | Compaction supervision + auto-refine gate | **LANDED** — PR #496 merged `219a5077` (2026-12-31): `agent/compaction_supervision.ex`, `agent/refine_gate.ex` (+ planner/ranker/executor) with `test/agent/compaction_supervision_test.exs`; deployed 2027-01-01 in release `219a507796b0` |
+| A-07 | Tool-output spill with reference re-injection | **LANDED** — PR #496 merged `219a5077` (2026-12-31): `agent/spill.ex` with `test/agent/spill_test.exs`; deployed 2027-01-01 in release `219a507796b0` |
 | A-08 | Agent-session tree / fork navigation | **LANDED** — PR #473 merged `2669dacc`; `agent_session_fork` (approval-required); Continuum.Branches reused, not duplicated |
-| A-09 | Session rescue diversion (verify-then-build) | **NOT VERIFIED, NOT BUILT** — stamp-held (lane a6); harness never ran, no verdict claimed |
+| A-09 | Session rescue diversion (verify-then-build) | **LANDED** — PR #496 merged `219a5077` (2026-12-31): `agent/session_rescue.ex` with `test/agent/session_rescue_test.exs`; deployed 2027-01-01 in release `219a507796b0` |
 | A-10 | Cron missed-run catch-up + incidents (verify-then-build) | **LANDED** — PR #493 merged `69216c55` (lane a5). Verify-then-build verdict: missed-run catch-up **already existed** in `Agent.Scheduler` (interval collapse with missed count; cron `catch_up` :latest default / :skip / :all; durable claim-before-submit) and was NOT rebuilt; the absent piece — per-job incident records — was built as `agent/scheduler/incidents.ex` (missed_catch_up / failure / paused / failed, store-backed, capped at 50 per job, queryable via list/2 + for_session/2), wired at claim_occurrence and record_result, best-effort |
 | A-11 | Idle background learning review | **LANDED** — PR #492 merged `70103616` (lane a3, owner stamp 2026-12-31 16:07 AEDT); `agent/idle_review.ex` — idle queue in the between-turns tree (gated by `:agent_idle_review`): watches agent:turns + live-session count, one bounded `SessionReview.review_closed_episodes` pass per idle period run in its own task, outputs in the existing learning store, passes recorded in the scheduler store; 11/11 new tests on two seeds |
 | A-12 | Conversation checkpoints with undo | **LANDED** — PR #470 merged `c71098bd`; `agent/checkpoints.ex`; append-only undo |

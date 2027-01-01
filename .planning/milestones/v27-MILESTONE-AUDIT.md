@@ -5,9 +5,10 @@ be unblocked. v27 closes 50 verified agent-basics gaps, led by session durabilit
 Requirements: `v27-REQUIREMENTS.md`. Tracker: Plane project COSMO (programme COSMO-208).
 Worktrees, branches and scratch clones: `v27-RECONCILIATION.md`.
 
-**Status: merged, not deployed.** GitHub Actions jobs do not start ("account is locked due to a
-billing issue"), so no check ran: the owner had the PRs merged on local test results (2026-12-30,
-HTIL `htil-bd3262a06fb5`). The live host runs none of this.
+**Status: merged and deployed 2027-01-01.** GitHub Actions jobs still do not start ("account is
+locked due to a billing issue"), so no check ran: the owner had the PRs merged on local test results
+(2026-12-30, HTIL `htil-bd3262a06fb5`). Deployed live in release `219a507796b0` (main `219a5077`,
+Nomad alloc `2001f23c`, image `f5984dab`, `/ready` 8/8).
 
 ## Delivery
 
@@ -98,7 +99,9 @@ equals the tested head `b02939a2`.
 ## Open
 
 - CI: fix the GitHub billing lock. Until then no check runs on `main` or on new PRs.
-- Deploy (HTIL `htil-fdf97e31b422`): `loginctl enable-linger`, reinstall the units (`KillMode=mixed`,
+- Deploy (HTIL `htil-fdf97e31b422`): **deployed 2027-01-01 to the Nomad/Kata VM** — release
+  `219a507796b0`, alloc `2001f23c`, `/ready` 8/8. The host-systemd items below were not used on this
+  host and remain unverified there: `loginctl enable-linger`, reinstall the units (`KillMode=mixed`,
   alert units), set `COSMO_AGENT_WORKSPACE`, `COSMO_LSP_ROOTS`, the webhook secrets and actor lists,
   the tracker tokens and `COSMO_ALERT_WEBHOOK_URL`; forward only `/hooks/*` (`docs/deployment.md`).
 - Not verified live: the Plane webhook's payload and actor fields come from Plane's documentation, not

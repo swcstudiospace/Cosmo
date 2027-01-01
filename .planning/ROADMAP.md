@@ -42,7 +42,7 @@ Phase 102 (Schedulers, dead modules, env docs) is integrated in wiring order (PR
 - **v24 Wanda base** — Phases 212–219 (shipped 2026-12-28; audit in `milestones/v24-MILESTONE-AUDIT.md`). Port Wanda's stronger base into Cosmo: verified policy core, durable crash-only sessions, edit safety, compaction, a Rust guest executor and per-session microVM guests. Requirements and owner decisions: `milestones/v24-REQUIREMENTS.md`.
 - **v25 Verified calls** — Phases 220–223 (shipped 2026-12-28; audit in `milestones/v25-MILESTONE-AUDIT.md`). Byte-level verification of every tool call and skill load: two Rattle verifiers with proofs and their Rust twin.
 - **v26 Open remainders** — Phases 224–230 (shipped 2026-12-29; #338–#341 merged, owner-gated items open; audit in `milestones/v26-MILESTONE-AUDIT.md`).
-- **v27 Agent basics** — Phases 231–245 (in progress 2026-12-30). Session durability, unblocking and 50 verified agent basics; requirements in `milestones/v27-REQUIREMENTS.md`.
+- **v27 Agent basics** — Phases 231–245 (merged 2026-12-30, deployed 2027-01-01 in release `219a507796b0`, alloc `2001f23c`). Session durability, unblocking and 50 verified agent basics; requirements in `milestones/v27-REQUIREMENTS.md`.
 
 Archives: `milestones/v1-ROADMAP.md` through `milestones/v16-ROADMAP.md`
 with phase directories under `milestones/v1-phases/` through
@@ -50,10 +50,12 @@ with phase directories under `milestones/v1-phases/` through
 
 ## Phases
 
-### v27 Agent basics (Phases 231–245) — merged 2026-12-30, not deployed
+### v27 Agent basics (Phases 231–245) — merged 2026-12-30, deployed 2027-01-01
 
 All 50 are on `main` (PRs #440–#444), merged on local test results at the owner's instruction:
-GitHub Actions is billing-locked, so no check ran. Audit: `milestones/v27-MILESTONE-AUDIT.md`.
+GitHub Actions is billing-locked, so no check ran. Deployed live 2027-01-01 in release `219a507796b0`
+(alloc `2001f23c`, image `f5984dab`, `/ready` 8/8); the release also bakes the 8 harness phases and
+the Cosmo-50 A-series (including #492 and #496). Audit: `milestones/v27-MILESTONE-AUDIT.md`.
 
 - [x] Phase 231: Model dispatch reliability — wave A — AGB-01, AGB-02, AGB-03, AGB-15, AGB-16, AGB-35, AGB-36
 - [x] Phase 232: Recovery and supervision — wave A — AGB-05, AGB-08, AGB-28
