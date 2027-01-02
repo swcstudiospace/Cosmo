@@ -4,10 +4,10 @@ milestone: v27
 milestone_name: Agent basics
 current_phase: 231
 current_phase_name: Model dispatch reliability
-status: v27 merged and deployed 2027-01-01 (release 219a507796b0; live /ready 8/8 2027-01-02); CI billing-locked
-stopped_at: v27 complete and deployed; latest progress recorded 2027-01-02
-last_updated: "2027-01-02T02:32:03Z"
-state_head: 3ce18c12
+status: v27 deployed; post-release fixes deployed 2027-01-02 (release a15e04d146cd, provider a15e04d146cd; live /ready 8/8); CI billing-locked
+stopped_at: v27 complete and deployed; post-release deploy verified 2027-01-02
+last_updated: "2027-01-02T03:30:00Z"
+state_head: a15e04d1
 progress:
   total_phases: 15
   completed_phases: 15
@@ -45,20 +45,29 @@ Reconciliation third pass 2027-01-02: all 48 `.wt` working-tree snapshots plus l
 (agent-substrate 15, claude-ultrathink 10, agent-realm 2); agent-swarm 21 redundant (15 exact
 plus 6 cache-only branch matches); no `.wt`/`*-wt` dirs remain; 158 sha256 checks, base repo
 trees/indexes unchanged (recorded in `milestones/v27-RECONCILIATION.md`).
-Latest progress 2027-01-02: main `5468e7a5`; live release `219a507796b0` (job v33, alloc
-`140973c5`, `/ready` 8/8 at 02:25Z). Anchor worker `COSMO_ANCHOR=on` has 58 confirmed Solana
-devnet windows through `2027-01-02T01:00:00Z` (latest signature `NwaWqcVS…`). Legacy Databend
-18000 rows merged into canonical 8000 (3,676 legacy-only rows); legacy container stopped.
-Merged since deploy: console authorization/redaction restoration (#502), console logic split
-(#503), session-provider no-quarantine fix (#506), and three reconciliation passes
-(#504/#505 scratch/worktree, #507 `.wt` snapshots). All 15 v27 phases and 14 plans complete.
+Post-release deploy 2027-01-02: release `a15e04d146cd` (main `a15e04d1`, job v35, alloc
+`4d3b613a`, image `913a38275799`, `/ready` 8/8, started 03:29Z) redeployed the Nomad/Kata VM; it
+carries main `a15e04d1` including #502 (console authorization/redaction/write-safety restoration),
+#503 (console test split), and #506 (session-provider never quarantine-flag Cosmo agent turns).
+The session-provider host service was updated to release `a15e04d146cd`
+(`/data/opt/grokbot-provider/current`, PID 502352, `active`, `/health` `ok:true`). Console Space
+Path B publish for #502/#503 (Space source tree on the Muse VM) remains pending — no local Space
+tree or SSH path on this host.
+Latest progress 2027-01-02: main `a15e04d1`; live release `a15e04d146cd` (job v35, alloc
+`4d3b613a`, `/ready` 8/8 at 03:29Z). Anchor worker `COSMO_ANCHOR=on` has 60 confirmed Solana
+devnet windows through `2027-01-02T01:00:00Z`. Legacy Databend 18000 rows merged into canonical 8000
+(3,676 legacy-only rows); legacy container stopped. Deployed 2027-01-02 in release
+`a15e04d146cd`: session-provider no-quarantine fix (#506; provider host release `a15e04d146cd`
+active); console #502 (authorization/redaction restoration) and #503 (test split) are merged in
+main with Space Path B publish pending. Reconciliation passes #504/#505 (scratch/worktree) and #507
+(`.wt` snapshots) merged. All 15 v27 phases and 14 plans complete.
 Agent improvement record 2027-01-02: v27's 50 verified agent-basics improvements (AGB-01..50,
 phases 231-245, PRs #440-#445) are deployed. The four-agent forensics reports
 (`docs/research/forensics/{omp,evot,hermes-agent,prime-agent}.md` ->
 `docs/research/agent-harness-forensics.md`) yielded the 8 harness phases, all live (PRs #471,
 #475, #482, #486, #488, #490, #491); Cosmo-50 logic-upgrades register
 (`.planning/muse-handoff/50-logic-upgrades/REGISTER.md`, 51 units = 39 L + 12 A) stands at 40
-landed (29 L + 11 A; all landed A-series deployed in release 219a507796b0), 2 partial (L-02,
+landed (29 L + 11 A; all landed A-series deployed in live release a15e04d146cd), 2 partial (L-02,
 L-25), 5 superseded (L-01, L-22, L-23, L-37, A-02), 3 absent (L-20, L-28, L-29), 1
 closed-unverifiable (L-39); W6 four-agent port record
 (`phases/cosmo-superlean-deepening/W6-AGENT-LOGIC-PORT.md`) confirms Omp/Evot/Hermes/Prime

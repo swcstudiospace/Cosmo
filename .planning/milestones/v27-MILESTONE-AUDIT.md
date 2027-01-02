@@ -5,10 +5,14 @@ be unblocked. v27 closes 50 verified agent-basics gaps, led by session durabilit
 Requirements: `v27-REQUIREMENTS.md`. Tracker: Plane project COSMO (programme COSMO-208).
 Worktrees, branches and scratch clones: `v27-RECONCILIATION.md`.
 
-**Status: merged and deployed 2027-01-01.** GitHub Actions jobs still do not start ("account is
-locked due to a billing issue"), so no check ran: the owner had the PRs merged on local test results
-(2026-12-30, HTIL `htil-bd3262a06fb5`). Deployed live in release `219a507796b0` (main `219a5077`,
-Nomad alloc `2001f23c`, image `f5984dab`, `/ready` 8/8).
+**Status: merged and deployed 2027-01-01; post-release fixes deployed 2027-01-02.** GitHub Actions
+jobs still do not start ("account is locked due to a billing issue"), so no check ran: the owner had
+the PRs merged on local test results (2026-12-30, HTIL `htil-bd3262a06fb5`). Deployed live in
+release `219a507796b0` (main `219a5077`, Nomad alloc `2001f23c`, image `f5984dab`, `/ready` 8/8).
+Redeployed 2027-01-02 in release `a15e04d146cd` (main `a15e04d1`, job v35, alloc `4d3b613a`, image
+`913a38275799`, `/ready` 8/8) carrying main `a15e04d1` including #506 (session-provider
+no-quarantine; provider host release `a15e04d146cd` active) and #502/#503 console source. Console
+Space Path B publish for #502/#503 remains pending on the Muse VM.
 
 ## Delivery
 
