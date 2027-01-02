@@ -217,10 +217,16 @@ job "cosmo-host" {
         # published on the host tailnet address via socat and nft-tailnet-only.
         GROKBOT_BRIDGE_URL = "http://100.93.222.46:18744"
         COSMO_AGENT_PROVIDER = "grokbot"
-        # Muse AI application connector: the KanbanOS standby relay on host
-        # loopback 3458 is published on the host tailnet address by socat
-        # (cosmo-muse-space-proxy.service) and nft tailnet-only covers tcp/3458.
-        MUSE_SPACE_URL = "http://100.93.222.46:3458"
+        # Muse session provider, direct (programme
+        # cosmo-muse-direct-connection-2027-01-02): no MUSE_SPACE_URL, so
+        # :agent_muse_session stays bound to CosmoHost.SessionProvider.
+        # The provider surface on host loopback 18743 is published on the
+        # host tailnet address by the direct-channel forwarder (W4 act,
+        # pattern: cosmo-muse-space-proxy.service) and nft tailnet-only
+        # must cover tcp/18743 before this env is deployed. The token
+        # file is the read-only `bridge` volume mounted above.
+        OMEGA_BRIDGE_URL = "http://100.93.222.46:18743"
+        OMEGA_BRIDGE_TOKEN_PATH = "/home/administrator/.omega-bridge/bridge-token"
       }
 
       resources {
