@@ -35,6 +35,13 @@ config :cosmo_host, CosmoHost.Native, mode: :release
 
 # Continuum (Wave 3): the Texas plane bindings. Secrets are read from
 # files at call time; only paths and endpoints live in config.
+config :cosmo_host, CosmoHost.Continuum.Ledger,
+  url: "http://127.0.0.1:18000",
+  user: "omega_prime",
+  database: "kanbanos_bridge",
+  role: "omega_plane",
+  password_path: "~/.omega-bridge/databend-omega.pass"
+
 # OpenTelemetry bridge seed (GPC Wave 0, plan 3.7): spans are
 # exported Texas-local only, to a loopback collector (priv/otel/
 # collector.yaml) whose file exporter writes under /data. A dead
@@ -45,15 +52,7 @@ config :cosmo_host, CosmoHost.Telemetry.OtelBridge,
   transport: :http,
   endpoint: "http://127.0.0.1:4318/v1/traces",
   export_path: "/data/cosmo-telemetry/spans.jsonl",
-  token_path: "~/.omega-host/otel-collector-token",
   timeout_ms: 2_000
-
-config :cosmo_host, CosmoHost.Continuum.Ledger,
-  url: "http://127.0.0.1:18000",
-  user: "omega_prime",
-  database: "kanbanos_bridge",
-  role: "omega_plane",
-  password_path: "~/.omega-bridge/databend-omega.pass"
 
 # The turn kernel runs as an OS process over a port; the NIF takes over only
 # when that process cannot be started (nil: no fallback).
