@@ -40,6 +40,11 @@ superintelligence (mission apps/frontend), yakuza (threshold unit), autonogramme
 refs + ignored-work file) and pumpgrok (20 refs, 103 blobs); 12 legitimate project submodule
 markers remain; 3 fresh in-flight scratch clones and legacy untracked `.wt/` snapshot dirs left
 untouched (recorded in `milestones/v27-RECONCILIATION.md`).
+Reconciliation third pass 2027-01-02: all 48 `.wt` working-tree snapshots plus loose files and
+`agent-realm-wt/_briefs` reconciled; 27 preserved refs under `refs/wt-reconciled/`
+(agent-substrate 15, claude-ultrathink 10, agent-realm 2); agent-swarm 21 redundant (15 exact
+plus 6 cache-only branch matches); no `.wt`/`*-wt` dirs remain; 158 sha256 checks, base repo
+trees/indexes unchanged (recorded in `milestones/v27-RECONCILIATION.md`).
 
 ## Previous Position — v26 (2026-12-29)
 

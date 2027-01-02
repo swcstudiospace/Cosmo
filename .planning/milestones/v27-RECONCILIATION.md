@@ -129,7 +129,8 @@ Residual not in the 22/47 set, left untouched:
   `trex-run7-substrate`, `rattle-w3-closure` (active `gh pr checks` process), `trex-debug7`.
 - Legacy untracked `.wt/` snapshot copies inside project repos (`agent-substrate/.wt`,
   `agent-swarm/.wt`, `claude-ultrathink/.wt`, `agent-realm.w2-leftovers-20261223/.wt`,
-  ~11.6G) and `agent-realm-wt/_briefs` (1.5M); not `.git`-marker worktrees and not audited.
+  ~11.6G) and `agent-realm-wt/_briefs` (1.5M); not `.git`-marker worktrees and not audited
+  in this pass — resolved in the third pass below.
 - `gsd-pstack` and `claude-ultrathink` pre-existing tracked/untracked working-tree changes
   were not touched.
 
@@ -138,6 +139,40 @@ the 12 valid submodule markers and no non-submodule paths; preserved refs resolv
 blobs match source sha256 (Cosmo 1 file, claude 10, superintelligence 15, yakuza 5,
 autonogrammer 4 refs, pumpgrok 20 refs/103 files); project working trees/indexes unchanged
 by this pass.
+
+## Third pass — `.wt` snapshot reconciliation (2027-01-02)
+
+Audited all 48 plain working-tree snapshots (no `.git` inside) across four repos plus loose
+files and `agent-realm-wt/_briefs`, using temp-index tree hashing against each project's
+reachable refs/history:
+
+- `agent-substrate/.wt` (14 dirs, ~6.9G): all 14 snapshot trees unique vs reachable history;
+  preserved all 14 as `refs/wt-reconciled/agent-substrate/<name>` commits on main, force-adding
+  `.muse-review-artifacts` shadow artifacts and `fixtures/docs-golden/credentials-redacted.json`
+  (the only additions vs audited trees). Loose `f2-edit-config-service.py` and `f2-probe.txt`
+  preserved as `refs/wt-reconciled/agent-substrate/loose`. `.wt` removed.
+- `claude-ultrathink/.wt` (9 dirs, ~1.7G): all 9 trees unique; preserved all 9 as
+  `refs/wt-reconciled/claude-ultrathink/<name>` commits on main, force-adding useful ignored
+  planning docs `.planning/{milestones,phases,research}` (15-16 additions each). Unique loose
+  `cp02-commit-msg.txt` and `cp02-hook.patch` preserved as
+  `refs/wt-reconciled/claude-ultrathink/loose`; other 13 cp02 files already exist in reachable
+  history (`6c54493f`, `ebfaf473`). `.wt` removed.
+- `agent-swarm/.wt` (21 dirs, ~1.6G): 15 exact tree matches; the other 6 (`p5-e5`, `p5-e11`,
+  `p5-e12`, `p5-e15`, `p5-e17`, `pr5`) match existing branches after dropping
+  `.mypy_cache/CACHEDIR.TAG` cache junk (`6c2d2aab`, `20d1ec58`, `97a6dbbe`, `0f35885a`,
+  `3baee3fe`, `e6a9d4af`); all 21 redundant, no new refs. `.wt` removed.
+- `agent-realm.w2-leftovers-20261223/.wt` (4 dirs, ~1.4G): all 4 exact tree matches
+  (`feat/bun-bake-in`, `docs/phase-109-bun-bake-in`, `feat/daemon-startup-reconcile`,
+  `docs/seed-handover-writeback`). Unique loose `.wt-patch.py`, `.wt-slices.sh`, `typescript`
+  preserved as `refs/wt-reconciled/agent-realm/loose`; `agent-realm-wt/_briefs` (283 files,
+  864,609 bytes, all unique) preserved as `refs/wt-reconciled/agent-realm/briefs` at
+  `_briefs/...`. Both leftover dirs removed.
+- Result: 27 refs under `refs/wt-reconciled/` (agent-substrate 15, claude-ultrathink 10,
+  agent-realm 2, agent-swarm 0); 158 sha256 content checks, 0 errors; no `.wt`/`*-wt` dirs
+  remain in `/home/administrator/src/repos`; base repo working trees/indexes unchanged
+  (0 staged; HEADs `207d9c196`, `d92653fb`, `185e5789`, `89f54fd9`); repos-root status
+  unchanged (269 lines). `/home/administrator` disk use 1.5T/319G free (83%) → 1.3T/479G
+  free (74%).
 
 ## Optional hardening noted, not ported
 
