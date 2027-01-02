@@ -82,12 +82,16 @@ defmodule CosmoHost.Continuum.DiagnosticsReceipts do
   different existing workspace.
   """
   @spec canonical_workspace(String.t()) :: String.t()
+  # An empty workspace stays empty (review round 6 F-1 on
+  # PR #521): Path.expand("") is the current working directory,
+  # and canonicalising before validation would launder a
+  # missing workspace into a real one, defeating
+  # DiagnosticsReceipt.build/1's :workspace_required check.
+  # The empty case is its own clause so the construct is
+  # unambiguous at the cited location.
+  def canonical_workspace(""), do: ""
+
   def canonical_workspace(path) when is_binary(path) do
-    # An empty workspace stays empty (review round 6 F-1 on
-    # PR #521): Path.expand("") is the current working directory,
-    # and canonicalising before validation would launder a
-    # missing workspace into a real one, defeating
-    # DiagnosticsReceipt.build/1's :workspace_required check.
     if String.trim(path) == "" do
       ""
     else
