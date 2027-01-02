@@ -38,8 +38,12 @@ defmodule CosmoHost.Telemetry do
         "-" <> (:crypto.strong_rand_bytes(3) |> Base.encode16(case: :lower))
 
     case Ledger.seed_receipt(id, tool, to_string(outcome), to_string(detail), correlation) do
-      :ok -> {:ok, id}
-      {:error, _} = error -> error
+      :ok ->
+        emit_span(id, tool, outcome, detail, correlation)
+        {:ok, id}
+
+      {:error, _} = error ->
+        error
     end
   end
 
@@ -56,6 +60,33 @@ defmodule CosmoHost.Telemetry do
     end
   catch
     :exit, reason -> dropped(tool, reason)
+  end
+
+  # GPC Wave 0 telemetry seed (plan 3.7): every successful receipt also
+  # emits an OpenTelemetry span through the bridge, carrying this
+  # record id as the span invocation id. Emission runs in a supervised
+  # task (the record_later/3 pattern), so a slow or dead collector can
+  # neither fail nor stall the caller (review F-3): record/4 returns
+  # as soon as the receipt is written. A span that cannot be
+  # dispatched is logged and dropped - telemetry degrades to
+  # receipt-only, exactly as a dropped record_later/3 record does.
+  @doc false
+  def emit_span(id, tool, outcome, detail, correlation) do
+    case Task.Supervisor.start_child(CosmoHost.Agent.TaskSupervisor, fn ->
+           CosmoHost.Telemetry.OtelBridge.emit(id, tool, outcome, detail, correlation)
+         end) do
+      {:ok, _pid} -> :ok
+      {:error, reason} -> span_dropped(id, reason)
+    end
+  rescue
+    error -> span_dropped(id, error)
+  catch
+    kind, reason -> span_dropped(id, {kind, reason})
+  end
+
+  defp span_dropped(id, reason) do
+    Logger.warning("otel span dropped for #{id}: #{inspect(reason)}")
+    :ok
   end
 
   defp dropped(tool, reason) do
