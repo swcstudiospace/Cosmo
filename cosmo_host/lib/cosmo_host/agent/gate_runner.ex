@@ -227,7 +227,7 @@ defmodule CosmoHost.Agent.GateRunner do
         elapsed = elapsed_used + duration
         tokens = tokens_used + spent_tokens + extra_tokens(opts)
         all_passed? = Enum.all?(gate_results, & &1["passed"])
-        time_exhausted? = budgets.max_ms != nil and elapsed >= budgets.max_ms
+        time_exhausted? = elapsed >= budgets.max_ms
         tokens_exhausted? = budgets.max_tokens != nil and tokens >= budgets.max_tokens
 
         cond do
@@ -353,14 +353,14 @@ defmodule CosmoHost.Agent.GateRunner do
 
   defp budget_exhausted?(attempts, elapsed, tokens, budgets) do
     attempts >= budgets.max_attempts or
-      (budgets.max_ms != nil and elapsed >= budgets.max_ms) or
+      elapsed >= budgets.max_ms or
       (budgets.max_tokens != nil and tokens >= budgets.max_tokens)
   end
 
   defp budget_reason(attempts, elapsed, tokens, budgets) do
     cond do
       attempts >= budgets.max_attempts -> "gate attempt budget exhausted"
-      budgets.max_ms != nil and elapsed >= budgets.max_ms -> "gate time budget exhausted"
+      elapsed >= budgets.max_ms -> "gate time budget exhausted"
       budgets.max_tokens != nil and tokens >= budgets.max_tokens -> "gate token budget exhausted"
       true -> "gate budget exhausted"
     end

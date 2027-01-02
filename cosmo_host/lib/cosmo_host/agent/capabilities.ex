@@ -387,8 +387,4 @@ defmodule CosmoHost.Agent.Capabilities do
     :calendar.datetime_to_gregorian_seconds({{year, month, day}, {hour, minute, second}}) -
       :calendar.datetime_to_gregorian_seconds({{1970, 1, 1}, {0, 0, 0}})
   end
-
-  defp mtime_unix({{year, month, day}, {hour, minute, second, _micro}}) do
-    mtime_unix({{year, month, day}, {hour, minute, second}})
-  end
 end

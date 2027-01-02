@@ -269,7 +269,7 @@ defmodule CosmoHost.Agent.Tools.Delegate do
     if pool_cfg.enabled do
       case ChildPool.acquire(key) do
         {:ok, entry} ->
-          {:ok, entry.child_id, entry.turn || 0, true}
+          {:ok, entry.child_id, entry.turn, true}
 
         :miss ->
           open_child(context, opts, depth, parent, tools, inherited, pool_cfg)

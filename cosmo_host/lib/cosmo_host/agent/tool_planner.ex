@@ -429,12 +429,6 @@ defmodule CosmoHost.Agent.ToolPlanner do
     end)
   end
 
-  defp collect_paths(list, workspace) when is_list(list) do
-    Enum.flat_map(list, fn item -> collect_nested(item, workspace) end)
-  end
-
-  defp collect_paths(_other, _workspace), do: []
-
   defp collect_entry(key, value, workspace) do
     if key in @path_keys do
       path_values(key, value)

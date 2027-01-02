@@ -105,7 +105,7 @@ defmodule CosmoHost.Agent.SessionRescue do
 
         fresh =
           entries
-          |> Enum.reject(&MapSet.member?(held, &1["seq"]))
+          |> Enum.reject(&Map.has_key?(held, &1["seq"]))
           |> Enum.uniq_by(& &1["seq"])
 
         if fresh == [], do: :ok, else: append_lines(session_id, fresh)
@@ -114,7 +114,7 @@ defmodule CosmoHost.Agent.SessionRescue do
   end
 
   @doc "The session's rescued entries, oldest first, one per `seq`."
-  @spec pending(String.t()) :: {:ok, [Journal.entry()]}
+  @spec pending(String.t()) :: {:ok, [Journal.entry()]} | {:error, term()}
   def pending(session_id) do
     case File.read(path(session_id)) do
       {:ok, body} ->
@@ -278,8 +278,8 @@ defmodule CosmoHost.Agent.SessionRescue do
 
   defp pending_seqs(session_id) do
     case pending(session_id) do
-      {:ok, entries} -> MapSet.new(entries, & &1["seq"])
-      {:error, _reason} -> MapSet.new()
+      {:ok, entries} -> Map.new(entries, &{&1["seq"], true})
+      {:error, _reason} -> %{}
     end
   end
 

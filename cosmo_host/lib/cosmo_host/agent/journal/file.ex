@@ -71,7 +71,7 @@ defmodule CosmoHost.Agent.Journal.File do
   end
 
   @doc "The records of `session_id` visible on `branch`."
-  @spec load_branch(String.t(), String.t()) :: {:ok, [map()]} | {:error, term()}
+  @spec load_branch(String.t(), String.t() | nil) :: {:ok, [map()]} | {:error, term()}
   def load_branch(session_id, branch \\ nil) do
     with {:ok, records} <- load(session_id),
          do: {:ok, Journal.records_on(records, branch)}

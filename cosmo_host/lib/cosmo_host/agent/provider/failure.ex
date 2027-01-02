@@ -338,16 +338,15 @@ defmodule CosmoHost.Agent.Provider.Failure do
     end
   end
 
-  defp quota_text?(text), do: is_binary(text) and Regex.match?(@quota_text, text)
-  defp rate_text?(text), do: is_binary(text) and Regex.match?(@rate_text, text)
-  defp overflow_text?(text), do: is_binary(text) and Regex.match?(@overflow_text, text)
-  defp auth_text?(text), do: is_binary(text) and Regex.match?(@auth_text, text)
-  defp overloaded_text?(text), do: is_binary(text) and Regex.match?(@overloaded_text, text)
-  defp stream_text?(text), do: is_binary(text) and Regex.match?(@stream_text, text)
-  defp invalid_text?(text), do: is_binary(text) and Regex.match?(@invalid_text, text)
+  defp quota_text?(text), do: Regex.match?(@quota_text, text)
+  defp rate_text?(text), do: Regex.match?(@rate_text, text)
+  defp overflow_text?(text), do: Regex.match?(@overflow_text, text)
+  defp auth_text?(text), do: Regex.match?(@auth_text, text)
+  defp overloaded_text?(text), do: Regex.match?(@overloaded_text, text)
+  defp stream_text?(text), do: Regex.match?(@stream_text, text)
+  defp invalid_text?(text), do: Regex.match?(@invalid_text, text)
 
-  defp webhook_text?(text),
-    do: is_binary(text) and String.contains?(String.downcase(text), "webhook_unconfigured")
+  defp webhook_text?(text), do: String.contains?(String.downcase(text), "webhook_unconfigured")
 
   defp code_of(map) do
     value =
@@ -439,7 +438,7 @@ defmodule CosmoHost.Agent.Provider.Failure do
       is_binary(value) -> value
       is_map(value) -> flag_message(value, fallback)
       is_atom(value) and not is_nil(value) -> Atom.to_string(value)
-      is_binary(fallback) and fallback != "" -> String.slice(fallback, 0, 500)
+      fallback != "" -> String.slice(fallback, 0, 500)
       true -> nil
     end
   end

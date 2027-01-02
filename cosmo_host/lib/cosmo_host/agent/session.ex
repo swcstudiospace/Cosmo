@@ -1101,7 +1101,9 @@ defmodule CosmoHost.Agent.Session do
       nudged: MapSet.new(),
       tools: state.tools,
       budgets: budgets(state),
-      elapsed_ms: 0
+      elapsed_ms: 0,
+      jobs: [],
+      subagents: []
     }
 
     _updates = Hooks.on_session_start(state.hooks, context, state.observers)
@@ -2689,8 +2691,6 @@ defmodule CosmoHost.Agent.Session do
 
   defp reset_denials(%{turn: %{} = turn} = state),
     do: %{state | turn: %{turn | denials_streak: 0}}
-
-  defp reset_denials(state), do: state
 
   # A declared ask call or an external action still waits for the operator's
   # answer; only a call that is really allowed resets the streak.
