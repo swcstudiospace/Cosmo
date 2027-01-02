@@ -1,0 +1,280 @@
+defmodule CosmoHost.Continuum.DiagnosticsReceipt do
+  @moduledoc """
+  The diagnostics snapshot receipt (LSP Diagnostics Continuum, W2/U1):
+  the pure half — schema, canonical form, content hash, severity
+  mapping and projection. Storage and read-back live in
+  `CosmoHost.Continuum.DiagnosticsReceipts`, on the ledger's existing
+  receipt machinery (`continuum_receipts`, see the U0 annex C1/C2).
+
+  A snapshot is a plain string-keyed map, JSON-encoded into the
+  receipt's `detail`. Fields (schema version 1):
+
+    * `schema_version` — 1
+    * `workspace` — the canonical resolved path of the workspace root
+      (identity is this path only; a moved tree is a different
+      workspace and reads as UNKNOWN, never as a false match)
+    * `workspace_name` — the name the capture boundary used
+    * `revision` — VCS head, else a content fingerprint of the
+      coverage set (supplied by the capturer; this module does not
+      invent one)
+    * `boundary` — `tool_write | gate_run | explicit_request |
+      landing_refresh`
+    * `actor` — the capturing host component or seat identity
+    * `captured_at` — ISO-8601 timestamp (evidence for humans; never
+      used for ordering — the per-workspace `seq`, assigned by the
+      ledger write path in `DiagnosticsReceipts`, is the only order)
+    * `seq` — per-workspace sequence, assigned at write time (absent
+      in a not-yet-recorded snapshot)
+    * `coverage` — the files the snapshot covers, sorted
+    * `outcome` — `complete | partial`; `partial_gap` names the gap
+      when partial (a partial picture can never project CLEAN)
+    * `diagnostics` — the broker's diagnostics, normalised (below)
+      and sorted by (file, range, code)
+    * `counts` — severity counts **derived** from the diagnostics,
+      never stored from a separate source
+    * `content_hash` — `sha256:<hex>` over the canonical form of
+      {workspace, revision, boundary, coverage, diagnostics}; the
+      same picture always hashes identically. The hash is the
+      idempotency key and the citation handle for gating/steering.
+
+  Diagnostics are server-agnostic: every entry carries its `server`
+  (typescript-language-server, elixirls, ocamllsp, …) and the shape
+  is identical for all of them.
+
+  Severity mapping is the LSP enumeration (1 Error, 2 Warning,
+  3 Information, 4 Hint). An unmapped severity is treated as
+  error-severity for gating until its mapping is verified from a
+  real broker response — fail closed (BUILD-PLAN §3/§5).
+  """
+
+  @schema_version 1
+
+  @boundaries ~w(tool_write gate_run explicit_request landing_refresh)
+
+  @severity_names %{1 => "error", 2 => "warning", 3 => "information", 4 => "hint"}
+
+  def schema_version, do: @schema_version
+  def boundaries, do: @boundaries
+
+  @doc """
+  The severity name for an LSP severity value. Unmapped values
+  (outside 1..4, or not an integer) map to `"error"` — fail closed.
+  """
+  @spec severity_name(term()) :: String.t()
+  def severity_name(severity), do: Map.get(@severity_names, severity, "error")
+
+  @doc "True when the severity is error-severity, mapped or unmapped."
+  @spec error_severity?(term()) :: boolean()
+  def error_severity?(severity), do: severity_name(severity) == "error"
+
+  @doc """
+  Build a snapshot (without `seq`/`content_hash`, which the write
+  path finalises) from capture attributes:
+
+      %{
+        workspace: canonical_path, workspace_name: name,
+        revision: rev, boundary: "tool_write", actor: who,
+        captured_at: iso8601,
+        outcome: "complete" | "partial", partial_gap: nil | text,
+        files: [%{file: path, server: id, diagnostics: [broker entries]}]
+      }
+
+  Broker entries are the server's verbatim maps (string keys:
+  `range`, `severity`, `code`, `message`, optional `source`).
+  Returns `{:ok, snapshot}` or `{:error, reason}`.
+  """
+  @spec build(map()) :: {:ok, map()} | {:error, term()}
+  def build(attrs) when is_map(attrs) do
+    workspace = attrs[:workspace] || attrs["workspace"]
+    boundary = attrs[:boundary] || attrs["boundary"]
+    outcome = attrs[:outcome] || attrs["outcome"] || "complete"
+    files = attrs[:files] || attrs["files"] || []
+
+    cond do
+      not (is_binary(workspace) and workspace != "") ->
+        {:error, :workspace_required}
+
+      boundary not in @boundaries ->
+        {:error, {:unknown_boundary, boundary}}
+
+      outcome not in ["complete", "partial"] ->
+        {:error, {:unknown_outcome, outcome}}
+
+      not is_list(files) ->
+        {:error, :files_must_be_a_list}
+
+      true ->
+        diagnostics =
+          files
+          |> Enum.flat_map(&normalise_file/1)
+          |> sort_diagnostics()
+
+        coverage =
+          files
+          |> Enum.map(&file_path/1)
+          |> Enum.reject(&is_nil/1)
+          |> Enum.sort()
+          |> Enum.uniq()
+
+        snapshot = %{
+          "schema_version" => @schema_version,
+          "workspace" => workspace,
+          "workspace_name" => attrs[:workspace_name] || attrs["workspace_name"],
+          "revision" => attrs[:revision] || attrs["revision"],
+          "boundary" => boundary,
+          "actor" => attrs[:actor] || attrs["actor"],
+          "captured_at" => attrs[:captured_at] || attrs["captured_at"],
+          "coverage" => coverage,
+          "outcome" => outcome,
+          "partial_gap" => attrs[:partial_gap] || attrs["partial_gap"],
+          "diagnostics" => diagnostics,
+          "counts" => counts(diagnostics)
+        }
+
+        {:ok, snapshot}
+    end
+  end
+
+  def build(_), do: {:error, :invalid_input}
+
+  defp file_path(%{} = file), do: file[:file] || file["file"] || file[:path] || file["path"]
+  defp file_path(_), do: nil
+
+  defp normalise_file(%{} = file) do
+    path = file_path(file)
+    server = file[:server] || file["server"]
+    entries = file[:diagnostics] || file["diagnostics"] || []
+
+    Enum.map(entries, fn entry ->
+      severity = entry["severity"]
+
+      %{
+        "file" => path,
+        "server" => server,
+        "range" => entry["range"],
+        "severity" => severity,
+        "severity_name" => severity_name(severity),
+        "code" => if(is_nil(entry["code"]), do: nil, else: to_string(entry["code"])),
+        "message" => entry["message"],
+        "source" => entry["source"]
+      }
+    end)
+  end
+
+  defp normalise_file(_), do: []
+
+  @doc """
+  Diagnostics sorted by (file, range start, code) — the order the
+  canonical form and the content hash are computed over, so two
+  captures of the same picture in different publish orders hash
+  identically.
+  """
+  @spec sort_diagnostics([map()]) :: [map()]
+  def sort_diagnostics(diagnostics) do
+    Enum.sort_by(diagnostics, fn d ->
+      start = get_in(d, ["range", "start"]) || %{}
+
+      {
+        d["file"] || "",
+        start["line"] || -1,
+        start["character"] || -1,
+        d["code"] || "",
+        d["message"] || ""
+      }
+    end)
+  end
+
+  @doc "Severity counts derived from the diagnostics list. The only source."
+  @spec counts([map()]) :: %{String.t() => non_neg_integer()}
+  def counts(diagnostics) do
+    base = %{"error" => 0, "warning" => 0, "information" => 0, "hint" => 0, "total" => 0}
+
+    Enum.reduce(diagnostics, base, fn d, acc ->
+      name = d["severity_name"] || severity_name(d["severity"])
+
+      acc
+      |> Map.update!(name, &(&1 + 1))
+      |> Map.update!("total", &(&1 + 1))
+    end)
+  end
+
+  @doc """
+  The canonical form of a snapshot for hashing: the JSON encoding
+  (object keys sorted at every depth) of {workspace, revision,
+  boundary, coverage sorted, diagnostics sorted}. Volatile fields
+  (actor, timestamps, seq, counts) are excluded — counts are derived
+  from the diagnostics, so they cannot disagree with the hash.
+  """
+  @spec canonical_form(map()) :: String.t()
+  def canonical_form(snapshot) do
+    %{
+      "workspace" => snapshot["workspace"],
+      "revision" => snapshot["revision"],
+      "boundary" => snapshot["boundary"],
+      "coverage" => snapshot["coverage"] |> List.wrap() |> Enum.sort(),
+      "diagnostics" => snapshot["diagnostics"] |> List.wrap() |> sort_diagnostics()
+    }
+    |> canonical_encode()
+  end
+
+  @doc "`sha256:<lowercase hex>` of the snapshot's canonical form."
+  @spec content_hash(map()) :: String.t()
+  def content_hash(snapshot) do
+    "sha256:" <>
+      (:crypto.hash(:sha256, canonical_form(snapshot)) |> Base.encode16(case: :lower))
+  end
+
+  @doc "The snapshot with its `content_hash` filled in."
+  @spec with_hash(map()) :: map()
+  def with_hash(snapshot), do: Map.put(snapshot, "content_hash", content_hash(snapshot))
+
+  @doc """
+  The projected state of a workspace from its latest snapshot:
+
+    * `UNKNOWN` — no snapshot, or a partial snapshot carrying no
+      diagnostics (a partial picture can never project CLEAN, and
+      with nothing recorded it cannot project ADVISORY either)
+    * `CLEAN` — a complete snapshot with zero diagnostics
+    * `ADVISORY` — diagnostics present, none error-severity
+    * `ERROR_PRESENT` — at least one error-severity diagnostic
+      (unmapped severities count as error — fail closed)
+  """
+  @spec projection(map() | nil) :: String.t()
+  def projection(nil), do: "UNKNOWN"
+
+  def projection(snapshot) do
+    diagnostics = snapshot["diagnostics"] || []
+
+    cond do
+      Enum.any?(diagnostics, &error_severity?(&1["severity"])) -> "ERROR_PRESENT"
+      diagnostics != [] -> "ADVISORY"
+      snapshot["outcome"] == "partial" -> "UNKNOWN"
+      true -> "CLEAN"
+    end
+  end
+
+  # ----------------------------------------------------------------
+  # Canonical JSON encoding (keys sorted at every depth). Jason
+  # encodes maps in term order, which is not a portable canonical
+  # form for maps over the small-map limit; this encoder is the one
+  # the hash discipline stands on, so it is explicit and total over
+  # the JSON value space the snapshots use.
+  @doc false
+  @spec canonical_encode(term()) :: String.t()
+  def canonical_encode(value) when is_map(value) do
+    inner =
+      value
+      |> Enum.sort_by(fn {k, _v} -> to_string(k) end)
+      |> Enum.map_join(",", fn {k, v} ->
+        Jason.encode!(to_string(k)) <> ":" <> canonical_encode(v)
+      end)
+
+    "{" <> inner <> "}"
+  end
+
+  def canonical_encode(value) when is_list(value) do
+    "[" <> Enum.map_join(value, ",", &canonical_encode/1) <> "]"
+  end
+
+  def canonical_encode(value), do: Jason.encode!(value)
+end

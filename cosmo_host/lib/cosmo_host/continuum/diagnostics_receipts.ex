@@ -1,0 +1,228 @@
+defmodule CosmoHost.Continuum.DiagnosticsReceipts do
+  @moduledoc """
+  The ledger write/read path for diagnostics snapshot receipts
+  (LSP Diagnostics Continuum, W2/U1) — the single writer of this
+  receipt class, on the host's existing receipt machinery: rows in
+  `continuum_receipts` written by `CosmoHost.Continuum.Ledger.seed_receipt/5`,
+  the snapshot JSON in `detail` (the representation every existing
+  receipt class uses — U0 annex C2). No parallel store, no new table.
+
+  Receipt identity:
+
+    * `tool` is `"lsp.diagnostics_snapshot"`;
+    * `outcome` is the projected state (`CLEAN`, `ADVISORY`,
+      `ERROR_PRESENT`, `UNKNOWN`) so the receipt check's
+      tool+outcome validation holds;
+    * `correlation_id` is the workspace digest (below);
+    * `receipt_id` is
+      `lsp-diag-<workspace digest, 24 hex>-<seq, zero-padded 10>-<content hash, 8 hex>`.
+      The id is unique per snapshot, so `seed_receipt`'s
+      `REPLACE INTO` never overwrites an earlier snapshot — the
+      class is append-only in effect, supersede is by recency only.
+      The hash suffix also means two concurrent writers cannot
+      collapse into one row (the attempts class's F-4 lesson); if
+      two writers ever race the same `seq`, both rows survive and
+      `latest/1` resolves deterministically (highest seq, then
+      latest `ts`, then receipt id).
+
+  The per-workspace `seq` is assigned **here**, at the ledger write
+  path — the only order gating trusts (timestamps never order).
+  Assignment is read-then-write over the workspace's existing
+  receipts; the ledger has no transaction surface (no existing
+  receipt class has one either), and the id discipline above keeps
+  a race from losing a snapshot.
+
+  Idempotency / record-only-on-change: a write whose content hash
+  equals the latest receipt's hash for the workspace is a no-op
+  returning `{:ok, :unchanged, latest}`.
+
+  Read-back is ledger-only — no broker session opens on the read
+  path. Three shapes: `latest/1`, `history/2`, `by_hash/1`.
+  Publication on JetStream (`Continuum.Flow.publish_event/2`) is
+  the capture unit's step (W2/U2), not this core's.
+  """
+
+  alias CosmoHost.Continuum.{DiagnosticsReceipt, Ledger}
+
+  @tool "lsp.diagnostics_snapshot"
+  @id_prefix "lsp-diag-"
+
+  def tool, do: @tool
+
+  @doc "The workspace digest: sha256 of the canonical path, first 24 hex chars."
+  @spec workspace_digest(String.t()) :: String.t()
+  def workspace_digest(workspace) when is_binary(workspace) do
+    :crypto.hash(:sha256, workspace) |> Base.encode16(case: :lower) |> binary_part(0, 24)
+  end
+
+  @doc "The receipt id for one snapshot of a workspace at a sequence."
+  @spec receipt_id(String.t(), non_neg_integer(), String.t()) :: String.t()
+  def receipt_id(workspace, seq, content_hash) do
+    hash_part =
+      content_hash
+      |> String.trim_leading("sha256:")
+      |> binary_part(0, 8)
+
+    @id_prefix <>
+      workspace_digest(workspace) <>
+      "-" <> String.pad_leading(Integer.to_string(seq), 10, "0") <> "-" <> hash_part
+  end
+
+  @doc """
+  Record one snapshot. `attrs` is the capture map
+  `DiagnosticsReceipt.build/1` accepts. Returns:
+
+    * `{:ok, receipt}` — written; `receipt` is the decoded snapshot
+      plus `receipt_id`, `seq` and `projection`;
+    * `{:ok, :unchanged, receipt}` — the latest receipt for the
+      workspace already carries this exact picture (same content
+      hash); nothing was written;
+    * `{:error, reason}` — the snapshot was invalid or the ledger
+      could not be written.
+  """
+  @spec record(map()) :: {:ok, map()} | {:ok, :unchanged, map()} | {:error, term()}
+  def record(attrs) do
+    with {:ok, snapshot} <- DiagnosticsReceipt.build(attrs),
+         snapshot = DiagnosticsReceipt.with_hash(snapshot),
+         {:ok, latest} <- latest(snapshot["workspace"]) do
+      if latest && latest["content_hash"] == snapshot["content_hash"] do
+        {:ok, :unchanged, latest}
+      else
+        seq = if latest, do: (latest["seq"] || 0) + 1, else: 1
+        write(snapshot, seq)
+      end
+    end
+  end
+
+  defp write(snapshot, seq) do
+    snapshot = Map.put(snapshot, "seq", seq)
+    id = receipt_id(snapshot["workspace"], seq, snapshot["content_hash"])
+    detail = DiagnosticsReceipt.canonical_encode(snapshot)
+    projection = DiagnosticsReceipt.projection(snapshot)
+
+    case Ledger.seed_receipt(
+           id,
+           @tool,
+           projection,
+           detail,
+           workspace_digest(snapshot["workspace"])
+         ) do
+      :ok -> {:ok, present(snapshot, id)}
+      {:error, _} = error -> error
+    end
+  end
+
+  @doc """
+  The latest receipt for a workspace (highest seq), decoded, or
+  `{:ok, nil}` when the workspace has no receipt (its picture is
+  UNKNOWN). Ledger only.
+  """
+  @spec latest(String.t()) :: {:ok, map() | nil} | {:error, term()}
+  def latest(workspace) when is_binary(workspace) do
+    case history(workspace, 1) do
+      {:ok, [first | _]} -> {:ok, first}
+      {:ok, []} -> {:ok, nil}
+      {:error, _} = error -> error
+    end
+  end
+
+  def latest(_), do: {:error, :invalid_input}
+
+  @doc "The workspace's receipts, newest first (seq descending)."
+  @spec history(String.t(), pos_integer()) :: {:ok, [map()]} | {:error, term()}
+  def history(workspace, limit \\ 20)
+
+  def history(workspace, limit) when is_binary(workspace) and is_integer(limit) and limit > 0 do
+    prefix = @id_prefix <> workspace_digest(workspace) <> "-"
+
+    case Ledger.recent_receipts_by_prefix(prefix, 500) do
+      {:ok, rows} ->
+        receipts =
+          rows
+          |> Enum.filter(&(&1["tool"] == @tool))
+          |> Enum.map(&decode/1)
+          |> Enum.reject(&is_nil/1)
+          |> Enum.sort_by(fn r -> {r["seq"] || 0, r["ts"] || "", r["receipt_id"]} end, :desc)
+          |> Enum.take(limit)
+
+        {:ok, receipts}
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  def history(_, _), do: {:error, :invalid_input}
+
+  @doc """
+  One receipt by its content hash (`sha256:<64 hex>`), or
+  `{:ok, nil}`. The same picture can be recorded again after a
+  different picture intervened (a new seq, the same hash); the
+  by-hash read returns the **newest** such receipt (highest seq),
+  deterministically. The hash is validated against its exact shape
+  before it reaches the SQL, so the lookup is safe by construction.
+  """
+  @spec by_hash(String.t()) :: {:ok, map() | nil} | {:error, term()}
+  def by_hash("sha256:" <> hex = hash) when byte_size(hex) == 64 do
+    if Regex.match?(~r/\A[0-9a-f]{64}\z/, hex) do
+      sql =
+        "SELECT receipt_id, ts, correlation_id, caller, tool, outcome, detail " <>
+          "FROM continuum_receipts WHERE tool = '#{@tool}' " <>
+          "AND detail LIKE '%\"content_hash\":\"#{hash}\"%' LIMIT 50"
+
+      case Ledger.query(sql) do
+        {:ok, rows} ->
+          newest =
+            rows
+            |> Enum.map(&decode_row/1)
+            |> Enum.reject(&is_nil/1)
+            |> Enum.max_by(fn r -> r["seq"] || 0 end, fn -> nil end)
+
+          {:ok, newest}
+
+        {:error, _} = error ->
+          error
+      end
+    else
+      {:error, :invalid_hash}
+    end
+  end
+
+  def by_hash(_), do: {:error, :invalid_hash}
+
+  @doc "The projected state for a workspace, from its latest receipt."
+  @spec projected_state(String.t()) :: {:ok, String.t()} | {:error, term()}
+  def projected_state(workspace) do
+    case latest(workspace) do
+      {:ok, nil} -> {:ok, "UNKNOWN"}
+      {:ok, receipt} -> {:ok, DiagnosticsReceipt.projection(receipt)}
+      {:error, _} = error -> error
+    end
+  end
+
+  # ----------------------------------------------------------------
+
+  defp decode(%{"detail" => detail, "receipt_id" => id}) when is_binary(detail) do
+    case Jason.decode(detail) do
+      {:ok, snapshot} -> present(snapshot, id)
+      _ -> nil
+    end
+  end
+
+  defp decode(_), do: nil
+
+  defp decode_row([id, _ts, _correlation, _caller, _tool, _outcome, detail]) do
+    case Jason.decode(detail) do
+      {:ok, snapshot} -> present(snapshot, id)
+      _ -> nil
+    end
+  end
+
+  defp decode_row(_), do: nil
+
+  defp present(snapshot, receipt_id) do
+    snapshot
+    |> Map.put("receipt_id", receipt_id)
+    |> Map.put("projection", DiagnosticsReceipt.projection(snapshot))
+  end
+end
