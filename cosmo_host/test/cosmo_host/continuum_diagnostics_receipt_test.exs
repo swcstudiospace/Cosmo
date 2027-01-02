@@ -121,6 +121,32 @@ defmodule CosmoHost.Continuum.DiagnosticsReceiptTest do
     assert String.starts_with?(DiagnosticsReceipt.content_hash(a), "sha256:")
   end
 
+  test "a partial capture and a complete capture of the same diagnostics hash differently (F-1)" do
+    assert {:ok, complete} = DiagnosticsReceipt.build(capture([]))
+
+    assert {:ok, partial} =
+             DiagnosticsReceipt.build(
+               capture([], outcome: "partial", partial_gap: "publish timed out for a.ts")
+             )
+
+    assert DiagnosticsReceipt.content_hash(complete) != DiagnosticsReceipt.content_hash(partial)
+  end
+
+  test "malformed broker entries are dropped, never raised on (F-3)" do
+    attrs =
+      capture([])
+      |> Map.put(:files, [
+        %{
+          file: "/home/administrator/src/repos/Cosmo/console/a.ts",
+          server: "typescript-language-server",
+          diagnostics: ["not-a-map", warning_entry(), 42]
+        }
+      ])
+
+    assert {:ok, snap} = DiagnosticsReceipt.build(attrs)
+    assert [%{"severity_name" => "warning"}] = snap["diagnostics"]
+  end
+
   test "content hash changes when the picture changes" do
     assert {:ok, a} = DiagnosticsReceipt.build(capture([]))
     assert {:ok, b} = DiagnosticsReceipt.build(capture([warning_entry()]))

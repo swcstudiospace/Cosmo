@@ -33,9 +33,10 @@ defmodule CosmoHost.Continuum.DiagnosticsReceipt do
     * `counts` — severity counts **derived** from the diagnostics,
       never stored from a separate source
     * `content_hash` — `sha256:<hex>` over the canonical form of
-      {workspace, revision, boundary, coverage, diagnostics}; the
-      same picture always hashes identically. The hash is the
-      idempotency key and the citation handle for gating/steering.
+      {workspace, revision, boundary, coverage, diagnostics,
+      outcome, partial_gap}; the same picture always hashes
+      identically. The hash is the idempotency key and the citation
+      handle for gating/steering.
 
   Diagnostics are server-agnostic: every entry carries its `server`
   (typescript-language-server, elixirls, ocamllsp, …) and the shape
@@ -145,7 +146,14 @@ defmodule CosmoHost.Continuum.DiagnosticsReceipt do
     server = file[:server] || file["server"]
     entries = file[:diagnostics] || file["diagnostics"] || []
 
-    Enum.map(entries, fn entry ->
+    # A malformed entry (not a map) is dropped, never raised on
+    # (review F-3 on PR #521): one bad entry must not crash a whole
+    # capture. A dropped entry can only understate the picture, and
+    # the capturer records such a capture as partial.
+    entries
+    |> List.wrap()
+    |> Enum.filter(&is_map/1)
+    |> Enum.map(fn entry ->
       severity = entry["severity"]
 
       %{
@@ -201,9 +209,18 @@ defmodule CosmoHost.Continuum.DiagnosticsReceipt do
   @doc """
   The canonical form of a snapshot for hashing: the JSON encoding
   (object keys sorted at every depth) of {workspace, revision,
-  boundary, coverage sorted, diagnostics sorted}. Volatile fields
-  (actor, timestamps, seq, counts) are excluded — counts are derived
-  from the diagnostics, so they cannot disagree with the hash.
+  boundary, coverage sorted, diagnostics sorted, outcome,
+  partial_gap}. Volatile fields (actor, timestamps, seq, counts)
+  are excluded — counts are derived from the diagnostics, so they
+  cannot disagree with the hash.
+
+  `outcome`/`partial_gap` are **inside** the form on purpose
+  (review F-1 on PR #521): a partial capture and a complete capture
+  of the same diagnostics are different pictures — if they hashed
+  identically, the record-only-on-change no-op would swallow the
+  partial capture and the workspace would stay projected CLEAN off
+  the older complete receipt, breaking the rule that a partial
+  picture never projects CLEAN.
   """
   @spec canonical_form(map()) :: String.t()
   def canonical_form(snapshot) do
@@ -212,7 +229,9 @@ defmodule CosmoHost.Continuum.DiagnosticsReceipt do
       "revision" => snapshot["revision"],
       "boundary" => snapshot["boundary"],
       "coverage" => snapshot["coverage"] |> List.wrap() |> Enum.sort(),
-      "diagnostics" => snapshot["diagnostics"] |> List.wrap() |> sort_diagnostics()
+      "diagnostics" => snapshot["diagnostics"] |> List.wrap() |> sort_diagnostics(),
+      "outcome" => snapshot["outcome"],
+      "partial_gap" => snapshot["partial_gap"]
     }
     |> canonical_encode()
   end

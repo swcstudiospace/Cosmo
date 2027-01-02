@@ -3,12 +3,14 @@ defmodule CosmoHost.Continuum.DiagnosticsReceiptsLiveTest do
   Hand-driven proof for W2/U1 against the real Databend ledger
   (excluded by default; run with `mix test --include lsp_live`).
 
-  Writes three snapshots for a throwaway workspace identity, then
-  reads them back in all three shapes (latest / history / by-hash),
-  checks the record-only-on-change no-op, and checks the projection
-  of a receipt built from a live broker picture against that live
-  picture. The workspace path names this test run; the receipts are
-  real ledger rows, kept as the unit's evidence (their hashes are
+  Writes snapshots for a throwaway workspace identity, then reads
+  them back in all three shapes (latest / history / by-hash),
+  checks the record-only-on-change no-op, and checks that a
+  snapshot built from the U0-recorded live broker picture projects
+  consistently with that picture (the broker call itself was made
+  in U0 against the production host; it is not repeated here).
+  The workspace path names this test run; the receipts are real
+  ledger rows, kept as the unit's evidence (their hashes are
   recorded in the programme's W2-U1-RECORD.md).
   """
 
@@ -101,10 +103,12 @@ defmodule CosmoHost.Continuum.DiagnosticsReceiptsLiveTest do
     IO.puts("U1_LIVE red=#{red["receipt_id"]} hash=#{red["content_hash"]}")
   end
 
-  test "projection from a receipt built on the live broker picture matches the live picture" do
-    # The live picture for this file, captured in U0 (C7): the
-    # production broker answers 0 diagnostics for lsp.ex today.
-    # Build the receipt from that recorded picture and project it.
+  test "projection of a snapshot built from the U0-recorded live broker picture is consistent with it" do
+    # The live picture for this file, captured in U0 (C7) against
+    # the production host: the broker answered 0 diagnostics for
+    # lsp.ex. This test does not call the broker; it builds the
+    # snapshot from that recorded picture and checks the projection
+    # agrees with it (CLEAN for a complete, empty picture).
     attrs = %{
       workspace: "/home/administrator/src/repos/Cosmo",
       workspace_name: "Cosmo",

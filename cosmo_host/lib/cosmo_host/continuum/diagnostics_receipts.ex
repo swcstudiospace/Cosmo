@@ -172,10 +172,16 @@ defmodule CosmoHost.Continuum.DiagnosticsReceipts do
 
       case Ledger.query(sql) do
         {:ok, rows} ->
+          # The LIKE is a coarse pre-filter over attacker-influenced
+          # text (diagnostic messages can embed the hash-shaped
+          # string); the decoded receipt's own content_hash must
+          # equal the requested hash before the row counts as a
+          # match (review F-5 on PR #521).
           newest =
             rows
             |> Enum.map(&decode_row/1)
             |> Enum.reject(&is_nil/1)
+            |> Enum.filter(&(&1["content_hash"] == hash))
             |> Enum.max_by(fn r -> r["seq"] || 0 end, fn -> nil end)
 
           {:ok, newest}
@@ -202,27 +208,32 @@ defmodule CosmoHost.Continuum.DiagnosticsReceipts do
 
   # ----------------------------------------------------------------
 
-  defp decode(%{"detail" => detail, "receipt_id" => id}) when is_binary(detail) do
+  defp decode(%{"detail" => detail, "receipt_id" => id, "ts" => ts}) when is_binary(detail) do
     case Jason.decode(detail) do
-      {:ok, snapshot} -> present(snapshot, id)
+      {:ok, snapshot} -> present(snapshot, id, ts)
       _ -> nil
     end
   end
 
   defp decode(_), do: nil
 
-  defp decode_row([id, _ts, _correlation, _caller, _tool, _outcome, detail]) do
+  defp decode_row([id, ts, _correlation, _caller, _tool, _outcome, detail]) do
     case Jason.decode(detail) do
-      {:ok, snapshot} -> present(snapshot, id)
+      {:ok, snapshot} -> present(snapshot, id, ts)
       _ -> nil
     end
   end
 
   defp decode_row(_), do: nil
 
-  defp present(snapshot, receipt_id) do
+  # The ledger row's `ts` rides along as `ts` (review F-2 on
+  # PR #521): history's documented ordering is (seq, then latest
+  # ts, then receipt id), and the tie-break can only use a ts the
+  # decoded receipt actually carries.
+  defp present(snapshot, receipt_id, ts \\ nil) do
     snapshot
     |> Map.put("receipt_id", receipt_id)
+    |> Map.put("ts", ts)
     |> Map.put("projection", DiagnosticsReceipt.projection(snapshot))
   end
 end
