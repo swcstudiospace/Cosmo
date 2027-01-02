@@ -55,8 +55,12 @@ defmodule CosmoHost.Telemetry.OtelBridge do
   end
 
   @doc "The OTLP/JSON payload (resourceSpans shape) for one invocation."
-  def build_payload(invocation_id, tool, outcome, _detail, correlation) do
+  def build_payload(invocation_id, tool, outcome, detail, correlation) do
     now_ns = System.system_time(:nanosecond)
+    # Real duration when the caller recorded one (kept-tool receipts
+    # carry elapsed_ms=N in the detail): the span then covers the
+    # operation, not just its emission instant (review round 3, F-3).
+    start_ns = now_ns - elapsed_ns(detail)
     digest = :crypto.hash(:sha256, to_string(invocation_id))
     trace_id = digest |> binary_part(0, 16) |> Base.encode16(case: :lower)
     span_id = digest |> binary_part(16, 8) |> Base.encode16(case: :lower)
@@ -66,7 +70,7 @@ defmodule CosmoHost.Telemetry.OtelBridge do
       "spanId" => span_id,
       "name" => to_string(tool),
       "kind" => 1,
-      "startTimeUnixNano" => Integer.to_string(now_ns),
+      "startTimeUnixNano" => Integer.to_string(start_ns),
       "endTimeUnixNano" => Integer.to_string(now_ns),
       "attributes" => [
         attr("cosmo.invocation_id", to_string(invocation_id)),
@@ -100,6 +104,13 @@ defmodule CosmoHost.Telemetry.OtelBridge do
   end
 
   defp attr(key, value), do: %{"key" => key, "value" => %{"stringValue" => value}}
+
+  defp elapsed_ns(detail) do
+    case Regex.run(~r/elapsed_ms=(\d+)/, to_string(detail)) do
+      [_, ms] -> String.to_integer(ms) * 1_000_000
+      _ -> 0
+    end
+  end
 
   defp status_code(outcome) do
     text = outcome |> to_string() |> String.downcase()
@@ -163,6 +174,14 @@ defmodule CosmoHost.Telemetry.OtelBridge do
     endpoint =
       Keyword.get(cfg, :endpoint) || System.get_env("COSMO_OTEL_ENDPOINT") || @default_endpoint
 
+    # Texas-local only, enforced in code (review round 3, F-1/F-5):
+    # the bearer token is never sent to a non-loopback endpoint, and
+    # spans never leave the estate host through this bridge.
+    case loopback_endpoint?(endpoint) do
+      true -> :ok
+      false -> throw({:otel_bridge, {:endpoint_not_loopback, endpoint}})
+    end
+
     timeout = Keyword.get(cfg, :timeout_ms, @default_timeout_ms)
     body = Jason.encode!(payload)
 
@@ -188,15 +207,41 @@ defmodule CosmoHost.Telemetry.OtelBridge do
     end
   end
 
-  # The collector token (review F-12): read from a file at call time,
-  # like every other estate credential; never in config or logs. When
-  # no token file exists the bridge sends no Authorization header and
+  defp loopback_endpoint?(endpoint) do
+    case URI.parse(endpoint) do
+      %URI{host: host} when host in ["127.0.0.1", "::1", "localhost"] -> true
+      _ -> false
+    end
+  end
+
+  # The collector token (review F-12): read from a file, like every
+  # other estate credential; never in config or logs. The read is
+  # cached for a minute (round 3, F-2) so emission does not touch the
+  # disk on every span; rotation is picked up within the TTL. When no
+  # token file exists the bridge sends no Authorization header and
   # pairs with an unauthenticated local collector (development only).
+  @token_cache_ttl_ms 60_000
+
   defp collector_token(cfg) do
     path =
       Keyword.get(cfg, :token_path) || System.get_env("COSMO_OTEL_TOKEN_PATH") ||
         "~/.omega-host/otel-collector-token"
 
+    key = {__MODULE__, :collector_token, path}
+    now = System.monotonic_time(:millisecond)
+
+    case :persistent_term.get(key, nil) do
+      {token, read_at} when now - read_at < @token_cache_ttl_ms ->
+        token
+
+      _ ->
+        token = read_token_file(path)
+        :persistent_term.put(key, {token, now})
+        token
+    end
+  end
+
+  defp read_token_file(path) do
     case File.read(Path.expand(path)) do
       {:ok, token} ->
         case String.trim(token) do

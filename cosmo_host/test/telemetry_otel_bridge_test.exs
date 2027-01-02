@@ -115,6 +115,29 @@ defmodule CosmoHost.TelemetryOtelBridgeTest do
     end
   end
 
+  test "a non-loopback collector endpoint is refused before any request" do
+    set_bridge(
+      enabled: true,
+      transport: :http,
+      endpoint: "http://example.com:4318/v1/traces",
+      timeout_ms: 300
+    )
+
+    assert {:error, _reason} = OtelBridge.emit("tele-ext-1", "qua_gates_run", "ok", "x", "corr")
+  end
+
+  test "build_payload uses a recorded elapsed_ms as the span duration" do
+    payload =
+      OtelBridge.build_payload("tele-dur-1", "lead_doctor", "ok", "elapsed_ms=250", "corr")
+
+    [%{"scopeSpans" => [%{"spans" => [span]}]}] = payload["resourceSpans"]
+
+    duration =
+      String.to_integer(span["endTimeUnixNano"]) - String.to_integer(span["startTimeUnixNano"])
+
+    assert duration == 250_000_000
+  end
+
   test "build_payload stamps the span shape version and a deterministic trace id" do
     payload = OtelBridge.build_payload("tele-fixed-1", "lead_doctor", "ok", "x", "corr")
     [%{"scopeSpans" => [%{"spans" => [span]}]}] = payload["resourceSpans"]
