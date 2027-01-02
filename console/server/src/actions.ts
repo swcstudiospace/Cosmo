@@ -9685,12 +9685,18 @@ async function appendLaneActionEntryWithEnvelopeLocked(
       updatedAt: now,
     }),
   ]);
-  const [entry] = await db
-    .select()
-    .from(schema.threadEntries)
-    .where(eq(schema.threadEntries.taskId, values.taskId))
-    .orderBy(desc(schema.threadEntries.id))
-    .limit(1);
+  const [entry] =
+    values.id !== undefined
+      ? await db
+          .select()
+          .from(schema.threadEntries)
+          .where(eq(schema.threadEntries.id, values.id))
+      : await db
+          .select()
+          .from(schema.threadEntries)
+          .where(eq(schema.threadEntries.taskId, values.taskId))
+          .orderBy(desc(schema.threadEntries.id))
+          .limit(1);
   if (!entry)
     throw new Error(
       "appendLaneActionEntryWithEnvelope: entry insert returned no rows",
@@ -9724,34 +9730,6 @@ async function appendLaneActionEntryWithEnvelopeLocked(
       "appendLaneActionEntryWithEnvelope: envelope insert returned no rows",
     );
   return { entryId: entry.id, envelope };
-}
-
-// Sequential stamp for a lane_action entry that already exists (the
-// slash-command ACT-tier dispatch, whose entry id is reserved up front
-// and appended through appendEntry's own retry loop): the envelope
-// insert follows the append in the same action invocation, and a
-// failure fails the dispatch loudly rather than leaving a silent
-// envelope-less entry behind a success response.
-async function stampLaneActionEnvelope(
-  ctx: Ctx,
-  args: { entryId: number; taskId: number },
-): Promise<LaneEnvelopeRow> {
-  const db = ctx.db<typeof schema>();
-  const now = new Date();
-  const [row] = await db
-    .insert(schema.laneActionEnvelopes)
-    .values({
-      entryId: args.entryId,
-      taskId: args.taskId,
-      owner: "owning lane",
-      deadline: new Date(now.getTime() + LANE_ACTION_COLLECT_WITHIN_MS),
-      state: "pending",
-      createdAt: now,
-      updatedAt: now,
-    })
-    .returning();
-  if (!row) throw new Error("stampLaneActionEnvelope: insert returned no rows");
-  return row;
 }
 
 const approvalOption = z.object({
@@ -19700,6 +19678,10 @@ export const Actions = ownerOnlyByDefault({
         taskId: envelope.taskId,
         kind: "note",
         author: "agent",
+        // Wave 19 attribution: the collector of record rides in the
+        // entry's seat field, so the note's attribution matches the
+        // envelope and the event, not just the prose body.
+        seat: args.collectedBy,
         body: `Lane action #${args.entryId} collected by ${args.collectedBy} — outcome: ${args.outcome}.${note ? ` Note: ${note}.` : ""} Intent envelope closed (owner: ${envelope.owner}; deadline was ${envelope.deadline.toISOString()}).`,
       });
       await emitEvent(ctx, envelope.taskId, "lane_action.collected", {
@@ -22415,6 +22397,7 @@ export const Actions = ownerOnlyByDefault({
       const extra = args.args ?? "";
       const payload = extra.trim() ? `${args.name} ${extra}` : args.name;
       let entryId = 0;
+      let slashEnvelope: LaneEnvelopeRow | null = null;
       let lastError: unknown = null;
       for (let attempt = 0; attempt < 3 && entryId === 0; attempt += 1) {
         const [maxRow] = await db
@@ -22430,26 +22413,24 @@ export const Actions = ownerOnlyByDefault({
           `Completion: when this command's work is done, append an update entry to this same thread whose body contains the exact citation: completes slash invocation #${nextId}`,
         ].join("\n");
         try {
-          entryId = await appendEntry(ctx, {
+          const written = await appendLaneActionEntryWithEnvelope(ctx, {
             id: nextId,
             taskId: args.taskId,
             kind: "lane_action",
             author: "user",
             body,
           });
+          entryId = written.entryId;
+          slashEnvelope = written.envelope;
         } catch (e) {
           lastError = e;
         }
       }
-      if (!entryId) {
+      if (!entryId || !slashEnvelope) {
         throw lastError instanceof Error
           ? lastError
           : new Error("Couldn't record the slash invocation.");
       }
-      const slashEnvelope = await stampLaneActionEnvelope(ctx, {
-        entryId,
-        taskId: args.taskId,
-      });
       await emitEvent(ctx, args.taskId, "lane_action.dispatched", {
         taskId: args.taskId,
         entryId,
