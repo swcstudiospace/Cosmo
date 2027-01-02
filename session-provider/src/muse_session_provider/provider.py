@@ -514,7 +514,7 @@ class ProviderService:
                 raise Refusal(
                     "UPSTREAM_ERROR",
                     "required_capabilities must be a list of strings", 400)
-            quarantine = scan_quarantine(prompt)
+            quarantine = scan_quarantine(prompt, title=title, reason=reason)
             # Fulfilment clause (SEAT-CONTRACT §8, F-2): a dispatch
             # accepted with tool_surface='kanbanos' is recorded
             # fulfilment='kanbanos-session' and never offered to a seat.
