@@ -106,3 +106,20 @@ the repo and the deployed Space — known adaptations, not drift; a sync must
 not port them in either direction. Every other source file is expected to be
 byte-identical between the two trees, with
 `RECONCILIATION-MANIFEST.sha256` as the oracle.
+
+### Reconciliation notes (2027-01-03 import)
+
+- The manifest regeneration in this import corrects entries that were stale
+  in the previous manifest (57/65 matched the tree it travelled with; its
+  `package.json`/`bun.lock` hashes matched neither the repo nor the deployed
+  files). Every regenerated entry is the true sha256 of the file in this
+  tree — `sha256sum -c RECONCILIATION-MANIFEST.sha256` is clean at 68/68.
+- Migrations 0047/0048 record schema that is applied in the live Space
+  database but has no typed Drizzle definition in `server/src/schema.ts`
+  yet — the same is true of the deployed source, which this import mirrors
+  byte-exact. Adding the typed definitions is follow-up work (for the
+  lane-action envelope, PR #518 is the repo-first re-implementation); this
+  import exists so the gap is visible and fixable in the repo at all.
+- The `DATA-PLAN.md` deploy note dated 2027-01-02 cites merge SHA
+  8f704158… because it records that day's platform rebuild. It is a
+  historical record, imported verbatim — it does not describe the import PR.
