@@ -4,18 +4,18 @@ milestone: v27
 milestone_name: Agent basics
 current_phase: 231
 current_phase_name: Model dispatch reliability
-status: v27 merged and deployed 2027-01-01 (release 219a507796b0, alloc 2001f23c); CI billing-locked
-stopped_at: v27 phase plans written
-last_updated: "2027-01-01T02:20:00Z"
-state_head: eef03afc
+status: v27 merged and deployed 2027-01-01 (release 219a507796b0; live /ready 8/8 2027-01-02); CI billing-locked
+stopped_at: v27 complete and deployed; latest progress recorded 2027-01-02
+last_updated: "2027-01-02T02:25:45Z"
+state_head: 5468e7a5
 progress:
   total_phases: 15
-  completed_phases: 0
+  completed_phases: 15
   total_plans: 14
-  completed_plans: 0
-  percent: 0
-last_activity: 2026-12-30
-last_activity_desc: v27 audit, requirements and phase plans written
+  completed_plans: 14
+  percent: 100
+last_activity: 2027-01-02
+last_activity_desc: v27 deployed; harness phases and Cosmo-50 A-series live; 58 anchor windows confirmed; Databend cutover; scratch/worktree and .wt reconciliation complete
 ---
 
 # Project State
@@ -45,6 +45,13 @@ Reconciliation third pass 2027-01-02: all 48 `.wt` working-tree snapshots plus l
 (agent-substrate 15, claude-ultrathink 10, agent-realm 2); agent-swarm 21 redundant (15 exact
 plus 6 cache-only branch matches); no `.wt`/`*-wt` dirs remain; 158 sha256 checks, base repo
 trees/indexes unchanged (recorded in `milestones/v27-RECONCILIATION.md`).
+Latest progress 2027-01-02: main `5468e7a5`; live release `219a507796b0` (job v33, alloc
+`140973c5`, `/ready` 8/8 at 02:25Z). Anchor worker `COSMO_ANCHOR=on` has 58 confirmed Solana
+devnet windows through `2027-01-02T01:00:00Z` (latest signature `NwaWqcVS…`). Legacy Databend
+18000 rows merged into canonical 8000 (3,676 legacy-only rows); legacy container stopped.
+Merged since deploy: console authorization/redaction restoration (#502), console logic split
+(#503), session-provider no-quarantine fix (#506), and three reconciliation passes
+(#504/#505 scratch/worktree, #507 `.wt` snapshots). All 15 v27 phases and 14 plans complete.
 
 ## Previous Position — v26 (2026-12-29)
 
