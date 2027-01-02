@@ -168,6 +168,15 @@ defmodule CosmoHost.Chat.TasksTest do
     assert opts[:reason] == "why"
   end
 
+  test "originate reports an unreadable dispatch in flight, not as an error" do
+    Application.put_env(:cosmo_host, :fake_tasks_fetch, {:error, :econnrefused})
+
+    assert {:ok, receipt} = Tasks.originate("ember", "Do work", timeout_ms: 20)
+    assert receipt["dispatch_id"] == "dsp-abc123"
+    assert receipt["status"] == "QUEUED"
+    assert receipt["events"] == []
+  end
+
   test "originate relays submit errors" do
     Application.put_env(:cosmo_host, :fake_tasks_submit, {:error, :econnrefused})
 

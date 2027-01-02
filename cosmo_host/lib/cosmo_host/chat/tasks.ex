@@ -98,7 +98,9 @@ defmodule CosmoHost.Chat.Tasks do
   The seam's `submit/2` returns as soon as the provider holds the
   dispatch, so origination polls the seam's `fetch/1` until the dispatch
   ends or the wait window closes (`:timeout_ms`, default 330 s — the
-  window the relay's dispatch call used), then returns the receipt with
+  window the relay's dispatch call used; the only caller runs it inside
+  a LiveView `start_async`, never in a request handler), then returns
+  the receipt with
   the events the seam reports. A dispatch still in flight when the
   window closes is returned with its current status; its life continues
   on the ledger, where `list/1` and `get/1` read it.
@@ -474,30 +476,23 @@ defmodule CosmoHost.Chat.Tasks do
           poll_receipt(session, dispatch_id, deadline, meta)
         end
 
-      {:error, _} = error ->
-        cond do
-          not expired? ->
-            poll_sleep()
-            poll_receipt(session, dispatch_id, deadline, last_meta)
-
-          is_map(last_meta) ->
-            receipt(session, dispatch_id, last_meta)
-
-          true ->
-            error
+      {:error, _} ->
+        if expired? do
+          # The dispatch was submitted and has an id; a read that never
+          # landed does not unsubmit it. Report it in flight, as the
+          # documented window-close behaviour promises.
+          receipt(session, dispatch_id, last_meta || %{"status" => "QUEUED"})
+        else
+          poll_sleep()
+          poll_receipt(session, dispatch_id, deadline, last_meta)
         end
 
       _other ->
-        cond do
-          expired? and is_map(last_meta) ->
-            receipt(session, dispatch_id, last_meta)
-
-          expired? ->
-            {:error, :invalid_response}
-
-          true ->
-            poll_sleep()
-            poll_receipt(session, dispatch_id, deadline, last_meta)
+        if expired? do
+          receipt(session, dispatch_id, last_meta || %{"status" => "QUEUED"})
+        else
+          poll_sleep()
+          poll_receipt(session, dispatch_id, deadline, last_meta)
         end
     end
   end
