@@ -20,9 +20,15 @@ defmodule CosmoHost.Telemetry.OtelBridge do
   Failure isolation is the contract: emit/5 never raises and never
   blocks beyond the configured short timeout. Any bridge or collector
   error is logged and returned as {:error, reason}; the caller
-  (Telemetry.record/4) ignores it, so a dead collector degrades the
-  host to receipt-only telemetry and can never fail a tool call or a
+  (Telemetry.record/4) dispatches emission from a supervised task and
+  ignores the result, so a dead collector degrades the host to
+  receipt-only telemetry and can never fail or stall a tool call or a
   continuum transition.
+
+  The invocation detail text is deliberately NOT copied onto spans
+  (review F-6): the receipt in continuum_receipts is the record of
+  record and already holds it; spans carry only the invocation id,
+  tool, outcome and correlation needed to join back to that receipt.
   """
 
   require Logger
@@ -68,7 +74,6 @@ defmodule CosmoHost.Telemetry.OtelBridge do
         attr("cosmo.tool", to_string(tool)),
         attr("cosmo.outcome", to_string(outcome)),
         attr("cosmo.correlation", to_string(correlation)),
-        attr("cosmo.detail", truncate(to_string(detail), 512)),
         attr("cosmo.span_shape_version", @span_shape_version)
       ],
       "status" => %{"code" => status_code(outcome)}
@@ -105,10 +110,16 @@ defmodule CosmoHost.Telemetry.OtelBridge do
     end
   end
 
-  defp truncate(text, max) when byte_size(text) > max,
-    do: binary_part(text, 0, max) <> "...[truncated]"
-
-  defp truncate(text, _max), do: text
+  # Grapheme-based truncation: a byte slice can split a multi-byte
+  # UTF-8 character and produce a binary Jason.encode!/1 would raise
+  # on (review F-2).
+  defp truncate(text, max) do
+    if String.length(text) > max do
+      String.slice(text, 0, max) <> "...[truncated]"
+    else
+      text
+    end
+  end
 
   defp deliver(payload) do
     cfg = config()
@@ -143,7 +154,7 @@ defmodule CosmoHost.Telemetry.OtelBridge do
           {:error, reason} -> failed("file export failed", reason)
         end
 
-      {:error, reason, _path} ->
+      {:error, reason} ->
         failed("file export mkdir failed", reason)
     end
   end

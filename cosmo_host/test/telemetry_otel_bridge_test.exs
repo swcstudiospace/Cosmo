@@ -11,7 +11,7 @@ defmodule CosmoHost.TelemetryOtelBridgeTest do
 
     on_exit(fn ->
       Application.put_env(:cosmo_host, OtelBridge, original)
-      File.rm_rf!(tmp)
+      File.rm_rf(tmp)
     end)
 
     {:ok, tmp: tmp}
@@ -78,7 +78,44 @@ defmodule CosmoHost.TelemetryOtelBridgeTest do
     assert {:error, _reason} = OtelBridge.emit("tele-dead-2", "qua_gates_run", "ok", "x", "corr")
   end
 
-  test "Telemetry.record is unaffected by a dead bridge (failure isolation)" do
+  test "Telemetry.emit_span delivers the span and never fails the caller", %{tmp: tmp} do
+    path = Path.join(tmp, "spans.jsonl")
+    set_bridge(enabled: true, transport: :file, export_path: path, timeout_ms: 500)
+    assert :ok = Telemetry.emit_span("tele-async-1", "lead_doctor", "ok", "a detail", "corr")
+    assert wait_for_span(path, "tele-async-1")
+    span = only_span(path)
+    assert attrs(span)["cosmo.invocation_id"] == "tele-async-1"
+    # Review F-6: the detail text is not copied onto spans.
+    refute Map.has_key?(attrs(span), "cosmo.detail")
+  end
+
+  test "Telemetry.emit_span with a dead export path still returns :ok", %{tmp: tmp} do
+    blocker = Path.join(tmp, "blocker2")
+    File.write!(blocker, "not a directory")
+
+    set_bridge(
+      enabled: true,
+      transport: :file,
+      export_path: Path.join(blocker, "spans.jsonl"),
+      timeout_ms: 500
+    )
+
+    assert :ok = Telemetry.emit_span("tele-async-2", "lead_doctor", "ok", "x", "corr")
+  end
+
+  defp wait_for_span(path, invocation_id, attempts \\ 40)
+  defp wait_for_span(_path, _id, 0), do: false
+
+  defp wait_for_span(path, invocation_id, attempts) do
+    if File.exists?(path) and String.contains?(File.read!(path), invocation_id) do
+      true
+    else
+      Process.sleep(50)
+      wait_for_span(path, invocation_id, attempts - 1)
+    end
+  end
+
+  test "Telemetry.record returns the ledger result with a dead bridge configured" do
     set_bridge(
       enabled: true,
       transport: :http,

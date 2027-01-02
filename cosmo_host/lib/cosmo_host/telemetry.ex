@@ -49,37 +49,29 @@ defmodule CosmoHost.Telemetry do
 
   # GPC Wave 0 telemetry seed (plan 3.7): every successful receipt also
   # emits an OpenTelemetry span through the bridge, carrying this
-  # record id as the span invocation id. The bridge is failure-isolated
-  # by contract, and this call is wrapped as well: a bridge or
-  # collector failure is logged and dropped here, so telemetry
-  # degrades to receipt-only and a tool call or transition never
-  # fails on span export.
-  defp emit_span(id, tool, outcome, detail, correlation) do
-    CosmoHost.Telemetry.OtelBridge.emit(id, tool, outcome, detail, correlation)
-    :ok
-  rescue
-    error ->
-      Logger.warning("otel span dropped for #{id}: #{inspect(error)}")
-      :ok
-  catch
-    kind, reason ->
-      Logger.warning("otel span dropped for #{id}: #{inspect({kind, reason})}")
-      :ok
-  end
-
-  @doc """
-  `record/4` from a task, for a process that must not wait for the ledger.
-  When no task can be started (a shutdown) the record is dropped and logged.
-  """
-  def record_later(tool, outcome, detail, correlation) do
+  # record id as the span invocation id. Emission runs in a supervised
+  # task (the record_later/3 pattern), so a slow or dead collector can
+  # neither fail nor stall the caller (review F-3): record/4 returns
+  # as soon as the receipt is written. A span that cannot be
+  # dispatched is logged and dropped - telemetry degrades to
+  # receipt-only, exactly as a dropped record_later/3 record does.
+  @doc false
+  def emit_span(id, tool, outcome, detail, correlation) do
     case Task.Supervisor.start_child(CosmoHost.Agent.TaskSupervisor, fn ->
-           record(tool, outcome, detail, correlation)
+           CosmoHost.Telemetry.OtelBridge.emit(id, tool, outcome, detail, correlation)
          end) do
       {:ok, _pid} -> :ok
-      {:error, reason} -> dropped(tool, reason)
+      {:error, reason} -> span_dropped(id, reason)
     end
+  rescue
+    error -> span_dropped(id, error)
   catch
-    :exit, reason -> dropped(tool, reason)
+    kind, reason -> span_dropped(id, {kind, reason})
+  end
+
+  defp span_dropped(id, reason) do
+    Logger.warning("otel span dropped for #{id}: #{inspect(reason)}")
+    :ok
   end
 
   defp dropped(tool, reason) do

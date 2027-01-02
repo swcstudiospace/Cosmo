@@ -3,6 +3,12 @@
 # Receives OTLP from CosmoHost.Telemetry.OtelBridge on loopback only
 # and exports to a file under /data. No egress: estate-local only.
 # Run: otelcol-contrib --config collector.yaml
+# Trust boundary (review F-7): the receiver binds loopback only and
+# has no authentication - any local process could POST a forged span.
+# That is accepted for this seed because spans are advisory telemetry:
+# continuum_receipts in Databend remains the receipt of record and no
+# gate or LAND decision ever reads spans. Collector authentication is
+# a Wave 2 backend decision (build plan D3/D5).
 receivers:
   otlp:
     protocols:
