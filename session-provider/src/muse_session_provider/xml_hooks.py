@@ -354,13 +354,31 @@ _QUARANTINE_PATTERNS = [
     ("embedded-system-tag", re.compile(r"<\s*system\s*>", re.I)),
 ]
 
+# The Cosmo host's own agent-turn dispatches (Provider.Muse): reason
+# "Cosmo agent turn", title "cosmo agent <session_id> turn <n>". Their
+# prompt opens with the host's SYSTEM: header, which the
+# system-role-override pattern would otherwise match on every turn.
+_COSMO_AGENT_TITLE = re.compile(r"^cosmo agent \S+ turn \d+$")
+_COSMO_AGENT_REASON = "Cosmo agent turn"
 
-def scan_quarantine(text):
+
+def is_cosmo_agent_turn(title="", reason=""):
+    """True for a Cosmo host agent-turn dispatch (title or reason)."""
+    return (str(reason or "").strip() == _COSMO_AGENT_REASON
+            or bool(_COSMO_AGENT_TITLE.match(str(title or "").strip())))
+
+
+def scan_quarantine(text, title="", reason=""):
     """Directive-shaped content inside a prompt is FLAGGED, never
     silently trusted and never refused (programme addition): the structured
     document carries a <quarantine> marker naming the patterns hit,
     and the intent payload records them. The raw prompt still
-    governs — the flag is evidence, not a verdict."""
+    governs — the flag is evidence, not a verdict.
+
+    A Cosmo host agent turn (`is_cosmo_agent_turn`) is never flagged: it
+    is the host's own prompt, framed with its SYSTEM: header."""
+    if is_cosmo_agent_turn(title=title, reason=reason):
+        return []
     return [name for name, rx in _QUARANTINE_PATTERNS if rx.search(text)]
 
 
