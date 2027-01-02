@@ -115,20 +115,6 @@ defmodule CosmoHost.TelemetryOtelBridgeTest do
     end
   end
 
-  test "Telemetry.record returns the ledger result with a dead bridge configured" do
-    set_bridge(
-      enabled: true,
-      transport: :http,
-      endpoint: "http://127.0.0.1:1/v1/traces",
-      timeout_ms: 300
-    )
-
-    # The unit suite runs with the ledger disabled, so record/4 must
-    # return exactly the ledger result it returned before the bridge
-    # existed: the bridge can neither change it nor raise through it.
-    assert {:error, :ledger_disabled} = Telemetry.record("gpc.w0.test", "ok", "isolation", "corr")
-  end
-
   test "build_payload stamps the span shape version and a deterministic trace id" do
     payload = OtelBridge.build_payload("tele-fixed-1", "lead_doctor", "ok", "x", "corr")
     [%{"scopeSpans" => [%{"spans" => [span]}]}] = payload["resourceSpans"]

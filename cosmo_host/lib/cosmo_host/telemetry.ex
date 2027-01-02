@@ -47,6 +47,21 @@ defmodule CosmoHost.Telemetry do
     end
   end
 
+  @doc """
+  `record/4` from a task, for a process that must not wait for the ledger.
+  When no task can be started (a shutdown) the record is dropped and logged.
+  """
+  def record_later(tool, outcome, detail, correlation) do
+    case Task.Supervisor.start_child(CosmoHost.Agent.TaskSupervisor, fn ->
+           record(tool, outcome, detail, correlation)
+         end) do
+      {:ok, _pid} -> :ok
+      {:error, reason} -> dropped(tool, reason)
+    end
+  catch
+    :exit, reason -> dropped(tool, reason)
+  end
+
   # GPC Wave 0 telemetry seed (plan 3.7): every successful receipt also
   # emits an OpenTelemetry span through the bridge, carrying this
   # record id as the span invocation id. Emission runs in a supervised

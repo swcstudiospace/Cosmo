@@ -45,6 +45,7 @@ config :cosmo_host, CosmoHost.Telemetry.OtelBridge,
   transport: :http,
   endpoint: "http://127.0.0.1:4318/v1/traces",
   export_path: "/data/cosmo-telemetry/spans.jsonl",
+  token_path: "~/.omega-host/otel-collector-token",
   timeout_ms: 2_000
 
 config :cosmo_host, CosmoHost.Continuum.Ledger,

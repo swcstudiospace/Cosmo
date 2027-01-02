@@ -2,26 +2,36 @@
 # bridge seed (GPC Data-Plane Upgrade, Wave 0, plan 3.7).
 # Receives OTLP from CosmoHost.Telemetry.OtelBridge on loopback only
 # and exports to a file under /data. No egress: estate-local only.
-# Run: otelcol-contrib --config collector.yaml
-# Trust boundary (review F-7): the receiver binds loopback only and
-# has no authentication - any local process could POST a forged span.
-# That is accepted for this seed because spans are advisory telemetry:
-# continuum_receipts in Databend remains the receipt of record and no
-# gate or LAND decision ever reads spans. Collector authentication is
-# a Wave 2 backend decision (build plan D3/D5).
+# Run: OTEL_COLLECTOR_TOKEN=<token> otelcol-contrib --config collector.yaml
+# Authentication (review F-7/F-12): the OTLP receivers require a
+# Bearer token (bearertokenauth, token via the OTEL_COLLECTOR_TOKEN
+# environment variable at collector start). The bridge reads the same
+# token from a file at call time (default
+# ~/.omega-host/otel-collector-token; COSMO_OTEL_TOKEN_PATH overrides)
+# and presents it as an Authorization header. Spans remain advisory
+# telemetry - continuum_receipts in Databend is the receipt of record
+# and no gate or LAND decision ever reads spans.
+extensions:
+  bearertokenauth:
+    token: "${env:OTEL_COLLECTOR_TOKEN}"
 receivers:
   otlp:
     protocols:
       http:
         endpoint: 127.0.0.1:4318
+        auth:
+          authenticator: bearertokenauth
       grpc:
         endpoint: 127.0.0.1:4317
+        auth:
+          authenticator: bearertokenauth
 exporters:
   file:
     path: /data/cosmo-telemetry/spans.jsonl
   debug:
     verbosity: basic
 service:
+  extensions: [bearertokenauth]
   pipelines:
     traces:
       receivers: [otlp]

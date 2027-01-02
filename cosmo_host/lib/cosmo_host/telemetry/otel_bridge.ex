@@ -55,7 +55,7 @@ defmodule CosmoHost.Telemetry.OtelBridge do
   end
 
   @doc "The OTLP/JSON payload (resourceSpans shape) for one invocation."
-  def build_payload(invocation_id, tool, outcome, detail, correlation) do
+  def build_payload(invocation_id, tool, outcome, _detail, correlation) do
     now_ns = System.system_time(:nanosecond)
     digest = :crypto.hash(:sha256, to_string(invocation_id))
     trace_id = digest |> binary_part(0, 16) |> Base.encode16(case: :lower)
@@ -165,7 +165,14 @@ defmodule CosmoHost.Telemetry.OtelBridge do
 
     timeout = Keyword.get(cfg, :timeout_ms, @default_timeout_ms)
     body = Jason.encode!(payload)
-    request = {String.to_charlist(endpoint), [], ~c"application/json", body}
+
+    headers =
+      case collector_token(cfg) do
+        nil -> []
+        token -> [{~c"authorization", String.to_charlist("Bearer " <> token)}]
+      end
+
+    request = {String.to_charlist(endpoint), headers, ~c"application/json", body}
 
     case :httpc.request(:post, request, [timeout: timeout, connect_timeout: timeout],
            body_format: :binary
@@ -178,6 +185,27 @@ defmodule CosmoHost.Telemetry.OtelBridge do
 
       {:error, reason} ->
         failed("collector http error", reason)
+    end
+  end
+
+  # The collector token (review F-12): read from a file at call time,
+  # like every other estate credential; never in config or logs. When
+  # no token file exists the bridge sends no Authorization header and
+  # pairs with an unauthenticated local collector (development only).
+  defp collector_token(cfg) do
+    path =
+      Keyword.get(cfg, :token_path) || System.get_env("COSMO_OTEL_TOKEN_PATH") ||
+        "~/.omega-host/otel-collector-token"
+
+    case File.read(Path.expand(path)) do
+      {:ok, token} ->
+        case String.trim(token) do
+          "" -> nil
+          trimmed -> trimmed
+        end
+
+      {:error, _reason} ->
+        nil
     end
   end
 
