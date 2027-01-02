@@ -35,6 +35,18 @@ config :cosmo_host, CosmoHost.Native, mode: :release
 
 # Continuum (Wave 3): the Texas plane bindings. Secrets are read from
 # files at call time; only paths and endpoints live in config.
+# OpenTelemetry bridge seed (GPC Wave 0, plan 3.7): spans are
+# exported Texas-local only, to a loopback collector (priv/otel/
+# collector.yaml) whose file exporter writes under /data. A dead
+# collector degrades telemetry to receipt-only; it never blocks a
+# tool call or a transition. Env overrides live in runtime.exs.
+config :cosmo_host, CosmoHost.Telemetry.OtelBridge,
+  enabled: true,
+  transport: :http,
+  endpoint: "http://127.0.0.1:4318/v1/traces",
+  export_path: "/data/cosmo-telemetry/spans.jsonl",
+  timeout_ms: 2_000
+
 config :cosmo_host, CosmoHost.Continuum.Ledger,
   url: "http://127.0.0.1:18000",
   user: "omega_prime",

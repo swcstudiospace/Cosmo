@@ -1,0 +1,181 @@
+defmodule CosmoHost.Telemetry.OtelBridge do
+  @moduledoc """
+  OpenTelemetry bridge seed (GPC Data-Plane Upgrade, Wave 0, plan 3.7).
+
+  Emits one OTel-shaped span per CosmoHost.Telemetry emission. The span
+  carries the same invocation id as the continuum_receipts row written
+  by CosmoHost.Telemetry.record/4 (the receipt id, prefixed tele-), so a
+  span and its receipt can be joined on that id. Span shapes are
+  versioned: every span carries the cosmo.span_shape_version attribute
+  (currently "1"); Wave 2 completes this bridge and may raise it.
+
+  Export is Texas-local only. Two transports exist:
+    * :http - OTLP/JSON POST to a Texas-local OpenTelemetry Collector
+      (default http://127.0.0.1:4318/v1/traces; collector config in
+      priv/otel/collector.yaml, file exporter under /data).
+    * :file - append the OTLP/JSON payload, one line per span, to a
+      Texas-local export file. Used by the test suite and as the
+      seed-grade fallback receiver.
+
+  Failure isolation is the contract: emit/5 never raises and never
+  blocks beyond the configured short timeout. Any bridge or collector
+  error is logged and returned as {:error, reason}; the caller
+  (Telemetry.record/4) ignores it, so a dead collector degrades the
+  host to receipt-only telemetry and can never fail a tool call or a
+  continuum transition.
+  """
+
+  require Logger
+
+  @span_shape_version "1"
+  @default_endpoint "http://127.0.0.1:4318/v1/traces"
+  @default_export_path "/data/cosmo-telemetry/spans.jsonl"
+  @default_timeout_ms 2_000
+
+  @doc "The current span shape version, stamped on every span."
+  def span_shape_version, do: @span_shape_version
+
+  @doc """
+  Build the OTLP/JSON payload for one invocation and deliver it.
+  Returns :ok or {:error, reason}; never raises.
+  """
+  def emit(invocation_id, tool, outcome, detail, correlation) do
+    payload = build_payload(invocation_id, tool, outcome, detail, correlation)
+    deliver(payload)
+  rescue
+    error -> failed("emit raised", error)
+  catch
+    kind, reason -> failed("emit caught", {kind, reason})
+  end
+
+  @doc "The OTLP/JSON payload (resourceSpans shape) for one invocation."
+  def build_payload(invocation_id, tool, outcome, detail, correlation) do
+    now_ns = System.system_time(:nanosecond)
+    digest = :crypto.hash(:sha256, to_string(invocation_id))
+    trace_id = digest |> binary_part(0, 16) |> Base.encode16(case: :lower)
+    span_id = digest |> binary_part(16, 8) |> Base.encode16(case: :lower)
+
+    span = %{
+      "traceId" => trace_id,
+      "spanId" => span_id,
+      "name" => to_string(tool),
+      "kind" => 1,
+      "startTimeUnixNano" => Integer.to_string(now_ns),
+      "endTimeUnixNano" => Integer.to_string(now_ns),
+      "attributes" => [
+        attr("cosmo.invocation_id", to_string(invocation_id)),
+        attr("cosmo.receipt_id", to_string(invocation_id)),
+        attr("cosmo.tool", to_string(tool)),
+        attr("cosmo.outcome", to_string(outcome)),
+        attr("cosmo.correlation", to_string(correlation)),
+        attr("cosmo.detail", truncate(to_string(detail), 512)),
+        attr("cosmo.span_shape_version", @span_shape_version)
+      ],
+      "status" => %{"code" => status_code(outcome)}
+    }
+
+    %{
+      "resourceSpans" => [
+        %{
+          "resource" => %{
+            "attributes" => [
+              attr("service.name", "cosmo-host"),
+              attr("telemetry.bridge", "cosmo-host-telemetry-otel-seed")
+            ]
+          },
+          "scopeSpans" => [
+            %{
+              "scope" => %{"name" => "CosmoHost.Telemetry", "version" => @span_shape_version},
+              "spans" => [span]
+            }
+          ]
+        }
+      ]
+    }
+  end
+
+  defp attr(key, value), do: %{"key" => key, "value" => %{"stringValue" => value}}
+
+  defp status_code(outcome) do
+    text = outcome |> to_string() |> String.downcase()
+
+    cond do
+      String.contains?(text, ["error", "fail", "refused", "dropped"]) -> 2
+      true -> 1
+    end
+  end
+
+  defp truncate(text, max) when byte_size(text) > max,
+    do: binary_part(text, 0, max) <> "...[truncated]"
+
+  defp truncate(text, _max), do: text
+
+  defp deliver(payload) do
+    cfg = config()
+
+    if Keyword.get(cfg, :enabled, true) do
+      case Keyword.get(cfg, :transport, :http) do
+        :file -> deliver_file(payload, cfg)
+        :http -> deliver_http(payload, cfg)
+        :disabled -> :ok
+        other -> failed("unknown otel transport", other)
+      end
+    else
+      :ok
+    end
+  rescue
+    error -> failed("deliver raised", error)
+  catch
+    kind, reason -> failed("deliver caught", {kind, reason})
+  end
+
+  defp deliver_file(payload, cfg) do
+    path =
+      Keyword.get(cfg, :export_path) || System.get_env("COSMO_OTEL_EXPORT_PATH") ||
+        @default_export_path
+
+    line = Jason.encode!(payload) <> "\n"
+
+    case File.mkdir_p(Path.dirname(path)) do
+      :ok ->
+        case File.write(path, line, [:append]) do
+          :ok -> :ok
+          {:error, reason} -> failed("file export failed", reason)
+        end
+
+      {:error, reason, _path} ->
+        failed("file export mkdir failed", reason)
+    end
+  end
+
+  defp deliver_http(payload, cfg) do
+    endpoint =
+      Keyword.get(cfg, :endpoint) || System.get_env("COSMO_OTEL_ENDPOINT") || @default_endpoint
+
+    timeout = Keyword.get(cfg, :timeout_ms, @default_timeout_ms)
+    body = Jason.encode!(payload)
+    request = {String.to_charlist(endpoint), [], ~c"application/json", body}
+
+    case :httpc.request(:post, request, [timeout: timeout, connect_timeout: timeout],
+           body_format: :binary
+         ) do
+      {:ok, {{_v, status, _}, _headers, _body}} when status in [200, 202, 204] ->
+        :ok
+
+      {:ok, {{_v, status, _}, _headers, resp}} ->
+        failed("collector http status", {status, truncate(resp, 200)})
+
+      {:error, reason} ->
+        failed("collector http error", reason)
+    end
+  end
+
+  defp config do
+    Application.get_env(:cosmo_host, __MODULE__, [])
+  end
+
+  defp failed(what, reason) do
+    Logger.warning("otel bridge: #{what}: #{inspect(reason)}")
+    {:error, reason}
+  end
+end

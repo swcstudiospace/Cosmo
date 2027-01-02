@@ -48,6 +48,30 @@ end
 config :cosmo_host, CosmoHostWeb.Endpoint,
   http: [port: String.to_integer(System.get_env("PORT", "4000"))]
 
+# OpenTelemetry bridge seed (GPC Wave 0): operator overrides for the
+# Texas-local export. COSMO_OTEL_TRANSPORT is http, file or disabled.
+if config_env() != :test do
+  otel = []
+
+  otel =
+    if v = System.get_env("COSMO_OTEL_ENDPOINT"), do: Keyword.put(otel, :endpoint, v), else: otel
+
+  otel =
+    if v = System.get_env("COSMO_OTEL_EXPORT_PATH"),
+      do: Keyword.put(otel, :export_path, v),
+      else: otel
+
+  otel =
+    case System.get_env("COSMO_OTEL_TRANSPORT") do
+      "http" -> Keyword.put(otel, :transport, :http)
+      "file" -> Keyword.put(otel, :transport, :file)
+      "disabled" -> Keyword.put(otel, :enabled, false)
+      _ -> otel
+    end
+
+  if otel != [], do: config(:cosmo_host, CosmoHost.Telemetry.OtelBridge, otel)
+end
+
 # The connector token only reads. Comma-separated tool names here opt it in to
 # tools that write, execute or reach outside (e.g. "dispatch,forge_run").
 if allow = System.get_env("COSMO_CONNECTOR_ALLOW") do

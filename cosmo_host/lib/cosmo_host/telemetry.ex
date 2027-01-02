@@ -38,9 +38,33 @@ defmodule CosmoHost.Telemetry do
         "-" <> (:crypto.strong_rand_bytes(3) |> Base.encode16(case: :lower))
 
     case Ledger.seed_receipt(id, tool, to_string(outcome), to_string(detail), correlation) do
-      :ok -> {:ok, id}
-      {:error, _} = error -> error
+      :ok ->
+        emit_span(id, tool, outcome, detail, correlation)
+        {:ok, id}
+
+      {:error, _} = error ->
+        error
     end
+  end
+
+  # GPC Wave 0 telemetry seed (plan 3.7): every successful receipt also
+  # emits an OpenTelemetry span through the bridge, carrying this
+  # record id as the span invocation id. The bridge is failure-isolated
+  # by contract, and this call is wrapped as well: a bridge or
+  # collector failure is logged and dropped here, so telemetry
+  # degrades to receipt-only and a tool call or transition never
+  # fails on span export.
+  defp emit_span(id, tool, outcome, detail, correlation) do
+    CosmoHost.Telemetry.OtelBridge.emit(id, tool, outcome, detail, correlation)
+    :ok
+  rescue
+    error ->
+      Logger.warning("otel span dropped for #{id}: #{inspect(error)}")
+      :ok
+  catch
+    kind, reason ->
+      Logger.warning("otel span dropped for #{id}: #{inspect({kind, reason})}")
+      :ok
   end
 
   @doc """

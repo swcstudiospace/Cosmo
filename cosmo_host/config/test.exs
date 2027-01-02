@@ -27,6 +27,15 @@ config :phoenix,
 # Continuum bindings are proven live, not in the unit suite: the test
 # env runs the OTP layer with the plane clients disabled.
 config :cosmo_host, CosmoHost.Continuum.Ledger, enabled: false
+
+# The OTel bridge is exercised against a per-process export file in
+# tests; individual tests override the path/transport as needed.
+config :cosmo_host, CosmoHost.Telemetry.OtelBridge,
+  enabled: true,
+  transport: :file,
+  export_path: Path.join(System.tmp_dir!(), "cosmo-host-test-spans-#{System.pid()}.jsonl"),
+  timeout_ms: 500
+
 config :cosmo_host, :data_mesh_allow_test_seams, true
 # Durable test-only certifier proof secret: production must supply
 # DATA_MESH_CERTIFIER_SECRET; without a durable secret the certifier
