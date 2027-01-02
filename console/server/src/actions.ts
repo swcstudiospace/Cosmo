@@ -2380,6 +2380,43 @@ function deriveReplyDisposition(
   };
 }
 
+// Lane-action intent envelope (Runtime Error Handling Wave 5): carried
+// on lane_action entries only; every other entry kind carries null, and
+// a lane_action dispatched before Wave 5 carries null too (no row was
+// ever stamped for it — absence is stated, never backfilled).
+const laneEnvelopeOut = z.object({
+  owner: z.string(),
+  deadline: z.string(),
+  state: z.enum([
+    "pending",
+    "claimed",
+    "collected",
+    "dispositioned-dead",
+    "failed",
+  ]),
+  collectedBy: z.string().nullable(),
+  collectedAt: z.string().nullable(),
+  // Derived at read time, never stored: a live envelope (pending or
+  // claimed) whose deadline has passed is overdue — the visible
+  // runtime-error state the envelope exists to produce (census C1).
+  overdue: z.boolean(),
+});
+type LaneEnvelopeRow = typeof schema.laneActionEnvelopes.$inferSelect;
+function toLaneEnvelopeOut(
+  row: LaneEnvelopeRow,
+): z.infer<typeof laneEnvelopeOut> {
+  return {
+    owner: row.owner,
+    deadline: row.deadline.toISOString(),
+    state: row.state,
+    collectedBy: row.collectedBy ?? null,
+    collectedAt: row.collectedAt ? row.collectedAt.toISOString() : null,
+    overdue:
+      (row.state === "pending" || row.state === "claimed") &&
+      row.deadline.getTime() < Date.now(),
+  };
+}
+
 // getTask entries carry their evidence attachments so the thread renders
 // the chips pinned under the exact entry that produced them. Reply
 // entries additionally carry their derived disposition (§6b, above);
@@ -2387,6 +2424,7 @@ function deriveReplyDisposition(
 const entryWithEvidence = entryOut.extend({
   evidence: z.array(evidenceOut),
   replyDisposition: replyDispositionInfo,
+  laneEnvelope: laneEnvelopeOut.nullable(),
 });
 
 function toEntryOut(e: EntryRow): z.infer<typeof entryOut> {
@@ -5437,8 +5475,23 @@ const EVENT_SCHEMA_REGISTRY: Record<BusEventType, EventSchemaSpec> = {
       { name: "entryId", type: "number" },
       { name: "actionType", type: "string" },
       { name: "effect", type: "string" },
+      { name: "owner", type: "string" },
+      { name: "deadline", type: "string" },
+      { name: "state", type: "string" },
     ],
     producers: ["dispatchLaneAction"],
+  },
+  // Wave 5 (Space task 54): the recorded collection of a lane action —
+  // the outcome event that closes the dispatch's intent envelope.
+  "lane_action.collected": {
+    version: 1,
+    fields: [
+      { name: "taskId", type: "number" },
+      { name: "entryId", type: "number" },
+      { name: "collectedBy", type: "string" },
+      { name: "outcome", type: "string" },
+    ],
+    producers: ["collectLaneAction"],
   },
   "approval.raised": {
     version: 1,
@@ -9584,6 +9637,100 @@ function computeDependencies(
 // normal path.
 
 const laneActionType = z.enum(["pause", "resume", "nudge", "rebrief"]);
+
+// Wave 5 envelope bound (ENVELOPE.md, Space task 54): a lane action
+// uncollected 60 minutes after dispatch is a runtime error, not a
+// wait — the deadline stamped at dispatch is that bound.
+const LANE_ACTION_COLLECT_WITHIN_MS = 60 * 60 * 1000;
+
+// The entry insert and its envelope insert land in ONE db.batch — a
+// single atomic commit, following the transactional-outbox writer
+// (appendToolCallEntryWithOutbox): a committed lane_action entry always
+// has its envelope. The envelope's entry_id is the batch's own
+// last_insert_rowid(). Hash sealing then follows exactly as
+// appendEntryLocked does it (the seal was never part of the insert's
+// own commit unit).
+async function appendLaneActionEntryWithEnvelope(
+  ctx: Ctx,
+  values: typeof schema.threadEntries.$inferInsert,
+): Promise<{ entryId: number; envelope: LaneEnvelopeRow }> {
+  return withChainLock(values.taskId, () =>
+    appendLaneActionEntryWithEnvelopeLocked(ctx, values),
+  );
+}
+
+async function appendLaneActionEntryWithEnvelopeLocked(
+  ctx: Ctx,
+  values: typeof schema.threadEntries.$inferInsert,
+): Promise<{ entryId: number; envelope: LaneEnvelopeRow }> {
+  const db = ctx.db<typeof schema>();
+  const [task] = await db
+    .select()
+    .from(schema.tasks)
+    .where(eq(schema.tasks.id, values.taskId));
+  const chainActive =
+    task !== undefined &&
+    task.chainGenesisEntryId !== null &&
+    task.chainHeadHash !== null;
+  const now = new Date();
+  await db.batch([
+    db.insert(schema.threadEntries).values(values),
+    db.insert(schema.laneActionEnvelopes).values({
+      entryId: sql<number>`last_insert_rowid()`,
+      taskId: values.taskId,
+      owner: "owning lane",
+      deadline: new Date(now.getTime() + LANE_ACTION_COLLECT_WITHIN_MS),
+      state: "pending",
+      createdAt: now,
+      updatedAt: now,
+    }),
+  ]);
+  const [entry] =
+    values.id !== undefined
+      ? await db
+          .select()
+          .from(schema.threadEntries)
+          .where(eq(schema.threadEntries.id, values.id))
+      : await db
+          .select()
+          .from(schema.threadEntries)
+          .where(eq(schema.threadEntries.taskId, values.taskId))
+          .orderBy(desc(schema.threadEntries.id))
+          .limit(1);
+  if (!entry)
+    throw new Error(
+      "appendLaneActionEntryWithEnvelope: entry insert returned no rows",
+    );
+  if (!chainActive || !task) {
+    await touchTask(ctx, values.taskId);
+  } else {
+    const prevHash = task.chainHeadHash as string;
+    const entryHash = await computeEntryHash({ ...entry, prevHash });
+    await db.batch([
+      db
+        .update(schema.threadEntries)
+        .set({ prevHash, entryHash })
+        .where(eq(schema.threadEntries.id, entry.id)),
+      db
+        .update(schema.tasks)
+        .set({
+          chainHeadHash: entryHash,
+          chainHeadEntryId: entry.id,
+          updatedAt: new Date(),
+        })
+        .where(eq(schema.tasks.id, values.taskId)),
+    ]);
+  }
+  const [envelope] = await db
+    .select()
+    .from(schema.laneActionEnvelopes)
+    .where(eq(schema.laneActionEnvelopes.entryId, entry.id));
+  if (!envelope)
+    throw new Error(
+      "appendLaneActionEntryWithEnvelope: envelope insert returned no rows",
+    );
+  return { entryId: entry.id, envelope };
+}
 
 const approvalOption = z.object({
   label: z.string(),
@@ -14201,6 +14348,14 @@ export const Actions = ownerOnlyByDefault({
         .from(schema.evidence)
         .where(eq(schema.evidence.taskId, args.taskId))
         .orderBy(asc(schema.evidence.id));
+      const laneEnvelopeRows = await db
+        .select()
+        .from(schema.laneActionEnvelopes)
+        .where(eq(schema.laneActionEnvelopes.taskId, args.taskId))
+        .orderBy(asc(schema.laneActionEnvelopes.id));
+      const laneEnvelopeByEntryId = new Map(
+        laneEnvelopeRows.map((row) => [row.entryId, row]),
+      );
       const cardRows = await db
         .select()
         .from(schema.hitlCards)
@@ -14361,6 +14516,10 @@ export const Actions = ownerOnlyByDefault({
           // citing it, computed here at read time — never stored.
           replyDisposition:
             e.kind === "reply" ? deriveReplyDisposition(entryRows, e) : null,
+          laneEnvelope:
+            e.kind === "lane_action" && laneEnvelopeByEntryId.has(e.id)
+              ? toLaneEnvelopeOut(laneEnvelopeByEntryId.get(e.id)!)
+              : null,
         })),
         hitlCards: cardRows.map((c) => toHitlCardOut(c, cardEntryId(c.id))),
         toolCallCoverage: computeToolCallCoverage(entryRows),
@@ -19272,11 +19431,19 @@ export const Actions = ownerOnlyByDefault({
       actionType: laneActionType,
       note: z.string().trim().max(1000).optional(),
     }),
-    response: z.object({ entryId: z.number(), effect: z.string() }),
+    response: z.object({
+      entryId: z.number(),
+      effect: z.string(),
+      envelope: laneEnvelopeOut,
+    }),
     handler: async (
       ctx,
       args,
-    ): Promise<{ entryId: number; effect: string }> => {
+    ): Promise<{
+      entryId: number;
+      effect: string;
+      envelope: z.infer<typeof laneEnvelopeOut>;
+    }> => {
       const db = ctx.db<typeof schema>();
       const [task] = await db
         .select()
@@ -19297,12 +19464,15 @@ export const Actions = ownerOnlyByDefault({
 
       if (args.actionType === "pause") {
         body = `Lane action dispatched: PAUSE.${note ? ` Note: ${note}.` : ""} ${queued} This task's manual status has been set to WAITING in this Space.`;
-        const entryId = await appendEntry(ctx, {
-          taskId: args.taskId,
-          kind: "lane_action",
-          author: "user",
-          body,
-        });
+        const { entryId, envelope } = await appendLaneActionEntryWithEnvelope(
+          ctx,
+          {
+            taskId: args.taskId,
+            kind: "lane_action",
+            author: "user",
+            body,
+          },
+        );
         // Waiting law: pausing into WAITING keeps a live classification
         // (open card / recorded reason); with neither, stamp defect.
         const pauseHasLive =
@@ -19338,9 +19508,12 @@ export const Actions = ownerOnlyByDefault({
           entryId,
           actionType: args.actionType,
           effect,
+          owner: envelope.owner,
+          deadline: envelope.deadline.toISOString(),
+          state: envelope.state,
         });
         invalidateTask(ctx, args.taskId);
-        return { entryId, effect };
+        return { entryId, effect, envelope: toLaneEnvelopeOut(envelope) };
       }
 
       if (args.actionType === "resume") {
@@ -19356,12 +19529,15 @@ export const Actions = ownerOnlyByDefault({
           effect =
             "recorded — no manual waiting status to clear, dispatch queued for the lane";
         }
-        const entryId = await appendEntry(ctx, {
-          taskId: args.taskId,
-          kind: "lane_action",
-          author: "user",
-          body,
-        });
+        const { entryId, envelope } = await appendLaneActionEntryWithEnvelope(
+          ctx,
+          {
+            taskId: args.taskId,
+            kind: "lane_action",
+            author: "user",
+            body,
+          },
+        );
         if (derived.status !== "blocked" && task.statusOverride === "waiting") {
           await db
             .update(schema.tasks)
@@ -19385,19 +19561,25 @@ export const Actions = ownerOnlyByDefault({
           entryId,
           actionType: args.actionType,
           effect,
+          owner: envelope.owner,
+          deadline: envelope.deadline.toISOString(),
+          state: envelope.state,
         });
         invalidateTask(ctx, args.taskId);
-        return { entryId, effect };
+        return { entryId, effect, envelope: toLaneEnvelopeOut(envelope) };
       }
 
       // nudge / rebrief record only.
       body = `Lane action dispatched: ${label}.${note ? ` Note: ${note}.` : ""} ${queued}`;
-      const entryId = await appendEntry(ctx, {
-        taskId: args.taskId,
-        kind: "lane_action",
-        author: "user",
-        body,
-      });
+      const { entryId, envelope } = await appendLaneActionEntryWithEnvelope(
+        ctx,
+        {
+          taskId: args.taskId,
+          kind: "lane_action",
+          author: "user",
+          body,
+        },
+      );
       effect =
         args.actionType === "nudge"
           ? "nudge recorded and queued for the lane"
@@ -19407,9 +19589,114 @@ export const Actions = ownerOnlyByDefault({
         entryId,
         actionType: args.actionType,
         effect,
+        owner: envelope.owner,
+        deadline: envelope.deadline.toISOString(),
+        state: envelope.state,
       });
       invalidateTask(ctx, args.taskId);
-      return { entryId, effect };
+      return { entryId, effect, envelope: toLaneEnvelopeOut(envelope) };
+    },
+  }),
+
+  collectLaneAction: defineAction({
+    description:
+      "Records the collection of one dispatched lane action (Runtime Error Handling Wave 5, Space task 54): the collecting lane names itself as collectedBy and the outcome — collected, dispositioned-dead, or failed — which closes the dispatch's intent envelope (owner / deadline / state / collectedBy), appends a citing note entry to the task's thread, and emits the lane_action.collected outcome event. Refuses when the entry carries no envelope (a dispatch from before Wave 5, or not a lane action at all) and when the envelope is already terminal, naming the recorded state, collector and time — a collection is recorded exactly once.",
+    request: z.object({
+      entryId: z.number().int().positive(),
+      collectedBy: z.string().trim().min(1).max(200),
+      outcome: z
+        .enum(["collected", "dispositioned-dead", "failed"])
+        .default("collected"),
+      note: z.string().trim().max(1000).optional(),
+    }),
+    response: z.object({
+      entryId: z.number(),
+      state: z.enum(["collected", "dispositioned-dead", "failed"]),
+      collectedBy: z.string(),
+      collectedAt: z.string(),
+    }),
+    handler: async (
+      ctx,
+      args,
+    ): Promise<{
+      entryId: number;
+      state: "collected" | "dispositioned-dead" | "failed";
+      collectedBy: string;
+      collectedAt: string;
+    }> => {
+      const db = ctx.db<typeof schema>();
+      const [envelope] = await db
+        .select()
+        .from(schema.laneActionEnvelopes)
+        .where(eq(schema.laneActionEnvelopes.entryId, args.entryId));
+      if (!envelope) {
+        throw new Error(
+          "That entry has no lane-action envelope — it is not a Wave 5 lane-action dispatch, so there is nothing to collect.",
+        );
+      }
+      if (
+        envelope.state === "collected" ||
+        envelope.state === "dispositioned-dead" ||
+        envelope.state === "failed"
+      ) {
+        throw new Error(
+          `Lane action #${args.entryId} is already ${envelope.state} — collected by ${envelope.collectedBy ?? "unknown"} at ${envelope.collectedAt ? envelope.collectedAt.toISOString() : "an unrecorded time"}. A collection is recorded exactly once.`,
+        );
+      }
+      const now = new Date();
+      // Exactly-once is enforced by the UPDATE itself, not by the read
+      // above: the predicate admits only a live envelope (pending or
+      // claimed), so two concurrent collections cannot both write —
+      // the loser updates zero rows and is refused with the recorded
+      // outcome re-read from the row.
+      const updated = await db
+        .update(schema.laneActionEnvelopes)
+        .set({
+          state: args.outcome,
+          collectedBy: args.collectedBy,
+          collectedAt: now,
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(schema.laneActionEnvelopes.id, envelope.id),
+            inArray(schema.laneActionEnvelopes.state, ["pending", "claimed"]),
+          ),
+        )
+        .returning();
+      if (updated.length === 0) {
+        const [current] = await db
+          .select()
+          .from(schema.laneActionEnvelopes)
+          .where(eq(schema.laneActionEnvelopes.id, envelope.id));
+        throw new Error(
+          `Lane action #${args.entryId} is already ${current?.state ?? "terminal"} — collected by ${current?.collectedBy ?? "unknown"} at ${current?.collectedAt ? current.collectedAt.toISOString() : "an unrecorded time"}. A collection is recorded exactly once.`,
+        );
+      }
+      const note = args.note?.trim() ?? "";
+      await appendEntry(ctx, {
+        taskId: envelope.taskId,
+        kind: "note",
+        author: "agent",
+        // Wave 19 attribution: the collector of record rides in the
+        // entry's seat field, so the note's attribution matches the
+        // envelope and the event, not just the prose body.
+        seat: args.collectedBy,
+        body: `Lane action #${args.entryId} collected by ${args.collectedBy} — outcome: ${args.outcome}.${note ? ` Note: ${note}.` : ""} Intent envelope closed (owner: ${envelope.owner}; deadline was ${envelope.deadline.toISOString()}).`,
+      });
+      await emitEvent(ctx, envelope.taskId, "lane_action.collected", {
+        taskId: envelope.taskId,
+        entryId: args.entryId,
+        collectedBy: args.collectedBy,
+        outcome: args.outcome,
+      });
+      invalidateTask(ctx, envelope.taskId);
+      return {
+        entryId: args.entryId,
+        state: args.outcome,
+        collectedBy: args.collectedBy,
+        collectedAt: now.toISOString(),
+      };
     },
   }),
 
@@ -22110,6 +22397,7 @@ export const Actions = ownerOnlyByDefault({
       const extra = args.args ?? "";
       const payload = extra.trim() ? `${args.name} ${extra}` : args.name;
       let entryId = 0;
+      let slashEnvelope: LaneEnvelopeRow | null = null;
       let lastError: unknown = null;
       for (let attempt = 0; attempt < 3 && entryId === 0; attempt += 1) {
         const [maxRow] = await db
@@ -22125,18 +22413,20 @@ export const Actions = ownerOnlyByDefault({
           `Completion: when this command's work is done, append an update entry to this same thread whose body contains the exact citation: completes slash invocation #${nextId}`,
         ].join("\n");
         try {
-          entryId = await appendEntry(ctx, {
+          const written = await appendLaneActionEntryWithEnvelope(ctx, {
             id: nextId,
             taskId: args.taskId,
             kind: "lane_action",
             author: "user",
             body,
           });
+          entryId = written.entryId;
+          slashEnvelope = written.envelope;
         } catch (e) {
           lastError = e;
         }
       }
-      if (!entryId) {
+      if (!entryId || !slashEnvelope) {
         throw lastError instanceof Error
           ? lastError
           : new Error("Couldn't record the slash invocation.");
@@ -22146,6 +22436,9 @@ export const Actions = ownerOnlyByDefault({
         entryId,
         actionType: "slash_command",
         effect: `slash command ${args.name} queued for the owning lane`,
+        owner: slashEnvelope.owner,
+        deadline: slashEnvelope.deadline.toISOString(),
+        state: slashEnvelope.state,
       });
       invalidateTask(ctx, args.taskId);
       return { id: entryId };

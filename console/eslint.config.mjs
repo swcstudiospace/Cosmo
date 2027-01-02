@@ -178,14 +178,14 @@ export default tseslint.config(
   },
   {
     files: ["client/src/App.tsx"],
-    rules: { "max-lines": ["error", { max: 31643 }] },
+    rules: { "max-lines": ["error", { max: 31654 }] },
   },
   {
     files: ["server/src/actions.ts"],
-    rules: { "max-lines": ["error", { max: 26810 }] },
+    rules: { "max-lines": ["error", { max: 27122 }] },
   },
   {
     files: ["server/src/schema.ts"],
-    rules: { "max-lines": ["error", { max: 1663 }] },
+    rules: { "max-lines": ["error", { max: 1694 }] },
   },
 );
