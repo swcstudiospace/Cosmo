@@ -91,3 +91,35 @@ one-time import (273 lines of real programme records — prompts, entries and
 rulings) was replaced with a no-op stub that keeps the action's contract.
 The live Space is unaffected: its database already holds the data and the
 action was already a no-op there.
+
+## Known platform adaptations (deployed Space)
+
+The deployed agent-tasks Space's `package.json` and `bun.lock` are
+platform-adapted forms of the files in this repo, rewritten by the platform
+at install time: `@hatch/space-sdk` resolves via the platform path
+(`file:/opt/hatch/…`) instead of the vendored tarball, `nanoid` comes from a
+platform space-deps tarball, `zod` is pinned to 4.4.3 (repo: `^4.6.6`, with
+the repo's `overrides` block absent), devDependencies and the
+test/lint/format scripts are stripped, and the `packageManager` bun pin
+reads 1.3.10 (repo: 1.4.4). These two files are expected to differ between
+the repo and the deployed Space — known adaptations, not drift; a sync must
+not port them in either direction. Every other source file is expected to be
+byte-identical between the two trees, with
+`RECONCILIATION-MANIFEST.sha256` as the oracle.
+
+### Reconciliation notes (2027-01-03 import)
+
+- The manifest regeneration in this import corrects entries that were stale
+  in the previous manifest (57/65 matched the tree it travelled with; its
+  `package.json`/`bun.lock` hashes matched neither the repo nor the deployed
+  files). Every regenerated entry is the true sha256 of the file in this
+  tree — `sha256sum -c RECONCILIATION-MANIFEST.sha256` is clean at 68/68.
+- Migrations 0047/0048 record schema that is applied in the live Space
+  database but has no typed Drizzle definition in `server/src/schema.ts`
+  yet — the same is true of the deployed source, which this import mirrors
+  byte-exact. Adding the typed definitions is follow-up work (for the
+  lane-action envelope, PR #518 is the repo-first re-implementation); this
+  import exists so the gap is visible and fixable in the repo at all.
+- The `DATA-PLAN.md` deploy note dated 2027-01-02 cites merge SHA
+  8f704158… because it records that day's platform rebuild. It is a
+  historical record, imported verbatim — it does not describe the import PR.
