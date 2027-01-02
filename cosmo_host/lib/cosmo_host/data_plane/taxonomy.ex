@@ -40,15 +40,19 @@ defmodule CosmoHost.DataPlane.Taxonomy do
       stream: "CONTINUUM_MACHINES",
       subject_pattern: "continuum.v1.transitions.<graph_id>.<node_id>",
       retention: "stream limits policy; max_age 604800s (7d), inherited — never shortened",
-      idempotency_key: "identity = <graph>|<node>|<seq>|<event>; key = sha256 hex of v1|transitions|<identity>",
-      payload: "the transition record exactly as written to the ledger (node_id, seq, from/to, event, evidence ref)"
+      idempotency_key:
+        "identity = <graph>|<node>|<seq>|<event>; key = sha256 hex of v1|transitions|<identity>",
+      payload:
+        "the transition record exactly as written to the ledger (node_id, seq, from/to, event, evidence ref)"
     },
     telemetry: %{
       stream: "CONTINUUM_MACHINES",
       subject_pattern: "continuum.v1.telemetry.<tool>",
       retention: "stream limits policy; max_age 604800s (7d), inherited — never shortened",
-      idempotency_key: "identity = invocation_id (the tele- receipt id); key = sha256 hex of v1|telemetry|<invocation_id>",
-      payload: "span descriptor: invocation id, tool, outcome, correlation, span shape version — never the invocation detail text"
+      idempotency_key:
+        "identity = invocation_id (the tele- receipt id); key = sha256 hex of v1|telemetry|<invocation_id>",
+      payload:
+        "span descriptor: invocation id, tool, outcome, correlation, span shape version — never the invocation detail text"
     },
     checkpoints: %{
       stream: "CONTINUUM_MACHINES",
@@ -77,7 +81,8 @@ defmodule CosmoHost.DataPlane.Taxonomy do
       subject_pattern: "continuum.v1.actors.<actor_id>",
       retention: "stream limits policy; max_age 604800s (7d), inherited — never shortened",
       idempotency_key: "identity = <actor_id>|<seq>; key = sha256 hex of v1|actors|<identity>",
-      payload: "actor event descriptor: actor id, seq, kind, snapshot ref — reserved in v1; the actor surface itself is Wave 2"
+      payload:
+        "actor event descriptor: actor id, seq, kind, snapshot ref — reserved in v1; the actor surface itself is Wave 2"
     }
   }
 

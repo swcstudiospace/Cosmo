@@ -88,7 +88,8 @@ defmodule CosmoHost.DataPlane.WriteGate do
   shed under the shed order. Evidence is refused here — it must go
   through `run_evidence/2`.
   """
-  def submit(class, fun, server \\ __MODULE__) when class in [:checkpoint, :telemetry] and is_function(fun, 0) do
+  def submit(class, fun, server \\ __MODULE__)
+      when class in [:checkpoint, :telemetry] and is_function(fun, 0) do
     if GenServer.whereis(server) do
       GenServer.call(server, {:submit, class, fun, nil})
     else
@@ -173,18 +174,18 @@ defmodule CosmoHost.DataPlane.WriteGate do
 
   defp state(opts) do
     %{
-       max_queue: Keyword.get(opts, :max_queue, @default_max_queue),
-       queue: [],
-       current: nil,
-       evidence_in_flight: 0,
-       drainers: [],
-       stats: %{
-         evidence: %{submitted: 0, applied: 0, failed: 0, shed: 0},
-         checkpoint: %{submitted: 0, applied: 0, failed: 0, shed: 0},
-         telemetry: %{submitted: 0, applied: 0, failed: 0, shed: 0},
-         evidence_latency_last_ms: nil,
-         evidence_latency_max_ms: 0
-       }
+      max_queue: Keyword.get(opts, :max_queue, @default_max_queue),
+      queue: [],
+      current: nil,
+      evidence_in_flight: 0,
+      drainers: [],
+      stats: %{
+        evidence: %{submitted: 0, applied: 0, failed: 0, shed: 0},
+        checkpoint: %{submitted: 0, applied: 0, failed: 0, shed: 0},
+        telemetry: %{submitted: 0, applied: 0, failed: 0, shed: 0},
+        evidence_latency_last_ms: nil,
+        evidence_latency_max_ms: 0
+      }
     }
   end
 
@@ -196,7 +197,9 @@ defmodule CosmoHost.DataPlane.WriteGate do
       length(state.queue) < state.max_queue ->
         ref = make_ref()
         entry = %{class: class, fun: fun, waiter: waiter, ref: ref}
-        {:reply, if(waiter, do: :queued, else: :ok), maybe_start(%{state | queue: state.queue ++ [entry]})}
+
+        {:reply, if(waiter, do: :queued, else: :ok),
+         maybe_start(%{state | queue: state.queue ++ [entry]})}
 
       class == :telemetry ->
         {:reply, {:shed, :telemetry}, shed(state, :telemetry, "queue full; telemetry shed first")}
@@ -204,7 +207,8 @@ defmodule CosmoHost.DataPlane.WriteGate do
       class == :checkpoint ->
         case Enum.find_index(state.queue, &(&1.class == :telemetry)) do
           nil ->
-            {:reply, {:shed, :checkpoint}, shed(state, :checkpoint, "queue full; no telemetry to shed")}
+            {:reply, {:shed, :checkpoint},
+             shed(state, :checkpoint, "queue full; no telemetry to shed")}
 
           idx ->
             dropped = Enum.at(state.queue, idx)

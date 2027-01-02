@@ -9,7 +9,10 @@ defmodule CosmoHost.DataPlaneTest do
       joined = Enum.join(ddl, "\n")
 
       assert joined =~ "CREATE TABLE IF NOT EXISTS continuum_telemetry_span_index"
-      assert joined =~ "ALTER TABLE continuum_data_products ADD COLUMN IF NOT EXISTS schema_version"
+
+      assert joined =~
+               "ALTER TABLE continuum_data_products ADD COLUMN IF NOT EXISTS schema_version"
+
       assert joined =~ "ALTER TABLE continuum_data_products ADD COLUMN IF NOT EXISTS read_path"
       assert joined =~ "ALTER TABLE continuum_anchors ADD COLUMN IF NOT EXISTS prev_root"
       assert joined =~ "ALTER TABLE continuum_anchors ADD COLUMN IF NOT EXISTS devnet_tx_ref"
@@ -98,7 +101,9 @@ defmodule CosmoHost.DataPlaneTest do
       json = path |> File.read!() |> Jason.decode!()
 
       assert json["version"] == Taxonomy.version()
-      assert MapSet.new(Map.keys(json["families"])) == MapSet.new(Enum.map(Taxonomy.family_names(), &Atom.to_string/1))
+
+      assert MapSet.new(Map.keys(json["families"])) ==
+               MapSet.new(Enum.map(Taxonomy.family_names(), &Atom.to_string/1))
 
       for {name, fam} <- Taxonomy.families() do
         jf = json["families"][Atom.to_string(name)]
@@ -137,9 +142,35 @@ defmodule CosmoHost.DataPlaneTest do
       test_pid = self()
 
       # Worker busy on a slow telemetry write; queue filled behind it.
-      :ok = WriteGate.submit(:telemetry, fn -> Process.sleep(400); :ok end, gate)
-      :ok = WriteGate.submit(:telemetry, fn -> send(test_pid, :queued_ran); :ok end, gate)
-      :ok = WriteGate.submit(:telemetry, fn -> send(test_pid, :queued_ran); :ok end, gate)
+      :ok =
+        WriteGate.submit(
+          :telemetry,
+          fn ->
+            Process.sleep(400)
+            :ok
+          end,
+          gate
+        )
+
+      :ok =
+        WriteGate.submit(
+          :telemetry,
+          fn ->
+            send(test_pid, :queued_ran)
+            :ok
+          end,
+          gate
+        )
+
+      :ok =
+        WriteGate.submit(
+          :telemetry,
+          fn ->
+            send(test_pid, :queued_ran)
+            :ok
+          end,
+          gate
+        )
 
       started = System.monotonic_time(:millisecond)
 
@@ -184,8 +215,26 @@ defmodule CosmoHost.DataPlaneTest do
       assert_receive :evidence_started, 1_000
       # Give the gate a beat to register the in-flight evidence.
       Process.sleep(50)
-      :ok = WriteGate.submit(:telemetry, fn -> send(test_pid, :telemetry_ran); :ok end, gate)
-      :ok = WriteGate.submit(:checkpoint, fn -> send(test_pid, :checkpoint_ran); :ok end, gate)
+
+      :ok =
+        WriteGate.submit(
+          :telemetry,
+          fn ->
+            send(test_pid, :telemetry_ran)
+            :ok
+          end,
+          gate
+        )
+
+      :ok =
+        WriteGate.submit(
+          :checkpoint,
+          fn ->
+            send(test_pid, :checkpoint_ran)
+            :ok
+          end,
+          gate
+        )
 
       # Neither queued write starts while the evidence append runs.
       refute_receive :telemetry_ran, 150
@@ -199,7 +248,16 @@ defmodule CosmoHost.DataPlaneTest do
 
     test "shed order: telemetry first, checkpoints second, evidence never", %{gate: gate} do
       # Occupy the worker and fill the queue (max_queue 2) with telemetry.
-      :ok = WriteGate.submit(:telemetry, fn -> Process.sleep(500); :ok end, gate)
+      :ok =
+        WriteGate.submit(
+          :telemetry,
+          fn ->
+            Process.sleep(500)
+            :ok
+          end,
+          gate
+        )
+
       :ok = WriteGate.submit(:telemetry, fn -> :ok end, gate)
       :ok = WriteGate.submit(:telemetry, fn -> :ok end, gate)
 
@@ -225,9 +283,25 @@ defmodule CosmoHost.DataPlaneTest do
 
     test "checkpoints run ahead of queued telemetry", %{gate: gate} do
       {:ok, order} = Agent.start_link(fn -> [] end)
-      note = fn tag -> fn -> Agent.update(order, &(&1 ++ [tag])); :ok end end
 
-      :ok = WriteGate.submit(:telemetry, fn -> Process.sleep(200); Agent.update(order, &(&1 ++ [:slow])); :ok end, gate)
+      note = fn tag ->
+        fn ->
+          Agent.update(order, &(&1 ++ [tag]))
+          :ok
+        end
+      end
+
+      :ok =
+        WriteGate.submit(
+          :telemetry,
+          fn ->
+            Process.sleep(200)
+            Agent.update(order, &(&1 ++ [:slow]))
+            :ok
+          end,
+          gate
+        )
+
       :ok = WriteGate.submit(:telemetry, note.(:telemetry), gate)
       :ok = WriteGate.submit(:checkpoint, note.(:checkpoint), gate)
 
