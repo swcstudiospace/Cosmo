@@ -7,7 +7,8 @@ defmodule CosmoHostWeb.HarnessController do
   same surface Waves 3–4 proved against. No new channel to the
   owner is built here: a gate answer arrives at
   `POST /harness/gate-answer` exactly as an answer delivered through
-  the bridge/dispatch surface is consumed by the harness.
+  the session-provider seam dispatch surface (the
+  `:agent_muse_session` channel) is consumed by the harness.
   """
 
   use CosmoHostWeb, :controller

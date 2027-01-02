@@ -4,14 +4,16 @@ defmodule CosmoHost.Chat.Tasks do
 
   Tasks are work orders in the `kanbanos_bridge` ledger (`dispatches`,
   `events`, `hitl`, `steering_events`). New work is originated through the
-  Muse Space session provider (`CosmoHost.MuseSpace`), which forwards the
-  dispatch to the KanbanOS standby relay. Continuum transitions come from
-  `continuum_transitions`, keyed by the chat's graph `agent-<chat-id>`.
+  `:agent_muse_session` seam — the same session module the Muse agent
+  provider uses (`CosmoHost.SessionProvider` by default, speaking the
+  session provider's own dispatch surface directly; `CosmoHost.MuseSpace`
+  only while the relay binding is in force). Continuum transitions come
+  from `continuum_transitions`, keyed by the chat's graph `agent-<chat-id>`.
   """
 
   alias CosmoHost.Continuum.Ledger
   alias CosmoHost.Dispatch
-  alias CosmoHost.MuseSpace
+  alias CosmoHost.DispatchWait
 
   @seats ["ember", "wonder", "haiku", "spark"]
   @default_list_limit 60
@@ -91,7 +93,15 @@ defmodule CosmoHost.Chat.Tasks do
   end
 
   @doc """
-  Originate a task on `seat` through the Muse Space session provider.
+  Originate a task on `seat` through the `:agent_muse_session` seam.
+
+  The seam's `submit/2` returns as soon as the provider holds the
+  dispatch, so origination polls the seam's `fetch/1` until the dispatch
+  ends or the wait window closes (`:timeout_ms`, default 330 s — the
+  window the relay's dispatch call used), then returns the receipt with
+  the events the seam reports. A dispatch still in flight when the
+  window closes is returned with its current status; its life continues
+  on the ledger, where `list/1` and `get/1` read it.
   """
   @spec originate(String.t(), String.t() | nil, keyword()) :: {:ok, map()} | {:error, term()}
   def originate(seat, prompt, opts \\ []) do
@@ -116,14 +126,12 @@ defmodule CosmoHost.Chat.Tasks do
           correlation_id: corr
         ]
 
-        case MuseSpace.dispatch(prompt, dispatch_opts) do
-          {:ok, %{"dispatch_id" => dispatch_id} = resp}
-          when is_binary(dispatch_id) and dispatch_id != "" ->
-            events = normalize_events(resp["events"])
-            state = MuseSpace.reduce_events(events)
-            status = receipt_status(resp["terminal_status"], state)
+        session =
+          Application.get_env(:cosmo_host, :agent_muse_session, CosmoHost.SessionProvider)
 
-            {:ok, %{"dispatch_id" => dispatch_id, "status" => status, "events" => events}}
+        case session.submit(prompt, dispatch_opts) do
+          {:ok, dispatch_id} when is_binary(dispatch_id) and dispatch_id != "" ->
+            await_receipt(session, dispatch_id, opts)
 
           {:ok, _other} ->
             {:error, :invalid_response}
@@ -442,15 +450,75 @@ defmodule CosmoHost.Chat.Tasks do
     value |> max(1) |> min(max)
   end
 
-  defp receipt_status(terminal, %{status: state}) do
-    cond do
-      is_binary(terminal) and terminal != "" -> terminal
-      is_binary(state) and state != "" -> state
-      true -> "QUEUED"
+  # The seam's submit returns at once, where the relay's dispatch call
+  # returned with the dispatch's events in hand. Poll the seam's fetch
+  # until the dispatch ends or the window closes, so the receipt keeps
+  # the same shape either way.
+  @originate_timeout_ms 330_000
+
+  defp await_receipt(session, dispatch_id, opts) do
+    timeout = Keyword.get(opts, :timeout_ms, @originate_timeout_ms)
+    deadline = System.monotonic_time(:millisecond) + timeout
+    poll_receipt(session, dispatch_id, deadline, nil)
+  end
+
+  defp poll_receipt(session, dispatch_id, deadline, last_meta) do
+    expired? = System.monotonic_time(:millisecond) >= deadline
+
+    case session.fetch(dispatch_id) do
+      {:ok, %{} = meta} ->
+        if DispatchWait.classify(meta) in [:completed, :failed] or expired? do
+          receipt(session, dispatch_id, meta)
+        else
+          poll_sleep()
+          poll_receipt(session, dispatch_id, deadline, meta)
+        end
+
+      {:error, _} = error ->
+        cond do
+          not expired? ->
+            poll_sleep()
+            poll_receipt(session, dispatch_id, deadline, last_meta)
+
+          is_map(last_meta) ->
+            receipt(session, dispatch_id, last_meta)
+
+          true ->
+            error
+        end
+
+      _other ->
+        cond do
+          expired? and is_map(last_meta) ->
+            receipt(session, dispatch_id, last_meta)
+
+          expired? ->
+            {:error, :invalid_response}
+
+          true ->
+            poll_sleep()
+            poll_receipt(session, dispatch_id, deadline, last_meta)
+        end
     end
   end
 
-  defp receipt_status(terminal, _state) do
+  defp receipt(session, dispatch_id, meta) do
+    events = session.fetch_events(dispatch_id) |> normalize_events()
+
+    {:ok,
+     %{
+       "dispatch_id" => dispatch_id,
+       "status" => receipt_status(meta["status"]),
+       "events" => events
+     }}
+  end
+
+  defp poll_sleep do
+    ms = Application.get_env(:cosmo_host, :agent_muse_poll_ms, 5_000)
+    if is_integer(ms) and ms > 0, do: Process.sleep(ms)
+  end
+
+  defp receipt_status(terminal) do
     if is_binary(terminal) and terminal != "", do: terminal, else: "QUEUED"
   end
 
