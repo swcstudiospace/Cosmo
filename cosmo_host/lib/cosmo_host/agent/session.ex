@@ -240,7 +240,7 @@ defmodule CosmoHost.Agent.Session do
             do: Map.put(entry, "prepare", true),
             else: entry
 
-        case record(state, [entry]) do
+        case record(state, [entry], divert?: true) do
           {:ok, state} ->
             {:reply, {:ok, input_id}, submitted(state, input_id), {:continue, :drain}}
 
@@ -5010,7 +5010,12 @@ defmodule CosmoHost.Agent.Session do
   end
 
   # Writes made while answering a call, outside the action queue.
-  defp record(state, entries) do
+  # `divert?: true` is A-09 diversion for the caller's own input (submit): a
+  # retry re-stamps the same seq and reconcile dedupes on equivalence. Other
+  # call-time writes are not diverted: the caller is told the write failed,
+  # and the seq is unchanged on error, so a later write would re-stamp the
+  # same seq and a rescued copy would conflict with it at the next load.
+  defp record(state, entries, opts \\ []) do
     {stamped, next} = stamp(state, entries)
 
     case append(state, stamped) do
@@ -5018,10 +5023,7 @@ defmodule CosmoHost.Agent.Session do
         {:ok, commit(next, stamped)}
 
       {:error, _} = error ->
-        # The caller is told the write failed; it is not diverted (A-09
-        # diversion belongs to the turn persist): the seq is unchanged on
-        # error, so a later write would re-stamp the same seq and a
-        # rescued copy would conflict with it at the next load.
+        if opts[:divert?], do: SessionRescue.divert(state.id, stamped)
         {error, state}
     end
   end
