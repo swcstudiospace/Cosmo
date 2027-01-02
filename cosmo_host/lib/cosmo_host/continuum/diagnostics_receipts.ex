@@ -95,7 +95,12 @@ defmodule CosmoHost.Continuum.DiagnosticsReceipts do
     if String.trim(path) == "" do
       ""
     else
-      CosmoHost.Lsp.canonical(path) || Path.expand(path)
+      # CosmoHost.Lsp.canonical/1 already expands lexically
+      # before its symlink walk, so its result is the canonical
+      # identity; it returns nil only when the link-hop budget is
+      # exhausted, in which case the unexpanded input is kept —
+      # no second expansion fallback exists here by design.
+      CosmoHost.Lsp.canonical(path) || path
     end
   end
 
