@@ -160,6 +160,8 @@ defmodule CosmoHost.Continuum.DiagnosticsReceipt do
     end
   end
 
+  def build(_), do: {:error, :invalid_input}
+
   defp downgrade_for_dropped(outcome, gap, 0), do: {outcome, gap}
 
   defp downgrade_for_dropped(_outcome, gap, dropped) do
@@ -167,8 +169,6 @@ defmodule CosmoHost.Continuum.DiagnosticsReceipt do
 
     {"partial", if(gap, do: gap <> "; " <> note, else: note)}
   end
-
-  def build(_), do: {:error, :invalid_input}
 
   defp file_path(%{} = file), do: file[:file] || file["file"] || file[:path] || file["path"]
   defp file_path(_), do: nil
