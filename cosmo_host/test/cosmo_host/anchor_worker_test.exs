@@ -36,10 +36,11 @@ defmodule CosmoHost.AnchorWorkerTest do
   defp receipt_ledger(rows, opts \\ []) do
     count = Keyword.get(opts, :count, 0)
     existing = Keyword.get(opts, :existing, [])
+    {:ok, recorder} = Agent.start_link(fn -> %{exec: [], query: []} end)
 
     %{
       query: fn sql ->
-        Process.put(:anchor_query_sqls, [sql | Process.get(:anchor_query_sqls, [])])
+        Agent.update(recorder, fn s -> %{s | query: [sql | s.query]} end)
 
         cond do
           sql =~ "SELECT receipt_id, ts, correlation_id, caller, tool, outcome, detail" ->
@@ -56,11 +57,20 @@ defmodule CosmoHost.AnchorWorkerTest do
         end
       end,
       exec: fn sql ->
-        Process.put(:anchor_exec_sqls, [sql | Process.get(:anchor_exec_sqls, [])])
+        Agent.update(recorder, fn s -> %{s | exec: [sql | s.exec]} end)
         :ok
-      end
+      end,
+      recorder: recorder
     }
   end
+
+  # The SQL log lives in an Agent, not the process dictionary: since
+  # GPC Wave 1 the worker's checkpoint insert is executed by the
+  # write gate in its own task, not in the caller, so the log has to
+  # be reachable from any executing process. What the tests assert
+  # about the SQL is unchanged.
+  defp exec_sqls(ledger), do: ledger.recorder |> Agent.get(& &1.exec) |> Enum.reverse()
+  defp query_sqls(ledger), do: ledger.recorder |> Agent.get(& &1.query) |> Enum.reverse()
 
   describe "window_bounds/2" do
     test "aligns to the most recently closed window" do
@@ -83,12 +93,6 @@ defmodule CosmoHost.AnchorWorkerTest do
   end
 
   describe "anchor_window/2" do
-    setup do
-      Process.put(:anchor_query_sqls, [])
-      Process.put(:anchor_exec_sqls, [])
-      :ok
-    end
-
     test "skips an empty window without submitting or recording" do
       ledger = receipt_ledger([])
 
@@ -99,9 +103,9 @@ defmodule CosmoHost.AnchorWorkerTest do
       assert {:ok, %{skipped: true, reason: :empty_window}} =
                Worker.anchor_window(@now, ledger: ledger, submit: submit)
 
-      assert Enum.any?(Process.get(:anchor_exec_sqls), &(&1 =~ "CREATE TABLE IF NOT EXISTS"))
-      refute Enum.any?(Process.get(:anchor_exec_sqls), &(&1 =~ "INSERT INTO"))
-      refute Enum.any?(Process.get(:anchor_query_sqls), &(&1 =~ "SELECT count()"))
+      assert Enum.any?(exec_sqls(ledger), &(&1 =~ "CREATE TABLE IF NOT EXISTS"))
+      refute Enum.any?(exec_sqls(ledger), &(&1 =~ "INSERT INTO"))
+      refute Enum.any?(query_sqls(ledger), &(&1 =~ "SELECT count()"))
     end
 
     test "passes an existing confirmed anchor to submit and does not re-record it" do
@@ -140,13 +144,13 @@ defmodule CosmoHost.AnchorWorkerTest do
 
       receipt_sql =
         Enum.find(
-          Process.get(:anchor_query_sqls),
+          query_sqls(ledger),
           &(&1 =~ "SELECT receipt_id")
         )
 
       assert receipt_sql =~ iso(1_699_995_600)
       assert receipt_sql =~ iso(1_699_999_200)
-      refute Enum.any?(Process.get(:anchor_exec_sqls), &(&1 =~ "INSERT INTO"))
+      refute Enum.any?(exec_sqls(ledger), &(&1 =~ "INSERT INTO"))
     end
 
     test "records a successful submission through the injected ledger" do
@@ -179,7 +183,7 @@ defmodule CosmoHost.AnchorWorkerTest do
 
       insert =
         Enum.find(
-          Process.get(:anchor_exec_sqls),
+          exec_sqls(ledger),
           &(&1 =~ "INSERT INTO kanbanos_bridge.continuum_anchors")
         )
 

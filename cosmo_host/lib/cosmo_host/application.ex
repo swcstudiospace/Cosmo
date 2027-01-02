@@ -74,6 +74,10 @@ defmodule CosmoHost.Application do
       # Periodic Solana devnet anchoring of closed ledger windows; idles
       # unless CosmoHost.Anchor.enabled?/0 is true.
       CosmoHost.Anchor.Worker,
+      # GPC Wave 1 evidence-path protection (plan 3.1): the shared
+      # write gate — evidence synchronous and first, telemetry-index
+      # and checkpoint writes queued behind it in that shed order.
+      CosmoHost.DataPlane.WriteGate,
       # The agent engine: one supervised process per agent session. Kept
       # apart for the same reason: its crash loop must leave the Endpoint up,
       # so that the operator can still act.
