@@ -6,8 +6,8 @@ current_phase: 231
 current_phase_name: Model dispatch reliability
 status: v27 merged and deployed 2027-01-01 (release 219a507796b0; live /ready 8/8 2027-01-02); CI billing-locked
 stopped_at: v27 complete and deployed; latest progress recorded 2027-01-02
-last_updated: "2027-01-02T02:25:45Z"
-state_head: 5468e7a5
+last_updated: "2027-01-02T02:32:03Z"
+state_head: 3ce18c12
 progress:
   total_phases: 15
   completed_phases: 15
@@ -15,7 +15,7 @@ progress:
   completed_plans: 14
   percent: 100
 last_activity: 2027-01-02
-last_activity_desc: v27 deployed; harness phases and Cosmo-50 A-series live; 58 anchor windows confirmed; Databend cutover; scratch/worktree and .wt reconciliation complete
+last_activity_desc: v27 deployed; 50 improvements + 8 harness phases + Cosmo-50 40/51 landed live; 58 anchor windows confirmed; Databend cutover; scratch/worktree and .wt reconciliations complete
 ---
 
 # Project State
@@ -52,6 +52,27 @@ devnet windows through `2027-01-02T01:00:00Z` (latest signature `NwaWqcVS…`). 
 Merged since deploy: console authorization/redaction restoration (#502), console logic split
 (#503), session-provider no-quarantine fix (#506), and three reconciliation passes
 (#504/#505 scratch/worktree, #507 `.wt` snapshots). All 15 v27 phases and 14 plans complete.
+Agent improvement record 2027-01-02: v27's 50 verified agent-basics improvements (AGB-01..50,
+phases 231-245, PRs #440-#445) are deployed. The four-agent forensics reports
+(`docs/research/forensics/{omp,evot,hermes-agent,prime-agent}.md` ->
+`docs/research/agent-harness-forensics.md`) yielded the 8 harness phases, all live (PRs #471,
+#475, #482, #486, #488, #490, #491); Cosmo-50 logic-upgrades register
+(`.planning/muse-handoff/50-logic-upgrades/REGISTER.md`, 51 units = 39 L + 12 A) stands at 40
+landed (29 L + 11 A; all landed A-series deployed in release 219a507796b0), 2 partial (L-02,
+L-25), 5 superseded (L-01, L-22, L-23, L-37, A-02), 3 absent (L-20, L-28, L-29), 1
+closed-unverifiable (L-39); W6 four-agent port record
+(`phases/cosmo-superlean-deepening/W6-AGENT-LOGIC-PORT.md`) confirms Omp/Evot/Hermes/Prime
+logic was absorbed, no duplicate build.
+Deletion ledger 2027-01-02: pass 1 (#504) removed 45/46 Cosmo scratch clones (active
+tool-report-w1p/cosmo kept), 176 of 198 workspace scratch clones (45 Cosmo + 131 other), 58
+of 105 worktree markers, 5 clean agent-substrate .wt-* clones; 70 refs preserved under
+refs/scratch-reconciled/; pass 2 (#505) retired the remaining 22 clones + 47 worktree
+markers (28 new refs; empty parents removed; 12 legitimate submodule markers remain; 3 fresh
+in-flight scratch clones untouched); pass 3 (#507) removed all 48 .wt snapshots + loose
+files + agent-realm-wt/_briefs after preserving 27 refs under refs/wt-reconciled/ (48
+snapshots audited, 158 sha256 checks; agent-substrate/.wt, claude-ultrathink/.wt,
+agent-swarm/.wt, agent-realm.w2-leftovers-20261223, agent-realm-wt deleted). Disk: 83% ->
+74% used, 319G -> 479G free across cleanups.
 
 ## Previous Position — v26 (2026-12-29)
 
