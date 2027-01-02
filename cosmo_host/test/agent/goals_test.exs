@@ -142,6 +142,16 @@ defmodule CosmoHost.Agent.GoalsTest do
     end
   end
 
+  test "list returns the standing goals by session" do
+    id = start([reply("working"), verdict("done")])
+
+    assert [%{"session_id" => ^id, "goal" => "ship it"}] =
+             Enum.filter(Goals.list(), &(&1["session_id"] == id))
+
+    :ok = Goals.clear(id)
+    refute Enum.any?(Goals.list(), &(&1["session_id"] == id))
+  end
+
   test "continue submits a reminder and done stops" do
     id = start([reply("working"), verdict("continue"), reply("finished"), verdict("done")])
 

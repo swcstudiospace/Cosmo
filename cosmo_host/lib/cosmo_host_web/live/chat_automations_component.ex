@@ -288,27 +288,14 @@ defmodule CosmoHostWeb.ChatAutomationsComponent do
       end
 
     goals =
-      chats
+      Goals.list()
       |> Enum.take(@goal_limit)
-      |> Enum.flat_map(fn chat ->
-        case goal_for(chat.id) do
-          nil -> []
-          goal -> [%{session_id: chat.id, title: chat_title(chats, chat.id), goal: goal}]
-        end
+      |> Enum.map(fn goal ->
+        id = goal["session_id"]
+        %{session_id: id, title: chat_title(chats, id), goal: goal}
       end)
 
     assign(socket, schedules: schedules, goals: goals)
-  end
-
-  defp goal_for(id) do
-    case Goals.get(id) do
-      {:ok, goal} when is_map(goal) -> goal
-      _other -> nil
-    end
-  rescue
-    _error -> nil
-  catch
-    :exit, _reason -> nil
   end
 
   defp known_chat?(socket, id) when is_binary(id) do
