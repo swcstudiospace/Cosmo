@@ -91,3 +91,18 @@ one-time import (273 lines of real programme records — prompts, entries and
 rulings) was replaced with a no-op stub that keeps the action's contract.
 The live Space is unaffected: its database already holds the data and the
 action was already a no-op there.
+
+## Known platform adaptations (deployed Space)
+
+The deployed agent-tasks Space's `package.json` and `bun.lock` are
+platform-adapted forms of the files in this repo, rewritten by the platform
+at install time: `@hatch/space-sdk` resolves via the platform path
+(`file:/opt/hatch/…`) instead of the vendored tarball, `nanoid` comes from a
+platform space-deps tarball, `zod` is pinned to 4.4.3 (repo: `^4.6.6`, with
+the repo's `overrides` block absent), devDependencies and the
+test/lint/format scripts are stripped, and the `packageManager` bun pin
+reads 1.3.10 (repo: 1.4.4). These two files are expected to differ between
+the repo and the deployed Space — known adaptations, not drift; a sync must
+not port them in either direction. Every other source file is expected to be
+byte-identical between the two trees, with
+`RECONCILIATION-MANIFEST.sha256` as the oracle.

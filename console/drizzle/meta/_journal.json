@@ -316,6 +316,27 @@
       "when": 1798664392267,
       "tag": "0045_add_template_usage_counts",
       "breakpoints": true
+    },
+    {
+      "idx": 45,
+      "version": "6",
+      "when": 1798664392268,
+      "tag": "0046_add_waves_event_seq_wave_event_architecture_w2",
+      "breakpoints": true
+    },
+    {
+      "idx": 46,
+      "version": "6",
+      "when": 1798664392269,
+      "tag": "0047_add_lane_action_intent_envelope_wave5",
+      "breakpoints": true
+    },
+    {
+      "idx": 47,
+      "version": "6",
+      "when": 1798664392270,
+      "tag": "0048_add_swarm_intents_table",
+      "breakpoints": true
     }
   ]
 }

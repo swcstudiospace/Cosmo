@@ -11,5 +11,6 @@
       "@space/privileged": ["../server/.generated/privileged.contract"]
     }
   },
-  "include": ["src/**/*", "../server/src/**/*"]
+  "include": ["src/**/*", "../server/src/**/*"],
+  "exclude": ["src/**/*.test.ts", "src/**/*.test.tsx", "src/jest-dom.d.ts"]
 }
