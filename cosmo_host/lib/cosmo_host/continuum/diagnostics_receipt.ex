@@ -192,7 +192,8 @@ defmodule CosmoHost.Continuum.DiagnosticsReceipt do
     # like any non-map entry.
     {maps, dropped} =
       Enum.split_with(entries, fn
-        %{"code" => code} when is_map(code) or is_list(code) -> false
+        %{"code" => code} when is_binary(code) or is_integer(code) or is_nil(code) -> true
+        %{"code" => _other} -> false
         %{} -> true
         _ -> false
       end)
@@ -234,14 +235,21 @@ defmodule CosmoHost.Continuum.DiagnosticsReceipt do
   @spec sort_diagnostics([map()]) :: [map()]
   def sort_diagnostics(diagnostics) do
     Enum.sort_by(diagnostics, fn d ->
-      start = get_in(d, ["range", "start"]) || %{}
+      # Malformed shapes sort as absent, never raise (review
+      # round 5 F-7 on PR #521): range/start/line/character are
+      # only read when they are maps/integers of the right shape.
+      start =
+        case d["range"] do
+          %{"start" => %{} = start} -> start
+          _ -> %{}
+        end
 
       {
         d["file"] || "",
-        start["line"] || -1,
-        start["character"] || -1,
-        d["code"] || "",
-        d["message"] || ""
+        if(is_integer(start["line"]), do: start["line"], else: -1),
+        if(is_integer(start["character"]), do: start["character"], else: -1),
+        if(is_binary(d["code"]), do: d["code"], else: ""),
+        if(is_binary(d["message"]), do: d["message"], else: "")
       }
     end)
   end

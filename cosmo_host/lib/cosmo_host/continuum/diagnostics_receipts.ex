@@ -70,22 +70,20 @@ defmodule CosmoHost.Continuum.DiagnosticsReceipts do
 
   @doc """
   The canonical form of a workspace identity (review round 4
-  F-3 on PR #521): absolute, lexically normalised, and — when the
-  path exists — symlink-resolved, so trailing slashes, relative
-  forms and symlinked spellings of one workspace share one
-  identity, one digest and one sequence. A path that does not
-  exist on this host (a workspace known only from a capture made
-  elsewhere) is normalised lexically; it can never collide with
-  the resolved form of an existing different workspace.
+  F-3 on PR #521): the broker's own canonicalisation
+  (`CosmoHost.Lsp.canonical/1` — Path.expand plus a bounded
+  symlink walk over **every** path component, intermediate
+  directories included; review round 5 F-6/F-9: a final-component
+  link read does not resolve intermediate symlinks and is not
+  used). Receipt identity and broker identity are therefore the
+  same resolution by construction. When canonicalisation refuses
+  (link-hop budget exhausted), the lexically expanded path is
+  used; it can never collide with the resolved form of a
+  different existing workspace.
   """
   @spec canonical_workspace(String.t()) :: String.t()
   def canonical_workspace(path) when is_binary(path) do
-    expanded = Path.expand(path)
-
-    case :file.read_link_all(String.to_charlist(expanded)) do
-      {:ok, resolved} -> List.to_string(resolved)
-      {:error, _} -> expanded
-    end
+    CosmoHost.Lsp.canonical(path) || Path.expand(path)
   end
 
   @doc """
@@ -111,8 +109,37 @@ defmodule CosmoHost.Continuum.DiagnosticsReceipts do
         {:ok, :unchanged, latest}
       else
         seq = if latest, do: (latest["seq"] || 0) + 1, else: 1
-        write(snapshot, seq)
+        write_checked(snapshot, seq, 3)
       end
+    end
+  end
+
+  # Write, then verify (review round 5 F-8 on PR #521): seq
+  # assignment is read-then-write and the ledger has no CAS, so a
+  # concurrent writer can land the same seq. Because receipt ids
+  # carry the content hash, both rows survive; the verify re-reads
+  # the latest receipt and, if a *different* receipt holds this
+  # seq, retries at the next seq — a stale capture therefore
+  # cannot silently win the sequence. Bounded at 3 attempts; on
+  # exhaustion the write stands and the collision is visible in
+  # history (never hidden).
+  defp write_checked(snapshot, seq, attempts_left) do
+    case write(snapshot, seq) do
+      {:ok, receipt} ->
+        raced? =
+          case latest(snapshot["workspace"]) do
+            {:ok, %{"seq" => ^seq, "receipt_id" => winner}} -> winner != receipt["receipt_id"]
+            _ -> false
+          end
+
+        if raced? and attempts_left > 1 do
+          write_checked(snapshot, seq + 1, attempts_left - 1)
+        else
+          {:ok, receipt}
+        end
+
+      {:error, _} = error ->
+        error
     end
   end
 

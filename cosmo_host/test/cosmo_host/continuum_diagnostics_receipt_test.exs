@@ -225,6 +225,42 @@ defmodule CosmoHost.Continuum.DiagnosticsReceiptTest do
              DiagnosticsReceipt.build(capture([]) |> Map.put(:workspace, ""))
   end
 
+  test "a float code is malformed and dropped; a non-map range never raises in sort (round 5 F-7)" do
+    float_code = Map.put(warning_entry(), "code", 1.5)
+
+    string_start = %{
+      "range" => %{"start" => "oops"},
+      "severity" => 2,
+      "code" => "x",
+      "message" => "m"
+    }
+
+    attrs =
+      capture([])
+      |> Map.put(:files, [
+        %{file: "/x/a.ts", server: "s", diagnostics: [float_code, string_start, warning_entry()]}
+      ])
+
+    assert {:ok, snap} = DiagnosticsReceipt.build(attrs)
+    assert length(snap["diagnostics"]) == 2
+    assert snap["outcome"] == "partial"
+  end
+
+  test "workspace canonicalisation resolves symlinked intermediate directories (round 5 F-6/F-9)" do
+    alias CosmoHost.Continuum.DiagnosticsReceipts
+
+    real = Path.join(System.tmp_dir!(), "lsp-canon-real-#{System.unique_integer([:positive])}")
+    link = Path.join(System.tmp_dir!(), "lsp-canon-link-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(Path.join(real, "sub"))
+    File.ln_s!(real, link)
+
+    assert DiagnosticsReceipts.canonical_workspace(Path.join(link, "sub")) ==
+             DiagnosticsReceipts.canonical_workspace(Path.join(real, "sub"))
+
+    File.rm_rf!(real)
+    File.rm!(link)
+  end
+
   test "workspace canonicalisation: spelling variants share one identity (round 4 F-3)" do
     alias CosmoHost.Continuum.DiagnosticsReceipts
 
