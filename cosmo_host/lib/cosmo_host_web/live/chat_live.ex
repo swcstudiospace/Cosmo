@@ -228,19 +228,27 @@ defmodule CosmoHostWeb.ChatLive do
 
   # Every write of the chat store ends here, a plugin toggle of any tab included.
   def handle_info({:chats_changed}, socket) do
-    if socket.assigns.scanning or socket.assigns.view in [:tasks, :task] do
-      {:noreply, socket |> assign(:chats, Chat.list()) |> put_rows()}
-    else
-      socket = socket |> load_chats() |> put_catalog()
-
-      if socket.assigns.view == :plugins do
-        chat = socket.assigns.chat
-
-        send_update(CosmoHostWeb.ChatPluginsComponent, id: "cc-plugins", chat_id: chat && chat.id)
+    socket =
+      if socket.assigns.scanning or socket.assigns.view in [:tasks, :task] do
+        socket |> assign(:chats, Chat.list()) |> put_rows()
+      else
+        load_chats(socket)
       end
 
-      {:noreply, socket}
+    socket =
+      if socket.assigns.view in [:tasks, :task] do
+        socket
+      else
+        refresh_commands(socket)
+      end
+
+    if socket.assigns.view == :plugins do
+      chat = socket.assigns.chat
+
+      send_update(CosmoHostWeb.ChatPluginsComponent, id: "cc-plugins", chat_id: chat && chat.id)
     end
+
+    {:noreply, socket}
   end
 
   # Lists the agent sessions in a task so the sidebar answers before the scan ends.
@@ -1280,6 +1288,12 @@ defmodule CosmoHostWeb.ChatLive do
 
   defp put_catalog(socket),
     do: assign(socket, :catalog, Commands.catalog(enabled_plugins(socket)))
+
+  # A plugin toggle can change what the open draft suggests.
+  defp refresh_commands(socket) do
+    socket = put_catalog(socket)
+    assign(socket, :suggestions, Commands.suggest(socket.assigns.catalog, socket.assigns.draft))
+  end
 
   defp enabled_plugins(%{assigns: %{plugins: plugins, chat: chat}}) do
     overrides = if chat, do: chat.plugins, else: %{}

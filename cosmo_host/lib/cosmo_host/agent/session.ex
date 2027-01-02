@@ -801,6 +801,11 @@ defmodule CosmoHost.Agent.Session do
     end
   end
 
+  # A review session is internal to Learning, not a delegated subagent: its
+  # turn end leaves the parent's inbox alone.
+  def handle_info({:agent_turn, _child_id, %{"kind" => "review"}}, state),
+    do: {:noreply, state}
+
   # A child session that named this one its parent ended a turn: its notice
   # joins the durable inbox and is delivered like any other notice.
   def handle_info({:agent_turn, child_id, %{"parent" => parent} = summary}, %{id: id} = state)
@@ -5013,11 +5018,10 @@ defmodule CosmoHost.Agent.Session do
         {:ok, commit(next, stamped)}
 
       {:error, _} = error ->
-        # A-09: a failed call-time write is diverted like a failed turn
-        # persist. The caller is told the write failed and may send it
-        # again — a retry re-stamps the same seq, so the journal ends
-        # with one copy and the rescue file retires at the next load.
-        _ = SessionRescue.divert(state.id, stamped)
+        # The caller is told the write failed; it is not diverted (A-09
+        # diversion belongs to the turn persist): the seq is unchanged on
+        # error, so a later write would re-stamp the same seq and a
+        # rescued copy would conflict with it at the next load.
         {error, state}
     end
   end
