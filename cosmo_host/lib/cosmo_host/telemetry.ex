@@ -37,9 +37,20 @@ defmodule CosmoHost.Telemetry do
         Integer.to_string(:os.system_time(:millisecond)) <>
         "-" <> (:crypto.strong_rand_bytes(3) |> Base.encode16(case: :lower))
 
-    case Ledger.seed_receipt(id, tool, to_string(outcome), to_string(detail), correlation) do
+    # GPC Wave 1 evidence-path protection (plan 3.1): the receipt
+    # append is the evidence write — synchronous and first-priority
+    # through the write gate, which never queues and never sheds it.
+    # Everything else this record triggers (span emission, span-index
+    # write) queues behind it.
+    evidence =
+      CosmoHost.DataPlane.WriteGate.run_evidence(fn ->
+        Ledger.seed_receipt(id, tool, to_string(outcome), to_string(detail), correlation)
+      end)
+
+    case evidence do
       :ok ->
         emit_span(id, tool, outcome, detail, correlation)
+        index_span(id, tool, outcome, detail, correlation)
         {:ok, id}
 
       {:error, _} = error ->
@@ -74,6 +85,25 @@ defmodule CosmoHost.Telemetry do
   def emit_span(id, tool, outcome, detail, correlation) do
     case Task.Supervisor.start_child(CosmoHost.Agent.TaskSupervisor, fn ->
            CosmoHost.Telemetry.OtelBridge.emit(id, tool, outcome, detail, correlation)
+         end) do
+      {:ok, _pid} -> :ok
+      {:error, reason} -> span_dropped(id, reason)
+    end
+  rescue
+    error -> span_dropped(id, error)
+  catch
+    kind, reason -> span_dropped(id, {kind, reason})
+  end
+
+  # GPC Wave 1: the span-index write is telemetry class at the write
+  # gate — queued behind evidence and checkpoints, shed first under
+  # load. Dispatched from a supervised task exactly like span
+  # emission, so it can neither fail nor stall the caller; a shed or
+  # failed index write degrades to receipt-only telemetry.
+  @doc false
+  def index_span(id, tool, outcome, detail, correlation) do
+    case Task.Supervisor.start_child(CosmoHost.Agent.TaskSupervisor, fn ->
+           CosmoHost.DataPlane.SpanIndex.index_later(id, tool, outcome, detail, correlation)
          end) do
       {:ok, _pid} -> :ok
       {:error, reason} -> span_dropped(id, reason)

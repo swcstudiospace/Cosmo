@@ -289,7 +289,12 @@ defmodule CosmoHost.Anchor.Worker do
         "(window_start, window_end, from_seq, to_seq, leaf_count, root, signature, status, created_at) " <>
         "VALUES (#{values})"
 
-    exec_sql(ledger, sql)
+    # GPC Wave 1 evidence-path protection (plan 3.1): an anchoring
+    # checkpoint write is checkpoint class at the write gate — it
+    # queues behind evidence, ahead of telemetry, and is shed only
+    # after telemetry. Awaiting completion keeps this worker's
+    # contract (the row is written when anchor_window/2 returns).
+    CosmoHost.DataPlane.WriteGate.await_or_run(:checkpoint, fn -> exec_sql(ledger, sql) end)
   end
 
   defp sql_literal(nil), do: "NULL"
