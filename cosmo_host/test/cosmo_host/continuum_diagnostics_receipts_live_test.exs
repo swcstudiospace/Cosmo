@@ -21,7 +21,18 @@ defmodule CosmoHost.Continuum.DiagnosticsReceiptsLiveTest do
   @workspace "/data/administrator/scratch/cosmo-lsp-continuum/u1-live-workspace"
 
   setup_all do
+    # Enable the ledger for this file only, restoring the previous
+    # value afterwards (review round 4 F-4 on PR #521): a global
+    # put_env must not leak into later tests in the same run.
+    previous = Application.get_env(:cosmo_host, Ledger)
     Application.put_env(:cosmo_host, Ledger, enabled: true)
+
+    on_exit(fn ->
+      if previous,
+        do: Application.put_env(:cosmo_host, Ledger, previous),
+        else: Application.delete_env(:cosmo_host, Ledger)
+    end)
+
     :ok
   end
 

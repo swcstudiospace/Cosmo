@@ -69,6 +69,26 @@ defmodule CosmoHost.Continuum.DiagnosticsReceipts do
   end
 
   @doc """
+  The canonical form of a workspace identity (review round 4
+  F-3 on PR #521): absolute, lexically normalised, and — when the
+  path exists — symlink-resolved, so trailing slashes, relative
+  forms and symlinked spellings of one workspace share one
+  identity, one digest and one sequence. A path that does not
+  exist on this host (a workspace known only from a capture made
+  elsewhere) is normalised lexically; it can never collide with
+  the resolved form of an existing different workspace.
+  """
+  @spec canonical_workspace(String.t()) :: String.t()
+  def canonical_workspace(path) when is_binary(path) do
+    expanded = Path.expand(path)
+
+    case :file.read_link_all(String.to_charlist(expanded)) do
+      {:ok, resolved} -> List.to_string(resolved)
+      {:error, _} -> expanded
+    end
+  end
+
+  @doc """
   Record one snapshot. `attrs` is the capture map
   `DiagnosticsReceipt.build/1` accepts. Returns:
 
@@ -82,6 +102,8 @@ defmodule CosmoHost.Continuum.DiagnosticsReceipts do
   """
   @spec record(map()) :: {:ok, map()} | {:ok, :unchanged, map()} | {:error, term()}
   def record(attrs) do
+    attrs = canonicalise_attrs(attrs)
+
     with {:ok, snapshot} <- DiagnosticsReceipt.build(attrs),
          snapshot = DiagnosticsReceipt.with_hash(snapshot),
          {:ok, latest} <- latest(snapshot["workspace"]) do
@@ -119,7 +141,7 @@ defmodule CosmoHost.Continuum.DiagnosticsReceipts do
   """
   @spec latest(String.t()) :: {:ok, map() | nil} | {:error, term()}
   def latest(workspace) when is_binary(workspace) do
-    case history(workspace, 1) do
+    case history(canonical_workspace(workspace), 1) do
       {:ok, [first | _]} -> {:ok, first}
       {:ok, []} -> {:ok, nil}
       {:error, _} = error -> error
@@ -133,7 +155,7 @@ defmodule CosmoHost.Continuum.DiagnosticsReceipts do
   def history(workspace, limit \\ 20)
 
   def history(workspace, limit) when is_binary(workspace) and is_integer(limit) and limit > 0 do
-    prefix = @id_prefix <> workspace_digest(workspace) <> "-"
+    prefix = @id_prefix <> workspace_digest(canonical_workspace(workspace)) <> "-"
 
     case Ledger.recent_receipts_by_prefix(prefix, 500) do
       {:ok, rows} ->
@@ -218,6 +240,20 @@ defmodule CosmoHost.Continuum.DiagnosticsReceipts do
   end
 
   # ----------------------------------------------------------------
+
+  defp canonicalise_attrs(attrs) when is_map(attrs) do
+    workspace = attrs[:workspace] || attrs["workspace"]
+
+    if is_binary(workspace) do
+      attrs
+      |> Map.delete(:workspace)
+      |> Map.put("workspace", canonical_workspace(workspace))
+    else
+      attrs
+    end
+  end
+
+  defp canonicalise_attrs(attrs), do: attrs
 
   defp decode(%{"detail" => detail, "receipt_id" => id, "ts" => ts}) when is_binary(detail) do
     case Jason.decode(detail) do

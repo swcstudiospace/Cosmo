@@ -12,7 +12,10 @@ defmodule CosmoHost.Continuum.DiagnosticsReceipt do
     * `schema_version` — 1
     * `workspace` — the canonical resolved path of the workspace root
       (identity is this path only; a moved tree is a different
-      workspace and reads as UNKNOWN, never as a false match)
+      workspace and reads as UNKNOWN, never as a false match).
+      Canonicalisation itself happens at the ledger write/read
+      path (`DiagnosticsReceipts.canonical_workspace/1`), so every
+      stored snapshot and every lookup share the one identity
     * `workspace_name` — the name the capture boundary used
     * `revision` — VCS head, else a content fingerprint of the
       coverage set (supplied by the capturer; this module does not

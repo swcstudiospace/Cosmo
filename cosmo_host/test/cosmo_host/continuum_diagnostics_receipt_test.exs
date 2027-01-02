@@ -225,6 +225,24 @@ defmodule CosmoHost.Continuum.DiagnosticsReceiptTest do
              DiagnosticsReceipt.build(capture([]) |> Map.put(:workspace, ""))
   end
 
+  test "workspace canonicalisation: spelling variants share one identity (round 4 F-3)" do
+    alias CosmoHost.Continuum.DiagnosticsReceipts
+
+    base = DiagnosticsReceipts.canonical_workspace("/home/administrator/src/repos/Cosmo")
+    assert DiagnosticsReceipts.canonical_workspace("/home/administrator/src/repos/Cosmo/") == base
+
+    assert DiagnosticsReceipts.canonical_workspace("/home/administrator/src/repos/./Cosmo") ==
+             base
+
+    assert DiagnosticsReceipts.canonical_workspace("/home/administrator/src/repos/Cosmo/../Cosmo") ==
+             base
+
+    assert DiagnosticsReceipts.workspace_digest(base) ==
+             DiagnosticsReceipts.workspace_digest(
+               DiagnosticsReceipts.canonical_workspace("/home/administrator/src/repos/Cosmo/")
+             )
+  end
+
   test "canonical encoding sorts keys at every depth" do
     assert DiagnosticsReceipt.canonical_encode(%{"b" => %{"d" => 1, "c" => 2}, "a" => [3, 1]}) ==
              ~s({"a":[3,1],"b":{"c":2,"d":1}})
