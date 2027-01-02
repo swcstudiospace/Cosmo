@@ -14,10 +14,11 @@ defmodule CosmoHost.Harness.Relay do
     * raising a gate writes a `hitl.question` receipt to the
       continuum ledger, correlated to the node — the question is on
       the node's record, next to the gate the machine recorded;
-    * an answer arriving through the bridge/dispatch surface (the
-      channel the owner's card answer travels) is consumed by
-      `answer/3`, which writes the `hitl.answer` receipt and returns
-      the decision the harness then drives into the machine.
+    * an answer arriving through the session-provider seam's dispatch
+      surface (the `:agent_muse_session` channel the owner's card
+      answer travels) is consumed by `answer/3`, which writes the
+      `hitl.answer` receipt and returns the decision the harness then
+      drives into the machine.
 
   A question is *pending* while its node is gated: the machine is the
   record, the receipts are its trace.

@@ -3,32 +3,64 @@ defmodule CosmoHost.Chat.TasksTest do
 
   alias CosmoHost.Chat.Tasks
 
+  # A stand-in for the `:agent_muse_session` seam (the interface
+  # `CosmoHost.SessionProvider` and `CosmoHost.MuseSpace` both serve):
+  # origination must go through whichever module the app env names.
+  defmodule FakeSession do
+    def submit(prompt, opts) do
+      notify({:submitted, prompt, opts})
+      Application.get_env(:cosmo_host, :fake_tasks_submit, {:ok, "dsp-abc123"})
+    end
+
+    def fetch(dispatch_id) do
+      notify({:fetched, dispatch_id})
+
+      case Application.get_env(:cosmo_host, :fake_tasks_fetch) do
+        fun when is_function(fun, 1) -> fun.(dispatch_id)
+        {:ok, %{}} = ok -> ok
+        {:error, _} = error -> error
+        nil -> {:ok, %{"status" => "COMPLETED"}}
+      end
+    end
+
+    def fetch_events(dispatch_id) do
+      notify({:events, dispatch_id})
+      Application.get_env(:cosmo_host, :fake_tasks_events, [])
+    end
+
+    def cancel(_dispatch_id, _opts), do: :ok
+
+    defp notify(message) do
+      if pid = Application.get_env(:cosmo_host, :fake_tasks_observer),
+        do: send(pid, message)
+    end
+  end
+
   setup do
-    base =
-      Path.join(System.tmp_dir!(), "cosmo-chat-tasks-#{System.unique_integer([:positive])}")
-
-    File.mkdir_p!(base)
-    token_path = Path.join(base, "bridge-token")
-    File.write!(token_path, "test-token\n")
-
     previous = %{
-      token: Application.fetch_env(:cosmo_host, :muse_space_token_path),
-      url: Application.fetch_env(:cosmo_host, :muse_space_url),
-      transport: Application.fetch_env(:cosmo_host, :muse_space_transport)
+      session: Application.fetch_env(:cosmo_host, :agent_muse_session),
+      poll: Application.fetch_env(:cosmo_host, :agent_muse_poll_ms)
     }
 
-    Application.put_env(:cosmo_host, :muse_space_token_path, token_path)
-    Application.put_env(:cosmo_host, :muse_space_url, "http://127.0.0.1:3458")
-    Application.delete_env(:cosmo_host, :muse_space_transport)
+    Application.put_env(:cosmo_host, :agent_muse_session, FakeSession)
+    Application.put_env(:cosmo_host, :agent_muse_poll_ms, 1)
+    Application.put_env(:cosmo_host, :fake_tasks_observer, self())
 
     on_exit(fn ->
-      restore_env(:muse_space_token_path, previous.token)
-      restore_env(:muse_space_url, previous.url)
-      restore_env(:muse_space_transport, previous.transport)
-      File.rm_rf!(base)
+      restore_env(:agent_muse_session, previous.session)
+      restore_env(:agent_muse_poll_ms, previous.poll)
+
+      for key <- [
+            :fake_tasks_submit,
+            :fake_tasks_fetch,
+            :fake_tasks_events,
+            :fake_tasks_observer
+          ] do
+        Application.delete_env(:cosmo_host, key)
+      end
     end)
 
-    %{token_path: token_path}
+    :ok
   end
 
   defp restore_env(key, previous) do
@@ -37,22 +69,6 @@ defmodule CosmoHost.Chat.TasksTest do
       :error -> Application.delete_env(:cosmo_host, key)
     end
   end
-
-  defp stub_transport(fun) do
-    previous = Application.fetch_env(:cosmo_host, :muse_space_transport)
-    Application.put_env(:cosmo_host, :muse_space_transport, fun)
-
-    on_exit(fn ->
-      restore_env(:muse_space_transport, previous)
-    end)
-  end
-
-  defp decode_body(body) when is_binary(body), do: Jason.decode!(body)
-
-  defp decode_body(body) when is_list(body),
-    do: body |> IO.iodata_to_binary() |> Jason.decode!()
-
-  defp decode_body(%{} = body), do: body
 
   # ------------------------------------------------------------------
   # Ledger-disabled reads
@@ -80,64 +96,57 @@ defmodule CosmoHost.Chat.TasksTest do
   end
 
   # ------------------------------------------------------------------
-  # Originate through the Muse Space provider
+  # Originate through the :agent_muse_session seam
 
-  test "originate dispatches through MuseSpace and returns a receipt", %{token_path: token_path} do
-    assert File.exists?(token_path)
-    test_pid = self()
+  test "originate submits through the seam and returns an in-flight receipt" do
+    events = [
+      %{
+        "seq" => 1,
+        "class" => "job.stage",
+        "author" => "bridge",
+        "payload" => %{"status" => "QUEUED", "stage" => "queued"},
+        "ts" => "2026-12-30T10:00:00+11:00"
+      }
+    ]
 
-    stub_transport(fn method, url, token, body, timeout_ms ->
-      send(test_pid, {:transport, method, url, token, decode_body(body), timeout_ms})
+    Application.put_env(:cosmo_host, :fake_tasks_fetch, {:ok, %{"status" => "QUEUED"}})
+    Application.put_env(:cosmo_host, :fake_tasks_events, events)
 
-      {:ok, 200,
-       %{
-         "ok" => true,
-         "dispatch_id" => "dsp-abc123",
-         "events" => [
-           %{
-             "seq" => 1,
-             "class" => "job.stage",
-             "author" => "bridge",
-             "payload" => %{"status" => "QUEUED", "stage" => "queued"},
-             "ts" => "2026-12-30T10:00:00+11:00"
-           }
-         ],
-         "terminal_status" => nil
-       }}
-    end)
-
-    assert {:ok, receipt} = Tasks.originate("ember", "Fix the parser\nsecond line")
+    assert {:ok, receipt} =
+             Tasks.originate("ember", "Fix the parser\nsecond line", timeout_ms: 20)
 
     assert receipt["dispatch_id"] == "dsp-abc123"
     assert receipt["status"] == "QUEUED"
-    assert is_list(receipt["events"])
+    assert receipt["events"] == events
 
-    assert_receive {:transport, method, url, token, body, _timeout_ms}
-    assert method in [:post, "POST", "post"]
-    assert String.ends_with?(url, "/bridge/dispatch")
-    assert token == "test-token"
-    assert body["prompt"] == "Fix the parser\nsecond line"
-    assert body["tier"] == "ember"
-    assert body["title"] == "Fix the parser"
-
-    assert is_binary(body["idempotency_key"])
-    assert String.starts_with?(body["idempotency_key"], "cosmo-chat-")
+    assert_receive {:submitted, prompt, opts}
+    assert prompt == "Fix the parser\nsecond line"
+    assert opts[:tier] == "ember"
+    assert opts[:title] == "Fix the parser"
+    assert is_binary(opts[:idempotency_key])
+    assert String.starts_with?(opts[:idempotency_key], "cosmo-chat-")
   end
 
-  test "originate prefers terminal_status and passes caller options" do
-    test_pid = self()
+  test "originate polls the seam until the dispatch ends" do
+    {:ok, reads} = Agent.start_link(fn -> 0 end)
 
-    stub_transport(fn _method, _url, _token, body, _timeout_ms ->
-      send(test_pid, {:body, decode_body(body)})
+    Application.put_env(
+      :cosmo_host,
+      :fake_tasks_fetch,
+      fn _dispatch_id ->
+        case Agent.get_and_update(reads, fn n -> {n, n + 1} end) do
+          0 -> {:ok, %{"status" => "QUEUED"}}
+          _ -> {:ok, %{"status" => "COMPLETED"}}
+        end
+      end
+    )
 
-      {:ok, 200,
-       %{
-         "dispatch_id" => "dsp-abc123",
-         "events" => [],
-         "terminal_status" => "COMPLETED"
-       }}
-    end)
+    assert {:ok, receipt} = Tasks.originate("ember", "Do work", timeout_ms: 5_000)
+    assert receipt["status"] == "COMPLETED"
+    assert Agent.get(reads, & &1) >= 2
+  end
 
+  test "originate returns the terminal status and passes caller options" do
     assert {:ok, receipt} =
              Tasks.originate("spark", "Do work",
                idempotency_key: "idem-1",
@@ -150,19 +159,28 @@ defmodule CosmoHost.Chat.TasksTest do
     assert receipt["status"] == "COMPLETED"
     assert receipt["events"] == []
 
-    assert_receive {:body, body}
-    assert body["tier"] == "spark"
-    assert body["prompt"] == "Do work"
-    assert body["idempotency_key"] == "idem-1"
-    assert body["correlation_id"] == "corr-1"
-    assert body["title"] == "Custom"
-    assert body["reason"] == "why"
+    assert_receive {:submitted, prompt, opts}
+    assert prompt == "Do work"
+    assert opts[:tier] == "spark"
+    assert opts[:idempotency_key] == "idem-1"
+    assert opts[:correlation_id] == "corr-1"
+    assert opts[:title] == "Custom"
+    assert opts[:reason] == "why"
   end
 
-  test "originate relays transport errors" do
-    stub_transport(fn _method, _url, _token, _body, _timeout_ms -> {:error, :econnrefused} end)
+  test "originate reports an unreadable dispatch in flight, not as an error" do
+    Application.put_env(:cosmo_host, :fake_tasks_fetch, {:error, :econnrefused})
 
-    assert {:error, _} = Tasks.originate("haiku", "Do work")
+    assert {:ok, receipt} = Tasks.originate("ember", "Do work", timeout_ms: 20)
+    assert receipt["dispatch_id"] == "dsp-abc123"
+    assert receipt["status"] == "QUEUED"
+    assert receipt["events"] == []
+  end
+
+  test "originate relays submit errors" do
+    Application.put_env(:cosmo_host, :fake_tasks_submit, {:error, :econnrefused})
+
+    assert {:error, :econnrefused} = Tasks.originate("haiku", "Do work")
   end
 
   # ------------------------------------------------------------------
