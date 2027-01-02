@@ -75,6 +75,15 @@ defmodule CosmoHost.Agent.Goals do
   @spec clear(String.t()) :: :ok | {:error, term()}
   def clear(session_id), do: call({:clear, session_id})
 
+  @doc "Every standing goal, one entry each, by session; none when the process cannot say."
+  @spec list() :: [map()]
+  def list do
+    case call(:list) do
+      {:ok, goals} -> goals
+      {:error, _} -> []
+    end
+  end
+
   # A process that is down or busy is an error tuple for the caller, not an exit.
   defp call(request) do
     GenServer.call(__MODULE__, request)
@@ -157,6 +166,11 @@ defmodule CosmoHost.Agent.Goals do
 
   def handle_call(:needs_user, _from, state) do
     goals = for {_id, %{"status" => "needs_user"} = goal} <- state.goals, do: view(goal)
+    {:reply, {:ok, goals}, state}
+  end
+
+  def handle_call(:list, _from, state) do
+    goals = state.goals |> Map.values() |> Enum.map(&view/1) |> Enum.sort_by(& &1["session_id"])
     {:reply, {:ok, goals}, state}
   end
 
