@@ -351,6 +351,7 @@ describe("lane-action intent envelope (Wave 5, Space task 54)", () => {
     state: string;
     collectedBy: string | null;
     collectedAt: string | null;
+    overdue: boolean;
   };
   type EntryRow = { id: number; kind: string; laneEnvelope: Envelope | null };
   type TaskDetail = { entries: EntryRow[] };
@@ -405,6 +406,24 @@ describe("lane-action intent envelope (Wave 5, Space task 54)", () => {
         collectedBy: "someone else",
       }),
     ).rejects.toThrow("already collected");
+  });
+
+  test("an uncollected envelope past its deadline reads overdue", async () => {
+    const { as, sqlite } = space();
+    const ctx = as(owner);
+    const { id } = await newTask(ctx);
+    const dispatched = await call<{ entryId: number }>(
+      "dispatchLaneAction",
+      ctx,
+      { taskId: id, actionType: "nudge" },
+    );
+    sqlite
+      .query("UPDATE lane_action_envelopes SET deadline = ? WHERE entry_id = ?")
+      .run(Date.now() - 60_000, dispatched.entryId);
+    const detail = await call<TaskDetail>("getTask", ctx, { taskId: id });
+    const entry = detail.entries.find((e) => e.id === dispatched.entryId);
+    expect(entry?.laneEnvelope?.state).toBe("pending");
+    expect(entry?.laneEnvelope?.overdue).toBe(true);
   });
 
   test("collect refuses an entry that carries no envelope", async () => {

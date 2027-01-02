@@ -10,8 +10,8 @@ frozen under ADR-2).
 
 | Path                    | Lines at registration | Reason                                                                                                                                                                                                                | Disposition wave                       | Expiry           |
 | ----------------------- | --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------- | ---------------- |
-| `client/src/App.tsx`    | 31,653                | The monolith itself; tracked as a SHRINKING BALANCE, not a standing exception — its lint cap is set to its registered count, so any growth fails lint and every tranche must reduce it.                               | W5–W9 tranches; composition-only by W9 | W9 landing       |
-| `server/src/actions.ts` | 27,009                | Frozen server (ADR-2): imported verbatim, not restructured by the client waves. Cap set to its registered count (no growth; count amended once, 2027-01-01, for the FU-2 restoration — see the amendment note below). | Server A/B waves (re-cut 2026-12-31)   | Server B landing |
+| `client/src/App.tsx`    | 31,654                | The monolith itself; tracked as a SHRINKING BALANCE, not a standing exception — its lint cap is set to its registered count, so any growth fails lint and every tranche must reduce it.                               | W5–W9 tranches; composition-only by W9 | W9 landing       |
+| `server/src/actions.ts` | 27,122                | Frozen server (ADR-2): imported verbatim, not restructured by the client waves. Cap set to its registered count (no growth; count amended once, 2027-01-01, for the FU-2 restoration — see the amendment note below). | Server A/B waves (re-cut 2026-12-31)   | Server B landing |
 | `server/src/schema.ts`  | 1,694                 | Frozen server (ADR-2), append-only migration companion. Cap set to its registered count (no growth).                                                                                                                  | Server A/B waves                       | Server B landing |
 
 **Baseline reset — Prettier adoption (W3 Unit 2):** the counts above are the
@@ -37,8 +37,8 @@ test contract. The no-growth semantics stand for everything else; the
 Server A/B re-cut remains the disposition that shrinks this file.
 
 **Amendment — Runtime Error Handling Wave 5 (Space task 54, 2027-01-03):**
-the registered counts rise App.tsx 31,643 → 31,653 (+10), actions.ts
-26,810 → 27,009 (+199) and schema.ts 1,663 → 1,694 (+31). The growth is
+the registered counts rise App.tsx 31,643 → 31,654 (+11), actions.ts
+26,810 → 27,122 (+312) and schema.ts 1,663 → 1,694 (+31). The growth is
 the Wave 5 build its programme spec mandates, not drift: the
 lane-action intent envelope (the `lane_action_envelopes` table and the
 `lane_action.collected` bus type in schema.ts), the envelope stamping

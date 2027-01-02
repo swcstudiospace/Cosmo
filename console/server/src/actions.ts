@@ -2380,10 +2380,6 @@ function deriveReplyDisposition(
   };
 }
 
-// getTask entries carry their evidence attachments so the thread renders
-// the chips pinned under the exact entry that produced them. Reply
-// entries additionally carry their derived disposition (§6b, above);
-// every other entry kind carries null.
 // Lane-action intent envelope (Runtime Error Handling Wave 5): carried
 // on lane_action entries only; every other entry kind carries null, and
 // a lane_action dispatched before Wave 5 carries null too (no row was
@@ -2400,6 +2396,10 @@ const laneEnvelopeOut = z.object({
   ]),
   collectedBy: z.string().nullable(),
   collectedAt: z.string().nullable(),
+  // Derived at read time, never stored: a live envelope (pending or
+  // claimed) whose deadline has passed is overdue — the visible
+  // runtime-error state the envelope exists to produce (census C1).
+  overdue: z.boolean(),
 });
 type LaneEnvelopeRow = typeof schema.laneActionEnvelopes.$inferSelect;
 function toLaneEnvelopeOut(
@@ -2411,9 +2411,16 @@ function toLaneEnvelopeOut(
     state: row.state,
     collectedBy: row.collectedBy ?? null,
     collectedAt: row.collectedAt ? row.collectedAt.toISOString() : null,
+    overdue:
+      (row.state === "pending" || row.state === "claimed") &&
+      row.deadline.getTime() < Date.now(),
   };
 }
 
+// getTask entries carry their evidence attachments so the thread renders
+// the chips pinned under the exact entry that produced them. Reply
+// entries additionally carry their derived disposition (§6b, above);
+// every other entry kind carries null.
 const entryWithEvidence = entryOut.extend({
   evidence: z.array(evidenceOut),
   replyDisposition: replyDispositionInfo,
@@ -9636,6 +9643,95 @@ const laneActionType = z.enum(["pause", "resume", "nudge", "rebrief"]);
 // wait — the deadline stamped at dispatch is that bound.
 const LANE_ACTION_COLLECT_WITHIN_MS = 60 * 60 * 1000;
 
+// The entry insert and its envelope insert land in ONE db.batch — a
+// single atomic commit, following the transactional-outbox writer
+// (appendToolCallEntryWithOutbox): a committed lane_action entry always
+// has its envelope. The envelope's entry_id is the batch's own
+// last_insert_rowid(). Hash sealing then follows exactly as
+// appendEntryLocked does it (the seal was never part of the insert's
+// own commit unit).
+async function appendLaneActionEntryWithEnvelope(
+  ctx: Ctx,
+  values: typeof schema.threadEntries.$inferInsert,
+): Promise<{ entryId: number; envelope: LaneEnvelopeRow }> {
+  return withChainLock(values.taskId, () =>
+    appendLaneActionEntryWithEnvelopeLocked(ctx, values),
+  );
+}
+
+async function appendLaneActionEntryWithEnvelopeLocked(
+  ctx: Ctx,
+  values: typeof schema.threadEntries.$inferInsert,
+): Promise<{ entryId: number; envelope: LaneEnvelopeRow }> {
+  const db = ctx.db<typeof schema>();
+  const [task] = await db
+    .select()
+    .from(schema.tasks)
+    .where(eq(schema.tasks.id, values.taskId));
+  const chainActive =
+    task !== undefined &&
+    task.chainGenesisEntryId !== null &&
+    task.chainHeadHash !== null;
+  const now = new Date();
+  await db.batch([
+    db.insert(schema.threadEntries).values(values),
+    db.insert(schema.laneActionEnvelopes).values({
+      entryId: sql<number>`last_insert_rowid()`,
+      taskId: values.taskId,
+      owner: "owning lane",
+      deadline: new Date(now.getTime() + LANE_ACTION_COLLECT_WITHIN_MS),
+      state: "pending",
+      createdAt: now,
+      updatedAt: now,
+    }),
+  ]);
+  const [entry] = await db
+    .select()
+    .from(schema.threadEntries)
+    .where(eq(schema.threadEntries.taskId, values.taskId))
+    .orderBy(desc(schema.threadEntries.id))
+    .limit(1);
+  if (!entry)
+    throw new Error(
+      "appendLaneActionEntryWithEnvelope: entry insert returned no rows",
+    );
+  if (!chainActive || !task) {
+    await touchTask(ctx, values.taskId);
+  } else {
+    const prevHash = task.chainHeadHash as string;
+    const entryHash = await computeEntryHash({ ...entry, prevHash });
+    await db.batch([
+      db
+        .update(schema.threadEntries)
+        .set({ prevHash, entryHash })
+        .where(eq(schema.threadEntries.id, entry.id)),
+      db
+        .update(schema.tasks)
+        .set({
+          chainHeadHash: entryHash,
+          chainHeadEntryId: entry.id,
+          updatedAt: new Date(),
+        })
+        .where(eq(schema.tasks.id, values.taskId)),
+    ]);
+  }
+  const [envelope] = await db
+    .select()
+    .from(schema.laneActionEnvelopes)
+    .where(eq(schema.laneActionEnvelopes.entryId, entry.id));
+  if (!envelope)
+    throw new Error(
+      "appendLaneActionEntryWithEnvelope: envelope insert returned no rows",
+    );
+  return { entryId: entry.id, envelope };
+}
+
+// Sequential stamp for a lane_action entry that already exists (the
+// slash-command ACT-tier dispatch, whose entry id is reserved up front
+// and appended through appendEntry's own retry loop): the envelope
+// insert follows the append in the same action invocation, and a
+// failure fails the dispatch loudly rather than leaving a silent
+// envelope-less entry behind a success response.
 async function stampLaneActionEnvelope(
   ctx: Ctx,
   args: { entryId: number; taskId: number },
@@ -19390,12 +19486,15 @@ export const Actions = ownerOnlyByDefault({
 
       if (args.actionType === "pause") {
         body = `Lane action dispatched: PAUSE.${note ? ` Note: ${note}.` : ""} ${queued} This task's manual status has been set to WAITING in this Space.`;
-        const entryId = await appendEntry(ctx, {
-          taskId: args.taskId,
-          kind: "lane_action",
-          author: "user",
-          body,
-        });
+        const { entryId, envelope } = await appendLaneActionEntryWithEnvelope(
+          ctx,
+          {
+            taskId: args.taskId,
+            kind: "lane_action",
+            author: "user",
+            body,
+          },
+        );
         // Waiting law: pausing into WAITING keeps a live classification
         // (open card / recorded reason); with neither, stamp defect.
         const pauseHasLive =
@@ -19426,10 +19525,6 @@ export const Actions = ownerOnlyByDefault({
         });
         effect =
           "paused — manual status set to waiting in this Space, dispatch queued for the lane";
-        const envelope = await stampLaneActionEnvelope(ctx, {
-          entryId,
-          taskId: args.taskId,
-        });
         await emitEvent(ctx, args.taskId, "lane_action.dispatched", {
           taskId: args.taskId,
           entryId,
@@ -19456,12 +19551,15 @@ export const Actions = ownerOnlyByDefault({
           effect =
             "recorded — no manual waiting status to clear, dispatch queued for the lane";
         }
-        const entryId = await appendEntry(ctx, {
-          taskId: args.taskId,
-          kind: "lane_action",
-          author: "user",
-          body,
-        });
+        const { entryId, envelope } = await appendLaneActionEntryWithEnvelope(
+          ctx,
+          {
+            taskId: args.taskId,
+            kind: "lane_action",
+            author: "user",
+            body,
+          },
+        );
         if (derived.status !== "blocked" && task.statusOverride === "waiting") {
           await db
             .update(schema.tasks)
@@ -19480,10 +19578,6 @@ export const Actions = ownerOnlyByDefault({
             body: `Task status back to wave-derived — resumed from the Space (lane action entry #${entryId})`,
           });
         }
-        const envelope = await stampLaneActionEnvelope(ctx, {
-          entryId,
-          taskId: args.taskId,
-        });
         await emitEvent(ctx, args.taskId, "lane_action.dispatched", {
           taskId: args.taskId,
           entryId,
@@ -19499,20 +19593,19 @@ export const Actions = ownerOnlyByDefault({
 
       // nudge / rebrief record only.
       body = `Lane action dispatched: ${label}.${note ? ` Note: ${note}.` : ""} ${queued}`;
-      const entryId = await appendEntry(ctx, {
-        taskId: args.taskId,
-        kind: "lane_action",
-        author: "user",
-        body,
-      });
+      const { entryId, envelope } = await appendLaneActionEntryWithEnvelope(
+        ctx,
+        {
+          taskId: args.taskId,
+          kind: "lane_action",
+          author: "user",
+          body,
+        },
+      );
       effect =
         args.actionType === "nudge"
           ? "nudge recorded and queued for the lane"
           : "rebrief recorded and queued for the lane";
-      const envelope = await stampLaneActionEnvelope(ctx, {
-        entryId,
-        taskId: args.taskId,
-      });
       await emitEvent(ctx, args.taskId, "lane_action.dispatched", {
         taskId: args.taskId,
         entryId,
@@ -19573,7 +19666,12 @@ export const Actions = ownerOnlyByDefault({
         );
       }
       const now = new Date();
-      await db
+      // Exactly-once is enforced by the UPDATE itself, not by the read
+      // above: the predicate admits only a live envelope (pending or
+      // claimed), so two concurrent collections cannot both write —
+      // the loser updates zero rows and is refused with the recorded
+      // outcome re-read from the row.
+      const updated = await db
         .update(schema.laneActionEnvelopes)
         .set({
           state: args.outcome,
@@ -19581,7 +19679,22 @@ export const Actions = ownerOnlyByDefault({
           collectedAt: now,
           updatedAt: now,
         })
-        .where(eq(schema.laneActionEnvelopes.id, envelope.id));
+        .where(
+          and(
+            eq(schema.laneActionEnvelopes.id, envelope.id),
+            inArray(schema.laneActionEnvelopes.state, ["pending", "claimed"]),
+          ),
+        )
+        .returning();
+      if (updated.length === 0) {
+        const [current] = await db
+          .select()
+          .from(schema.laneActionEnvelopes)
+          .where(eq(schema.laneActionEnvelopes.id, envelope.id));
+        throw new Error(
+          `Lane action #${args.entryId} is already ${current?.state ?? "terminal"} — collected by ${current?.collectedBy ?? "unknown"} at ${current?.collectedAt ? current.collectedAt.toISOString() : "an unrecorded time"}. A collection is recorded exactly once.`,
+        );
+      }
       const note = args.note?.trim() ?? "";
       await appendEntry(ctx, {
         taskId: envelope.taskId,

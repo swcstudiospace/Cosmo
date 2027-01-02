@@ -1422,6 +1422,7 @@ function ProseEntry({ entry }: { entry: Entry }) {
           {entry.laneEnvelope.collectedBy
             ? ` · collected by ${entry.laneEnvelope.collectedBy}`
             : ""}
+          {entry.laneEnvelope.overdue ? " · OVERDUE" : ""}
         </p>
       )}
       <EvidenceList evidence={entry.evidence} />
