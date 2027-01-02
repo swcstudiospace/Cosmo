@@ -108,4 +108,4 @@ equals the tested head `b02939a2`.
   a captured delivery. GitHub, Plane, Muse and Grok Bot are faked in tests.
 - Known limits: a reply with prose, calls and trailing commentary is read as a final answer; a plain
   comment to a given-up session is refused until `/cosmo resume`.
-- Scratch clones are kept (HTIL `htil-8f608705e03a`).
+- Scratch clones reconciled 2027-01-02 per owner instruction: 46 Cosmo clones audited, 45 removed, active `tool-report-w1p/cosmo` kept; unique refs preserved under `refs/scratch-reconciled/...`; workspace pass removed 176 clones and 58 clean worktrees (`v27-RECONCILIATION.md`).

@@ -7,7 +7,7 @@ Every agent session died and could only be restarted through Plane; runs on GitH
 - Scope: fifty improvements, evidence-backed by a ten-area audit and adversarially verified against `main` eef03afc (2026-12-30).
 - Ship: one PR per wave; merge only with required checks green; Muse review is not required (owner, 2026-12-30).
 - GitHub Actions is billing-locked (HTIL htil-bd3262a06fb5). Default: hold merges until checks run.
-- Deploy: not without the owner (HTIL htil-fdf97e31b422). Scratch clones are kept (HTIL htil-8f608705e03a).
+- Deploy: not without the owner (HTIL htil-fdf97e31b422). Scratch clones reconciled 2027-01-02 per owner instruction (45 of 46 Cosmo clones removed, active `tool-report-w1p/cosmo` kept; unique refs preserved under `refs/scratch-reconciled/...`).
 - Tracker: Plane project COSMO, programme key `cosmo-v27-agent-basics`; PRDs live in the phase plans.
 
 ## Requirements

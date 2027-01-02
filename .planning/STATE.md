@@ -30,6 +30,10 @@ Deployed live 2027-01-01 in release `219a507796b0` (main `219a5077`, Nomad alloc
 had not rebuilt the Kata image, so the VM had kept running `21beb324`. The live release also carries
 the 8 harness phases (PRs #471, #475, #482, #486, #488, #490, #491) and the Cosmo-50 A-series
 fixes A-03/A-11 (#492) and A-06/A-07/A-09 (#496). Audit: `milestones/v27-MILESTONE-AUDIT.md`.
+Reconciliation 2027-01-02: 45 of 46 Cosmo scratch clones removed (active `tool-report-w1p/cosmo`
+kept; unique refs preserved under `refs/scratch-reconciled/...`), workspace pass removed 176
+scratch clones and 58 clean worktree folders and preserved 70 refs into project repos; record in
+`milestones/v27-RECONCILIATION.md`.
 
 ## Previous Position — v26 (2026-12-29)
 
