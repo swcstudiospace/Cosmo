@@ -1,26 +1,49 @@
 ---
 gsd_state_version: "1.0"
-milestone: v27
-milestone_name: Agent basics
-current_phase: 231
-current_phase_name: Model dispatch reliability
-status: v27 deployed; post-release fixes deployed 2027-01-02 (release a15e04d146cd, provider a15e04d146cd; live /ready 8/8); CI billing-locked
-stopped_at: v27 complete and deployed; post-release deploy verified 2027-01-02
-last_updated: "2027-01-02T03:30:00Z"
-state_head: a15e04d1
+milestone: v28
+milestone_name: Cosmo Super Intelligence
+current_phase: 246
+current_phase_name: Audit & baseline
+status: v28 planned 2027-01-02 (phases 246–250, Plane cosmo-v28, HITL defaults answered); v27 deployed (release a15e04d146cd); host-ci green on main after PR #513 (dialyzer 0 errors; 8 mix-test failures fixed)
+stopped_at: v28 milestone materialised 2027-01-02 — phase 246 ready to execute; PR #513 merged (host-ci green)
+last_updated: "2027-01-02T07:35:00Z"
+state_head: 37a47831
 progress:
-  total_phases: 15
-  completed_phases: 15
-  total_plans: 14
-  completed_plans: 14
-  percent: 100
+  total_phases: 5
+  completed_phases: 0
+  total_plans: 5
+  completed_plans: 0
+  percent: 0
 last_activity: 2027-01-02
-last_activity_desc: v27 deployed; 50 improvements + 8 harness phases + Cosmo-50 40/51 landed live; 58 anchor windows confirmed; Databend cutover; scratch/worktree and .wt reconciliations complete
+last_activity_desc: v28 Cosmo Super Intelligence milestone materialised (Session Providers chat, dedicated Kata tool-call VM, Thesis.dev Generative UI); HITL defaults answered; Plane cosmo-v28; host-ci dialyzer red being cleared
 ---
 
 # Project State
 
-## Current Position — v27 (2026-12-30; deployed 2027-01-01)
+## Current Position — v28 (planned 2027-01-02)
+
+v28 Cosmo Super Intelligence was materialised 2027-01-02 from the owner's brief:
+Cosmo Super Intelligence lives inside Muse and Grok Bot through the Connectors and
+connects to the dedicated server (Nomad cluster + its own Kata Ubuntu VM for tool
+calls); the public chat uses Session Providers (Muse relay 3458 and Grok Bot 18744,
+over Tailscale, Connector streaming tool calls and outputs into the chat) and
+Generative UI is to come from Thesis.dev's API with our own API key.
+
+Phases 246–250 are the five GSD-Core phases / SI Waves: Audit & baseline; Session
+Providers chat; Dedicated tool-call VM; Generative UI; Proof & closeout.
+Requirements: `milestones/v28-REQUIREMENTS.md`; HITL cards answered with defaults:
+`milestones/v28-HITL.md`; Plane programme `cosmo-v28`.
+
+Standing CI state at materialisation: host-ci was red on main at the dialyzer
+step (48 errors, 5 skipped) and, once dialyzer was fixed, at `mix test`
+(8 post-A-series failures). PR #513 (merged `37a47831`, 2027-01-02) cleared
+both at root cause: dialyzer 0 errors (5 ignored), and the 8 tests fixed/updated
+(TurnInbox, Jobs, Learning review wakeup, ChatLive slash refresh, Compaction
+async waits, Engine spill isolation, session_verify spill isolation, A-09
+submit-only rescue diversion). Bazel green; Muse Review report-only and failing
+on every PR (skipped per `green-ci-skip-muse`).
+
+## Previous Position — v27 (2026-12-30; deployed 2027-01-01)
 
 v27 Agent basics is merged and deployed (Phases 231–245): session durability, unblocking and 50
 verified agent-basics gaps are on `main` (PRs #440–#444). The owner had them merged on local test

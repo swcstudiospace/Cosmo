@@ -45,11 +45,26 @@ Phase 102 (Schedulers, dead modules, env docs) is integrated in wiring order (PR
 - **v27 Agent basics** — Phases 231–245 (merged 2026-12-30, deployed 2027-01-01 in release `219a507796b0`, alloc `2001f23c`). Session durability, unblocking and 50 verified agent basics; requirements in `milestones/v27-REQUIREMENTS.md`.
 - **Latest project progress — 2027-01-02** — main `a15e04d1`; live release `a15e04d146cd` (job v35, alloc `4d3b613a`, image `913a38275799`, `/ready` 8/8) carries the post-release merges #502 (console auth/redaction restoration), #503 (console test split) and #506 (session-provider no-quarantine); session-provider host service updated to release `a15e04d146cd`. Console Space Path B publish for #502/#503 remains pending (Space source tree is on the Muse VM, unreachable from the host). The prior release `219a507796b0` carried v27's 50 verified agent-basics improvements (#440–#445), the 8 harness phases from the four-agent forensics (#471/#475/#482/#486/#488/#490/#491), and Cosmo-50 A-series (#492/#493/#496; register 40/51 landed — 29 L + 11 A, 2 partial, 5 superseded, 3 absent, 1 closed-unverifiable; W6 four-agent port absorbed with no duplicate build). `COSMO_ANCHOR=on` has 60 confirmed Solana devnet anchor windows through `2027-01-02T01:00Z`; legacy Databend 18000 rows merged into canonical 8000 and stopped. Deletions: reconciliation pass 1 #504 (45/46 Cosmo scratch clones, 176/198 workspace clones, 58/105 worktree markers; 70 refs preserved), pass 2 #505 (remaining 22 clones + 47 worktree markers; 28 new refs; 12 legitimate submodule markers kept; 3 fresh in-flight scratch clones untouched), pass 3 #507 (all 48 `.wt` snapshots + loose files + agent-realm-wt/_briefs; 27 refs under `refs/wt-reconciled/`; 158 sha256 checks); session-provider #506 deployed 2027-01-02 in release `a15e04d146cd`; console #502/#503 merged with Space Path B publish pending. Records: `milestones/v27-RECONCILIATION.md`.
 
+- **v28 Cosmo Super Intelligence** — Phases 246–250 (planned 2027-01-02; in progress). Cosmo Super Intelligence lives inside Muse and Grok Bot through the Connectors and connects to the dedicated server (Nomad cluster + its own Kata Ubuntu VM for tool calls); the public website's chat uses Session Providers (Muse relay and Grok Bot, reached over Tailscale, with the Connector streaming tool calls and outputs into the chat) and Generative UI is to come from Thesis.dev's API with our own API key. Requirements and HITL defaults: `milestones/v28-REQUIREMENTS.md`, `milestones/v28-HITL.md`; phase plans under `phases/246-v28-*` … `phases/250-v28-*`; Plane programme `cosmo-v28`.
+
 Archives: `milestones/v1-ROADMAP.md` through `milestones/v16-ROADMAP.md`
 with phase directories under `milestones/v1-phases/` through
 `milestones/v16-phases/`.
 
 ## Phases
+
+### v28 Cosmo Super Intelligence (Phases 246–250) — planned 2027-01-02
+
+Materialised 2027-01-02 from the owner's brief; HITL cards enqueued and answered
+with their recommended defaults the same day (`milestones/v28-HITL.md`). Plane
+programme `cosmo-v28` (parent issue with the code-blocked PRD and five phase
+sub-issues). Requirements: `milestones/v28-REQUIREMENTS.md`.
+
+- [ ] Phase 246: v28 Phase 1 / SI Wave 1 — Audit & baseline — wave 1 — CSI-01
+- [ ] Phase 247: v28 Phase 2 / SI Wave 2 — Session Providers chat — wave 2, after 246 — CSI-02..CSI-05
+- [ ] Phase 248: v28 Phase 3 / SI Wave 3 — Dedicated tool-call VM — wave 3, after 247 — CSI-06..CSI-08
+- [ ] Phase 249: v28 Phase 4 / SI Wave 4 — Generative UI — wave 4, after 248 — CSI-09, CSI-10
+- [ ] Phase 250: v28 Phase 5 / SI Wave 5 — Proof & closeout — wave 5, after 246–249 — CSI-11, CSI-12
 
 ### v27 Agent basics (Phases 231–245) — merged 2026-12-30, deployed 2027-01-01
 
