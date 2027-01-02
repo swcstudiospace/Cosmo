@@ -261,6 +261,15 @@ defmodule CosmoHost.Continuum.DiagnosticsReceiptTest do
     File.rm!(link)
   end
 
+  test "an empty workspace is never canonicalised into the working directory (round 6 F-1)" do
+    alias CosmoHost.Continuum.DiagnosticsReceipts
+    assert DiagnosticsReceipts.canonical_workspace("") == ""
+    assert DiagnosticsReceipts.canonical_workspace("   ") == ""
+
+    assert {:error, :workspace_required} =
+             DiagnosticsReceipts.record(capture([]) |> Map.put(:workspace, ""))
+  end
+
   test "workspace canonicalisation: spelling variants share one identity (round 4 F-3)" do
     alias CosmoHost.Continuum.DiagnosticsReceipts
 

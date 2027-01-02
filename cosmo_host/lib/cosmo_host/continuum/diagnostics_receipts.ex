@@ -83,7 +83,16 @@ defmodule CosmoHost.Continuum.DiagnosticsReceipts do
   """
   @spec canonical_workspace(String.t()) :: String.t()
   def canonical_workspace(path) when is_binary(path) do
-    CosmoHost.Lsp.canonical(path) || Path.expand(path)
+    # An empty workspace stays empty (review round 6 F-1 on
+    # PR #521): Path.expand("") is the current working directory,
+    # and canonicalising before validation would launder a
+    # missing workspace into a real one, defeating
+    # DiagnosticsReceipt.build/1's :workspace_required check.
+    if String.trim(path) == "" do
+      ""
+    else
+      CosmoHost.Lsp.canonical(path) || Path.expand(path)
+    end
   end
 
   @doc """
@@ -184,15 +193,23 @@ defmodule CosmoHost.Continuum.DiagnosticsReceipts do
   def history(workspace, limit) when is_binary(workspace) and is_integer(limit) and limit > 0 do
     prefix = @id_prefix <> workspace_digest(canonical_workspace(workspace)) <> "-"
 
-    case Ledger.recent_receipts_by_prefix(prefix, 500) do
+    # Receipt ids embed the zero-padded seq, so lexicographic
+    # order on receipt_id IS seq order: the ledger query orders
+    # and limits exactly, with no fetch cap that could hide the
+    # highest seq (review round 6 F-2 on PR #521). The prefix is
+    # hex + dashes only, safe inside the LIKE by construction;
+    # limit is a validated integer.
+    sql =
+      "SELECT receipt_id, ts, correlation_id, caller, tool, outcome, detail " <>
+        "FROM continuum_receipts WHERE tool = '#{@tool}' " <>
+        "AND receipt_id LIKE '#{prefix}%' ORDER BY receipt_id DESC LIMIT #{limit}"
+
+    case Ledger.query(sql) do
       {:ok, rows} ->
         receipts =
           rows
-          |> Enum.filter(&(&1["tool"] == @tool))
-          |> Enum.map(&decode/1)
+          |> Enum.map(&decode_row/1)
           |> Enum.reject(&is_nil/1)
-          |> Enum.sort_by(fn r -> {r["seq"] || 0, r["ts"] || "", r["receipt_id"]} end, :desc)
-          |> Enum.take(limit)
 
         {:ok, receipts}
 
@@ -281,15 +298,6 @@ defmodule CosmoHost.Continuum.DiagnosticsReceipts do
   end
 
   defp canonicalise_attrs(attrs), do: attrs
-
-  defp decode(%{"detail" => detail, "receipt_id" => id, "ts" => ts}) when is_binary(detail) do
-    case Jason.decode(detail) do
-      {:ok, snapshot} -> present(snapshot, id, ts)
-      _ -> nil
-    end
-  end
-
-  defp decode(_), do: nil
 
   defp decode_row([id, ts, _correlation, _caller, _tool, _outcome, detail]) do
     case Jason.decode(detail) do
