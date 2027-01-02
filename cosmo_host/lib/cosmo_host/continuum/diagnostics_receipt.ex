@@ -181,7 +181,18 @@ defmodule CosmoHost.Continuum.DiagnosticsReceipt do
     server = file[:server] || file["server"]
     entries = file[:diagnostics] || file["diagnostics"] || []
     entries = List.wrap(entries)
-    maps = Enum.filter(entries, &is_map/1)
+
+    # An entry counts as well-formed only as a map whose `code`
+    # is a scalar (string, integer or nil — the LSP shapes). A
+    # map/list code would raise in to_string/1 (review round 3
+    # F-2 on PR #521); such an entry is malformed and dropped,
+    # like any non-map entry.
+    {maps, dropped} =
+      Enum.split_with(entries, fn
+        %{"code" => code} when is_map(code) or is_list(code) -> false
+        %{} -> true
+        _ -> false
+      end)
 
     diagnostics =
       Enum.map(maps, fn entry ->
@@ -193,16 +204,23 @@ defmodule CosmoHost.Continuum.DiagnosticsReceipt do
           "range" => entry["range"],
           "severity" => severity,
           "severity_name" => severity_name(severity),
-          "code" => if(is_nil(entry["code"]), do: nil, else: to_string(entry["code"])),
+          "code" => code_string(entry["code"]),
           "message" => entry["message"],
           "source" => entry["source"]
         }
       end)
 
-    %{diagnostics: diagnostics, dropped: length(entries) - length(maps)}
+    %{diagnostics: diagnostics, dropped: length(dropped)}
   end
 
-  defp normalise_file(_), do: %{diagnostics: [], dropped: 0}
+  # A non-map entry in the files list is itself a dropped unit
+  # (review round 3 F-1 on PR #521): it must force the capture
+  # partial like any other drop, never vanish silently.
+  defp normalise_file(_), do: %{diagnostics: [], dropped: 1}
+
+  defp code_string(nil), do: nil
+  defp code_string(code) when is_binary(code), do: code
+  defp code_string(code) when is_integer(code), do: Integer.to_string(code)
 
   @doc """
   Diagnostics sorted by (file, range start, code) — the order the

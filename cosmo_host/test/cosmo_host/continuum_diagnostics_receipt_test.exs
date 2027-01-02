@@ -149,6 +149,36 @@ defmodule CosmoHost.Continuum.DiagnosticsReceiptTest do
     assert snap["partial_gap"] =~ "dropped 2 malformed broker entries"
   end
 
+  test "a non-map entry in files counts as dropped and forces partial (round 3 F-1)" do
+    attrs =
+      capture([])
+      |> Map.put(:files, ["not-a-file", %{file: "/x/a.ts", server: "s", diagnostics: []}])
+
+    assert {:ok, snap} = DiagnosticsReceipt.build(attrs)
+    assert snap["outcome"] == "partial"
+    assert snap["partial_gap"] =~ "dropped 1 malformed broker entry"
+    assert snap["coverage"] == ["/x/a.ts"]
+  end
+
+  test "an entry with a map or list code is dropped, never raised on (round 3 F-2)" do
+    bad = Map.put(warning_entry(), "code", %{"nested" => true})
+    bad2 = Map.put(warning_entry(), "code", ["x"])
+
+    attrs =
+      capture([])
+      |> Map.put(:files, [
+        %{
+          file: "/x/a.ts",
+          server: "typescript-language-server",
+          diagnostics: [bad, bad2, warning_entry()]
+        }
+      ])
+
+    assert {:ok, snap} = DiagnosticsReceipt.build(attrs)
+    assert [%{"code" => "6133"}] = snap["diagnostics"]
+    assert snap["outcome"] == "partial"
+  end
+
   test "an omitted outcome is an error, never a silent complete (F-7)" do
     attrs = capture([]) |> Map.delete(:outcome)
     assert {:error, :outcome_required} = DiagnosticsReceipt.build(attrs)
