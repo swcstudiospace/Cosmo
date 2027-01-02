@@ -1414,6 +1414,16 @@ function ProseEntry({ entry }: { entry: Entry }) {
       <div className="mt-0.5">
         <ExpandableBody body={entry.body} dense />
       </div>
+      {entry.laneEnvelope && (
+        <p className="ath-data mt-1 text-[11px] opacity-70">
+          Envelope · owner {entry.laneEnvelope.owner} · collect by{" "}
+          {formatTime(entry.laneEnvelope.deadline)} · state{" "}
+          {entry.laneEnvelope.state}
+          {entry.laneEnvelope.collectedBy
+            ? ` · collected by ${entry.laneEnvelope.collectedBy}`
+            : ""}
+        </p>
+      )}
       <EvidenceList evidence={entry.evidence} />
     </div>
   );

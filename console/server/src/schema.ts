@@ -420,6 +420,9 @@ export const BUS_EVENT_TYPES = [
   "block.cleared",
   "ruling.recorded",
   "lane_action.dispatched",
+  // Wave 5 (Space task 54): the recorded collection that closes a lane
+  // action's intent envelope (collectLaneAction).
+  "lane_action.collected",
   "approval.raised",
   "approval.resolved",
   "evidence.attached",
@@ -1348,6 +1351,34 @@ export const hitlCards = sqliteTable("hitl_cards", {
     .$defaultFn(() => new Date()),
   answeredAt: integer("answered_at", { mode: "timestamp_ms" }),
   answeredBy: text("answered_by"),
+});
+// Lane-action intent envelopes (Runtime Error Handling Wave 5, Space
+// task 54): every lane_action dispatch carries an envelope — owner,
+// deadline, state, collectedBy — so an uncollected instruction is a
+// visible runtime error (census class C1), not a silent wait. One row
+// per lane_action entry, stamped by dispatchLaneAction in the same
+// operation that appends the entry; collectLaneAction is the only
+// writer of the terminal fields. Pre-W5 dispatches have no row and are
+// never backfilled or guessed.
+export const laneActionEnvelopes = sqliteTable("lane_action_envelopes", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  entryId: integer("entry_id").notNull().unique(),
+  taskId: integer("task_id").notNull(),
+  owner: text("owner").notNull(),
+  deadline: integer("deadline", { mode: "timestamp_ms" }).notNull(),
+  state: text("state", {
+    enum: ["pending", "claimed", "collected", "dispositioned-dead", "failed"],
+  })
+    .notNull()
+    .default("pending"),
+  collectedBy: text("collected_by"),
+  collectedAt: integer("collected_at", { mode: "timestamp_ms" }),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
 });
 
 // No-question waiting reasons: the record a task's waitingRef points at

@@ -343,3 +343,82 @@ describe("write safety", () => {
     expect([count("tasks"), count("waves")]).toEqual([1, 1]);
   });
 });
+
+describe("lane-action intent envelope (Wave 5, Space task 54)", () => {
+  type Envelope = {
+    owner: string;
+    deadline: string;
+    state: string;
+    collectedBy: string | null;
+    collectedAt: string | null;
+  };
+  type EntryRow = { id: number; kind: string; laneEnvelope: Envelope | null };
+  type TaskDetail = { entries: EntryRow[] };
+
+  test("dispatch stamps an envelope; collect closes it exactly once", async () => {
+    const { as } = space();
+    const ctx = as(owner);
+    const { id } = await newTask(ctx);
+    const dispatched = await call<{
+      entryId: number;
+      effect: string;
+      envelope: Envelope;
+    }>("dispatchLaneAction", ctx, {
+      taskId: id,
+      actionType: "nudge",
+      note: "check the thing",
+    });
+    expect(dispatched.envelope.state).toBe("pending");
+    expect(dispatched.envelope.owner).toBe("owning lane");
+    expect(dispatched.envelope.collectedBy).toBeNull();
+    const untilDeadline =
+      new Date(dispatched.envelope.deadline).getTime() - Date.now();
+    expect(untilDeadline).toBeGreaterThan(50 * 60 * 1000);
+    expect(untilDeadline).toBeLessThanOrEqual(60 * 60 * 1000 + 5000);
+
+    const before = await call<TaskDetail>("getTask", ctx, { taskId: id });
+    const entry = before.entries.find((e) => e.id === dispatched.entryId);
+    expect(entry?.kind).toBe("lane_action");
+    expect(entry?.laneEnvelope?.state).toBe("pending");
+
+    const collected = await call<{
+      entryId: number;
+      state: string;
+      collectedBy: string;
+    }>("collectLaneAction", ctx, {
+      entryId: dispatched.entryId,
+      collectedBy: "lane seat test",
+      outcome: "collected",
+    });
+    expect(collected.state).toBe("collected");
+    expect(collected.collectedBy).toBe("lane seat test");
+
+    const after = await call<TaskDetail>("getTask", ctx, { taskId: id });
+    const closed = after.entries.find((e) => e.id === dispatched.entryId);
+    expect(closed?.laneEnvelope?.state).toBe("collected");
+    expect(closed?.laneEnvelope?.collectedBy).toBe("lane seat test");
+    expect(closed?.laneEnvelope?.collectedAt).not.toBeNull();
+
+    await expect(
+      call("collectLaneAction", ctx, {
+        entryId: dispatched.entryId,
+        collectedBy: "someone else",
+      }),
+    ).rejects.toThrow("already collected");
+  });
+
+  test("collect refuses an entry that carries no envelope", async () => {
+    const { as } = space();
+    const ctx = as(owner);
+    const { id } = await newTask(ctx);
+    const detail = await call<TaskDetail>("getTask", ctx, { taskId: id });
+    const first = detail.entries[0];
+    expect(first).toBeDefined();
+    await expect(
+      call("collectLaneAction", ctx, {
+        entryId: first!.id,
+        collectedBy: "lane seat test",
+      }),
+    ).rejects.toThrow("no lane-action envelope");
+  });
+});
