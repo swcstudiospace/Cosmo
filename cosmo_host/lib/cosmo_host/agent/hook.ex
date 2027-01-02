@@ -16,25 +16,29 @@ defmodule CosmoHost.Agent.Hook do
           required(:name) => String.t() | nil,
           required(:ok) => boolean() | nil,
           required(:content) => term(),
+          optional(:args) => map(),
           optional(:status) => String.t() | nil,
           optional(:why) => String.t() | nil
         }
 
-  @type usage :: %{String.t() => non_neg_integer()}
+  @type usage :: %{String.t() => number() | map()}
 
   @type context :: %{
           session_id: String.t(),
-          turn: pos_integer(),
+          turn: non_neg_integer(),
           kind: String.t(),
+          branch: String.t(),
           depth: non_neg_integer(),
           mode: String.t(),
           turn_records: [map()],
-          usage: %{String.t() => usage()},
+          usage: usage(),
           plan: [map()],
           nudged: MapSet.t(String.t()),
           tools: [CosmoHost.Agent.Tools.tool()],
           budgets: map(),
-          elapsed_ms: non_neg_integer()
+          elapsed_ms: non_neg_integer(),
+          jobs: [String.t()],
+          subagents: [String.t()]
         }
 
   @doc "Before each model request; `{:stop, reason}` ends the turn."

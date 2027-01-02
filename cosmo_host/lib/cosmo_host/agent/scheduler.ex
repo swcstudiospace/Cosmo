@@ -491,7 +491,7 @@ defmodule CosmoHost.Agent.Scheduler.Cron do
     root = Application.get_env(:cosmo_host, :agent_zoneinfo_dir, "/usr/share/zoneinfo")
 
     safe? =
-      is_binary(name) and name != "" and name =~ ~r/\A[A-Za-z0-9_+\-\/]+\z/ and
+      name != "" and name =~ ~r/\A[A-Za-z0-9_+\-\/]+\z/ and
         not String.contains?(name, "..") and not String.starts_with?(name, "/")
 
     if safe? do
@@ -1452,7 +1452,7 @@ defmodule CosmoHost.Agent.Scheduler do
 
   defp check_spec({:cron, expression, timezone}, opts) do
     with {:ok, _cron} <- Cron.parse(expression),
-         true <- is_binary(timezone) and Cron.valid_timezone?(timezone),
+         true <- Cron.valid_timezone?(timezone) and is_binary(timezone),
          :ok <- check_catch_up(opts[:catch_up]) do
       :ok
     else

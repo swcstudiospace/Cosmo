@@ -79,15 +79,15 @@ defmodule CosmoHost.Agent.Journal do
   @spec records_on([entry()], String.t() | nil) :: [entry()]
   def records_on(records, branch \\ nil) do
     records = Enum.sort_by(records, &(&1["seq"] || 0))
-    visible(records, branch || default_branch(), MapSet.new())
+    visible(records, branch || default_branch(), [])
   end
 
   # The records visible on one branch, following parent links and rewinds.
   defp visible(records, branch, seen) do
-    if MapSet.member?(seen, branch) do
+    if branch in seen do
       []
     else
-      seen = MapSet.put(seen, branch)
+      seen = [branch | seen]
       defs = branch_defs(records)
       own = Enum.filter(records, &(branch_of(&1) == branch))
 
@@ -147,7 +147,7 @@ defmodule CosmoHost.Agent.Journal do
   end
 
   @doc "The records of `session_id` visible on `branch`."
-  @spec load_branch(module(), String.t(), String.t()) :: {:ok, [entry()]} | {:error, term()}
+  @spec load_branch(module(), String.t(), String.t() | nil) :: {:ok, [entry()]} | {:error, term()}
   def load_branch(journal, session_id, branch \\ nil) do
     with {:ok, records} <- journal.load(session_id),
          do: {:ok, records_on(records, branch)}

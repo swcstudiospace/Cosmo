@@ -975,6 +975,10 @@ defmodule CosmoHost.Agent.EngineTest do
   test "a large tool output is shaped to the cap, spilled outside the workspace, and journalled" do
     dir = Path.join(System.tmp_dir!(), "cosmo-tool-spill-#{System.unique_integer([:positive])}")
     put_env(:agent_tool_spill_dir, dir)
+    # A-07 spill replaces a journal tool-result body above :agent_spill_bytes
+    # (default 16_384) with a reference record; lift the threshold here so the
+    # Frame result cap and its spillover file are what this test observes.
+    put_env(:agent_spill_bytes, 1_000_000)
     on_exit(fn -> File.rm_rf(dir) end)
 
     big =
@@ -1004,6 +1008,10 @@ defmodule CosmoHost.Agent.EngineTest do
   test "a large tool output is redacted before it is spilled" do
     dir = Path.join(System.tmp_dir!(), "cosmo-tool-spill-#{System.unique_integer([:positive])}")
     put_env(:agent_tool_spill_dir, dir)
+    # A-07 spill replaces a journal tool-result body above :agent_spill_bytes
+    # (default 16_384) with a reference record; lift the threshold here so the
+    # Frame result redaction and its spillover file are what this test observes.
+    put_env(:agent_spill_bytes, 1_000_000)
     on_exit(fn -> File.rm_rf(dir) end)
 
     body = String.duplicate("a1B2c3D4", 5)

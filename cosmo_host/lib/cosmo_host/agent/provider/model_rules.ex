@@ -69,7 +69,7 @@ defmodule CosmoHost.Agent.Provider.ModelRules do
 
           {:error, reason} ->
             {:error,
-             "model rules file #{inspect(path)} is not valid JSON: #{decode_reason(reason)}"}
+             "model rules file #{inspect(path)} is not valid JSON: #{Exception.message(reason)}"}
         end
 
       {:error, reason} ->
@@ -77,9 +77,6 @@ defmodule CosmoHost.Agent.Provider.ModelRules do
          "model rules file #{inspect(path)} could not be read: #{inspect(reason, limit: 10)}"}
     end
   end
-
-  defp decode_reason(%{__exception__: true} = error), do: Exception.message(error)
-  defp decode_reason(reason), do: inspect(reason, limit: 10)
 
   defp from_app do
     case Application.get_env(:cosmo_host, :agent_model_rules) do

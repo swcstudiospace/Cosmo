@@ -84,6 +84,10 @@ defmodule CosmoHost.Agent.SessionVerifyTest do
   end
 
   test "an oversized result is cut with the marker and recorded as truncated" do
+    # A-07 spill replaces a journal tool-result body above :agent_spill_bytes
+    # (default 16_384) with a reference record; lift the threshold here so the
+    # Frame result cap and its marker are what this test observes.
+    put_env(:agent_spill_bytes, 1_000_000)
     output = String.duplicate("x", 70_000)
     id = open([tool("echo", "read", "allow", output)], use_tool("echo"))
     {result, _outcome} = run(id)

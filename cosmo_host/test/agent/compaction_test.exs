@@ -311,7 +311,10 @@ defmodule CosmoHost.Agent.CompactionTest do
     :ok = Agent.subscribe(id)
     {:ok, _} = Agent.submit(id, "go")
     turn_end(id)
-    {:ok, _} = Agent.status(id)
+
+    # Compaction runs beside the turn, so its summary may land after the
+    # turn_end broadcast: wait for it instead of counting status calls.
+    assert %{"text" => "SUMMARY"} = summary_of(id)
 
     {:ok, records} = Journal.Memory.load(id)
     assert [%{"text" => "SUMMARY"}] = Enum.filter(records, &(&1["kind"] == "summary"))
@@ -386,13 +389,21 @@ defmodule CosmoHost.Agent.CompactionTest do
     Application.put_env(:cosmo_host, :agent_compact_bytes, 1_000)
     {:ok, _} = Agent.submit(id, "go")
     turn_end(id)
-    {:ok, _} = Agent.status(id)
-    {:ok, _} = Agent.status(id)
 
-    {:ok, records} = Journal.Memory.load(id)
+    # Each summary starts the next compaction beside the turn: wait until the
+    # chain has journalled both before reading the journal.
+    summaries =
+      eventually(fn ->
+        {:ok, records} = Journal.Memory.load(id)
+
+        case Enum.filter(records, &(&1["kind"] == "summary")) do
+          [_, _ | _] = found -> found
+          _ -> nil
+        end
+      end)
 
     assert [%{"text" => "FIRST", "through" => first}, %{"text" => "SECOND", "through" => second}] =
-             Enum.filter(records, &(&1["kind"] == "summary"))
+             summaries
 
     assert second > first
   end

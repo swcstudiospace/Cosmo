@@ -393,12 +393,12 @@ defmodule CosmoHost.Agent.Policy.ShellClauses do
 
   defp take_balanced(<<"'", rest::binary>>, depth, acc) do
     {content, rest} = take_single(rest)
-    take_balanced(rest, depth, [<<"'", content, "'">> | acc])
+    take_balanced(rest, depth, [<<"'", content::binary, "'">> | acc])
   end
 
   defp take_balanced(<<"\"", rest::binary>>, depth, acc) do
     {content, rest} = take_double(rest, [])
-    take_balanced(rest, depth, [<<"\"", content, "\"">> | acc])
+    take_balanced(rest, depth, [<<"\"", content::binary, "\"">> | acc])
   end
 
   defp take_balanced(<<"(", rest::binary>>, depth, acc) do

@@ -240,7 +240,7 @@ defmodule CosmoHost.Agent.Session do
             do: Map.put(entry, "prepare", true),
             else: entry
 
-        case record(state, [entry]) do
+        case record(state, [entry], divert?: true) do
           {:ok, state} ->
             {:reply, {:ok, input_id}, submitted(state, input_id), {:continue, :drain}}
 
@@ -801,6 +801,11 @@ defmodule CosmoHost.Agent.Session do
     end
   end
 
+  # A review session is internal to Learning, not a delegated subagent: its
+  # turn end leaves the parent's inbox alone.
+  def handle_info({:agent_turn, _child_id, %{"kind" => "review"}}, state),
+    do: {:noreply, state}
+
   # A child session that named this one its parent ended a turn: its notice
   # joins the durable inbox and is delivered like any other notice.
   def handle_info({:agent_turn, child_id, %{"parent" => parent} = summary}, %{id: id} = state)
@@ -1101,7 +1106,9 @@ defmodule CosmoHost.Agent.Session do
       nudged: MapSet.new(),
       tools: state.tools,
       budgets: budgets(state),
-      elapsed_ms: 0
+      elapsed_ms: 0,
+      jobs: [],
+      subagents: []
     }
 
     _updates = Hooks.on_session_start(state.hooks, context, state.observers)
@@ -2689,8 +2696,6 @@ defmodule CosmoHost.Agent.Session do
 
   defp reset_denials(%{turn: %{} = turn} = state),
     do: %{state | turn: %{turn | denials_streak: 0}}
-
-  defp reset_denials(state), do: state
 
   # A declared ask call or an external action still waits for the operator's
   # answer; only a call that is really allowed resets the streak.
@@ -5005,7 +5010,12 @@ defmodule CosmoHost.Agent.Session do
   end
 
   # Writes made while answering a call, outside the action queue.
-  defp record(state, entries) do
+  # `divert?: true` is A-09 diversion for the caller's own input (submit): a
+  # retry re-stamps the same seq and reconcile dedupes on equivalence. Other
+  # call-time writes are not diverted: the caller is told the write failed,
+  # and the seq is unchanged on error, so a later write would re-stamp the
+  # same seq and a rescued copy would conflict with it at the next load.
+  defp record(state, entries, opts \\ []) do
     {stamped, next} = stamp(state, entries)
 
     case append(state, stamped) do
@@ -5013,11 +5023,7 @@ defmodule CosmoHost.Agent.Session do
         {:ok, commit(next, stamped)}
 
       {:error, _} = error ->
-        # A-09: a failed call-time write is diverted like a failed turn
-        # persist. The caller is told the write failed and may send it
-        # again — a retry re-stamps the same seq, so the journal ends
-        # with one copy and the rescue file retires at the next load.
-        _ = SessionRescue.divert(state.id, stamped)
+        if opts[:divert?], do: SessionRescue.divert(state.id, stamped)
         {error, state}
     end
   end
