@@ -22,6 +22,15 @@ defmodule CosmoHostWeb.OpsControllerTest do
     |> Map.new(fn [_, kind, n] -> {kind, String.to_integer(n)} end)
   end
 
+  # The scrape waits 2 s for the attention count and else reports the last
+  # one; on a slow runner that last count can predate the change under test.
+  # Wait for a completed count first, so the value read is a fresh one.
+  defp fresh_attention_counts(conn) do
+    _ = GenServer.call(CosmoHost.Metrics, :attention, 30_000)
+    _ = GenServer.call(CosmoHost.Metrics, :attention, 30_000)
+    attention_counts(conn)
+  end
+
   # A journal whose listing answers only when the test releases it.
   defmodule SlowListing do
     def sessions do
@@ -160,7 +169,7 @@ defmodule CosmoHostWeb.OpsControllerTest do
   end
 
   test "metrics count the sessions that need someone", %{conn: conn} do
-    before = attention_counts(conn)
+    before = fresh_attention_counts(conn)
 
     start_supervised!({Scripted, [{:error, {:capacity, "busy"}}]})
     watch_session_events()
@@ -174,12 +183,12 @@ defmodule CosmoHostWeb.OpsControllerTest do
     :ok = GenServer.stop(Agent.whereis(dead))
     :ok = Warden.record(Journal.Memory, dead, "gave_up")
 
-    during = attention_counts(conn)
+    during = fresh_attention_counts(conn)
     assert during["held"] == before["held"] + 1
     assert during["given_up"] == before["given_up"] + 1
 
     :ok = GenServer.stop(Agent.whereis(held))
-    assert attention_counts(conn)["held"] == before["held"]
+    assert fresh_attention_counts(conn)["held"] == before["held"]
   end
 
   test "metrics serve the last session count while a listing is slow", %{conn: conn} do
@@ -198,12 +207,12 @@ defmodule CosmoHostWeb.OpsControllerTest do
     {:ok, id} = Agent.open_session(tools: [], journal: Journal.Memory, graph: Graph.Memory)
     put_env_for_test(:agent_journal, Journal.Memory)
     :ok = GenServer.stop(Agent.whereis(id))
-    before = attention_counts(conn)
+    before = fresh_attention_counts(conn)
 
     :ok = Warden.record(Journal.Memory, id, "gave_up")
     CosmoHost.Agent.Session.emit(id, :gave_up, "crash loop")
 
-    assert attention_counts(conn)["given_up"] == before["given_up"] + 1
+    assert fresh_attention_counts(conn)["given_up"] == before["given_up"] + 1
   end
 
   test "metrics count a session crash", %{conn: conn} do
