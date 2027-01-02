@@ -43,6 +43,7 @@ Phase 102 (Schedulers, dead modules, env docs) is integrated in wiring order (PR
 - **v25 Verified calls** — Phases 220–223 (shipped 2026-12-28; audit in `milestones/v25-MILESTONE-AUDIT.md`). Byte-level verification of every tool call and skill load: two Rattle verifiers with proofs and their Rust twin.
 - **v26 Open remainders** — Phases 224–230 (shipped 2026-12-29; #338–#341 merged, owner-gated items open; audit in `milestones/v26-MILESTONE-AUDIT.md`).
 - **v27 Agent basics** — Phases 231–245 (merged 2026-12-30, deployed 2027-01-01 in release `219a507796b0`, alloc `2001f23c`). Session durability, unblocking and 50 verified agent basics; requirements in `milestones/v27-REQUIREMENTS.md`.
+- **Latest project progress — 2027-01-02** — main `5468e7a5`; live release `219a507796b0` (job v33, alloc `140973c5`, `/ready` 8/8) carries v27, the 8 harness phases and Cosmo-50 A-series; `COSMO_ANCHOR=on` with 58 confirmed Solana devnet anchor windows through `2027-01-02T01:00Z`; legacy Databend 18000 rows merged into canonical 8000; console fixes #502/#503, session-provider #506, and scratch/worktree + `.wt` reconciliation (#504/#505/#507: 27 refs under `refs/wt-reconciled/`, 158 sha256 checks) landed. Records: `milestones/v27-RECONCILIATION.md`.
 
 Archives: `milestones/v1-ROADMAP.md` through `milestones/v16-ROADMAP.md`
 with phase directories under `milestones/v1-phases/` through
