@@ -88,7 +88,10 @@ defmodule CosmoHost.Continuum.DiagnosticsReceipt do
   def build(attrs) when is_map(attrs) do
     workspace = attrs[:workspace] || attrs["workspace"]
     boundary = attrs[:boundary] || attrs["boundary"]
-    outcome = attrs[:outcome] || attrs["outcome"] || "complete"
+    # No default outcome (review F-7 on PR #521): completeness is a
+    # claim the capturer must make explicitly. An omitted outcome
+    # is an error, never a silent "complete".
+    outcome = attrs[:outcome] || attrs["outcome"]
     files = attrs[:files] || attrs["files"] || []
 
     cond do
@@ -98,6 +101,9 @@ defmodule CosmoHost.Continuum.DiagnosticsReceipt do
       boundary not in @boundaries ->
         {:error, {:unknown_boundary, boundary}}
 
+      is_nil(outcome) ->
+        {:error, :outcome_required}
+
       outcome not in ["complete", "partial"] ->
         {:error, {:unknown_outcome, outcome}}
 
@@ -105,10 +111,25 @@ defmodule CosmoHost.Continuum.DiagnosticsReceipt do
         {:error, :files_must_be_a_list}
 
       true ->
+        normalised = Enum.map(files, &normalise_file/1)
+
         diagnostics =
-          files
-          |> Enum.flat_map(&normalise_file/1)
+          normalised
+          |> Enum.flat_map(& &1.diagnostics)
           |> sort_diagnostics()
+
+        dropped = normalised |> Enum.map(& &1.dropped) |> Enum.sum()
+
+        # A capture that dropped malformed broker entries is
+        # partial by construction, whatever the capturer claimed
+        # (review F-7): the gap is named, and a partial picture
+        # can never project CLEAN.
+        {outcome, partial_gap} =
+          downgrade_for_dropped(
+            outcome,
+            attrs[:partial_gap] || attrs["partial_gap"],
+            dropped
+          )
 
         coverage =
           files
@@ -127,7 +148,7 @@ defmodule CosmoHost.Continuum.DiagnosticsReceipt do
           "captured_at" => attrs[:captured_at] || attrs["captured_at"],
           "coverage" => coverage,
           "outcome" => outcome,
-          "partial_gap" => attrs[:partial_gap] || attrs["partial_gap"],
+          "partial_gap" => partial_gap,
           "diagnostics" => diagnostics,
           "counts" => counts(diagnostics)
         }
@@ -136,40 +157,52 @@ defmodule CosmoHost.Continuum.DiagnosticsReceipt do
     end
   end
 
+  defp downgrade_for_dropped(outcome, gap, 0), do: {outcome, gap}
+
+  defp downgrade_for_dropped(_outcome, gap, dropped) do
+    note = "dropped #{dropped} malformed broker #{if dropped == 1, do: "entry", else: "entries"}"
+
+    {"partial", if(gap, do: gap <> "; " <> note, else: note)}
+  end
+
   def build(_), do: {:error, :invalid_input}
 
   defp file_path(%{} = file), do: file[:file] || file["file"] || file[:path] || file["path"]
   defp file_path(_), do: nil
 
+  # Returns %{diagnostics: [...], dropped: n}. A malformed entry
+  # (not a map) is dropped, never raised on (review F-3 on
+  # PR #521): one bad entry must not crash a whole capture. The
+  # drop is counted, and build/1 downgrades the capture to
+  # partial on any drop (review F-7) — a dropped entry could have
+  # been an error, so the picture is never silently complete.
   defp normalise_file(%{} = file) do
     path = file_path(file)
     server = file[:server] || file["server"]
     entries = file[:diagnostics] || file["diagnostics"] || []
+    entries = List.wrap(entries)
+    maps = Enum.filter(entries, &is_map/1)
 
-    # A malformed entry (not a map) is dropped, never raised on
-    # (review F-3 on PR #521): one bad entry must not crash a whole
-    # capture. A dropped entry can only understate the picture, and
-    # the capturer records such a capture as partial.
-    entries
-    |> List.wrap()
-    |> Enum.filter(&is_map/1)
-    |> Enum.map(fn entry ->
-      severity = entry["severity"]
+    diagnostics =
+      Enum.map(maps, fn entry ->
+        severity = entry["severity"]
 
-      %{
-        "file" => path,
-        "server" => server,
-        "range" => entry["range"],
-        "severity" => severity,
-        "severity_name" => severity_name(severity),
-        "code" => if(is_nil(entry["code"]), do: nil, else: to_string(entry["code"])),
-        "message" => entry["message"],
-        "source" => entry["source"]
-      }
-    end)
+        %{
+          "file" => path,
+          "server" => server,
+          "range" => entry["range"],
+          "severity" => severity,
+          "severity_name" => severity_name(severity),
+          "code" => if(is_nil(entry["code"]), do: nil, else: to_string(entry["code"])),
+          "message" => entry["message"],
+          "source" => entry["source"]
+        }
+      end)
+
+    %{diagnostics: diagnostics, dropped: length(entries) - length(maps)}
   end
 
-  defp normalise_file(_), do: []
+  defp normalise_file(_), do: %{diagnostics: [], dropped: 0}
 
   @doc """
   Diagnostics sorted by (file, range start, code) — the order the

@@ -132,7 +132,7 @@ defmodule CosmoHost.Continuum.DiagnosticsReceiptTest do
     assert DiagnosticsReceipt.content_hash(complete) != DiagnosticsReceipt.content_hash(partial)
   end
 
-  test "malformed broker entries are dropped, never raised on (F-3)" do
+  test "malformed broker entries are dropped, never raised on (F-3), and the capture downgrades to partial (F-7)" do
     attrs =
       capture([])
       |> Map.put(:files, [
@@ -145,6 +145,13 @@ defmodule CosmoHost.Continuum.DiagnosticsReceiptTest do
 
     assert {:ok, snap} = DiagnosticsReceipt.build(attrs)
     assert [%{"severity_name" => "warning"}] = snap["diagnostics"]
+    assert snap["outcome"] == "partial"
+    assert snap["partial_gap"] =~ "dropped 2 malformed broker entries"
+  end
+
+  test "an omitted outcome is an error, never a silent complete (F-7)" do
+    attrs = capture([]) |> Map.delete(:outcome)
+    assert {:error, :outcome_required} = DiagnosticsReceipt.build(attrs)
   end
 
   test "content hash changes when the picture changes" do

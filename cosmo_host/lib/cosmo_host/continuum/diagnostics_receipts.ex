@@ -165,10 +165,16 @@ defmodule CosmoHost.Continuum.DiagnosticsReceipts do
   @spec by_hash(String.t()) :: {:ok, map() | nil} | {:error, term()}
   def by_hash("sha256:" <> hex = hash) when byte_size(hex) == 64 do
     if Regex.match?(~r/\A[0-9a-f]{64}\z/, hex) do
+      # No LIMIT and an explicit ORDER BY (review F-6 on PR #521):
+      # a capped, unordered pre-filter could drop the newest true
+      # match before the seq comparison ever saw it. Matches for
+      # one exact hash string are few by construction, and the
+      # authoritative ordering (highest seq) is applied in Elixir
+      # over the verified set below.
       sql =
         "SELECT receipt_id, ts, correlation_id, caller, tool, outcome, detail " <>
           "FROM continuum_receipts WHERE tool = '#{@tool}' " <>
-          "AND detail LIKE '%\"content_hash\":\"#{hash}\"%' LIMIT 50"
+          "AND detail LIKE '%\"content_hash\":\"#{hash}\"%' ORDER BY ts DESC"
 
       case Ledger.query(sql) do
         {:ok, rows} ->
@@ -176,7 +182,8 @@ defmodule CosmoHost.Continuum.DiagnosticsReceipts do
           # text (diagnostic messages can embed the hash-shaped
           # string); the decoded receipt's own content_hash must
           # equal the requested hash before the row counts as a
-          # match (review F-5 on PR #521).
+          # match (review F-5 on PR #521) — verified again on the
+          # selected receipt before it is returned.
           newest =
             rows
             |> Enum.map(&decode_row/1)
@@ -184,7 +191,11 @@ defmodule CosmoHost.Continuum.DiagnosticsReceipts do
             |> Enum.filter(&(&1["content_hash"] == hash))
             |> Enum.max_by(fn r -> r["seq"] || 0 end, fn -> nil end)
 
-          {:ok, newest}
+          if newest && newest["content_hash"] == hash do
+            {:ok, newest}
+          else
+            {:ok, nil}
+          end
 
         {:error, _} = error ->
           error

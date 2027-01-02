@@ -4,21 +4,19 @@ defmodule CosmoHost.Continuum.DiagnosticsReceiptsLiveTest do
   (excluded by default; run with `mix test --include lsp_live`).
 
   Writes snapshots for a throwaway workspace identity, then reads
-  them back in all three shapes (latest / history / by-hash),
-  checks the record-only-on-change no-op, and checks that a
-  snapshot built from the U0-recorded live broker picture projects
-  consistently with that picture (the broker call itself was made
-  in U0 against the production host; it is not repeated here).
-  The workspace path names this test run; the receipts are real
-  ledger rows, kept as the unit's evidence (their hashes are
-  recorded in the programme's W2-U1-RECORD.md).
+  them back in all three shapes (latest / history / by-hash) and
+  checks the record-only-on-change no-op. Projection behaviour is
+  covered by the pure unit suite; this file's job is only the real
+  ledger round trip. The workspace path names this test run; the
+  receipts are real ledger rows, kept as the unit's evidence
+  (their hashes are recorded in the programme's W2-U1-RECORD.md).
   """
 
   use ExUnit.Case, async: false
 
   @moduletag :lsp_live
 
-  alias CosmoHost.Continuum.{DiagnosticsReceipt, DiagnosticsReceipts, Ledger}
+  alias CosmoHost.Continuum.{DiagnosticsReceipts, Ledger}
 
   @workspace "/data/administrator/scratch/cosmo-lsp-continuum/u1-live-workspace"
 
@@ -34,6 +32,7 @@ defmodule CosmoHost.Continuum.DiagnosticsReceiptsLiveTest do
       revision: "u1-live-proof",
       boundary: boundary,
       actor: "u1-live-test",
+      outcome: "complete",
       captured_at: DateTime.utc_now() |> DateTime.to_iso8601(),
       files: [
         %{
@@ -101,31 +100,5 @@ defmodule CosmoHost.Continuum.DiagnosticsReceiptsLiveTest do
 
     IO.puts("U1_LIVE clean=#{clean["receipt_id"]} hash=#{clean["content_hash"]}")
     IO.puts("U1_LIVE red=#{red["receipt_id"]} hash=#{red["content_hash"]}")
-  end
-
-  test "projection of a snapshot built from the U0-recorded live broker picture is consistent with it" do
-    # The live picture for this file, captured in U0 (C7) against
-    # the production host: the broker answered 0 diagnostics for
-    # lsp.ex. This test does not call the broker; it builds the
-    # snapshot from that recorded picture and checks the projection
-    # agrees with it (CLEAN for a complete, empty picture).
-    attrs = %{
-      workspace: "/home/administrator/src/repos/Cosmo",
-      workspace_name: "Cosmo",
-      revision: "live-picture-u0",
-      boundary: "explicit_request",
-      actor: "u1-live-test",
-      captured_at: DateTime.utc_now() |> DateTime.to_iso8601(),
-      files: [
-        %{
-          file: "/home/administrator/src/repos/Cosmo/cosmo_host/lib/cosmo_host/lsp.ex",
-          server: "elixirls",
-          diagnostics: []
-        }
-      ]
-    }
-
-    assert {:ok, snap} = DiagnosticsReceipt.build(attrs)
-    assert DiagnosticsReceipt.projection(snap) == "CLEAN"
   end
 end
