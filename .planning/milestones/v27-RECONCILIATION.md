@@ -79,6 +79,66 @@ Workspace pass (same owner instruction, all projects):
   removed.
 - Disk use dropped from 83% to 75% (about 141G freed).
 
+## Second pass — remaining 22 clones and 47 worktree folders (2027-01-02)
+
+Owner follow-up: reconcile the 22 kept scratch clones and 47 kept worktree folders.
+
+Scratch clones (all 22 now removed):
+- Preserved unique work as commits under `refs/scratch-reconciled/` in project repos:
+  - Cosmo `tool-report-w1p/w1p-absorption-test` (`104e495c`) — untracked
+    `cosmo_host/test/w1p_absorption_test.exs` (sha256 `db7377a6…`).
+  - claude-ultrathink `ultrathink-smoothness-w4/review-artifacts` (`604ac98c`) — 10
+    PR #740 disposition/evidence files.
+  - superintelligence `mission-unpromptable-frontend/apps-frontend` (`66ab3a5e`) — 15
+    ReactLynx slice-1 source/config files under `apps/frontend/`.
+  - yakuza `yakuza-w10/threshold-unit-11-02` (`f29de433`) — 5 threshold unit files.
+  - autonogrammer `ompos-r15/*` — fetched 3 branches (`gsd-r15-validate-phase`,
+    `gsd-r15-validate-s2`, `feat-autonogrammer-integration`) + `wt-phase-ignored-work`
+    (`35e3f4c4`) preserving `r15-ignored-work.local`.
+  - pumpgrok `pumpgrok-wt/*` — 20 refs (103 unique blobs): `sweep-b04-r11` code deltas,
+    `phase-13-*` evidence XML/JSON, `phase-18-plan`, workflow/live-mark artifacts,
+    `archive` 15 unique files, `readiness-dependency-patch`.
+- Safe delete (already in project refs / GitHub remote / generated junk):
+  `core40-w6`, `core40-w7`, `anda-db-27d4e16b`, `prfix-forge-bot`,
+  `prfix-forge-bot-23`, `prfix-github`, `runners-w5/code-actions`,
+  `trex-debug6`, `trex-gate3`, `trex-index-ruling`, `ultrathink-w3/pr633`,
+  `ef2-w2/main-41ebb1c1`, `trex-activation/substrate-pilot`,
+  `trex-pristine-repro/fix-src`, `trex-run6-substrate`, `w3-checks/workspace`,
+  `w3-pin`, `trex-amend2-mergebase/main-wt` (0 unique blobs; Amendment 2 landed in
+  claude-ultrathink main as `61efea97`+).
+- Total 22 original paths verified absent. 28 new refs under `refs/scratch-reconciled/`
+  across Cosmo 1, claude-ultrathink 1, superintelligence 1, yakuza 1, autonogrammer 4,
+  pumpgrok 20.
+
+Worktree folders (all 47 kept markers retired; 12 legitimate project submodule markers remain):
+- Removed orphaned/marker worktrees: `kanbanos-wt/brand`, `muse-work/.../op139`,
+  `muse-work/.../op143` (local ref `dependabot/submodules/redteam-b5cbb46 @ ae0f90bd`
+  verified), `wt/gsd-pstack-poteto-readonly` (+ nested submodules; matches
+  `feat/duet-poteto-readonly @ b9045c7`), `wt/tool-use` (equals
+  `feat/tool-use-enforcement` tree; only generated `events.jsonl`/`.so` extra),
+  all 36 `pumpgrok-wt` dirs + `readiness-dependency.patch.txt`.
+- Empty parents removed: `wt`, `pumpgrok-wt`, `gsd-pstack/.wt`, `kanbanos-wt`,
+  `ultrathink-w3`, `trex-activation`, `mission-unpromptable-frontend`.
+- Legitimate submodules kept: `autonogrammer/plugins/agent-realm` (tracked gitlink;
+  gitdir metadata missing), `gsd-pstack/{gsd-core,plugins,superpowers}`,
+  `kanbanos/connectors/{core,core/gsd-core,core/plugins,cosmo,realm,substrate,swarm,ultrathink}`.
+  `kanbanos/connectors/substrate` has pre-existing untracked `driver.py` kept untouched.
+
+Residual not in the 22/47 set, left untouched:
+- 3 fresh scratch clones created during this pass and in-flight by other sessions:
+  `trex-run7-substrate`, `rattle-w3-closure` (active `gh pr checks` process), `trex-debug7`.
+- Legacy untracked `.wt/` snapshot copies inside project repos (`agent-substrate/.wt`,
+  `agent-swarm/.wt`, `claude-ultrathink/.wt`, `agent-realm.w2-leftovers-20261223/.wt`,
+  ~11.6G) and `agent-realm-wt/_briefs` (1.5M); not `.git`-marker worktrees and not audited.
+- `gsd-pstack` and `claude-ultrathink` pre-existing tracked/untracked working-tree changes
+  were not touched.
+
+Verification: all 22 original clone paths `[ -e ]` false; old 55-marker list now shows only
+the 12 valid submodule markers and no non-submodule paths; preserved refs resolve and sample
+blobs match source sha256 (Cosmo 1 file, claude 10, superintelligence 15, yakuza 5,
+autonogrammer 4 refs, pumpgrok 20 refs/103 files); project working trees/indexes unchanged
+by this pass.
+
 ## Optional hardening noted, not ported
 
 - Real `rust-analyzer` checks for LSP definition, references, hover and symbols results.

@@ -34,6 +34,12 @@ Reconciliation 2027-01-02: 45 of 46 Cosmo scratch clones removed (active `tool-r
 kept; unique refs preserved under `refs/scratch-reconciled/...`), workspace pass removed 176
 scratch clones and 58 clean worktree folders and preserved 70 refs into project repos; record in
 `milestones/v27-RECONCILIATION.md`.
+Reconciliation second pass 2027-01-02: all remaining 22 clones and 47 worktree markers retired;
+28 new preserved refs across Cosmo (w1p test), claude-ultrathink (smoothness artifacts),
+superintelligence (mission apps/frontend), yakuza (threshold unit), autonogrammer (ompos-r15
+refs + ignored-work file) and pumpgrok (20 refs, 103 blobs); 12 legitimate project submodule
+markers remain; 3 fresh in-flight scratch clones and legacy untracked `.wt/` snapshot dirs left
+untouched (recorded in `milestones/v27-RECONCILIATION.md`).
 
 ## Previous Position — v26 (2026-12-29)
 
