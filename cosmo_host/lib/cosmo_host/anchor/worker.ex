@@ -293,8 +293,14 @@ defmodule CosmoHost.Anchor.Worker do
     # checkpoint write is checkpoint class at the write gate — it
     # queues behind evidence, ahead of telemetry, and is shed only
     # after telemetry. Awaiting completion keeps this worker's
-    # contract (the row is written when anchor_window/2 returns).
-    CosmoHost.DataPlane.WriteGate.await_or_run(:checkpoint, fn -> exec_sql(ledger, sql) end)
+    # contract (the row is written when anchor_window/2 returns);
+    # a shed surfaces as an error, never as a silent skip — the
+    # checkpoint row is not written in that case and anchor_window/2
+    # reports the failure (review F-4).
+    case CosmoHost.DataPlane.WriteGate.await_or_run(:checkpoint, fn -> exec_sql(ledger, sql) end) do
+      {:shed, class} -> {:error, {:write_gate_shed, class}}
+      result -> result
+    end
   end
 
   defp sql_literal(nil), do: "NULL"

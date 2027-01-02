@@ -127,6 +127,31 @@ defmodule CosmoHost.DataPlaneTest do
       assert row["duration_ms"] == 42
       assert row["span_shape_version"] == CosmoHost.Telemetry.OtelBridge.span_shape_version()
       refute Map.has_key?(row, "detail")
+
+      # The join guarantee, checked against the bridge itself (F-7):
+      # the ids in the row are the ids in the bridge's OTLP payload.
+      payload =
+        CosmoHost.Telemetry.OtelBridge.build_payload(
+          "tele-123-abc",
+          "lead_doctor",
+          :ok,
+          "elapsed_ms=42",
+          "corr-1"
+        )
+
+      [span] =
+        payload["resourceSpans"]
+        |> hd()
+        |> Map.get("scopeSpans")
+        |> hd()
+        |> Map.get("spans")
+
+      assert row["trace_id"] == span["traceId"]
+      assert row["span_id"] == span["spanId"]
+
+      # started_at is the invocation start (end - duration), not the
+      # indexing instant (F-3).
+      assert row["started_at"] < row["recorded_at"]
     end
   end
 
@@ -244,6 +269,33 @@ defmodule CosmoHost.DataPlaneTest do
       assert :ok = WriteGate.drain(gate)
       assert_received :checkpoint_ran
       assert_received :telemetry_ran
+    end
+
+    test "a raising evidence write still releases the pause (F-1)", %{gate: gate} do
+      assert_raise RuntimeError, "boom", fn ->
+        WriteGate.run_evidence(fn -> raise "boom" end, gate)
+      end
+
+      # The gate is not wedged in the paused state: a queued write
+      # still runs, and the failed evidence append is counted.
+      test_pid = self()
+
+      :ok =
+        WriteGate.submit(
+          :telemetry,
+          fn ->
+            send(test_pid, :after_raise_ran)
+            :ok
+          end,
+          gate
+        )
+
+      assert_receive :after_raise_ran, 1_000
+
+      stats = WriteGate.stats(gate)
+      assert stats.evidence.submitted == 1
+      assert stats.evidence.failed == 1
+      assert stats.evidence.applied == 0
     end
 
     test "shed order: telemetry first, checkpoints second, evidence never", %{gate: gate} do

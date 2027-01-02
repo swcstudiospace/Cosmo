@@ -69,17 +69,37 @@ defmodule CosmoHost.DataPlane.WriteGate do
     # gate does not start any queued write (the mechanism the Wave 1
     # load measurement proved: with the pause, evidence p95 under
     # synthetic load was 334 ms against a 500 ms bound; without it,
-    # 1,102 ms — programme record wave1 load-test/load-test2).
-    if running, do: GenServer.cast(server, :evidence_start)
+    # 1,102 ms — programme record wave1 load-test/load-test2). The
+    # start is a call, not a cast: the gate has recorded the
+    # in-flight append before the write runs, so no queued write
+    # can start concurrently with it (review F-5). The done call is
+    # sent on every path — success, raise or throw — so a failed
+    # evidence write can never wedge the gate in the paused state
+    # (review F-1); a raise/throw is re-raised to the caller after
+    # the gate is notified, preserving the write's own contract.
+    if running, do: GenServer.call(running, :evidence_start)
     started = System.monotonic_time(:millisecond)
-    result = fun.()
-    latency = System.monotonic_time(:millisecond) - started
 
-    if running do
-      GenServer.cast(server, {:evidence_done, latency, result})
+    try do
+      result = fun.()
+      notify_evidence_done(running, started, result)
+      result
+    rescue
+      error ->
+        notify_evidence_done(running, started, {:error, {:exception, Exception.message(error)}})
+        reraise error, __STACKTRACE__
+    catch
+      kind, reason ->
+        notify_evidence_done(running, started, {:error, {kind, reason}})
+        :erlang.raise(kind, reason, __STACKTRACE__)
     end
+  end
 
-    result
+  defp notify_evidence_done(nil, _started, _result), do: :ok
+
+  defp notify_evidence_done(gate_pid, started, result) do
+    latency = System.monotonic_time(:millisecond) - started
+    GenServer.call(gate_pid, {:evidence_done, latency, result})
   end
 
   @doc """
@@ -109,9 +129,9 @@ defmodule CosmoHost.DataPlane.WriteGate do
     if GenServer.whereis(server) do
       GenServer.call(server, {:submit, class, fun, self()}, 30_000)
       |> case do
-        :queued ->
+        {:queued, ref} ->
           receive do
-            {:write_gate_done, _ref, result} -> result
+            {:write_gate_done, ^ref, result} -> result
           after
             30_000 -> {:error, :write_gate_timeout}
           end
@@ -160,14 +180,19 @@ defmodule CosmoHost.DataPlane.WriteGate do
   def handle_continue(:ensure_schema, state) do
     # The gate is the Wave 1 schema's boot-time caller: assert the
     # additive DDL (CosmoHost.DataPlane.Schema) so the span index and
-    # the registry/anchor extensions exist before writes queue.
-    # Fail-soft, like the other activation workers: a plane fault is
-    # logged and the gate still runs — writes then fail on their own
-    # terms and are counted, never silently rerouted.
-    case CosmoHost.DataPlane.Schema.ensure_tables() do
-      :ok -> :ok
-      {:error, reason} -> Logger.warning("write gate: schema ensure held: #{inspect(reason)}")
-    end
+    # the registry/anchor extensions exist before writes queue. The
+    # DDL runs in a task, off the gate's mailbox: six synchronous
+    # Databend statements must not delay the gate answering submits
+    # (review F-6). Fail-soft, like the other activation workers: a
+    # plane fault is logged and the gate still runs — writes then
+    # fail on their own terms and are counted, never silently
+    # rerouted.
+    Task.start(fn ->
+      case CosmoHost.DataPlane.Schema.ensure_tables() do
+        :ok -> :ok
+        {:error, reason} -> Logger.warning("write gate: schema ensure held: #{inspect(reason)}")
+      end
+    end)
 
     {:noreply, state}
   end
@@ -198,7 +223,7 @@ defmodule CosmoHost.DataPlane.WriteGate do
         ref = make_ref()
         entry = %{class: class, fun: fun, waiter: waiter, ref: ref}
 
-        {:reply, if(waiter, do: :queued, else: :ok),
+        {:reply, if(waiter, do: {:queued, ref}, else: :ok),
          maybe_start(%{state | queue: state.queue ++ [entry]})}
 
       class == :telemetry ->
@@ -217,30 +242,20 @@ defmodule CosmoHost.DataPlane.WriteGate do
             ref = make_ref()
             entry = %{class: class, fun: fun, waiter: waiter, ref: ref}
             queue = List.delete_at(state.queue, idx) ++ [entry]
-            {:reply, if(waiter, do: :queued, else: :ok), maybe_start(%{state | queue: queue})}
+
+            {:reply, if(waiter, do: {:queued, ref}, else: :ok),
+             maybe_start(%{state | queue: queue})}
         end
     end
   end
 
   def handle_call(:stats, _from, state), do: {:reply, state.stats, state}
 
-  def handle_call(:drain, {pid, _tag}, state) do
-    ref = make_ref()
-
-    if state.queue == [] and state.current == nil do
-      send(pid, {:write_gate_drained, ref})
-      {:reply, ref, state}
-    else
-      {:reply, ref, %{state | drainers: state.drainers ++ [{ref, pid}]}}
-    end
+  def handle_call(:evidence_start, _from, state) do
+    {:reply, :ok, %{state | evidence_in_flight: state.evidence_in_flight + 1}}
   end
 
-  @impl true
-  def handle_cast(:evidence_start, state) do
-    {:noreply, %{state | evidence_in_flight: state.evidence_in_flight + 1}}
-  end
-
-  def handle_cast({:evidence_done, latency, result}, state) do
+  def handle_call({:evidence_done, latency, result}, _from, state) do
     state = %{state | evidence_in_flight: max(state.evidence_in_flight - 1, 0)}
     state = bump(state, :evidence, :submitted)
     state = bump(state, :evidence, if(result_ok?(result), do: :applied, else: :failed))
@@ -252,7 +267,18 @@ defmodule CosmoHost.DataPlane.WriteGate do
     }
 
     # The pause lifts: queued writes may start again.
-    {:noreply, maybe_start(%{state | stats: stats})}
+    {:reply, :ok, maybe_start(%{state | stats: stats})}
+  end
+
+  def handle_call(:drain, {pid, _tag}, state) do
+    ref = make_ref()
+
+    if state.queue == [] and state.current == nil do
+      send(pid, {:write_gate_drained, ref})
+      {:reply, ref, state}
+    else
+      {:reply, ref, %{state | drainers: state.drainers ++ [{ref, pid}]}}
+    end
   end
 
   @impl true

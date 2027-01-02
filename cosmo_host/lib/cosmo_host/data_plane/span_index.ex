@@ -20,7 +20,6 @@ defmodule CosmoHost.DataPlane.SpanIndex do
   stalls the invocation itself.
   """
 
-  alias CosmoHost.Continuum
   alias CosmoHost.Continuum.Ledger
   alias CosmoHost.DataPlane.WriteGate
   alias CosmoHost.Telemetry.OtelBridge
@@ -43,7 +42,13 @@ defmodule CosmoHost.DataPlane.SpanIndex do
   """
   def row(invocation_id, tool, outcome, detail, correlation) do
     %{trace_id: trace_id, span_id: span_id} = ids(invocation_id)
-    now = Continuum.iso_now()
+    now = DateTime.utc_now() |> DateTime.truncate(:millisecond)
+    duration = elapsed_ms(detail)
+
+    # The span covers the invocation, not its indexing instant: the
+    # start is the end minus the recorded duration, exactly as the
+    # OTel bridge computes its span start (review F-3).
+    started = if duration, do: DateTime.add(now, -duration, :millisecond), else: now
 
     %{
       "invocation_id" => to_string(invocation_id),
@@ -54,9 +59,9 @@ defmodule CosmoHost.DataPlane.SpanIndex do
       "outcome" => to_string(outcome),
       "correlation_id" => to_string(correlation),
       "span_shape_version" => OtelBridge.span_shape_version(),
-      "started_at" => now,
-      "duration_ms" => elapsed_ms(detail),
-      "recorded_at" => now
+      "started_at" => DateTime.to_iso8601(started),
+      "duration_ms" => duration,
+      "recorded_at" => DateTime.to_iso8601(now)
     }
   end
 
